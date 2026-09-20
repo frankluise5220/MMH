@@ -17,7 +17,6 @@ import { compactFinanceAccountIds, dispatchFinanceDataChanged } from "@/lib/clie
 import { restrictAccountsByType } from "@/lib/client/account-dropdown-filter";
 import { useI18n } from "@/lib/i18n";
 import { isWealthAccountAllowedForCashAccount } from "@/lib/wealth-account-rules";
-import { bondPayoutExpectation, parseBondPayoutLabel } from "@/lib/wealth-bond";
 import { EntryAttachmentButton, uploadEntryAttachmentFiles } from "./EntryAttachmentPanel";
 
 type Entry = {
@@ -67,6 +66,7 @@ type WealthProductOption = {
   productType?: string | null;
   maturityDate?: string | null;
   payoutFrequency?: string | null;
+  interestCalcBasis?: string | null;
   firstPayoutDate?: string | null;
   note?: string | null;
 };
@@ -104,14 +104,6 @@ type EditingWealthRedeemSource = {
   unitMovements?: Array<{ date: string; delta: number }>;
 };
 type WealthSubtype = "buy" | "redeem" | "dividend_cash" | "write_off";
-const BOND_PAYOUT_PRESETS = [
-  { value: "maturity", labelKey: "wealthForm.payout.maturity" },
-  { value: "monthly:6", labelKey: "wealthForm.payout.monthly6" },
-  { value: "monthly:3", labelKey: "wealthForm.payout.monthly3" },
-  { value: "monthly", labelKey: "wealthForm.payout.monthly" },
-  { value: "yearly", labelKey: "wealthForm.payout.yearly" },
-  { value: "weekly", labelKey: "wealthForm.payout.weekly" },
-] as const;
 const TERM_PRESETS = [
   { labelKey: "wealthForm.term.3months", days: 90 },
   { labelKey: "wealthForm.term.halfYear", days: 180 },
@@ -278,7 +270,6 @@ export function WealthFormModal({
   const autoFilledUnitsForRef = useRef<string | null>(null);
   const [productModalOpen, setProductModalOpen] = useState(false);
   const [productSaving, setProductSaving] = useState(false);
-  const [editingProductId, setEditingProductId] = useState<string | null>(null);
   const [productDraft, setProductDraft] = useState({
     name: "",
     shortName: "",
@@ -319,8 +310,12 @@ export function WealthFormModal({
     [cashAccountId, cashAccountList],
   );
   // 受「账户下拉按类型筛选」控制（用户定版：要关就关全面）
+  // 理财模式只列理财账户（investProductType=wealth）；债券账户由 BondFormModal 负责。
   const wealthAccountList = useMemo(
-    () => restrictAccountsByType(investmentAccountList, (account) => account.investProductType === "wealth"),
+    () => restrictAccountsByType(
+      investmentAccountList,
+      (account) => account.investProductType === "wealth",
+    ),
     [investmentAccountList],
   );
   const wealthAccountIds = useMemo(() => new Set(wealthAccountList.map((account) => account.id)), [wealthAccountList]);
@@ -370,7 +365,12 @@ export function WealthFormModal({
     [cashAccountList, isRedeem, selectedWealthInstitutionId],
   );
   const effectiveHoldingOptions = useMemo(() => {
-    if (!editingRedeemSource || !isRedeem) return wealthHoldingOptions;
+    // 债券/理财账户是两类独立账户，持仓按类型隔离：债券直达模式只看债券账户的持仓。
+    const typedHoldingOptions = wealthHoldingOptions.filter((holding) => {
+      const holdingAccount = investmentAccountList.find((account) => account.id === holding.wealthAccountId);
+      return holdingAccount?.investProductType === "wealth";
+    });
+    if (!editingRedeemSource || !isRedeem) return typedHoldingOptions;
     const restored: WealthHoldingOption = {
       id: editingRedeemSource.id,
       label: editingRedeemSource.label,
@@ -405,8 +405,8 @@ export function WealthFormModal({
           : holding,
       );
     }
-    return [restored, ...wealthHoldingOptions];
-  }, [editingRedeemSource, holdingFilterDate, isRedeem, wealthHoldingOptions]);
+    return [restored, ...typedHoldingOptions];
+  }, [editingRedeemSource, holdingFilterDate, isRedeem, wealthHoldingOptions, investmentAccountList]);
   const filteredHoldingOptions = useMemo(
     () =>
       effectiveHoldingOptions.filter((holding) => {
@@ -452,13 +452,16 @@ export function WealthFormModal({
       if (wealthProductId && holding.wealthProductId === wealthProductId) return true;
       return !!productName && holding.fundName === productName;
     });
-  }, [fundName, isHoldingAction, toAccountId, wealthHoldingOptions, wealthProductId, wealthProducts]);
+  }, [fundName, isHoldingAction, toAccountId, wealthHoldingOptions, wealthProductId, wealthProducts, investmentAccountList]);
   const wealthProductOptions: SmartSelectOption[] = useMemo(
-    () => wealthProducts.map((product) => ({
-      id: product.id,
-      label: product.shortName?.trim() || product.name,
-      subLabel: [product.shortName?.trim() ? product.name : "", product.institutionName || ""].filter(Boolean).join(" · "),
-    })),
+    () => wealthProducts
+      // 产品按模式过滤：债券直达模式只列城投债产品；普通理财模式不列债券产品（两类互不混排）。
+      .filter((product) => product.productType !== "bond")
+      .map((product) => ({
+        id: product.id,
+        label: product.shortName?.trim() || product.name,
+        subLabel: [product.shortName?.trim() ? product.name : "", product.institutionName || ""].filter(Boolean).join(" · "),
+      })),
     [wealthProducts],
   );
   const resolveWealthAccountForCashAccount = useCallback((cashId: string, explicitWealthId?: string | null) => {
@@ -558,6 +561,7 @@ export function WealthFormModal({
     setHoldingFilterDate(date);
   }, [date, isHoldingAction]);
 
+
   function reset() {
     setSubtype("buy");
     setDate(today);
@@ -600,6 +604,7 @@ export function WealthFormModal({
         accountId?: string; toAccountId?: string;
         fundName?: string; wealthProductId?: string | null; fundSubtype?: string; fundArrivalDate?: string | null;
         fundUnits?: number | null; fundNav?: number | null; depositInterest?: number | null; fundArrivalAmount?: number | null;
+        fundProductType?: string;
       }>).detail;
       if (!detail?.requestId || !detail.entryId) return;
       setRequestId(detail.requestId);
@@ -687,6 +692,7 @@ export function WealthFormModal({
         requestId: string;
         defaultCashAccountId?: string;
         defaultWealthAccountId?: string;
+        defaultProductType?: string;
         defaultDate?: string;
         defaultAmount?: number;
       }>).detail;
@@ -849,9 +855,11 @@ export function WealthFormModal({
     if (!open) return;
     let cancelled = false;
     const institutionId = productInstitutionId ?? "";
+    // 读理财产品主数据（/api/v1/wealth-products）。
+    const basePath = "/api/v1/wealth-products";
     const url = institutionId
-      ? `/api/v1/wealth-products?institutionId=${encodeURIComponent(institutionId)}`
-      : "/api/v1/wealth-products";
+      ? `${basePath}?institutionId=${encodeURIComponent(institutionId)}`
+      : basePath;
     void fetch(url, { cache: "no-store" })
       .then((res) => res.json())
       .then((data) => {
@@ -879,32 +887,15 @@ export function WealthFormModal({
     return () => { cancelled = true; };
   }, [fundName, open, productInstitutionId, wealthProductId]);
 
-  function openWealthProductModal(product?: WealthProductOption) {
-    if (product) {
-      // 编辑条款（城投债债单字段驱动）：预填产品当前条款，保存走 PUT。
-      setEditingProductId(product.id);
-      setProductDraft({
-        name: product.name,
-        shortName: product.shortName ?? "",
-        annualRate: product.annualRate != null ? String(product.annualRate) : "",
-        termDays: product.termDays != null ? String(product.termDays) : "",
-        note: product.note ?? "",
-        productType: product.productType === "bond" ? "bond" : "standard",
-        maturityDate: product.maturityDate ?? "",
-        payoutFrequency: parseBondPayoutLabel(product.payoutFrequency),
-        firstPayoutDate: product.firstPayoutDate ?? "",
-      });
-      setProductError("");
-      setProductModalOpen(true);
-      return;
-    }
-    setEditingProductId(null);
+  function openWealthProductModal() {
+    // 产品弹窗只做新建（名称+备注）；条款（利率/到期日/付息）在购买界面按次填写。
     setProductDraft({
       name: fundName.trim(),
       shortName: "",
       annualRate,
       termDays,
       note: "",
+      // 债券直达模式下新建产品默认城投债类型，免去再手动切换。
       productType: "standard",
       maturityDate: "",
       payoutFrequency: "maturity",
@@ -928,53 +919,16 @@ export function WealthFormModal({
 
   function productAccountHint() {
     if (selectedWealthAccount) return t("wealthForm.productHintWillAssignTo", { account: selectedWealthAccount.label });
-    if (selectedCashAccount) return t("wealthForm.productHintAutoCreate", { account: selectedCashAccount.label });
+    if (selectedCashAccount) {
+      // 债券/理财是两类账户：自动建账提示按当前模式显示对应账户类型。
+      return t("wealthForm.productHintAutoCreate", { account: selectedCashAccount.label });
+    }
     return t("wealthForm.productHintSelectSourceFirst");
-  }
-
-  function payoutFrequencyLabel(raw?: string | null) {
-    if (!raw) return "";
-    const normalized = parseBondPayoutLabel(raw);
-    const preset = BOND_PAYOUT_PRESETS.find((item) => item.value === normalized);
-    return preset ? t(preset.labelKey) : "";
   }
 
   async function saveWealthProduct() {
     const name = productDraft.name.trim();
     setProductError("");
-    if (editingProductId) {
-      // 编辑条款（城投债债单字段驱动）：PUT 更新产品条款，计划行随后同步刷新。
-      setProductSaving(true);
-      try {
-        const res = await fetch(`/api/v1/wealth-products/${editingProductId}`, {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            name,
-            shortName: productDraft.shortName.trim() || undefined,
-            annualRate: productDraft.annualRate || undefined,
-            termDays: productDraft.termDays || undefined,
-            note: productDraft.note.trim() || undefined,
-            maturityDate: productDraft.maturityDate || null,
-            payoutFrequency: productDraft.productType === "bond" ? productDraft.payoutFrequency : null,
-            firstPayoutDate: productDraft.firstPayoutDate || null,
-          }),
-        });
-        const data = await res.json().catch(() => null);
-        if (!data?.ok || !data.product) throw new Error(data?.error ?? t("wealthForm.alert.createProductFailed"));
-        const product = data.product as WealthProductOption;
-        setWealthProducts((prev) => prev.map((item) => (item.id === product.id ? { ...item, ...product } : item)));
-        if (product.annualRate != null) setAnnualRate(String(product.annualRate));
-        if (product.termDays != null) setTermDays(String(product.termDays));
-        setProductModalOpen(false);
-        setEditingProductId(null);
-      } catch (err) {
-        setProductError(err instanceof Error ? err.message : t("wealthForm.alert.createProductFailed"));
-      } finally {
-        setProductSaving(false);
-      }
-      return;
-    }
     if (!selectedCashAccount) {
       setProductError(t("wealthForm.alert.selectSourceFirst"));
       return;
@@ -985,30 +939,28 @@ export function WealthFormModal({
     }
     setProductSaving(true);
     try {
+      // 新建产品只登记名称（利率/到期日/付息条款在购买界面按次填写，之后可在
+      // 债单条款卡里编辑），避免一进弹窗就要求填齐条款。
       const res = await fetch("/api/v1/wealth-products", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           name,
-          shortName: productDraft.shortName.trim() || undefined,
+          note: productDraft.note.trim() || undefined,
           cashAccountId: selectedCashAccount.id,
           wealthAccountId: selectedWealthAccount?.id ?? undefined,
           currency: selectedWealthAccount?.currency ?? selectedCashAccount.currency ?? "CNY",
-          annualRate: productDraft.annualRate || undefined,
-          termDays: productDraft.termDays || undefined,
-          note: productDraft.note.trim() || undefined,
           productType: productDraft.productType,
-          maturityDate: productDraft.productType === "bond" ? (productDraft.maturityDate || undefined) : undefined,
-          payoutFrequency: productDraft.productType === "bond" ? productDraft.payoutFrequency : undefined,
-          firstPayoutDate: productDraft.productType === "bond" ? (productDraft.firstPayoutDate || undefined) : undefined,
+          annualRate: parseNumber(annualRate) > 0 ? String(parseNumber(annualRate)) : undefined,
         }),
       });
       const data = await res.json().catch(() => null);
-      if (!data?.ok || !data.product || !data.wealthAccount) {
+      const accountPayload = data?.wealthAccount;
+      if (!data?.ok || !data.product || !accountPayload) {
         throw new Error(data?.error ?? t("wealthForm.alert.createProductFailed"));
       }
-      const product = data.product as WealthProductOption;
-      const account = data.wealthAccount as {
+      const product = ((data.product as WealthProductOption));
+      const account = accountPayload as {
         id: string;
         name: string;
         kind: string;
@@ -1026,7 +978,7 @@ export function WealthFormModal({
       const accountOption: AccountOption = {
         id: account.id,
         label: accountLabel || account.name,
-        subLabel: [account.groupName, t("wealthForm.accountLabel")].filter(Boolean).join(" · "),
+        subLabel: [account.groupName, accountLabelText].filter(Boolean).join(" · "),
         kind: account.kind,
         groupId: account.groupId ?? null,
         investProductType: account.investProductType ?? "wealth",
@@ -1048,7 +1000,7 @@ export function WealthFormModal({
       setWealthProducts((prev) => prev.some((item) => item.id === product.id) ? prev : [...prev, product]);
       setWealthProductId(product.id);
       setFundName(product.name);
-      if (product.annualRate != null) setAnnualRate(String(product.annualRate));
+            if (product.annualRate != null) setAnnualRate(String(product.annualRate));
       if (product.termDays != null) setTermDays(String(product.termDays));
       setProductModalOpen(false);
     } catch (err) {
@@ -1084,6 +1036,7 @@ export function WealthFormModal({
       const fd = new FormData();
       fd.set("type", "investment");
       fd.set("subtype", subtype);
+      // 提交 fundProductType=wealth：服务端据此解析/校验理财账户。
       fd.set("productType", "wealth");
       fd.set("date", date);
       fd.set("amount", String(amt));
@@ -1179,6 +1132,8 @@ export function WealthFormModal({
     });
   }
 
+  const accountLabelText = t("wealthForm.accountLabel");
+  const accountPlaceholderText = t("wealthForm.selectWealthAccount");
   if (!open) return null;
 
   return createPortal(
@@ -1187,8 +1142,9 @@ export function WealthFormModal({
         <div className="app-modal-panel max-w-2xl">
           <div className="modal-header">
             <div className="text-sm font-semibold text-slate-800">
-              {mode === "edit" ? t("wealthForm.title.edit") : t("wealthForm.title.create")}
-              <span className="ml-2 text-xs font-normal text-slate-500">{t("investment.product.wealth")}</span>
+              {mode === "edit"
+                ? (t("wealthForm.title.edit"))
+                : (t("wealthForm.title.create"))}
             </div>
             <button
               type="button"
@@ -1287,13 +1243,13 @@ export function WealthFormModal({
                       <DateStepper value={date} onChange={changeTradeDate} />
                     </div>
                     <div className="space-y-1">
-                      <div className="form-label">{t("wealthForm.accountLabel")}</div>
+                      <div className="form-label">{accountLabelText}</div>
                       <SmartSelect
                         mode="single"
                         value={toAccountId}
                         onChange={(id) => { setToAccountId(id); recordRecentAccount(id); }}
                         options={sortByAccountUsage(wealthSelectOptions, accountUsage)}
-                        placeholder={t("wealthForm.selectWealthAccount")}
+                        placeholder={accountPlaceholderText}
                         onCycleOwnerFilter={cycleWealthOwner}
                         ownerFilterLabel={wealthOwnerLabel}
                       />
@@ -1333,20 +1289,20 @@ export function WealthFormModal({
                       <DateStepper value={date} onChange={changeTradeDate} />
                     </div>
                     <div className="space-y-1">
-                      <div className="form-label">{t("wealthForm.accountLabel")}</div>
+                      <div className="form-label">{accountLabelText}</div>
                       <SmartSelect
                         mode="single"
                         value={toAccountId}
                         onChange={(id) => { setToAccountId(id); recordRecentAccount(id); }}
                         options={sortByAccountUsage(wealthSelectOptions, accountUsage)}
-                        placeholder={t("wealthForm.selectWealthAccount")}
+                        placeholder={accountPlaceholderText}
                         onCycleOwnerFilter={cycleWealthOwner}
                         ownerFilterLabel={wealthOwnerLabel}
                       />
                     </div>
                   </div>
                   <div className="space-y-1">
-                    <div className="form-label">{isDividend ? t("wealthForm.dividendProductLabel") : t("wealthForm.holdingProductLabel")}</div>
+                    <div className="form-label">{isDividend ? (t("wealthForm.dividendProductLabel")) : t("wealthForm.holdingProductLabel")}</div>
                     <SmartSelect
                       mode="single"
                       value={selectedHoldingId}
@@ -1363,14 +1319,14 @@ export function WealthFormModal({
                       {selectedHolding
                         ? [
                             t("wealthForm.dayPrincipal", { amount: selectedHoldingAmountAtDate.toFixed(2) }),
-                            selectedHolding.hasUnits ? t("wealthForm.dayUnits", { units: selectedHoldingUnitsAtDate.toFixed(6) }) : "",
+                    selectedHolding.hasUnits ? t("wealthForm.dayUnits", { units: selectedHoldingUnitsAtDate.toFixed(6) }) : "",
                             selectedHolding.wealthAccountLabel ?? "",
                           ].filter(Boolean).join(" · ")
                         : t("wealthForm.holdingHint")}
                     </div>
                   </div>
                   {isRedeem ? (
-                    <div className="grid grid-cols-2 gap-3">
+                    <div className={`grid grid-cols-2 gap-3 ${""}`}>
                       <div className="space-y-1">
                         <div className="form-label">{t("wealthForm.redeemPrincipal")}</div>
                         <CalcInput
@@ -1381,26 +1337,30 @@ export function WealthFormModal({
                           precision={2}
                         />
                       </div>
-                      <div className="space-y-1">
-                        <div className="form-label">{t("wealthForm.redeemUnits")}</div>
-                        <CalcInput
-                          value={units}
-                          onChange={changeRedeemUnits}
-                          placeholder={t("stockFee.optional")}
-                          label={t("wealthForm.redeemUnits")}
-                          precision={6}
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <div className="form-label">{t("viewImport.nav")}</div>
-                        <CalcInput
-                          value={nav}
-                          onChange={changeRedeemNav}
-                          placeholder={t("stockFee.optional")}
-                          label={t("viewImport.nav")}
-                          precision={6}
-                        />
-                      </div>
+                      {(
+                        <>
+                          <div className="space-y-1">
+                            <div className="form-label">{t("wealthForm.redeemUnits")}</div>
+                            <CalcInput
+                              value={units}
+                              onChange={changeRedeemUnits}
+                              placeholder={t("stockFee.optional")}
+                              label={t("wealthForm.redeemUnits")}
+                              precision={6}
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <div className="form-label">{t("viewImport.nav")}</div>
+                            <CalcInput
+                              value={nav}
+                              onChange={changeRedeemNav}
+                              placeholder={t("stockFee.optional")}
+                              label={t("viewImport.nav")}
+                              precision={6}
+                            />
+                          </div>
+                        </>
+                      )}
                       <div className="space-y-1">
                         <div className="form-label">{t("wealthForm.annualRatePercent")}</div>
                         <CalcInput
@@ -1447,7 +1407,7 @@ export function WealthFormModal({
                       <DateStepper value={arrivalDate} onChange={changeArrivalDate} />
                     </div>
                     <div className="space-y-1 sm:col-span-2">
-                      <div className="form-label">{isDividend ? t("wealthForm.dividendAmount") : t("wealthForm.arrivalAmount")}</div>
+                      <div className="form-label">{isDividend ? (t("wealthForm.dividendAmount")) : t("wealthForm.arrivalAmount")}</div>
                       <CalcInput
                         value={isDividend ? amount : arrivalAmount}
                         onChange={(value) => {
@@ -1459,7 +1419,7 @@ export function WealthFormModal({
                           }
                         }}
                         placeholder="0.00"
-                        label={isDividend ? t("wealthForm.dividendAmount") : t("wealthForm.arrivalAmount")}
+                        label={isDividend ? (t("wealthForm.dividendAmount")) : t("wealthForm.arrivalAmount")}
                         precision={2}
                       />
                     </div>
@@ -1490,7 +1450,7 @@ export function WealthFormModal({
 
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div className="space-y-1">
-                      <div className="form-label">{t("wealthForm.accountLabel")}</div>
+                      <div className="form-label">{accountLabelText}</div>
                       <SmartSelect
                         mode="single"
                         value={toAccountId}
@@ -1512,11 +1472,13 @@ export function WealthFormModal({
                           setWealthProductId(id);
                           const product = wealthProducts.find((item) => item.id === id);
                           setFundName(product?.name ?? "");
-                          if (product?.annualRate != null) setAnnualRate(String(product.annualRate));
+                                                    if (product?.annualRate != null) setAnnualRate(String(product.annualRate));
                           if (product?.termDays != null) setTermDays(String(product.termDays));
                         }}
                         options={wealthProductOptions}
-                        placeholder={wealthProductOptions.length > 0 ? t("wealthForm.selectProduct") : t("wealthForm.noProductClickAdd")}
+                        placeholder={wealthProductOptions.length > 0
+                          ? (t("wealthForm.selectProduct"))
+                          : (t("wealthForm.noProductClickAdd"))}
                         searchable
                         onCreateClick={() => openWealthProductModal()}
                         createLabel={t("wealthForm.addProduct")}
@@ -1524,80 +1486,51 @@ export function WealthFormModal({
                     </div>
                   </div>
 
-                  {(() => {
-                    const selectedProduct = wealthProducts.find((item) => item.id === wealthProductId);
-                    if (!selectedProduct || selectedProduct.productType !== "bond") return null;
-                    const expectation = bondPayoutExpectation({
-                      term: { ...selectedProduct, maturityDate: selectedProduct.maturityDate ?? null, firstPayoutDate: selectedProduct.firstPayoutDate ?? null },
-                      principal: parseNumber(amount),
-                    });
-                    return (
-                      <div className="rounded-[10px] border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-800">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-medium">{t("wealthForm.bondTerms")}</span>
-                          <button
-                            type="button"
-                            onClick={() => openWealthProductModal(selectedProduct)}
-                            className="text-xs text-blue-700 underline underline-offset-2"
-                          >
-                            {t("wealthForm.editTerms")}
-                          </button>
+                  
+
+                  <div className={"grid grid-cols-1 gap-3 sm:grid-cols-3"}>
+                    {(
+                      <>
+                        <div className="space-y-1">
+                          <div className="form-label">{t("viewImport.units")}{selectedBuyProductRequiresUnits ? t("wealthForm.unitsRequiredSuffix") : ""}</div>
+                          <CalcInput value={units} onChange={(value) => { unitsEditedRef.current = true; setUnits(value); }} placeholder={selectedBuyProductRequiresUnits ? t("batchImport.required") : t("stockFee.optional")} label={t("viewImport.units")} precision={6} />
                         </div>
-                        <div className="mt-0.5">
-                          {[
-                            `${t("wealthForm.annualRatePercent")} ${selectedProduct.annualRate ?? "-"}`,
-                            selectedProduct.maturityDate ? `${t("wealthForm.maturityDate")} ${selectedProduct.maturityDate}` : "",
-                            payoutFrequencyLabel(selectedProduct.payoutFrequency),
-                          ].filter(Boolean).join(" · ")}
+                        <div className="space-y-1">
+                          <div className="form-label">{t("wealthForm.avgPrice")}</div>
+                          <div className="form-input flex items-center justify-end text-xs tabular-nums text-slate-500">{parseNumber(units) > 0 && parseNumber(amount) > 0 ? (parseNumber(amount) / parseNumber(units)).toFixed(4) : "-"}</div>
                         </div>
-                        {expectation.nextPayoutDate ? (
-                          <div className="mt-0.5">
-                            {t("wealthForm.bondNextPayout", { date: expectation.nextPayoutDate, amount: (expectation.nextExpectedInterest ?? 0).toFixed(2) })}
-                          </div>
-                        ) : null}
+                        <div className="space-y-1">
+                          <div className="form-label">{t("wealthForm.annualRatePercent")}</div>
+                          <input inputMode="decimal" value={annualRate} onChange={(e) => setAnnualRate(e.target.value)} placeholder={t("wealthForm.rateExample")} className="form-input" />
+                        </div>
+                      </>
+                    )}
+                    <div className={"sm:col-span-2"}>
+                      <div className="form-label">{t("wealthForm.buyAmount")}</div>
+                      <CalcInput value={amount} onChange={setAmount} placeholder="0.00" label={t("fund.subtype.buy")} precision={2} />
+                    </div>
+                    {/* 债券的期限由起息日与到期日决定（到期日−购买日），与到期日重复，
+                        故债券模式不显示期限天数；银行理财才用「180天期」这类期限表达。 */}
+                    {(
+                      <div className="space-y-1">
+                        <div className="form-label">{t("wealthForm.termDays")}</div>
+                        <select
+                          value={termDays}
+                          onChange={(e) => setTermDays(e.target.value)}
+                          className="form-input"
+                        >
+                          <option value="">{t("wealthForm.termPresetPlaceholder")}</option>
+                          {TERM_PRESETS.map((preset) => (
+                            <option key={preset.days} value={String(preset.days)}>
+                              {t(preset.labelKey)}
+                            </option>
+                          ))}
+                          {termDays && !TERM_PRESETS.some((preset) => String(preset.days) === termDays) ? (
+                            <option value={termDays}>{t("wealthForm.daysSuffix", { days: termDays })}</option>
+                          ) : null}
+                        </select>
                       </div>
-                    );
-                  })()}
-
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                    <div className="space-y-1">
-                      <div className="form-label">{t("viewImport.units")}{selectedBuyProductRequiresUnits ? t("wealthForm.unitsRequiredSuffix") : ""}</div>
-                      <CalcInput value={units} onChange={(value) => { unitsEditedRef.current = true; setUnits(value); }} placeholder={selectedBuyProductRequiresUnits ? t("batchImport.required") : t("stockFee.optional")} label={t("viewImport.units")} precision={6} />
-                    </div>
-                    <div className="space-y-1">
-                      <div className="form-label">{t("wealthForm.avgPrice")}</div>
-                      <div className="form-input flex items-center justify-end text-xs tabular-nums text-slate-500">{parseNumber(units) > 0 && parseNumber(amount) > 0 ? (parseNumber(amount) / parseNumber(units)).toFixed(4) : "-"}</div>
-                    </div>
-                    <div className="space-y-1">
-                      <div className="form-label">{t("wealthForm.annualRatePercent")}</div>
-                      <input inputMode="decimal" value={annualRate} onChange={(e) => setAnnualRate(e.target.value)} placeholder={t("wealthForm.rateExample")} className="form-input" />
-                    </div>
-                  </div>
-
-                  <div className="space-y-1">
-                    <div className="form-label">{t("wealthForm.buyAmount")}</div>
-                    <CalcInput value={amount} onChange={setAmount} placeholder="0.00" label={t("fund.subtype.buy")} precision={2} />
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-3">
-                    <div className="space-y-1">
-                      <div className="form-label">{t("wealthForm.termDays")}</div>
-                      <select
-                        value={termDays}
-                        onChange={(e) => setTermDays(e.target.value)}
-                        className="form-input"
-                      >
-                        <option value="">{t("wealthForm.termPresetPlaceholder")}</option>
-                        {TERM_PRESETS.map((preset) => (
-                          <option key={preset.days} value={String(preset.days)}>
-                            {t(preset.labelKey)}
-                          </option>
-                        ))}
-                        {termDays && !TERM_PRESETS.some((preset) => String(preset.days) === termDays) ? (
-                          <option value={termDays}>{t("wealthForm.daysSuffix", { days: termDays })}</option>
-                        ) : null}
-                      </select>
-                    </div>
+                    )}
                   </div>
                 </>
               )}
@@ -1649,7 +1582,7 @@ export function WealthFormModal({
               label,
               subLabel: [
                 extra?.groupName,
-                nestedEntityType === "wealth-account" ? t("wealthForm.accountLabel") : kindLabel(kind),
+                nestedEntityType === "wealth-account" ? accountLabelText : kindLabel(kind),
               ].filter(Boolean).join(" · "),
               parentId: extra?.groupId ? `group:${extra.groupId}` : undefined,
               kind,
@@ -1657,7 +1590,7 @@ export function WealthFormModal({
               institutionId: extra?.institutionId ?? null,
               institutionType: nestedFieldData?.institutionId?.find((item) => item.id === extra?.institutionId)?.type ?? null,
               currency: extra?.currency ?? "CNY",
-              investProductType: nestedEntityType === "wealth-account" ? "wealth" : null,
+              investProductType: nestedEntityType === "wealth-account" ? ("wealth") : null,
             };
             if (nestedEntityType === "wealth-account") {
               setInvestmentAccountList((prev) => [
@@ -1673,8 +1606,8 @@ export function WealthFormModal({
             }
             setNestedEntityType(null);
           }}
-          title={nestedEntityType === "wealth-account" ? t("wealthForm.addWealthAccount") : undefined}
-          nameLabel={nestedEntityType === "wealth-account" ? t("wealthForm.wealthAccountName") : undefined}
+          title={nestedEntityType === "wealth-account" ? (t("wealthForm.addWealthAccount")) : undefined}
+          nameLabel={nestedEntityType === "wealth-account" ? (t("wealthForm.wealthAccountName")) : undefined}
           namePlaceholder={nestedEntityType === "wealth-account" ? t("wealthForm.wealthAccountNamePlaceholder") : undefined}
           defaultType={nestedEntityType === "wealth-account" ? "investment" : "bank_debit"}
           extraFields={
@@ -1700,7 +1633,9 @@ export function WealthFormModal({
           <div className="app-modal-panel max-w-[min(30rem,calc(100vw-1rem))]">
             <div className="modal-header">
               <div>
-                <div className="text-sm font-semibold text-slate-800">{t("wealthForm.addProduct")}</div>
+                <div className="text-sm font-semibold text-slate-800">
+                  {t("wealthForm.addProduct")}
+                </div>
                 <div className="mt-0.5 text-xs text-slate-500">
                   {selectedWealthAccount?.label || selectedCashAccount?.label || t("txForm.alert.selectCashSourceAccount")}
                 </div>
@@ -1732,86 +1667,8 @@ export function WealthFormModal({
                   {productError}
                 </div>
               ) : null}
-              <div className="space-y-1">
-                <div className="form-label">{t("wealthForm.shortName")}</div>
-                <input
-                  value={productDraft.shortName}
-                  onChange={(e) => setProductDraft((prev) => ({ ...prev, shortName: e.target.value }))}
-                  placeholder={t("wealthForm.shortNamePlaceholder")}
-                  className="form-input"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <div className="form-label">{t("wealthForm.annualRatePercent")}</div>
-                  <input
-                    inputMode="decimal"
-                    value={productDraft.annualRate}
-                    onChange={(e) => setProductDraft((prev) => ({ ...prev, annualRate: e.target.value }))}
-                    placeholder={t("wealthForm.rateExample")}
-                    className="form-input"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <div className="form-label">{t("wealthForm.termDays")}</div>
-                  <input
-                    inputMode="numeric"
-                    value={productDraft.termDays}
-                    onChange={(e) => setProductDraft((prev) => ({ ...prev, termDays: e.target.value }))}
-                    placeholder={t("stockFee.optional")}
-                    className="form-input"
-                  />
-                </div>
-              </div>
-              <div className="space-y-1">
-                <div className="form-label">{t("wealthForm.productType")}</div>
-                <select
-                  value={productDraft.productType}
-                  onChange={(e) => setProductDraft((prev) => ({ ...prev, productType: e.target.value }))}
-                  className="form-input"
-                >
-                  <option value="standard">{t("wealthForm.productTypeStandard")}</option>
-                  <option value="bond">{t("wealthForm.productTypeBond")}</option>
-                </select>
-              </div>
-              {productDraft.productType === "bond" ? (
-                <>
-                  <div className="grid grid-cols-2 gap-3">
-                    <div className="space-y-1">
-                      <div className="form-label">{t("wealthForm.maturityDate")}</div>
-                      <input
-                        type="date"
-                        value={productDraft.maturityDate}
-                        onChange={(e) => setProductDraft((prev) => ({ ...prev, maturityDate: e.target.value }))}
-                        className="form-input"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <div className="form-label">{t("wealthForm.payoutFrequency")}</div>
-                      <select
-                        value={productDraft.payoutFrequency}
-                        onChange={(e) => setProductDraft((prev) => ({ ...prev, payoutFrequency: e.target.value }))}
-                        className="form-input"
-                      >
-                        {BOND_PAYOUT_PRESETS.map((preset) => (
-                          <option key={preset.value} value={preset.value}>
-                            {t(preset.labelKey)}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-                  <div className="space-y-1">
-                    <div className="form-label">{t("wealthForm.firstPayoutDate")}</div>
-                    <input
-                      type="date"
-                      value={productDraft.firstPayoutDate}
-                      onChange={(e) => setProductDraft((prev) => ({ ...prev, firstPayoutDate: e.target.value }))}
-                      className="form-input"
-                    />
-                  </div>
-                </>
-              ) : null}
+              {/* 条款（利率/到期日/付息方式/首次付息日）不在产品弹窗填写：
+                  新建只登记名称，条款在购买界面按次填写并写入产品真源。 */}
               <div className="space-y-1">
                 <div className="form-label">{t("detail.column.remark")}</div>
                 <ClearableNoteField
