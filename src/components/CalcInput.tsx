@@ -157,10 +157,15 @@ export const CalcInput = forwardRef<HTMLInputElement, CalcInputProps>(function C
    * 汇总框还没算出数值时，调用方会把「-」当值传进来占位。用户点进来是要填数，
    * 这个「-」不能变成值得删半天的字符（跟着输入还会变成「-5」这种负数）。
    * 聚焦时让位成空串，失焦且仍为空就恢复显示那个占位。
+   *
+   * **只在「-」是调用方传进来的占位符时让位**：用户自己敲下「-」就是要记负数
+   * （支出退款、明细批量改金额的 -50 等），不能被当成占位符吞掉，否则负号永远
+   * 打不进去。`dashTyped` 记录当前这次编辑里「-」是不是用户敲的。
    */
   const [dashPlaceholderCleared, setDashPlaceholderCleared] = useState(false);
+  const [dashTyped, setDashTyped] = useState(false);
   const isDashOnly = value.trim() === "-";
-  const visibleValue = isDashOnly && dashPlaceholderCleared ? "" : value;
+  const visibleValue = isDashOnly && dashPlaceholderCleared && !dashTyped ? "" : value;
   const triggerRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const numVal = parseFloat(value) || 0;
@@ -267,6 +272,7 @@ export const CalcInput = forwardRef<HTMLInputElement, CalcInputProps>(function C
 
   function handleInputBlur() {
     setDashPlaceholderCleared(false);
+    setDashTyped(false);
     const raw = sanitizeCalcInputValue(visibleValue, allowAmountFieldReferences).trim();
     if (isPlainSignedNumber(raw)) {
       const parsed = Number(raw);
@@ -275,6 +281,13 @@ export const CalcInput = forwardRef<HTMLInputElement, CalcInputProps>(function C
       }
     }
     onBlur?.();
+  }
+
+  function handleInputChange(raw: string) {
+    const next = sanitizeCalcInputValue(raw, allowAmountFieldReferences);
+    // 用户亲手敲的「-」是负号，不是调用方传进来的占位符。
+    if (next.trim() === "-") setDashTyped(true);
+    onChange(next);
   }
 
   const keyRows = [
@@ -298,10 +311,10 @@ export const CalcInput = forwardRef<HTMLInputElement, CalcInputProps>(function C
         value={visibleValue}
         disabled={disabled}
         readOnly={readOnly}
-        onChange={(e) => onChange(sanitizeCalcInputValue(e.target.value, allowAmountFieldReferences))}
-        onFocus={() => setDashPlaceholderCleared(true)}
+        onChange={(e) => handleInputChange(e.target.value)}
+        onFocus={() => { setDashPlaceholderCleared(true); setDashTyped(false); }}
         onKeyDown={readOnly ? undefined : handleInputKeyDown}
-        onBlur={readOnly ? () => setDashPlaceholderCleared(false) : handleInputBlur}
+        onBlur={readOnly ? () => { setDashPlaceholderCleared(false); setDashTyped(false); } : handleInputBlur}
         placeholder={placeholder}
         autoFocus={autoFocus}
         aria-label={ariaLabel}
