@@ -8,6 +8,7 @@ import { getFundFeeRate, getFundFeeRateByDate } from "@/lib/fund/feeRate";
 import { normalizeFundDisplayName, resolveFundName } from "@/lib/fund/fundProfile";
 import { createFundTransactionWithCashFlows } from "@/lib/fund/transactions";
 import { getFundNavFromCacheOnly, fetchHistoricalNavList, preloadNavListToCache } from "@/lib/fund/navCache";
+import { recalcAndSaveAccountBalance } from "@/lib/server/account-balance";
 import { normalizeFundUnitsDecimals, roundFundUnits } from "@/lib/fund/unit-precision";
 import { calculateConfirmedBuyUnits } from "@/lib/fund/refund-link";
 import {
@@ -589,6 +590,12 @@ export async function POST(req: NextRequest) {
     }
 
     await recalcFundPositions(fundAcc.id, [plan.fundCode]).catch(logger.catchLog("操作失败", "route.ts"));
+    // 补记是一次性写入多期流水，必须同步刷新涉及账户的缓存余额：
+    // 只重算持仓时 Account.balance 会停在补记前的值，侧边栏/页头余额与明细首行
+    // 差出这几期的金额，只能等每日后台维护（每账户每天至多一次）慢慢追平。
+    // 与 execute/route.ts（单期执行）、auto-execute/route.ts 保持同一处理。
+    if (cashAcc?.id) await recalcAndSaveAccountBalance(cashAcc.id).catch(logger.catchLog("操作失败", "route.ts"));
+    await recalcAndSaveAccountBalance(fundAcc.id).catch(logger.catchLog("操作失败", "route.ts"));
 
     // Query the updated statistics after the run
     const updatedEntries = await prisma.fundTransaction.findMany({
