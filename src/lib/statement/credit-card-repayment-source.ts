@@ -77,6 +77,8 @@ export type RepaymentSourceAccountLike = {
   kind?: string | null;
   isActive?: boolean | null;
   numberMasked?: string | null;
+  /** 所有人分组（Account.groupId）：还款的借记卡和这张信用卡必须是同一个人的。 */
+  groupId?: string | null;
   Institution?: { id?: string | null; name?: string | null; shortName?: string | null } | null;
 };
 
@@ -103,31 +105,98 @@ function institutionMatches(
 /**
  * 从账本里挑「同机构的借记卡」作为信用卡还款的付款方。
  *
- * 只在唯一命中时返回：同机构有两张以上借记卡时猜错比留空更糟，交给用户点选。
- * 电子钱包不参与自动补全——账单说的「同机构借记卡」就是银行卡，支付宝/微信
- * 这类钱包只在账单自己写明付款方式时才用。
+ * 只做候选筛选：同机构有两张以上借记卡时这里不猜，交给
+ * `pickRepaymentSourceByUsage`（有历史数据时）或用户点选。电子钱包不参与自动
+ * 补全——账单说的「同机构借记卡」就是银行卡，支付宝/微信这类钱包只在账单自己
+ * 写明付款方式时才用。
+ *
+ * `ownerGroupId`（2026-11-29 用户裁定）：还款的钱只能从「这张信用卡的主人」的
+ * 借记卡里出。实测同是农商行的 4311（付斌）与 5516（墨斗鱼），2058 的账单无论
+ * 怎么排序都不能补成 5516——那不是同一人的卡，匹配上必然是错的。因此：
+ *   - 传了非空所有人：只留同一所有人的卡；
+ *   - 传了 null（卡的主人查不到）：直接返回空，谁都不猜；
+ *   - 完全不传（老调用点）：不按所有人过滤，仅供不需要该语义的场合使用。
  */
+export function sameInstitutionDebitCards<A extends RepaymentSourceAccountLike>(
+  accounts: readonly A[],
+  options: {
+    institutionName?: string | null;
+    excludeIds?: readonly (string | null | undefined)[];
+    excludeRefs?: readonly (string | null | undefined)[];
+    ownerGroupId?: string | null;
+  },
+): A[] {
+  const institutionName = String(options.institutionName ?? "").trim();
+  if (!institutionName) return [];
+  const ownerGroupId = options.ownerGroupId === undefined ? undefined : String(options.ownerGroupId ?? "");
+  if (ownerGroupId === "") return [];
+  const excludeIds = new Set((options.excludeIds ?? []).filter(Boolean) as string[]);
+  const excludeRefs = new Set(
+    (options.excludeRefs ?? []).map((value) => accountReferenceKey(value)).filter(Boolean),
+  );
+  return accounts.filter((account) => {
+    if (account.kind !== "bank_debit") return false;
+    if (account.isActive === false) return false;
+    if (excludeIds.has(account.id)) return false;
+    if (excludeRefs.has(accountReferenceKey(account.name))) return false;
+    if (looksLikeCreditCardAccountName(account.name)) return false;
+    if (ownerGroupId !== undefined && String(account.groupId ?? "") !== ownerGroupId) return false;
+    return institutionMatches(account, institutionName);
+  });
+}
+
+/** 唯一候选取它，多张时返回 null（不猜）。 */
 export function pickSameInstitutionDebitCard<A extends RepaymentSourceAccountLike>(
   accounts: readonly A[],
   options: {
     institutionName?: string | null;
     excludeIds?: readonly (string | null | undefined)[];
     excludeRefs?: readonly (string | null | undefined)[];
+    ownerGroupId?: string | null;
   },
 ): A | null {
-  const institutionName = String(options.institutionName ?? "").trim();
-  if (!institutionName) return null;
-  const excludeIds = new Set((options.excludeIds ?? []).filter(Boolean) as string[]);
-  const excludeRefs = new Set(
-    (options.excludeRefs ?? []).map((value) => accountReferenceKey(value)).filter(Boolean),
-  );
-  const candidates = accounts.filter((account) => {
-    if (account.kind !== "bank_debit") return false;
-    if (account.isActive === false) return false;
-    if (excludeIds.has(account.id)) return false;
-    if (excludeRefs.has(accountReferenceKey(account.name))) return false;
-    if (looksLikeCreditCardAccountName(account.name)) return false;
-    return institutionMatches(account, institutionName);
-  });
+  const candidates = sameInstitutionDebitCards(accounts, options);
   return candidates.length === 1 ? candidates[0] : null;
+}
+
+/** 一张候选借记卡的历史事实（2026-11-28 用户裁定：多张同机构借记卡时按它排序）。 */
+export type RepaymentSourceUsage = {
+  /** 这张借记卡与这张信用卡之间最近一次转账（还款）的日期，毫秒；从没还过为 0。 */
+  repaymentAt?: number | null;
+  /** 这张借记卡最近一次有任何交易的日期，毫秒；从没用过为 0。 */
+  lastActivityAt?: number | null;
+};
+
+/**
+ * 同机构借记卡不止一张时，按「以前怎么还的」挑一张。
+ *
+ * 口径（用户 2026-11-28 裁定）：先看**有过给这张信用卡还款记录**的，取最近还过
+ * 的那张；没有还款记录可依据时，取**最近还在使用**的那张。两项都分不出高下
+ * （时间完全并列，或谁都没用过）仍然留空——猜错会记出一笔不存在的转账，比让
+ * 用户点一下更糟。
+ *
+ * 只吃调用方给的事实，不碰数据库：服务端把统计结果查好传进来，判定保持纯函数。
+ */
+export function pickRepaymentSourceByUsage<A extends { id: string }>(
+  candidates: readonly A[],
+  usage: ReadonlyMap<string, RepaymentSourceUsage>,
+): A | null {
+  if (candidates.length === 0) return null;
+  if (candidates.length === 1) return candidates[0];
+  const ranked = candidates
+    .map((account) => {
+      const stat = usage.get(account.id);
+      return {
+        account,
+        repaymentAt: Number(stat?.repaymentAt ?? 0) || 0,
+        lastActivityAt: Number(stat?.lastActivityAt ?? 0) || 0,
+      };
+    })
+    .sort((a, b) => b.repaymentAt - a.repaymentAt || b.lastActivityAt - a.lastActivityAt);
+  const best = ranked[0];
+  const second = ranked[1];
+  if (!best) return null;
+  if (best.repaymentAt === 0 && best.lastActivityAt === 0) return null;
+  if (second && best.repaymentAt === second.repaymentAt && best.lastActivityAt === second.lastActivityAt) return null;
+  return best.account;
 }

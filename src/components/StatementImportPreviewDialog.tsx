@@ -54,6 +54,7 @@ import {
   isSameAccountReference,
   looksLikeCreditCardAccountName,
   pickSameInstitutionDebitCard,
+  sameInstitutionDebitCards,
 } from "@/lib/statement/credit-card-repayment-source";
 import { uniqueStatementInfoTexts } from "@/lib/statement/preview-meta";
 import { compareCreditCardProfile, type CreditCardProfileMismatch } from "@/lib/statement/credit-card-summary";
@@ -530,6 +531,7 @@ function canonicalizePreviewItemAccounts(
   item: StatementImportPreviewItem,
   defaultAccountName: string,
   lookup: PreviewAccountLookup | null,
+  remoteRepaymentSourceId: string = "",
 ) {
   if (!lookup) return item;
   if (item.type !== "transfer") {
@@ -564,11 +566,22 @@ function canonicalizePreviewItemAccounts(
       cleanText(item._meta?.institutionName) ||
       cleanText(primaryMatched?.Institution?.name) ||
       cleanText(primaryMatched?.Institution?.shortName);
-    const suggestion = pickSameInstitutionDebitCard(Array.from(lookup.accountById.values()), {
+    const candidateOptions = {
       institutionName,
+      // 还款只能从「这张信用卡的主人」的借记卡里出：同是农商行的 4311（付斌）与
+      // 5516（墨斗鱼）不能互相顶替（2026-11-29 用户裁定）。
+      ownerGroupId: primaryMatched?.groupId ?? null,
       excludeIds: [primaryMatched?.id],
       excludeRefs: [primaryValue, counterValue],
-    });
+    };
+    const suggestion =
+      pickSameInstitutionDebitCard(Array.from(lookup.accountById.values()), candidateOptions)
+      // 同机构借记卡不止一张时，后端按「以前从哪张卡还过 / 最近在用哪张」给出唯一答案
+      // （见 /api/v1/statement/repayment-source）；它同样要过一遍候选过滤，防止拿错账户。
+      ?? (remoteRepaymentSourceId
+        ? sameInstitutionDebitCards(Array.from(lookup.accountById.values()), candidateOptions)
+            .find((account) => account.id === remoteRepaymentSourceId) ?? null
+        : null);
     counterAccount = suggestion ? encodeImportAccountId(suggestion.id) : undefined;
   }
 
@@ -641,9 +654,10 @@ function buildPreviewRows(
   defaultAccountName: string,
   lookup: PreviewAccountLookup | null = null,
   creationOptions: PreviewCreationOptions = { createLiabilityAccounts: false, forceCreateOwnedMoneyAccounts: false },
+  remoteRepaymentSourceId: string = "",
 ): ImportPreviewRow[] {
   return items.map((item, index) => {
-    const itemWithAccounts = canonicalizePreviewItemAccounts(item, defaultAccountName, lookup);
+    const itemWithAccounts = canonicalizePreviewItemAccounts(item, defaultAccountName, lookup, remoteRepaymentSourceId);
     const normalizedItem = normalizeTransferFlow({
       ...itemWithAccounts,
       date: normalizeDateOnlyText(itemWithAccounts.date) || undefined,
@@ -698,6 +712,10 @@ export function StatementImportPreviewDialog({
   const builtFromRef = useRef<StatementImportPreviewItem[] | null>(null);
   /** 上次构建时用的创建选项：勾选「创建往来款账户」等开关后要重算缺失字段，但不能重建行。 */
   const builtOptionsRef = useRef<PreviewCreationOptions | null>(null);
+  /** 上次构建时用的「自动还款付款方」建议：建议异步回来时要重算一次。 */
+  const builtSuggestionRef = useRef<string | null>(null);
+  /** 上次构建出的行数组：对象还是这一份就说明用户没改过，可以安全重建。 */
+  const builtRowsRef = useRef<ImportPreviewRow[] | null>(null);
   /** 最新预览行的镜像：构建 effect 里要读当前行，但不能把 `rows` 放进依赖（否则每次 setRows 都自激）。 */
   const rowsRef = useRef<ImportPreviewRow[]>([]);
   rowsRef.current = rows;
@@ -811,6 +829,76 @@ export function StatementImportPreviewDialog({
   useEffect(() => {
     accountResolveCacheRef.current.clear();
   }, [accountLookup]);
+
+  // 「自动还款」行的付款方：账本里同机构、同一所有人的借记卡唯一时本地就能定；
+  // 有两张以上时连账单也说不清是哪张（实测：付斌的 4311 与墨斗鱼的 5516 同属农商行），
+  // 需要问后端「以前从哪张卡还过、最近在用哪张」。请求键 = 机构 + 信用卡 + 所有人 +
+  // 本卡引用，一份账单只问一次。
+  const repaymentSourceRequest = useMemo(() => {
+    if (!accountLookup) return null;
+    const allAccounts = Array.from(accountLookup.accountById.values());
+    for (const item of items) {
+      if (item.type !== "transfer") continue;
+      const text = [item.rawText, item.remark, item.fromAccount, item.toAccount, item.account, item.category]
+        .filter(Boolean)
+        .join(" ");
+      if (!isCreditCardRepaymentText(text)) continue;
+      const primaryValue = primaryAccountValue(item, defaultAccountName);
+      const primaryMatched = findPreviewAccount(primaryValue, accountLookup, item._meta);
+      const primaryRefersCreditCard =
+        primaryMatched?.kind === "bank_credit" || looksLikeCreditCardAccountName(primaryValue);
+      // 账单自己写了付款方，或这不是信用卡还款行：不需要补。
+      if (!primaryRefersCreditCard || counterAccountValue(item)) continue;
+      // 信用卡本身没匹配上就不知道主人是谁，无法判断哪张借记卡是同一人的：不猜。
+      const ownerGroupId = primaryMatched?.groupId ?? "";
+      if (!primaryMatched?.id || !ownerGroupId) continue;
+      const institutionName =
+        cleanText(item._meta?.institutionName) ||
+        cleanText(primaryMatched.Institution?.name) ||
+        cleanText(primaryMatched.Institution?.shortName);
+      if (!institutionName) continue;
+      const candidates = sameInstitutionDebitCards(allAccounts, {
+        institutionName,
+        ownerGroupId,
+        excludeIds: [primaryMatched.id],
+        excludeRefs: [primaryValue],
+      });
+      if (candidates.length < 2) continue; // 唯一命中本地就定了，不必打接口
+      return {
+        key: `${institutionName}\u001F${primaryMatched.id}\u001F${ownerGroupId}\u001F${primaryValue}`,
+        institutionName,
+        creditCardId: primaryMatched.id,
+        excludeRef: primaryValue,
+      };
+    }
+    return null;
+  }, [accountLookup, defaultAccountName, items]);
+  const [repaymentSourceSuggestion, setRepaymentSourceSuggestion] = useState<{ key: string; accountId: string } | null>(null);
+  useEffect(() => {
+    if (!open || !repaymentSourceRequest) return;
+    const { key } = repaymentSourceRequest;
+    if (repaymentSourceSuggestion?.key === key) return;
+    const params = new URLSearchParams({ institution: repaymentSourceRequest.institutionName });
+    if (repaymentSourceRequest.creditCardId) params.set("creditCardId", repaymentSourceRequest.creditCardId);
+    if (repaymentSourceRequest.excludeRef) params.set("excludeRef", repaymentSourceRequest.excludeRef);
+    let cancelled = false;
+    fetch(`/api/v1/statement/repayment-source?${params.toString()}`, { cache: "no-store" })
+      .then((res) => res.json().catch(() => null))
+      .then((data) => {
+        // 拿不到（网络/权限）就保持留空：这是补全建议，不该挡住导入。
+        if (cancelled || !data?.ok) return;
+        setRepaymentSourceSuggestion({ key, accountId: String(data.accountId ?? "") });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open, repaymentSourceRequest, repaymentSourceSuggestion]);
+  const repaymentSourceAccountId =
+    repaymentSourceRequest && repaymentSourceSuggestion?.key === repaymentSourceRequest.key
+      ? repaymentSourceSuggestion.accountId
+      : "";
+
   const creationOptions = useMemo<PreviewCreationOptions>(
     () => ({ createLiabilityAccounts, forceCreateOwnedMoneyAccounts }),
     [createLiabilityAccounts, forceCreateOwnedMoneyAccounts],
@@ -890,6 +978,8 @@ export function StatementImportPreviewDialog({
     if (!settingsBootstrapLoaded || !accountLookup) {
       builtFromRef.current = null;
       builtOptionsRef.current = null;
+      builtSuggestionRef.current = null;
+      builtRowsRef.current = null;
       // 幂等清空：值本来就空时必须原样返回，否则每次 setState 都产生新数组/新 Set，
       // 触发下一轮渲染又跑回这里，形成 "Maximum update depth exceeded" 的死循环。
       setRows((prev) => (prev.length === 0 ? prev : []));
@@ -905,16 +995,41 @@ export function StatementImportPreviewDialog({
     // 勾选/取消「创建往来款账户」「创建所有人账户」会改变「缺不缺账户」的判定，
     // 此时 items 没变也必须重算 ready，否则勾了选项行还停在「缺对向账户」。
     const optionsChanged = builtOptionsRef.current !== creationOptions;
-    if (!itemsChanged && !optionsChanged) return;
+    const suggestionChanged = builtSuggestionRef.current !== repaymentSourceAccountId;
+    // 「自动还款」付款方的后端建议是异步回来的。只有在行还没被用户动过（对象仍是
+    // 上次构建出来的那一份）时才重建；手改过的行一律保留，宁可少补一个付款方。
+    const suggestionRebuild = suggestionChanged
+      && builtRowsRef.current !== null
+      && builtRowsRef.current === rowsRef.current;
+    if (!itemsChanged && !optionsChanged && !suggestionRebuild) {
+      if (suggestionChanged) builtSuggestionRef.current = repaymentSourceAccountId;
+      return;
+    }
     builtFromRef.current = items;
     builtOptionsRef.current = creationOptions;
+    builtSuggestionRef.current = repaymentSourceAccountId;
     if (itemsChanged) {
-      const nextRows = buildPreviewRows(items, defaultAccountName, accountLookup, creationOptions);
+      const nextRows = buildPreviewRows(items, defaultAccountName, accountLookup, creationOptions, repaymentSourceAccountId);
+      builtRowsRef.current = nextRows;
       setRows(nextRows);
       setSelectedKeys(new Set(nextRows.filter((row) => row.ready).map((row) => row.key)));
       setEditingPreviewCell(null);
       setCategorySyncMessage("");
       setTypeGuardNotice(null);
+      return;
+    }
+    if (suggestionRebuild) {
+      const nextRows = buildPreviewRows(items, defaultAccountName, accountLookup, creationOptions, repaymentSourceAccountId);
+      builtRowsRef.current = nextRows;
+      setRows(nextRows);
+      // 用户可能已经勾过行：只把因为补全付款方而变就绪的行补进选择，不清空其他勾选。
+      setSelectedKeys((prevSelected) => {
+        const nextSelected = new Set(prevSelected);
+        for (const row of nextRows) {
+          if (row.ready) nextSelected.add(row.key);
+        }
+        return nextSelected;
+      });
       return;
     }
     // 仅创建选项变化：保留用户已改过的行内容，只重算缺失字段与就绪状态。
@@ -924,6 +1039,7 @@ export function StatementImportPreviewDialog({
       const ready = missingFields.length === 0;
       return { ...row, missingFields, ready };
     });
+    builtRowsRef.current = recomputedRows;
     setRows(recomputedRows);
     setSelectedKeys((prevSelected) => {
       const nextSelected = new Set(prevSelected);
@@ -933,7 +1049,7 @@ export function StatementImportPreviewDialog({
       }
       return nextSelected;
     });
-  }, [accountLookup, createLiabilityAccounts, creationOptions, defaultAccountName, items, open, settingsBootstrapLoaded]);
+  }, [accountLookup, createLiabilityAccounts, creationOptions, defaultAccountName, items, open, repaymentSourceAccountId, settingsBootstrapLoaded]);
 
   useEffect(() => {
     if (!open) return;
@@ -968,6 +1084,8 @@ export function StatementImportPreviewDialog({
   function closeDialog() {
     builtFromRef.current = null;
     builtOptionsRef.current = null;
+    builtSuggestionRef.current = null;
+    builtRowsRef.current = null;
     setRows([]);
     setSelectedKeys(new Set());
     setEditingPreviewCell(null);
