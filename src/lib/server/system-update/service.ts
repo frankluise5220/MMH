@@ -161,6 +161,26 @@ export function readLocalPackageVersion(projectRoot: string = process.cwd()): st
   return version || "unknown";
 }
 
+let cachedAppVersion: string | null = null;
+
+/**
+ * 「这个页面/这版程序自己是什么版本」，与远端、updater 都无关。
+ *
+ * 用途是给前端一个**判断缓存过期**的锚点：`package.json` 的版本在一次运行内
+ * 不会变，所以进程内缓存一次即可；镜像里没有 `package.json` 时退回镜像构建时
+ * 注入的 `APP_VERSION`。读不到返回空串，调用方必须当成「无法判断」而不是
+ * 「版本不同」。
+ */
+export function getAppVersion(): string {
+  if (cachedAppVersion !== null) return cachedAppVersion;
+  const fromPackage = readLocalPackageVersion();
+  const version = fromPackage !== "unknown"
+    ? fromPackage
+    : String(process.env.MMH_APP_VERSION ?? process.env.APP_VERSION ?? "").trim();
+  cachedAppVersion = parseReleaseVersion(version) ? version : "";
+  return cachedAppVersion;
+}
+
 export function versionFromReleaseTag(tagName: string) {
   return tagName.trim().replace(/^v/i, "");
 }
@@ -222,6 +242,11 @@ export type UpdateNotice = {
   /** 判定依据：image（镜像 digest） / release（GitHub Release tag）。 */
   source: "image" | "release";
   checkedAt: number;
+  /**
+   * 正在运行的这版程序自身（`package.json` / 镜像 `APP_VERSION`）的版本号。
+   * 前端拿它和页面里服务端渲染的版本对比，判断自己缓存的提示是不是上一版留下的。
+   */
+  appVersion: string;
   fetchError?: string;
 };
 
@@ -271,6 +296,7 @@ function unavailableNotice(
     remoteCommit: "",
     source,
     checkedAt: Date.now(),
+    appVersion: getAppVersion(),
     fetchError,
   };
 }
@@ -359,6 +385,7 @@ async function checkImageUpdateNotice(): Promise<UpdateNotice> {
     remoteCommit,
     source: "image",
     checkedAt: Date.now(),
+    appVersion: getAppVersion(),
   };
 }
 
@@ -421,6 +448,7 @@ async function checkReleaseUpdateNotice(target: DeploymentTarget): Promise<Updat
     remoteCommit: "",
     source: "release",
     checkedAt: Date.now(),
+    appVersion: getAppVersion(),
     fetchError:
       fetchError ??
       (canCheck ? undefined : `无法比较版本号（当前版本：${localVersion || "unknown"}）`),
