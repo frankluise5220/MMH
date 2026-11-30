@@ -1,4 +1,5 @@
 import { Prisma } from "@prisma/client";
+import { DETAIL_FILTER_EMPTY_VALUE } from "@/lib/detail-search";
 
 /**
  * 明细列表的**服务端**筛选 / 排序白名单。
@@ -26,6 +27,8 @@ const DETAIL_FILTER_KEYS = [
   /** 「查找」窗的分类条件：按 categoryId 精确命中（表头漏斗用的是展示名）。 */
   "categoryId",
   "account",
+  "counterpartyInstitution",
+  "tags",
   /**
    * 表头「关联账户」列。值是账户 id（展示 label 由前端反查成 id 后才下推）。
    * 不复刻「哪一侧是本行账户」的判定，见 buildDetailFilterSql 里的说明。
@@ -201,9 +204,51 @@ function parseAmountRange(value: string) {
  * 「总数」与「当前页」口径永远一致；若放到 `displayed` / `ordered`，计数与分页
  * 会各算一次口径，翻页时总对不上。
  */
-export function buildDetailFilterSql(filters: DetailFilters | null | undefined): Prisma.Sql {
+export function buildDetailFilterSql(
+  filters: DetailFilters | null | undefined,
+  options?: {
+    /**
+     * 当前视图的账户集合（单账户明细＝那一个；全部收支＝资金账户清单）。
+     *
+     * 「关联账户」和金额列都依赖本行账户侧：前者取另一侧，后者按这一侧计算流入 / 流出。
+     */
+    scopeAccountIds?: string[] | null;
+    /** 单账户视图是负债账户时，转入侧金额需按本金口径显示。 */
+    liabilityAccountMode?: boolean;
+  },
+): Prisma.Sql {
   if (!filters) return Prisma.empty;
   const predicates: Prisma.Sql[] = [];
+  const scopeAccountIds = (options?.scopeAccountIds ?? []).filter(Boolean);
+  /** 某一侧是否属于当前视图账户。没有 scope 时恒假：只能退回「另一侧优先」的兜底。 */
+  const sideInScope = (column: Prisma.Sql) => (
+    scopeAccountIds.length > 0
+      ? Prisma.sql`CAST(${column} AS TEXT) IN (${Prisma.join(scopeAccountIds)})`
+      : Prisma.sql`1 = 0`
+  );
+  const accountSideInScope = sideInScope(Prisma.sql`c."accountId"`);
+  const toSideInScope = sideInScope(Prisma.sql`c."toAccountId"`);
+  // 与客户端 primaryAccountTarget / effectiveAmountForAccount 对齐：
+  // 全部收支两侧都在 scope 且 amount >= 0 时，以 toAccount 为本行侧；
+  // 否则优先使用 scope 内唯一的一侧。
+  const selectedSideIsTo = Prisma.sql`(
+    ${toSideInScope}
+    AND (NOT (${accountSideInScope}) OR c."amount" >= 0)
+  )`;
+  const amountOnSelectedSide = Prisma.sql`(
+    CASE
+      WHEN TRIM(COALESCE(c."toNote", '')) LIKE 'balance_reconcile_target:%' THEN 0
+      WHEN ${selectedSideIsTo} AND ${options?.liabilityAccountMode ? Prisma.sql`1 = 1` : Prisma.sql`1 = 0`}
+        AND c."principalAmount" IS NOT NULL
+        AND (
+          COALESCE(c."source", '') = ''
+          OR c."source" IN ('liability_repay_out', 'liability_prepay_out', 'liability_lend_out', 'scheduled_task')
+        )
+        THEN c."principalAmount"
+      WHEN ${selectedSideIsTo} THEN ABS(COALESCE(c."fundArrivalAmount", c."amount"))
+      ELSE c."amount"
+    END
+  )`;
 
   const dateColumnFilter = (column: Prisma.Sql, values: string[]) => {
     const ranges = values.map(parseDateRange).filter((range) => range.from || range.to);
@@ -233,10 +278,10 @@ export function buildDetailFilterSql(filters: DetailFilters | null | undefined):
       case "amount": {
         const ranges = values.map(parseAmountRange).filter((range): range is { from: number | null; to: number | null } => !!range);
         const flowSql = key === "inflow"
-          ? Prisma.sql`CASE WHEN c."amount" > 0 THEN c."amount" ELSE NULL END`
+          ? Prisma.sql`CASE WHEN ${amountOnSelectedSide} > 0 THEN ${amountOnSelectedSide} ELSE NULL END`
           : key === "outflow"
-            ? Prisma.sql`CASE WHEN c."amount" < 0 THEN -c."amount" ELSE NULL END`
-            : Prisma.sql`ABS(c."amount")`;
+            ? Prisma.sql`CASE WHEN ${amountOnSelectedSide} < 0 THEN -(${amountOnSelectedSide}) ELSE NULL END`
+            : Prisma.sql`ABS(${amountOnSelectedSide})`;
         ranges.forEach((range) => {
           if (range.from != null) predicates.push(Prisma.sql`${flowSql} >= ${range.from}`);
           if (range.to != null) predicates.push(Prisma.sql`${flowSql} <= ${range.to}`);
@@ -249,9 +294,47 @@ export function buildDetailFilterSql(filters: DetailFilters | null | undefined):
       case "currency":
         predicates.push(Prisma.sql`CAST(COALESCE(c."currency", 'CNY') AS TEXT) IN (${Prisma.join(values)})`);
         break;
-      case "category":
-        predicates.push(Prisma.sql`COALESCE(c."categoryName", '') IN (${Prisma.join(values)})`);
+      case "category": {
+        /**
+         * 分类列有**两套口径**：数据库 `categoryName`，与明细列展示的文案。
+         *
+         * 漏斗候选值来自展示文案：分类为空的行归到 `-` 这一桶，下推时是
+         * `DETAIL_FILTER_EMPTY_VALUE`。以前的实现直接把 `-` 当分类名下推
+         * （`categoryName IN ('-')` 恒为 0 行），用户选中后看到的就是 `0/xxxxx`；
+         * 已落库的旧筛选状态里存的就是 `-`，所以这里两个值都认。
+         *
+         * 不能只写 `categoryName = ''`：有些行库里没有分类名，展示层却按
+         * `fundSubtype` / `source` 给了标签（存款/保险买入、货基收益、报销…），
+         * 它们在明细里明明写着别的分类，不该混进「-」的结果。这里把这几类排掉，
+         * 让结果与漏斗那一桶同口径。
+         */
+        const isEmptyBucket = (value: string) => value === DETAIL_FILTER_EMPTY_VALUE || value === "-";
+        const names = values.filter((value) => !isEmptyBucket(value));
+        const clauses: Prisma.Sql[] = [];
+        if (names.length > 0) {
+          clauses.push(Prisma.sql`COALESCE(c."categoryName", '') IN (${Prisma.join(names)})`);
+        }
+        if (values.some(isEmptyBucket)) {
+          clauses.push(Prisma.sql`(
+            COALESCE(c."categoryName", '') = ''
+            AND NOT (
+              (
+                c."type" = 'investment'
+                AND COALESCE(CAST(c."fundProductType" AS TEXT), '') <> 'property'
+                AND (
+                  c."fundSubtype" IN ('buy', 'redeem', 'dividend_cash', 'dividend_reinvest', 'buy_failed')
+                  OR COALESCE(c."source", '') IN ('insurance', 'money_fund_income', 'regular_invest_refund')
+                )
+              )
+              OR (c."type" = 'income' AND COALESCE(c."source", '') = 'advance')
+            )
+          )`);
+        }
+        if (clauses.length > 0) {
+          predicates.push(Prisma.sql`(${Prisma.join(clauses, " OR ")})`);
+        }
         break;
+      }
       case "categoryId":
         predicates.push(Prisma.sql`CAST(c."categoryId" AS TEXT) IN (${Prisma.join(values)})`);
         break;
@@ -276,15 +359,82 @@ export function buildDetailFilterSql(filters: DetailFilters | null | undefined):
           OR COALESCE(c."accountName", '') IN (${Prisma.join(values)})
         )`);
         break;
+      case "counterpartyInstitution": {
+        const isEmptyBucket = (value: string) => value === DETAIL_FILTER_EMPTY_VALUE || value === "-";
+        const names = values.filter((value) => !isEmptyBucket(value));
+        const clauses: Prisma.Sql[] = [];
+        if (names.length > 0) {
+          clauses.push(Prisma.sql`COALESCE(c."counterpartyInstitutionName", '') IN (${Prisma.join(names)})`);
+        }
+        if (values.some(isEmptyBucket)) {
+          clauses.push(Prisma.sql`COALESCE(c."counterpartyInstitutionName", '') = ''`);
+        }
+        if (clauses.length > 0) predicates.push(Prisma.sql`(${Prisma.join(clauses, " OR ")})`);
+        break;
+      }
       case "related": {
-        // 「关联账户」列 = 账户列的另一侧。哪一侧是「本行账户」由视图决定
-        // （单账户明细 / 全部收支 / 还信用卡同账单组），服务端不复刻那套判定：
-        // 两侧任一命中都属于「这笔记录涉及该账户」，不会把用户勾的值丢掉。
-        const ids = Prisma.join(values);
-        predicates.push(Prisma.sql`(
-          CAST(c."accountId" AS TEXT) IN (${ids})
-          OR CAST(c."toAccountId" AS TEXT) IN (${ids})
-        )`);
+        /**
+         * 「关联账户」= 本行账户的**另一侧**，与前端 `relatedAccountTarget` 同口径。
+         *
+         * 以前写成「accountId 或 toAccountId 任一命中」：勾选某个账户时，把「本行
+         * 账户就是它」的行也算了进来（2026-11-29 用户报障：在对向账户列点某个账户，
+         * 该账户自己的收支行也进了结果集）。这里按角色取对侧：
+         * - 两侧都在视图 scope（全部收支里的普通转账 / 换汇）：金额为负的一侧是
+         *   本行账户（同 `primaryAccountTarget`），对侧才是关联账户；
+         * - 只有 accountId 在 scope：本行＝accountId，关联＝toAccountId；
+         * - 只有 toAccountId 在 scope（转入行）：本行＝toAccountId，关联＝accountId；
+         * - 都不在 scope（如合并账单里的另一张卡）：退回「toAccountId 优先且不等于本行」。
+         */
+        const accountInScope = sideInScope(Prisma.sql`c."accountId"`);
+        const toInScope = sideInScope(Prisma.sql`c."toAccountId"`);
+        const relatedAccount = Prisma.sql`(
+          CASE
+            WHEN c."toAccountId" IS NULL THEN NULL
+            WHEN ${accountInScope} AND ${toInScope}
+              THEN CASE WHEN c."amount" >= 0 THEN c."accountId" ELSE c."toAccountId" END
+            WHEN ${accountInScope} THEN c."toAccountId"
+            WHEN ${toInScope} THEN c."accountId"
+            WHEN CAST(c."toAccountId" AS TEXT) <> CAST(c."accountId" AS TEXT) THEN c."toAccountId"
+            ELSE NULL
+          END
+        )`;
+        const isEmptyBucket = (value: string) => value === DETAIL_FILTER_EMPTY_VALUE || value === "-";
+        const ids = values.filter((value) => !isEmptyBucket(value));
+        const clauses: Prisma.Sql[] = [];
+        if (ids.length > 0) {
+          clauses.push(Prisma.sql`${relatedAccount} IN (${Prisma.join(ids)})`);
+        }
+        // 「没有对向账户」本身也是一桶：只选它时以前反查不到 id，条件被整列丢掉，
+        // 看起来像「勾了没反应」。
+        if (values.some(isEmptyBucket)) {
+          clauses.push(Prisma.sql`${relatedAccount} IS NULL`);
+        }
+        if (clauses.length > 0) {
+          predicates.push(Prisma.sql`(${Prisma.join(clauses, " OR ")})`);
+        }
+        break;
+      }
+      case "tags": {
+        const isEmptyBucket = (value: string) => value === DETAIL_FILTER_EMPTY_VALUE || value === "-";
+        const names = values.filter((value) => !isEmptyBucket(value));
+        const clauses: Prisma.Sql[] = [];
+        if (names.length > 0) {
+          clauses.push(Prisma.sql`EXISTS (
+            SELECT 1
+            FROM "EntryTag" et
+            INNER JOIN "Tag" tg ON tg."id" = et."tagId"
+            WHERE et."entryId" = c."id"
+              AND tg."name" IN (${Prisma.join(names)})
+          )`);
+        }
+        if (values.some(isEmptyBucket)) {
+          clauses.push(Prisma.sql`NOT EXISTS (
+            SELECT 1 FROM "EntryTag" et WHERE et."entryId" = c."id"
+          )`);
+        }
+        if (clauses.length > 0) {
+          predicates.push(Prisma.sql`(${Prisma.join(clauses, " OR ")})`);
+        }
         break;
       }
       case "remark": {

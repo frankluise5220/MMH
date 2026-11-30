@@ -261,6 +261,7 @@ function buildOrderingCtesSql(args: {
     t."toAccountId",
     t."categoryName",
     t."categoryId",
+    t."counterpartyInstitutionName",
     t."note",
     t."currency",
     t."toNote",
@@ -513,7 +514,8 @@ function buildOrderingCtesSql(args: {
 
   // 表头漏斗 / 列排序下推（百万行不可能把全量拉到浏览器过滤）。
   // 谓词作用在 `visible`，且必须包在原有的 (A OR B) 外面，否则 `AND` 会抢走 OR 的结合。
-  const filterSql = buildDetailFilterSql(filters);
+  const filterOptions = { scopeAccountIds: accountIds, liabilityAccountMode };
+  const filterSql = buildDetailFilterSql(filters, filterOptions);
   // 时间范围先裁数据集，再叠列筛选（两者是 AND，语义上「范围内挑值」）。
   const dateRangeSql = buildDetailDateRangeSql(dateRange);
   // 没有任何显示条件时，显示集合就是折叠集合：`paged` 退化成一次投影，省掉第二遍
@@ -663,7 +665,7 @@ function buildOrderingCtesSql(args: {
       SELECT c.*
       FROM "ledger_visible" c
       WHERE 1=1
-      ${buildDetailFilterSql(unfilteredCountFilters)}
+      ${buildDetailFilterSql(unfilteredCountFilters, filterOptions)}
       ${dateRangeSql}
     )`}
   `;

@@ -62,6 +62,7 @@ import { APP_PREFS_EVENT, getDateDisplayFormatPreference, getDetailDateBackgroun
 import { readAccountDisplaySettings } from "@/lib/client/account-display-settings";
 import { cashLedgerFlowAccountId, isAllCashDetailScope } from "@/lib/all-cash-entries";
 import { signedCreditBillAmountFromCardSide } from "@/lib/credit/billing";
+import { DETAIL_FILTER_EMPTY_VALUE } from "@/lib/detail-search";
 
 const LEGACY_BASIC_DETAIL_STORAGE_KEY = "mmh_basic_detail_table_v1";
 
@@ -730,29 +731,6 @@ function investmentCategoryLabel(
   return "";
 }
 
-/**
- * 读**此刻**地址栏上的表头筛选（展示口径）。
- *
- * 不能拿 RSC 首屏的 props 代替：表头筛选写 URL 走的是 `replaceState`，props 不会跟着变，
- * 一旦后续逻辑（比如从「全部」切回按页显示）拿首屏那份往回写，用户刚改的筛选就被旧值覆盖。
- */
-function readLocationTableFilters(): Record<string, string[]> | null {
-  if (typeof window === "undefined") return null;
-  const raw = new URL(window.location.href).searchParams.get("tableFilters");
-  if (!raw) return null;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-    const out: Record<string, string[]> = {};
-    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
-      if (Array.isArray(value) && value.length > 0) out[key] = value.map(String);
-    }
-    return Object.keys(out).length > 0 ? out : null;
-  } catch {
-    return null;
-  }
-}
-
 /* Component */
 
 export function DetailViewClient({
@@ -811,6 +789,7 @@ export function DetailViewClient({
   onTableFiltersChange,
   remoteTableFilters = false,
   filterOptionRows,
+  filterOptionRowsComplete = true,
   onFilterColumnOpen,
   filterCounts,
 }: {
@@ -913,8 +892,13 @@ export function DetailViewClient({
    * 缺省时表格退回当前页汇总 —— 候选值只有这一页出现过的值。
    */
   filterOptionRows?: DetailEntry[];
-  /** 某列漏斗被打开：父层据此同步一次最新的全量行集。 */
-  onFilterColumnOpen?: (columnKey: string) => void;
+  /**
+   * `filterOptionRows` 是否已覆盖整个时间轴窗口。分块备料途中候选值只是其中一部分，
+   * 表格据此禁用勾选框（「取消一项＝排除它」需要完整候选集才成立）。
+   */
+  filterOptionRowsComplete?: boolean;
+  /** 某列漏斗被打开（`null` = 关闭）：父层据此同步 / 停止同步全量候选行集。 */
+  onFilterColumnOpen?: (columnKey: string | null) => void;
   /**
    * 筛选徽标的数字口径（`筛选后/全部`）。分页模式下表格只有一页行，按页内行数算会显示
    * 成「23/23」；由父层给出服务端口径的总数。「全部」模式只给分母：命中数由表格本地
@@ -1993,19 +1977,17 @@ export function DetailViewClient({
         ].filter(Boolean).join(" ");
       },
       /**
-       * 本地筛选（「全部」模式）与服务端 `related` 谓词同口径：**两侧任一命中**。
+       * 本地筛选（「全部」模式）与服务端 `related` 谓词同口径：**只看关联账户那一侧**。
        *
-       * 列里只显示账户列的另一侧，所以按 `filterText` 严格相等会漏掉「这个账户是本行
-       * 账户」的那些行：分页模式筛出 221 条，切「全部」只剩 50 条。服务端本来就按
-       * `accountId OR toAccountId` 匹配（见 detail-query-filters），这里必须对齐。
+       * 以前这里连「本行账户」一起算（对齐的是旧服务端 `accountId OR toAccountId`）：
+       * 勾某个账户时，本行账户就是它的行也被算进来（2026-11-29 用户报障）。
+       * 服务端已改成取「本行账户的另一侧」，这里必须同步，否则切「全部」行数会翻倍。
        */
       filterMatch: (e, values) => {
-        const own = accountColumnTarget(e);
         const related = relatedAccountTarget(e);
-        return [own, related].some((target) => {
-          const label = accountDisplayFallback(target.id, target.name).label;
-          return !!label && values.includes(label);
-        });
+        const label = accountDisplayFallback(related.id, related.name).label;
+        // 漏斗把空值显示成 "-"（activeFilterMeta 的约定），这里同口径比较。
+        return values.includes(label || "-");
       },
       render: (e) => {
         const related = relatedAccountTarget(e);
@@ -2046,6 +2028,10 @@ export function DetailViewClient({
       minWidth: 90,
       hideable: true,
       filterText: (e) => e.entryTags?.map((et) => et.Tag?.name ?? "").join(" ") ?? "",
+      filterValues: (e) => {
+        const names = (e.entryTags ?? []).map((et) => et.Tag?.name ?? "").filter(Boolean);
+        return names.length > 0 ? names : ["-"];
+      },
       render: (e) => e.entryTags && e.entryTags.length > 0 ? (
         <span className="inline-flex flex-wrap gap-0.5">
           {(() => {
@@ -2214,10 +2200,28 @@ export function DetailViewClient({
      * 反查必然落空 —— 条件被整列丢弃，表现就是「单击筛选没反应」。
      */
     const lookupRows = filterOptionRows && filterOptionRows.length > 0 ? filterOptionRows : visibleEntries;
+    /**
+     * 反查索引：只给这一次真正要翻译的列建一次。
+     *
+     * 以前是「每个取值都 Array.find 扫一遍行集」—— 一列勾了几百个取值、行集又有几万行时
+     * 就是几百万次 `filterText`（每次都要拼账户展示名），点一下卡好几秒。按列建一次
+     * `展示值 → 行` 的 Map 后，总量降到「行数 × 出现过的列数」。
+     */
+    const rowByValue = new Map<string, Map<string, DetailEntry>>();
     const findRow = (key: string, value: string) => {
-      const column = columns.find((item) => item.key === key);
-      if (!column?.filterText) return undefined;
-      return lookupRows.find((row) => String(column.filterText?.(row) ?? "") === value);
+      let map = rowByValue.get(key);
+      if (!map) {
+        map = new Map<string, DetailEntry>();
+        const column = columns.find((item) => item.key === key);
+        if (column?.filterText) {
+          for (const row of lookupRows) {
+            const text = String(column.filterText(row) ?? "");
+            if (!map.has(text)) map.set(text, row);
+          }
+        }
+        rowByValue.set(key, map);
+      }
+      return map.get(value);
     };
     for (const [key, values] of Object.entries(raw)) {
       const list = (values ?? []).filter((value) => value && value !== "__NO_MATCH__");
@@ -2251,9 +2255,15 @@ export function DetailViewClient({
         case "category": {
           // 同上：名称就是服务端的 category 谓词口径（`categoryName IN (...)`），
           // 反查不到 id 时按名称下发，绝不能静默丢弃（否则勾了没有任何反应）。
-          const ids = list.map((value) => findRow("category", value)?.categoryId ?? "");
+          //
+          // 例外是「空值」桶：分类为空的行在漏斗里归到 `-`（AdvancedDataTable 的候选值
+          // 约定），但 `-` 不是分类名。直接下发 `categoryName IN ('-')` 恒为 0 行——
+          // 用户报的「选最后一项 -，结果 0/xxxxx」就是这个。改发哨兵，SQL 侧翻译成
+          // `categoryName = ''`（见 detail-query-filters.ts 的 case "category"）。
+          const isEmptyBucket = (value: string) => value === "-";
+          const ids = list.map((value) => (isEmptyBucket(value) ? "" : findRow("category", value)?.categoryId ?? ""));
           if (ids.every(Boolean)) server.categoryId = Array.from(new Set(ids));
-          else server.category = list;
+          else server.category = list.map((value) => (isEmptyBucket(value) ? DETAIL_FILTER_EMPTY_VALUE : value));
           break;
         }
         case "type": {
@@ -2271,39 +2281,44 @@ export function DetailViewClient({
           if (text) server.remark = [text];
           break;
         }
+        case "tags":
+          server.tags = list.map((value) => value === "-" ? DETAIL_FILTER_EMPTY_VALUE : value);
+          break;
+        case "counterpartyInstitution":
+          server.counterpartyInstitution = list.map((value) => value === "-" ? DETAIL_FILTER_EMPTY_VALUE : value);
+          break;
         case "related": {
           // 关联账户列的漏斗值是「账户展示 label」（可能带机构前缀），服务端只认账户 id。
-          // 反查不到 id 就整列不下推：宁可无变化，也不要拿展示文本去撞 id 谓词筛出 0 行。
-          const ids = list.map((value) => {
+          // 逐个反查，落空的**只丢这一个值**：以前写的是「有一个落空就整列不下推」，
+          // 于是账户改名 / 混进一个 "-" 占位时，表头勾了 200 多个、列表却仍是全部记录。
+          // 「没有对向账户」单独成桶（漏斗显示 `-`）：不是落空，必须按空桶下推，
+          // 否则只勾这一项时条件被整列丢掉，看起来像「勾了没反应」。
+          const ids: string[] = [];
+          let wantsEmptyBucket = false;
+          for (const value of list) {
+            if (value === "-") {
+              wantsEmptyBucket = true;
+              continue;
+            }
             const row = findRow("related", value);
             const rowId = row ? relatedAccountTarget(row).id ?? "" : "";
-            return rowId || accountIdByFilterLabel.get(value) || "";
-          });
-          if (ids.every(Boolean)) server.related = Array.from(new Set(ids));
+            const id = rowId || accountIdByFilterLabel.get(value) || "";
+            if (id) ids.push(id);
+          }
+          if (wantsEmptyBucket) ids.push(DETAIL_FILTER_EMPTY_VALUE);
+          if (ids.length > 0) server.related = Array.from(new Set(ids));
           break;
         }
         default:
-          // counterpartyInstitution / tags / balance / profit：服务端没有对应谓词。
+          // balance / profit：服务端没有对应谓词，也没有表头漏斗。
           // 宁可不下推，也不要拿错列筛出一批看似无关的行。
           break;
       }
     }
     return server;
   }, [accountColumnDisplayFallback, accountIdByFilterLabel, columns, filterOptionRows, relatedAccountTarget, visibleEntries]);
-  /** URL 恢复出来的表头筛选：初值不会触发表格的 onFiltersChange，这里主动抛一次。 */
-  const tableFiltersPushedRef = useRef(false);
-  useEffect(() => {
-    if (!remoteTableFilters || tableFiltersPushedRef.current) return;
-    tableFiltersPushedRef.current = true;
-    // 必须读**此刻**的地址栏，不能读首屏那份 `initialTableFilters`：从「全部」切回分页
-    // 才第一次进入这个分支，期间用户可能已经改过筛选（写 URL 走的是 replaceState，props
-    // 不会跟着变），拿冻结的那份推回去等于把旧筛选复活 —— 用户看到的就是「切每页行数后
-    // 筛选结果跳回上一次的选择」。
-    const initial = readLocationTableFilters();
-    if (!initial) return;
-    onTableFiltersChange?.({ display: initial, server: translateTableFilters(initial) });
-    // 只在进入分页模式后跑一次：之后由表格的 onFiltersChange 驱动。
-  }, [onTableFiltersChange, remoteTableFilters, translateTableFilters]);
+  // 2026-11-29：表头筛选不再由 URL 恢复，调用方（BasicDetailPanel）把服务端保存的
+  // 勾选态当 prop 传下来，下推 SQL 用的那份也在它手上。这里不再需要「读地址栏再抛一次」。
   const mobileGroups = useMemo(() => {
     if (!isMobileDevice) return [];
     const groups: Array<{ date: string; entries: DetailEntry[] }> = [];
@@ -2422,21 +2437,16 @@ export function DetailViewClient({
       dateRangeBounds={dateRangeBounds}
       onDateRangeBoundsRefresh={onDateRangeBoundsRefresh}
       dateRangeBoundsLoading={dateRangeBoundsLoading}
-      // 表头筛选只有一个真源：URL 里的 tableFilters。分页模式必须用它（条件同时下推服务端）；
-      // 「全部」模式整份已在本地，但 URL 上有表头筛选时也要按它恢复，否则刷新后勾选态会
-      // 和地址栏对不上（下次切回分页时又跳成另一套条件）。「全部」模式必须现读地址栏：
-      // 用户常常是进页面之后才筛的，挂载时冻结的 `initialTableFilters` 还是空的。
-      // 只有把筛选外化到 URL 的调用方（传了 onTableFiltersChange）才读地址栏 ——
-      // 账单明细 / 报表下钻在同一页面里也带 tableFilters，不能误吃。
-      initialFilters={remoteTableFilters
-        ? initialTableFilters
-        : (onTableFiltersChange ? readLocationTableFilters() : null) ?? (Object.keys(initialTableFilters ?? {}).length > 0 ? initialTableFilters : initialFilters)}
+      // 表头筛选的勾选态只有一个真源：调用方的 `initialTableFilters`（分页模式下它由
+      // 服务端保存的 `DetailFilterState` 恢复，改一次就 local state + 落库，不再写 URL）。
+      // 「全部」模式整份在本地，表格自己筛；重挂载时同样用它恢复，勾选态不会丢。
+      initialFilters={Object.keys(initialTableFilters ?? {}).length > 0 ? initialTableFilters : initialFilters}
       // 分页模式：筛选下推服务端（作用于时间轴范围内的全部记录），表格不再本地过滤；
       // 「全部」模式整份都在本地，保持原样。
       remoteFilters={remoteTableFilters}
-      // 但筛选值本身只有一个真源：URL。分页模式是下推服务端；「全部」模式由表格本地过滤，
-      // 也要把条件外化到 URL —— 否则从「全部」改成按页显示（切每页行数）时，真源切回 URL
-      // 里的旧条件，用户刚筛出来的结果会静默退回上一次的筛选。
+      // 筛选值本身也只有一个真源（调用方的 state）：分页模式是下推服务端；「全部」模式由
+      // 表格本地过滤，但也要把条件上抛 —— 否则从「全部」改成按页显示时，服务端拿不到
+      // 用户刚筛的条件，结果会静默退回上一次的筛选。
       // 没有 `onTableFiltersChange` 的调用方（账单明细 / 报表下钻）不把筛选外化，
       // 它们的列筛选仍按 storageKey 存 localStorage；这里不能顺手把那个存档关掉。
       notifyLocalFiltersChange={!remoteTableFilters && !!onTableFiltersChange}
@@ -2444,6 +2454,7 @@ export function DetailViewClient({
       // 漏斗候选值：分页模式下按「时间轴范围内的整份记录」汇总，而不是当前页；
       // 「全部」模式下 rows 本来就是全量，不需要再送一份。
       filterOptionRows={remoteTableFilters ? filterOptionRows : undefined}
+      filterOptionRowsComplete={filterOptionRowsComplete}
       onFilterColumnOpen={remoteTableFilters ? onFilterColumnOpen : undefined}
       filterCounts={remoteTableFilters || onTableFiltersChange ? filterCounts : undefined}
       rowKey={detailEntryRowKey}

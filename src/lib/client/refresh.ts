@@ -1,10 +1,21 @@
 "use client";
 
 export const FINANCE_DATA_CHANGED_EVENT = "mmh:finance:changed";
+export const DETAIL_ROW_OPTIMISTIC_PATCH_EVENT = "mmh:detail:optimistic-row-patch";
+
+export type OptimisticDetailRowPatchDetail = {
+  transactionId: string;
+  entryId: string;
+  patch?: Record<string, unknown>;
+  recalculateBalance?: { accountId: string; accountKind?: string | null; todayKey?: string };
+  phase: "apply" | "rollback" | "commit";
+};
 
 export type FinanceDataChangedDetail = {
   reason?: string;
   accountIds?: string[];
+  /** Accounts whose balances actually changed; omitted means `accountIds`. */
+  balanceAccountIds?: string[];
   entryIds?: string[];
   deletedEntryIds?: string[];
   statementMonth?: string;
@@ -15,6 +26,8 @@ export type FinanceDataChangedDetail = {
    * Absent/true keeps the previous full-refresh behavior.
    */
   balanceChanged?: boolean;
+  /** The visible row and canonical cache were already patched transactionally. */
+  detailCachePatched?: boolean;
   /**
    * 对账锁定 / 解锁落库后的两列（`reason === "entry-reconcile"` 时带）。
    * 明细页据此按 id 就地改行：锁标记立刻出现 / 消失，余额列与行集合都不动。
@@ -36,6 +49,10 @@ export function compactFinanceAccountIds(ids: Array<string | null | undefined>) 
 
 export function dispatchFinanceDataChanged(detail: FinanceDataChangedDetail = {}) {
   window.dispatchEvent(new CustomEvent(FINANCE_DATA_CHANGED_EVENT, { detail }));
+}
+
+export function dispatchOptimisticDetailRowPatch(detail: OptimisticDetailRowPatchDetail) {
+  window.dispatchEvent(new CustomEvent(DETAIL_ROW_OPTIMISTIC_PATCH_EVENT, { detail }));
 }
 
 /**

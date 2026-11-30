@@ -26,6 +26,7 @@ type TableColumnFilterProps = {
   onToggleOpen: () => void;
   onClose: () => void;
   onChange: (values: string[] | undefined) => void;
+  optionsComplete?: boolean;
 };
 
 type DateRangeColumnFilterProps = {
@@ -131,6 +132,14 @@ export function TableColumnFilter({
   onToggleOpen,
   onClose,
   onChange,
+  /**
+   * 候选值是否是「这一列在当前窗口内的完整集合」。
+   *
+   * 服务端分页且后台备料还没到齐时，漏斗里只有已到达的那部分值；此时「取消一条＝
+   * 排除它」会连带排掉没列出来的值（几十个分类只剩可见的几个），所以勾选框先禁用
+   * （点选项名单选仍然可用），等候选值到齐再打开反选。
+   */
+  optionsComplete = true,
 }: TableColumnFilterProps) {
   const { t } = useI18n();
   const filterTitle = t("table.filterTitle").replaceAll("{label}", label);
@@ -170,18 +179,32 @@ export function TableColumnFilter({
   }, [filterOptionsByKeyword, keyword]);
 
   /** 空数组＝全选、__NO_MATCH__＝全不选，勾选状态永远按集合实际内容显示。 */
-  const effectiveSelectedValues = useMemo(() => (
+  const committedSelectedValues = useMemo(() => (
     selectedValues.length > 0
       ? selectedValues.filter((value) => value !== NO_MATCH_VALUE)
       : options
   ), [options, selectedValues]);
 
   /**
+   * 勾选框的**草稿**（`null` = 没有待确认的改动，直接显示已生效的勾选态）。
+   *
+   * 用户裁定 2026-11-29：勾选框的操作都要点「确定」或关闭窗口后才执行筛选——
+   * 勾一下表格不再立刻变，先攒成草稿，点「确定」/ 关掉弹层（X、Esc、点外面、
+   * 切到别的列）时一次性下发。点选项名 / 整行仍是即时单选（见 `selectOnly`）。
+   */
+  const [draftValues, setDraftState] = useState<string[] | null>(null);
+  const draftRef = useRef<string[] | null>(null);
+  const setDraft = useCallback((next: string[] | null) => {
+    draftRef.current = next;
+    setDraftState(next);
+  }, []);
+  const effectiveSelectedValues = draftValues ?? committedSelectedValues;
+
+  /**
    * 勾一下就地提交。
    *
-   * 这里刻意**不做草稿**：用户单击选项的预期就是「表格立刻变」，攒到点「确定」才
-   * 生效会让人以为筛选坏了（2026-11-27 报障）。空集＝全不选、全选＝清除筛选，
-   * 与本地过滤模式、服务端下推模式共用同一套语义。
+   * 空集＝全不选、全选＝清除筛选，与本地过滤模式、服务端下推模式共用同一套语义。
+   * 只在「确定 / 关闭」时调用（草稿下发），不在勾选那一刻调用。
    */
   const commitValues = useCallback((values: string[]) => {
     if (values.length === 0) {
@@ -193,29 +216,100 @@ export function TableColumnFilter({
     }
   }, [onChange, options]);
 
-  /** 切换单个值（单击勾选框或整行）。 */
+  /** 把草稿按「确定」下发一次，然后清掉草稿。 */
+  const commitDraft = useCallback(() => {
+    const pending = draftRef.current;
+    if (pending === null) return;
+    setDraft(null);
+    commitValues(pending);
+  }, [commitValues, setDraft]);
+
+  const handleClose = useCallback(() => {
+    commitDraft();
+    onClose();
+  }, [commitDraft, onClose]);
+
+  // 打开时清空草稿；从任何一条路径关掉（X / Esc / 点外面 / 切到别的列把 open 置 false）
+  // 都当作「确定」下发一次。只在 open 真正翻转时动手：候选值分块补齐会让
+  // `commitDraft` 换引用，effect 重跑不能把用户勾到一半的草稿清掉。
+  const prevOpenRef = useRef(open);
+  useEffect(() => {
+    if (open === prevOpenRef.current) return;
+    prevOpenRef.current = open;
+    if (open) setDraft(null);
+    else commitDraft();
+  }, [commitDraft, open, setDraft]);
+
+  /**
+   * 切换单个值（**只**给前面的勾选框用）：勾上＝纳入，取消勾选＝排除这一条。
+   *
+   * 只改草稿，不提交（2026-11-29 用户裁定）。候选值不完整时勾选框是禁用的：
+   * 「排除它」要按完整候选集算，否则会把没列出来的值一起排掉。
+   */
   const toggleValue = useCallback((value: string) => {
-    // 未筛选时勾选框是全勾状态（"空数组＝全选"）。此时单击某一条，用户想要的是
-    // 「只看这一条」，按「取消勾选＝排除它」处理只会从 100 条变 99 条，看着像没反应。
-    if (selectedValues.length === 0) {
-      onChange([value]);
-      return;
-    }
+    if (!optionsComplete) return;
+    // 未筛选时勾选框是全勾状态（"空数组＝全选"）。此时取消某一条必须是「排除它」
+    // （其余全部保留），不能把选择收窄成只剩这一条。
     const next = effectiveSelectedValues.includes(value)
       ? effectiveSelectedValues.filter((item) => item !== value)
       : Array.from(new Set([...effectiveSelectedValues, value]));
-    commitValues(next);
-  }, [commitValues, effectiveSelectedValues, onChange, selectedValues]);
+    // 一个都不剩：用哨兵表达「全不选」（空数组的含义是全选，不能混）。
+    setDraft(next.length === 0 ? [NO_MATCH_VALUE] : next);
+  }, [effectiveSelectedValues, optionsComplete, setDraft]);
 
-  useOutsideClose(rootRef, open, onClose);
+  /**
+   * 反选（只进草稿）：把当前勾选集合相对**完整候选集**取反。
+   *
+   * 与「全选 / 全不选」走同一条路径——点「确认」或关窗才真正执行筛选；
+   * 一个都不剩时用哨兵表达「全不选」（空数组的含义是全选，不能混）。
+   */
+  const invertSelection = useCallback(() => {
+    const selected = new Set(effectiveSelectedValues);
+    const next = options.filter((value) => !selected.has(value));
+    setDraft(next.length === 0 ? [NO_MATCH_VALUE] : next);
+  }, [effectiveSelectedValues, options, setDraft]);
+
+  /**
+   * 只保留这一个值（单击选项行 / 选项名），提交后关闭窗口。
+   *
+   * 用户裁定 2026-11-29：**行点击＝单选、立即生效并关闭窗口**，多选只走前面的勾选框。
+   * 直接 `onChange([value])` 而不是走 `commitValues`：唯一候选值也不该被折成「清除」。
+   */
+  const selectOnly = useCallback((value: string) => {
+    // 单选是「立即确认」，连同草稿一起作废，免得关窗时又被草稿覆盖。
+    setDraft(null);
+    onChange([value]);
+    onClose();
+  }, [onChange, onClose, setDraft]);
+
+  useOutsideClose(rootRef, open, handleClose);
+
+  // Esc 关闭：与 X、点外面走同一条路径（先下发草稿再关）。必须挂捕获阶段——
+  // 搜索框的 onKeyDown 对所有按键都 stopPropagation，冒泡监听收不到 Escape。
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      handleClose();
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
+  }, [handleClose, open]);
 
   function applyConfirm() {
     // 关键字确定：把命中的候选值整批应用；一个都没命中时筛成空，而不是「什么都没发生」。
     const query = (inputRef.current?.value ?? keyword).trim();
     if (query) {
       const matchedOptions = filterOptionsByKeyword(query);
+      setDraft(null);
       commitValues(matchedOptions.length > 0 ? matchedOptions : [NO_MATCH_VALUE]);
+      onClose();
+      return;
     }
+    // 没有关键字：把勾选框草稿按确定下发。
+    commitDraft();
     onClose();
   }
 
@@ -245,18 +339,28 @@ export function TableColumnFilter({
       <FilterPopover open={open} anchorRef={rootRef} className="h-96 min-h-52 min-w-56 max-w-[min(640px,90vw)] resize overflow-auto rounded-lg border border-slate-200 bg-white p-2 shadow-xl" height={384}>
           <div className="mb-2 flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
             <span className="text-xs font-medium text-slate-700">{filterTitle}</span>
-            <button aria-label={t("table.close")} type="button" onClick={onClose} className="secondary-button inline-flex h-7 w-7 shrink-0 items-center justify-center px-0">
+            <button aria-label={t("table.close")} type="button" onClick={handleClose} className="secondary-button inline-flex h-7 w-7 shrink-0 items-center justify-center px-0">
               <X className="h-4 w-4" />
             </button>
           </div>
           <div className="mb-2 flex items-center gap-2">
-            <button type="button" onClick={() => commitValues(options)} className="rounded border border-slate-200 px-2 py-1 text-xs text-slate-600 hover:bg-slate-50">
+            <button type="button" onClick={() => setDraft(options.slice())} className="rounded border border-slate-200 px-2 py-1 text-xs text-slate-600 hover:bg-slate-50">
               {t("table.selectAllValues")}
             </button>
-            <button type="button" onClick={() => commitValues([])} className="rounded border border-slate-200 px-2 py-1 text-xs text-slate-600 hover:bg-slate-50">
+            <button type="button" onClick={() => setDraft([NO_MATCH_VALUE])} className="rounded border border-slate-200 px-2 py-1 text-xs text-slate-600 hover:bg-slate-50">
               {t("table.selectNoValues")}
             </button>
-            <button type="button" onClick={() => onChange(undefined)} className="ml-auto text-xs text-blue-600 hover:text-blue-700">
+            <button type="button" onClick={invertSelection} className="rounded border border-slate-200 px-2 py-1 text-xs text-slate-600 hover:bg-slate-50">
+              {t("table.invertValues")}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDraft(null);
+                onChange(undefined);
+              }}
+              className="ml-auto text-xs text-blue-600 hover:text-blue-700"
+            >
               {t("table.clear")}
             </button>
           </div>
@@ -279,12 +383,21 @@ export function TableColumnFilter({
               onClick={applyConfirm}
               className="h-8 shrink-0 rounded border border-blue-200 bg-blue-50 px-3 text-xs text-blue-700 hover:bg-blue-100"
             >
-              {keywordActive ? `${t("table.confirm")} (${keywordMatchedCount})` : t("table.confirm")}
+              {keywordActive
+                ? `${t("table.confirm")} (${keywordMatchedCount})`
+                : draftValues
+                  ? `${t("table.confirm")} (${draftValues.filter((value) => value !== NO_MATCH_VALUE).length})`
+                  : t("table.confirm")}
             </button>
           </div>
           {keywordActive ? (
             <div className="mb-2 rounded-md bg-blue-50 px-2 py-1 text-[11px] text-blue-700">
               {t("tableFilter.applyHint", { count: keywordMatchedCount })}
+            </div>
+          ) : null}
+          {!optionsComplete ? (
+            <div className="mb-2 rounded-md bg-amber-50 px-2 py-1 text-[11px] text-amber-700">
+              {t("tableFilter.optionsLoading")}
             </div>
           ) : null}
           <div className="max-h-[calc(100%-116px)] space-y-1 overflow-auto pr-1">
@@ -295,9 +408,10 @@ export function TableColumnFilter({
               return (
                 <div
                   key={value}
-                  // 整行都可点：勾选框太小，用户经常点在行空白处，在那里没反应会被当成
-                  // 「筛选坏了」。点行 = 切换该值并立刻生效。
-                  onClick={() => toggleValue(value)}
+                  // 整行都可点，但语义是**单选**：只留这一个值并关闭弹窗（2026-11-29 用户裁定）。
+                  // 行还是要整块可点——点在行空白处没反应会被当成「筛选坏了」；
+                  // 多选只走前面的勾选框。
+                  onClick={() => selectOnly(value)}
                   onPointerEnter={(event) => {
                     if (event.pointerType === "touch" || title === value) return;
                     optionHint.enter(event.currentTarget, {
@@ -312,24 +426,27 @@ export function TableColumnFilter({
                 >
                   <button
                     type="button"
+                    // 勾选框是**唯一的多选入口**：勾上＝纳入这一条，取消＝排除这一条。
+                    // 候选值还没备齐时禁用：这时「排除它」会连没列出来的值一起排掉。
+                    disabled={!optionsComplete}
+                    title={optionsComplete ? undefined : t("tableFilter.optionsLoading")}
                     onClick={(event) => {
                       event.stopPropagation();
                       toggleValue(value);
                     }}
                     className={`flex h-3.5 w-3.5 items-center justify-center rounded border text-[10px] ${
                       checked ? "border-blue-600 bg-blue-600 text-white" : "border-slate-300 bg-white text-transparent"
-                    }`}
+                    } ${optionsComplete ? "" : "cursor-not-allowed opacity-50"}`}
                     aria-label={t("tableFilter.checkRow", { value })}
                   >
                     ✓
                   </button>
                   <button
                     type="button"
-                    // 点值本身 =「只看这一个」并收起弹窗，是用户最常用的单值快捷方式。
+                    // 选项名与整行同一语义：单选这一条。多选请点前面的勾选框。
                     onClick={(event) => {
                       event.stopPropagation();
-                      onChange([value]);
-                      onClose();
+                      selectOnly(value);
                     }}
                     className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left"
                   >

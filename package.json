@@ -42,6 +42,8 @@
     "check:cc-repayment-source": "tsx scripts/verify-credit-card-repayment-source.ts",
     "check:credit-entry-channel": "tsx scripts/verify-credit-entry-channel.ts",
     "check:credit-detail-cache": "tsx scripts/verify-credit-detail-cache.ts",
+    "check:detail-all-cache": "tsx scripts/verify-detail-all-cache-invalidation.ts",
+    "check:detail-edit-fast": "tsx scripts/verify-detail-edit-fast-path.ts",
     "check:single-writer": "node scripts/check-single-writer.cjs",
     "check:account-balance": "tsx scripts/verify-account-balance-window.ts",
     "check:running-balance": "tsx scripts/verify-detail-running-balance-recalc.ts",

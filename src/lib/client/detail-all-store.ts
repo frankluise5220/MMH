@@ -2,6 +2,7 @@
 
 import { isAbortError, loadAllDetailEntries } from "@/lib/client/detail-all-entries";
 import { todayDateBusinessYmd } from "@/lib/date-utils";
+import { recalculateLoadedRunningBalancesFromSnapshot } from "@/lib/detail-running-balance";
 
 /**
  * 「全部」视图的分块加载任务仓库（模块级，跟组件生命周期解耦）。
@@ -54,6 +55,13 @@ const MAX_CACHED_JOBS = 3;
 
 const jobs = new Map<string, Job<unknown>>();
 const listeners = new Map<string, Set<Listener<unknown>>>();
+type OptimisticCachePatch = {
+  key: string;
+  applied: unknown;
+  previous: unknown;
+  stale: boolean;
+};
+const optimisticPatches = new Map<string, OptimisticCachePatch[]>();
 
 /**
  * 「缓存是否可用」的变更通知。
@@ -399,12 +407,93 @@ export function patchDetailAllRowFields(
   if (stale) stale.entries = apply(stale.entries);
 }
 
+/**
+ * Apply a reversible row patch to every cached scope containing the entry.
+ * This is used only while a text-only edit is being persisted; the caller
+ * commits on success or rolls the exact rows back on failure.
+ */
+export function beginOptimisticDetailRowPatch(
+  entryId: string,
+  patch: Record<string, unknown>,
+  balanceContext?: { accountId: string; accountKind?: string | null; todayKey?: string },
+): string {
+  const transactionId = `detail-edit-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const changes: OptimisticCachePatch[] = [];
+  const apply = (key: string, entries: unknown[], stale: boolean) => {
+    if (patch.amount !== undefined && (
+      stale
+      || key.includes(":f:")
+      || key.includes(":hide")
+    )) return entries;
+    const patched = entries.map((entry) => {
+      const row = entry as { id?: unknown } | null;
+      if (!row || row.id !== entryId) return entry;
+      return { ...(entry as Record<string, unknown>), ...patch };
+    });
+    const isBalanceScope = !!balanceContext
+      && (key === balanceContext.accountId || key.startsWith(`${balanceContext.accountId}:`));
+    const next = !stale && patch.amount !== undefined && balanceContext && isBalanceScope
+      ? recalculateLoadedRunningBalancesFromSnapshot(
+          patched as Parameters<typeof recalculateLoadedRunningBalancesFromSnapshot>[0],
+          balanceContext.accountId,
+          balanceContext.accountKind,
+          balanceContext.todayKey,
+          entries as Parameters<typeof recalculateLoadedRunningBalancesFromSnapshot>[0],
+        ) ?? patched
+      : patched;
+    for (let index = 0; index < entries.length; index += 1) {
+      if (next[index] !== entries[index]) {
+        changes.push({ key, applied: next[index], previous: entries[index], stale });
+      }
+    }
+    return next;
+  };
+
+  for (const [key, job] of jobs) {
+    if (job.entries.length > 0) job.entries = apply(key, job.entries, false) as typeof job.entries;
+  }
+  for (const [key, snapshot] of staleSnapshots) {
+    if (snapshot.entries.length > 0) snapshot.entries = apply(key, snapshot.entries, true);
+  }
+  optimisticPatches.set(transactionId, changes);
+  for (const key of new Set(changes.filter((change) => !change.stale).map((change) => change.key))) {
+    const job = jobs.get(key);
+    if (job) emit(key, job);
+  }
+  return transactionId;
+}
+
+export function finishOptimisticDetailRowPatch(transactionId: string, rollback: boolean) {
+  const changes = optimisticPatches.get(transactionId);
+  if (!changes) return;
+  optimisticPatches.delete(transactionId);
+  if (!rollback) return;
+
+  const changedKeys = new Set<string>();
+  for (const change of changes) {
+    const entries = change.stale
+      ? staleSnapshots.get(change.key)?.entries
+      : jobs.get(change.key)?.entries;
+    if (!entries) continue;
+    const index = entries.indexOf(change.applied);
+    if (index < 0) continue;
+    entries[index] = change.previous;
+    if (!change.stale) changedKeys.add(change.key);
+  }
+  for (const key of changedKeys) {
+    const job = jobs.get(key);
+    if (job) emit(key, job);
+  }
+}
+
 /** 结构变化事件带来的行标识：用来修正兜底数据，避免删掉的行复活、新增的行被遮住。 */
 export type CacheChangeOptions = {
   /** 本次事件涉及的行（新增 / 修改 / 删除都在内）。 */
   entryIds?: readonly string[];
   /** 本次事件删掉的行。 */
   deletedEntryIds?: readonly string[];
+  /** 同时作废这些作用域下按列筛选、显示口径派生出的缓存。 */
+  includeVariants?: boolean;
 };
 
 type EntryIdLike = { id?: unknown };
@@ -424,6 +513,13 @@ type EntryIdLike = { id?: unknown };
 function reconcileStale(key: string, options?: CacheChangeOptions) {
   const stale = staleSnapshots.get(key);
   if (!stale) return;
+  const touched = options?.entryIds ?? [];
+  // A modified row can leave a saved filter result (e.g. investment -> transfer).
+  // Keeping that stale filtered snapshot would keep showing the row until reload finishes.
+  if (options?.includeVariants && key.includes(":f:") && touched.length > 0) {
+    staleSnapshots.delete(key);
+    return;
+  }
   const deleted = new Set(options?.deletedEntryIds ?? []);
   if (deleted.size > 0) {
     const before = stale.entries.length;
@@ -437,16 +533,36 @@ function reconcileStale(key: string, options?: CacheChangeOptions) {
       return;
     }
   }
-  const touched = options?.entryIds ?? [];
   if (touched.length === 0) return;
   const known = new Set((stale.entries as EntryIdLike[]).map((entry) => String(entry?.id ?? "")));
   if (touched.some((id) => !known.has(id))) staleSnapshots.delete(key);
 }
 
+export function expandDetailAllCacheKeys(
+  roots: readonly string[],
+  availableKeys: Iterable<string>,
+  includeVariants = false,
+) {
+  const expanded = new Set(roots);
+  if (!includeVariants) return expanded;
+  for (const key of availableKeys) {
+    if (roots.some((root) => key.startsWith(`${root}:`))) expanded.add(key);
+  }
+  return expanded;
+}
+
+function affectedKeysOf(roots: readonly string[], includeVariants: boolean) {
+  return expandDetailAllCacheKeys(
+    roots,
+    [...jobs.keys(), ...staleSnapshots.keys()],
+    includeVariants,
+  );
+}
+
 export function dropDetailAllCache(keys?: readonly string[], options?: CacheChangeOptions) {
   // 不传 keys = 影响域未知的全局事件，按全部作废；传了就只动这些账户视图，
   // 别因为 A 账户记了一笔就把 B 账户几万行的整份缓存也丢掉。
-  const affected = keys?.length ? new Set(keys) : null;
+  const affected = keys?.length ? affectedKeysOf(keys, options?.includeVariants === true) : null;
   let changed = false;
   [...jobs.entries()].forEach(([key, job]) => {
     if (affected && !affected.has(key)) return;
@@ -462,7 +578,7 @@ export function dropDetailAllCache(keys?: readonly string[], options?: CacheChan
 
 /** 大范围改写：中止受影响视图的在途任务并丢掉它们的缓存，其它视图照旧。 */
 export function invalidateDetailAll(keys?: readonly string[], options?: CacheChangeOptions) {
-  const affected = keys?.length ? new Set(keys) : null;
+  const affected = keys?.length ? affectedKeysOf(keys, options?.includeVariants === true) : null;
   const selected = [...jobs.entries()].filter(([key]) => !affected || affected.has(key));
   selected.forEach(([key, job]) => {
     rememberStale(job);
@@ -472,4 +588,24 @@ export function invalidateDetailAll(keys?: readonly string[], options?: CacheCha
   (affected ? [...affected] : [...staleSnapshots.keys()]).forEach((key) => reconcileStale(key, options));
   if (selected.length === 0) return;
   notifyCacheAvailabilityChanged();
+}
+
+export function dropDetailAllCacheVariants(keys?: readonly string[]) {
+  const roots = keys?.length ? keys : null;
+  let changed = false;
+  for (const [key, job] of [...jobs]) {
+    if (!key.includes(":")) continue;
+    if (roots && !roots.some((root) => key.startsWith(`${root}:`))) continue;
+    job.controller.abort();
+    jobs.delete(key);
+    staleSnapshots.delete(key);
+    changed = true;
+  }
+  for (const key of [...staleSnapshots.keys()]) {
+    if (!key.includes(":")) continue;
+    if (roots && !roots.some((root) => key.startsWith(`${root}:`))) continue;
+    staleSnapshots.delete(key);
+    changed = true;
+  }
+  if (changed) notifyCacheAvailabilityChanged();
 }

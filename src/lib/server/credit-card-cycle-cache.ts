@@ -4,6 +4,11 @@ import {
   CREDIT_CARD_MANUAL_CYCLE_LOCK_SOURCE,
   CREDIT_CARD_STATEMENT_IMPORT_CYCLE_LOCK_SOURCE,
 } from "@/lib/credit/billing";
+import {
+  classifyTransactionEditImpact,
+  TRANSACTION_CREDIT_BILL_IMPACT_FIELDS,
+  transactionEditImpactSelect,
+} from "@/lib/transaction-edit-impact";
 
 /**
  * 信用卡账单 cycle 缓存失效。
@@ -25,16 +30,7 @@ import {
 
 /** 一笔流水里会改变信用卡账单口径的字段（改其它字段不影响账单金额/账期）。 */
 export const CREDIT_BILL_IMPACT_SELECT = {
-  date: true,
-  postedAt: true,
-  type: true,
-  amount: true,
-  accountId: true,
-  toAccountId: true,
-  statementMonth: true,
-  source: true,
-  fundSubtype: true,
-  fundProductType: true,
+  ...transactionEditImpactSelect(TRANSACTION_CREDIT_BILL_IMPACT_FIELDS),
 } satisfies Prisma.TxRecordSelect;
 
 export type CreditBillImpactSnapshot = {
@@ -50,21 +46,6 @@ export type CreditBillImpactSnapshot = {
   fundProductType?: string | null;
 };
 
-function impactDayKey(value: Date | string | null | undefined) {
-  if (!value) return "";
-  const date = value instanceof Date ? value : new Date(value);
-  if (Number.isNaN(date.getTime())) return "";
-  const year = date.getUTCFullYear();
-  const month = String(date.getUTCMonth() + 1).padStart(2, "0");
-  const day = String(date.getUTCDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
-function impactAmount(value: unknown) {
-  const amount = Number(value);
-  return Number.isFinite(amount) ? Math.round(amount * 100) / 100 : 0;
-}
-
 /**
  * 这次编辑是否可能改变信用卡账单。
  *
@@ -76,18 +57,7 @@ export function creditCardBillImpactChanged(
   before: CreditBillImpactSnapshot | null | undefined,
   after: CreditBillImpactSnapshot | null | undefined,
 ) {
-  if (!before || !after) return true;
-  if (impactDayKey(before.date) !== impactDayKey(after.date)) return true;
-  if (impactDayKey(before.postedAt) !== impactDayKey(after.postedAt)) return true;
-  if ((before.type ?? "") !== (after.type ?? "")) return true;
-  if (Math.abs(impactAmount(before.amount) - impactAmount(after.amount)) > 0.005) return true;
-  if ((before.accountId ?? "") !== (after.accountId ?? "")) return true;
-  if ((before.toAccountId ?? "") !== (after.toAccountId ?? "")) return true;
-  if ((before.statementMonth ?? "") !== (after.statementMonth ?? "")) return true;
-  if ((before.source ?? "") !== (after.source ?? "")) return true;
-  if ((before.fundSubtype ?? "") !== (after.fundSubtype ?? "")) return true;
-  if ((before.fundProductType ?? "") !== (after.fundProductType ?? "")) return true;
-  return false;
+  return classifyTransactionEditImpact(before, after).creditBill;
 }
 
 export function hasLockedCreditCardCycle(lockSource: string | null | undefined) {

@@ -30,6 +30,17 @@ export type DetailSearchForm = {
 /** 服务端过滤条件的形态（与 `DetailFilters` 结构一致，值一律是字符串数组）。 */
 export type DetailSearchFilters = Record<string, string[]>;
 
+/**
+ * 表头漏斗里「空值」桶下推服务端时的哨兵值。
+ *
+ * `AdvancedDataTable` 把空单元格归到 `-` 这一个候选值（分类没有 categoryName、
+ * 关联账户没有对向账户的行都显示成 `-`，本账簿分类这一桶实测 3.5 万条）。
+ * 但 `-` 只是展示占位：直接当列值下推会变成 `categoryName IN ('-')`，恒为 0 行
+ * （用户报的「选中 - 之后 0/xxxxx」）。SQL 侧把它翻译成「该列取空值」
+ * （见 detail-query-filters.ts 的 case "category" / "related"）。
+ */
+export const DETAIL_FILTER_EMPTY_VALUE = "__EMPTY__";
+
 const DATE_YMD = /^\d{4}-\d{2}-\d{2}$/;
 const TYPE_SET = new Set<string>(DETAIL_SEARCH_TYPES);
 
@@ -196,4 +207,21 @@ export function parseDetailTableFiltersParam(raw: string | null | undefined): De
   } catch {
     return null;
   }
+}
+
+/**
+ * 表头筛选的**作用域键**：账户（全部收支用 `__all_cash__`）+ 投资 / 明细口径。
+ *
+ * 2026-11-29 起表头筛选不再写 URL，改由 `DetailFilterState` 按这个键存一份。
+ * 刻意**不含时间轴范围**：拖一次时间轴不该把刚设好的筛选清空；换账户或换口径
+ * 才是另一份状态。
+ *
+ * 放在这个客户端安全的模块里：RSC 与客户端组件要用**同一套**键，各写一份迟早漂移。
+ */
+export function detailFilterScopeKey(
+  scopeAccountId: string | null | undefined,
+  isInvestAccount: boolean,
+) {
+  const scope = String(scopeAccountId ?? "").trim() || "detail";
+  return `${scope}:${isInvestAccount ? "invest" : "detail"}`;
 }

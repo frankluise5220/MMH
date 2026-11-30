@@ -42,7 +42,6 @@ const usePaintEffect = typeof window === "undefined" ? useEffect : useLayoutEffe
 
 const HORIZONTAL_SCROLL_TOLERANCE_PX = 4;
 const ROW_VIRTUALIZATION_THRESHOLD = 200;
-const HEADER_SORT_CLICK_DELAY_MS = 300;
 /**
  * 表头「双击」的自判窗口：超过这个间隔的两次点击算两次独立单击。
  *
@@ -52,6 +51,9 @@ const HEADER_SORT_CLICK_DELAY_MS = 300;
  * 「排序被点了两下」，2026-11-27 报障「筛选变排序」。
  */
 const HEADER_DOUBLE_CLICK_WINDOW_MS = 450;
+// Do not sort until the double-click recognition window closes. Sorting a large
+// unfiltered list after the first click can block the second click and delay the filter.
+const HEADER_SORT_CLICK_DELAY_MS = HEADER_DOUBLE_CLICK_WINDOW_MS + 50;
 
 /**
  * 表头点击记忆放在**模块级**，不是组件内的 ref。
@@ -249,6 +251,8 @@ export type AdvancedDataTableColumn<T> = {
    */
   menuClassName?: string;
   filterText?: (row: T) => string | null | undefined;
+  /** 枚举列一行对应多个独立筛选值时使用（例如交易标签）。 */
+  filterValues?: (row: T) => string[];
   /**
    * 自定义「这一行是否命中该列筛选值」。缺省按 `filterText` 与勾选值严格相等。
    *
@@ -1015,9 +1019,19 @@ type AdvancedDataTableProps<T> = {
   filterOptionRows?: T[];
   /**
    * 某列漏斗被打开（双击表头 / 点漏斗）时回调。分页模式用它去同步一份最新的
-   * 全量行集给 `filterOptionRows` —— 后台备料是分块到达的，打开时取一次快照。
+   * 全量行集给 `filterOptionRows` —— 后台备料是分块到达的，打开时取一次快照，
+   * 没备齐时继续订阅补齐（弹层关掉时回调 `null`，调用方据此退订）。
    */
-  onFilterColumnOpen?: (columnKey: string) => void;
+  onFilterColumnOpen?: (columnKey: string | null) => void;
+  /**
+   * `filterOptionRows` 是否已经是「这一列在当前窗口内的完整集合」。
+   *
+   * 后台备料按 5000 行一块到达：只拿到前几块时，候选值只是其中一部分，
+   * 此时勾选框的「取消一项＝排除它」会把没列出来的值一起排掉（筛出来只剩几百行）。
+   * 未完成期间勾选框禁用（见 `TableColumnFilter` 的 `optionsComplete`），
+   * 单点选项名仍然可以立即「只看这一条」。
+   */
+  filterOptionRowsComplete?: boolean;
 };
 
 // Center a row inside the table viewport without scrolling ancestor containers.
@@ -1099,6 +1113,19 @@ function normalizeStoredFilters(
   return next;
 }
 
+/** 两份勾选态是否逐列逐值一致（换作用域时决定要不要真的 setState）。 */
+function sameFilters(
+  a: Partial<Record<string, string[]>>,
+  b: Partial<Record<string, string[]>>,
+) {
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  return aKeys.length === bKeys.length
+    && bKeys.every((key) => a[key]?.length === b[key]?.length
+      && (b[key] ?? []).every((value, index) => a[key]?.[index] === value));
+}
+
+
 function normalizeStoredSortState(
   value: AdvancedDataTableSortState | null | undefined,
   sortableColumnKeys: ReadonlySet<string>,
@@ -1151,6 +1178,9 @@ function rowMatchesColumnFilter<T>(row: T, column: AdvancedDataTableColumn<T>, v
       column.filterTitle?.(row) ?? "",
     ].join(" ").toLowerCase();
     return haystack.includes(query);
+  }
+  if (column.filterValues) {
+    return column.filterValues(row).some((item) => values?.includes(item.trim() || "-"));
   }
   return values?.includes(value) ?? true;
 }
@@ -1318,6 +1348,7 @@ export function AdvancedDataTable<T>({
   notifyLocalFiltersChange = false,
   filterCounts,
   filterOptionRows,
+  filterOptionRowsComplete = true,
   onFilterColumnOpen,
 }: AdvancedDataTableProps<T>) {
   const { t } = useI18n();
@@ -1404,7 +1435,8 @@ export function AdvancedDataTable<T>({
   const onFilterColumnOpenRef = useRef(onFilterColumnOpen);
   onFilterColumnOpenRef.current = onFilterColumnOpen;
   useEffect(() => {
-    if (!activeFilterColumn) return;
+    // 关掉弹层也通知一次（`null`）：调用方据此停掉候选值的订阅，别让后台每来一块
+    // 就整表重渲染一次（几万行时这一步很贵，用户可能早就把漏斗关了）。
     onFilterColumnOpenRef.current?.(activeFilterColumn);
   }, [activeFilterColumn]);
   const [sortState, setSortState] = useState<AdvancedDataTableSortState | null>(null);
@@ -1480,6 +1512,12 @@ export function AdvancedDataTable<T>({
   const lastResetKeyRef = useRef(resetKey);
   const tableDisplayStateHydratedRef = useRef(false);
   const skipNextFiltersWriteRef = useRef(false);
+  /**
+   * hydration 引起的 setFilters 不该上抛：那不是用户改筛选，而是「换作用域后把
+   * 本地勾选态对齐到新作用域」的一次内部同步。上抛出去，调用方会把它当成一次
+   * 用户操作再落一遍库（还会用展示值口径覆盖服务端口径）。
+   */
+  const skipNextFiltersNotifyRef = useRef(false);
   const skipNextSortWriteRef = useRef(false);
   const paginationPage = pagination?.page;
   const paginationPageSize = pagination?.pageSize;
@@ -1635,9 +1673,11 @@ export function AdvancedDataTable<T>({
     // 不能再到 localStorage 里找 —— 那里存的是上一次本地筛选的旧条件，会莫名
     // 生效到别的账户 / 别的日期范围上。
     if (remoteFilters) {
-      // 筛选态由调用方（URL / 查询串）持有：初值已进 useState，不去 localStorage 找旧条件。
-      // 但换账户 / 换数据集（key 变）时，上一批行上的筛选不属于新数据集，必须清掉并回调，
-      // 否则查询串里还留着旧条件，新账户就只剩一个必然为空的结果。
+      // 筛选态由调用方持有（`DetailFilterState` / 查询串）：初值已进 useState，不去
+      // localStorage 找旧条件。换账户 / 换数据集（key 变）时，勾选态要换成**新作用域**
+      // 的初值 —— 不能只清零：新账户自己保存过筛选时，清零会让「筛选还在生效、漏斗却
+      // 没有勾选、也没有可点的清除按钮」，用户根本没法取消；更不能沿用上一账户的勾选
+      // 态（那会把旧条件再次上抛、落库到新账户）。
       const scopeKey = `${filtersStorageKey}|${resetDisplayStateOnMount ? "1" : "0"}`;
       tableDisplayStateHydratedRef.current = true;
       if (remoteFiltersScopeKeyRef.current === null) {
@@ -1646,9 +1686,11 @@ export function AdvancedDataTable<T>({
       }
       if (remoteFiltersScopeKeyRef.current === scopeKey) return;
       remoteFiltersScopeKeyRef.current = scopeKey;
-      if (Object.keys(filters).length > 0) {
+      const nextFilters = normalizeStoredFilters(initialFiltersRef.current ?? {}, persistedFilterKeys);
+      if (!sameFilters(filters, nextFilters)) {
         skipNextFiltersWriteRef.current = true;
-        setFilters({});
+        skipNextFiltersNotifyRef.current = true;
+        setFilters(nextFilters);
         setActiveFilterColumn(null);
       }
       return;
@@ -1660,6 +1702,7 @@ export function AdvancedDataTable<T>({
     skipNextFiltersWriteRef.current = true;
     skipNextSortWriteRef.current = true;
     if (resetDisplayStateOnMount) {
+      if (Object.keys(filters).length > 0) skipNextFiltersNotifyRef.current = true;
       setFilters({});
       setSortState(null);
       writeJson(sortStorageKey, null);
@@ -1684,6 +1727,8 @@ export function AdvancedDataTable<T>({
       const nextFilters = Object.keys(storedFilters).length === 0
         ? normalizeStoredFilters(initialFiltersRef.current ?? {}, persistedFilterKeys)
         : storedFilters;
+      // 内部对齐不是用户改筛选：不要上抛（会把「展示值口径」当成用户条件再落一次库）。
+      if (!sameFilters(filters, nextFilters)) skipNextFiltersNotifyRef.current = true;
       setFilters((prev) => {
         const prevKeys = Object.keys(prev);
         const nextKeys = Object.keys(nextFilters);
@@ -1739,6 +1784,11 @@ export function AdvancedDataTable<T>({
     if (!remoteFilters && !notifyLocalFiltersChange) return;
     if (!filtersNotifyMountedRef.current) {
       filtersNotifyMountedRef.current = true;
+      return;
+    }
+    // 换作用域时的内部对齐（见上面的 hydration）：不是用户操作，不上抛。
+    if (skipNextFiltersNotifyRef.current) {
+      skipNextFiltersNotifyRef.current = false;
       return;
     }
     onFiltersChangeRef.current?.(filters);
@@ -2030,6 +2080,15 @@ export function AdvancedDataTable<T>({
     )),
     [hiddenKeys, orderedColumns, transientShownKeys],
   );
+  const activeFilterOtherFiltersSignature = useMemo(() => JSON.stringify(
+    Object.entries(filters)
+      .filter(([key, values]) => key !== activeFilterColumn && (values?.length ?? 0) > 0)
+      .sort(([a], [b]) => a.localeCompare(b)),
+  ), [activeFilterColumn, filters]);
+  const activeFilterOtherFilters = useMemo(
+    () => Object.fromEntries(JSON.parse(activeFilterOtherFiltersSignature) as Array<[string, string[]]>),
+    [activeFilterOtherFiltersSignature],
+  );
   const activeFilterMeta = useMemo(() => {
     const empty = {
       columnKey: null as string | null,
@@ -2049,30 +2108,33 @@ export function AdvancedDataTable<T>({
     // 没送（或还没备好）时退回 `rows`，与本地模式行为一致。
     const optionRows = filterOptionRows && filterOptionRows.length > 0 ? filterOptionRows : rows;
     // 没有任何已选条件时不必逐行跑谓词（全量行集下这一步是纯浪费）。
-    const hasActiveFilters = Object.values(filters).some((values) => (values?.length ?? 0) > 0);
+    const hasActiveFilters = Object.keys(activeFilterOtherFilters).length > 0;
     const baseRows = showFilters && hasActiveFilters
-      ? optionRows.filter((row) => rowMatchesFilters(row, tableColumns, filters, { excludeKey: column.key }))
+      ? optionRows.filter((row) => rowMatchesFilters(row, tableColumns, activeFilterOtherFilters))
       : optionRows;
     const values = new Set<string>();
     const counts: Record<string, number> = {};
     const titles: Record<string, string> = {};
     const searchTextParts: Record<string, Set<string>> = {};
     for (const row of baseRows) {
-      const rawValue = column.filterText(row);
-      if (rawValue == null) continue;
-      const value = rawValue.trim() || "-";
-      values.add(value);
-      counts[value] = (counts[value] ?? 0) + 1;
-      const title = column.filterTitle?.(row)?.trim();
-      // 同一条写死规则：筛选项的 hover 与可见值一样时就不要，免得悬浮重复同一句话。
-      if (title && title !== value && !titles[value]) titles[value] = title;
-      const searchParts = [
-        column.filterSearchText?.(row) ?? "",
-        column.filterTitle?.(row) ?? "",
-      ].map((item) => item.trim()).filter(Boolean);
-      if (searchParts.length === 0) continue;
-      searchTextParts[value] ??= new Set<string>();
-      for (const item of searchParts) searchTextParts[value].add(item);
+      const rawValues = column.filterValues
+        ? column.filterValues(row)
+        : [column.filterText(row) ?? ""];
+      for (const rawValue of rawValues) {
+        const value = rawValue.trim() || "-";
+        values.add(value);
+        counts[value] = (counts[value] ?? 0) + 1;
+        const title = column.filterTitle?.(row)?.trim();
+        // 同一条写死规则：筛选项的 hover 与可见值一样时就不要，免得悬浮重复同一句话。
+        if (title && title !== value && !titles[value]) titles[value] = title;
+        const searchParts = [
+          column.filterSearchText?.(row) ?? "",
+          column.filterTitle?.(row) ?? "",
+        ].map((item) => item.trim()).filter(Boolean);
+        if (searchParts.length === 0) continue;
+        searchTextParts[value] ??= new Set<string>();
+        for (const item of searchParts) searchTextParts[value].add(item);
+      }
     }
     return {
       columnKey: column.key,
@@ -2083,7 +2145,31 @@ export function AdvancedDataTable<T>({
         Object.entries(searchTextParts).map(([value, parts]) => [value, Array.from(parts).join(" ")]),
       ),
     };
-  }, [activeFilterColumn, filterOptionRows, filters, rows, showFilters, tableColumns]);
+  }, [activeFilterColumn, activeFilterOtherFilters, filterOptionRows, rows, showFilters, tableColumns]);
+  /**
+   * 漏斗候选值的**打开时快照**。
+   *
+   * 一次筛选提交后，调用方会按新条件重取行（「全部」模式也会回填成结果集），
+   * 候选值若跟着重算，刚取消勾选的那一项就从列表里消失，既没法再勾回来，也没法
+   * 接着取消第二项。打开漏斗这一刻取一份快照，弹窗关掉再清空；父级异步补齐的
+   * 全量候选值（`filterOptionRows`）只会让列表变大，不会被筛选结果缩小。
+   */
+  const [filterMetaSnapshot, setFilterMetaSnapshot] = useState<typeof activeFilterMeta | null>(null);
+  useEffect(() => {
+    if (!activeFilterColumn) {
+      setFilterMetaSnapshot(null);
+      return;
+    }
+    setFilterMetaSnapshot((prev) => {
+      if (prev && prev.columnKey === activeFilterColumn) {
+        return activeFilterMeta.options.length > prev.options.length ? activeFilterMeta : prev;
+      }
+      return activeFilterMeta;
+    });
+  }, [activeFilterColumn, activeFilterMeta]);
+  const effectiveFilterMeta = filterMetaSnapshot && filterMetaSnapshot.columnKey === activeFilterColumn
+    ? filterMetaSnapshot
+    : activeFilterMeta;
   /**
    * 时间筛选器的滑块刻度。
    *
@@ -2123,7 +2209,8 @@ export function AdvancedDataTable<T>({
    * （如明细分页视图）在这里生效，同时父层也会按同一范围重取，两处结果一致。
    */
   const rowsInDateRange = useMemo(() => {
-    if (!hasActiveDateRange) return rows;
+    // 服务端分页与「全部」结果集都已由父层按同一范围取回，不在浏览器重复裁剪。
+    if (remoteFilters || !hasActiveDateRange) return rows;
     const column = tableColumns.find((item) => item.key === dateRangeColumnKey);
     const readText = column?.filterText;
     if (!readText) return rows;
@@ -2135,7 +2222,7 @@ export function AdvancedDataTable<T>({
       if (to && ymd > to) return false;
       return true;
     });
-  }, [activeDateRange, dateRangeColumnKey, hasActiveDateRange, rows, tableColumns]);
+  }, [activeDateRange, dateRangeColumnKey, hasActiveDateRange, remoteFilters, rows, tableColumns]);
   const filteredRows = useMemo(() => {
     const scoped = rowsInDateRange;
     if (!showFilters) return scoped;
@@ -2147,21 +2234,6 @@ export function AdvancedDataTable<T>({
     if (activeFilters.length === 0) return scoped;
     return scoped.filter((row) => rowMatchesFilters(row, tableColumns, filters));
   }, [dateRangeColumnKey, filterRows, filters, remoteFilters, rows, rowsInDateRange, showFilters, tableColumns]);
-
-  useEffect(() => {
-    // 服务端筛选下「这一页空了」很正常（条件更严格、或筛选后只有一页），
-    // 不能把用户的筛选条件当成写错清掉。
-    if (remoteFilters) return;
-    if (!showFilters || filteredRows.length > 0) return;
-    // 范围不同、口径也不同：范围把当前页筛空了不代表列筛选写错了，
-    // 不能顺手把用户的列筛选清掉。
-    if (hasActiveDateRange) return;
-    const activeValues = Object.values(filters).filter((values) => (values?.length ?? 0) > 0);
-    if (activeValues.length === 0) return;
-    if (activeValues.some((values) => values?.includes("__NO_MATCH__"))) return;
-    setFilters({});
-    setActiveFilterColumn(null);
-  }, [filteredRows.length, filters, hasActiveDateRange, remoteFilters, rows.length, showFilters]);
 
   const orderedRows = useMemo(() => {
     if (!sortable || !sortState) return filteredRows;
@@ -4242,7 +4314,7 @@ export function AdvancedDataTable<T>({
                     <div className="flex min-w-0 items-center justify-center gap-1">
                       {sortableColumn ? (
                         <span
-                          className={`block min-w-0 truncate cursor-pointer select-none text-xs font-semibold transition-transform duration-200 ${sortState?.key === column.key ? "text-purple-600" : (filters[column.key]?.length ?? 0) > 0 ? "text-purple-600" : "text-slate-600"} ${sortState?.key === column.key && sortState.direction === "desc" ? "rotate-180" : ""}`}
+                          className={`block min-w-0 truncate cursor-pointer select-none text-xs font-semibold transition-transform duration-200 ${sortState?.key === column.key ? "text-blue-600" : (filters[column.key]?.length ?? 0) > 0 ? "text-purple-600" : "text-slate-600"} ${sortState?.key === column.key && sortState.direction === "desc" ? "rotate-180" : ""}`}
                           onClick={() => handleHeaderLabelClick(column.key, { sortable: true, canOpenFilter: showFilters && !!column.filterText })}
                         >
                           {labelText(column.label, column.key)}
@@ -4340,11 +4412,15 @@ export function AdvancedDataTable<T>({
                         ) : (
                           <TableColumnFilter
                             label={labelText(column.label, column.key)}
-                            options={activeFilterMeta.columnKey === column.key ? activeFilterMeta.options : []}
-                            optionCounts={activeFilterMeta.columnKey === column.key ? activeFilterMeta.counts : undefined}
-                            optionTitles={activeFilterMeta.columnKey === column.key ? activeFilterMeta.titles : undefined}
-                            optionSearchText={activeFilterMeta.columnKey === column.key ? activeFilterMeta.searchText : undefined}
+                            options={effectiveFilterMeta.columnKey === column.key ? effectiveFilterMeta.options : []}
+                            optionCounts={effectiveFilterMeta.columnKey === column.key ? effectiveFilterMeta.counts : undefined}
+                            optionTitles={effectiveFilterMeta.columnKey === column.key ? effectiveFilterMeta.titles : undefined}
+                            optionSearchText={effectiveFilterMeta.columnKey === column.key ? effectiveFilterMeta.searchText : undefined}
                             selectedValues={filters[column.key] ?? []}
+                            // 反选语义只有在候选值齐全时才成立：服务端分页却没拿到
+                            // 整窗口的行（备料分块还在路上）时，`options` 只是其中一部分，
+                            // 按「排除它」下发会把没列出来的值一起排掉。
+                            optionsComplete={!remoteFilters || ((filterOptionRows?.length ?? 0) > 0 && filterOptionRowsComplete)}
                             open={activeFilterColumn === column.key}
                             showLabel={false}
                             showTrigger={false}

@@ -13,15 +13,21 @@ import type { BasicDetailBatchCategoryOption } from "@/components/BasicDetailSel
 import { DebitBalanceReconcileButton } from "@/components/DebitBalanceReconcileButton";
 import { DetailTablePaginationControls } from "@/components/DetailTablePaginationControls";
 import { DetailViewClient, type DetailEntry } from "@/components/DetailViewClient";
-import { foldRunningBalancesInDescOrder, removeEntriesAndUpdateRunningBalances } from "@/lib/detail-running-balance";
+import {
+  foldRunningBalancesInDescOrder,
+  recalculateLoadedRunningBalancesFromSnapshot,
+  removeEntriesAndUpdateRunningBalances,
+} from "@/lib/detail-running-balance";
 import { HANDSET_HIDDEN_CLASS, ViewExcelImportMenuButton } from "@/components/ViewExcelImportMenuButton";
 import {
+  DETAIL_ROW_OPTIMISTIC_PATCH_EVENT,
   FINANCE_DATA_CHANGED_EVENT,
   applyReconcileRecords,
   classifyFinanceEntryChange,
   financeChangeAffectsAccount,
   isBulkFinanceEntryChange,
   type FinanceDataChangedDetail,
+  type OptimisticDetailRowPatchDetail,
 } from "@/lib/client/refresh";
 import { formatDateUtc, todayDateBusinessYmd } from "@/lib/date-utils";
 import { getTimeZonePreference } from "@/lib/client/appPreferences";
@@ -37,8 +43,8 @@ import {
 } from "@/lib/detail-pagination-preference";
 import { isAbortError } from "@/lib/client/detail-all-entries";
 import {
+  detailFilterScopeKey,
   parseDetailFiltersParam,
-  parseDetailTableFiltersParam,
   type DetailFilterDict,
 } from "@/lib/detail-search";
 import {
@@ -99,7 +105,13 @@ async function loadDetailPagePayload(
   errorMessage: string,
 ): Promise<DetailPagePayload> {
   const response = await fetch(url, { signal });
-  const payload = await response.json().catch(() => null);
+  // 中断也可能发生在读 body 阶段：响应头已到，`response.json()` 才 reject。
+  // 不能把它吞成 null 再抛「加载失败」——页大小/筛选快速切换时浏览器会作废
+  // 上一批请求，日志里会留下一条并不存在的错误。
+  const payload = await response.json().catch((error) => {
+    if (signal?.aborted) throw error;
+    return null;
+  });
   if (!response.ok || !payload?.ok) throw new Error(payload?.error ?? errorMessage);
   const entries = Array.isArray(payload.data?.entries) ? (payload.data.entries as DetailEntry[]) : [];
   const totalCount = Number(payload.data?.totalCount);
@@ -156,6 +168,13 @@ type BasicDetailPanelProps = {
    * `0/0`）。由服务端把同一份条件传下来，两边首帧才一致。
    */
   initialTableFilters?: DetailFilterDict;
+  /**
+   * 首屏的服务端口径筛选（从 `DetailFilterState` 读出来的那份）。
+   *
+   * 2026-11-29 起表头筛选不再写 URL：UI 上的勾选态走 `initialTableFilters`，
+   * 真正下推 SQL 的 id / 文本走这一份，两边都从服务端来，首帧就一致。
+   */
+  initialServerFilters?: DetailFilterDict;
   initialDetailAll: boolean;
   initialAutoFit?: boolean;
   normalExportFilename: string;
@@ -435,6 +454,8 @@ const TABLE_FILTER_SERVER_KEYS = [
   "categoryId",
   /** 分类列的表头筛选：能反查回 id 时用 categoryId，落空时按展示名下发（见 translateTableFilters）。 */
   "category",
+  "counterpartyInstitution",
+  "tags",
   "type",
   "remark",
   /** 表头漏斗「全不选」的恒假条件，换筛选时必须一起清掉。 */
@@ -455,6 +476,19 @@ function hasResultSetFilter(filters: DetailFilterDict | null): boolean {
   );
 }
 
+/**
+ * 两份筛选是否等价（只比 key 与值集合，忽略键顺序、重复值与空数组）。
+ *
+ * 以前靠比较两串 URL 参数发现「没变」，现在条件在内存里，必须自己归一化；
+ * 否则对象引用每次都不同，表格把初值再抛一次就会被当成用户操作重新取数。
+ */
+function detailFilterSignature(value: Record<string, string[]> | null | undefined): string {
+  if (!value) return "";
+  const keys = Object.keys(value).filter((key) => (value[key]?.length ?? 0) > 0).sort();
+  if (keys.length === 0) return "";
+  return JSON.stringify(keys.map((key) => [key, Array.from(new Set(value[key])).sort()]));
+}
+
 export function BasicDetailPanel({
   accountId,
   isInvestAccount,
@@ -470,6 +504,7 @@ export function BasicDetailPanel({
   initialPageSize,
   initialDateRange,
   initialTableFilters: initialTableFiltersProp,
+  initialServerFilters: initialServerFiltersProp,
   initialDetailAll,
   initialAutoFit = true,
   normalExportFilename,
@@ -543,6 +578,11 @@ export function BasicDetailPanel({
   const [guideMetrics, setGuideMetrics] = useState<GuideMetrics | null>(null);
   const [guidePortalHost, setGuidePortalHost] = useState<HTMLElement | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const optimisticRowSnapshotsRef = useRef(new Map<string, {
+    entryId: string;
+    previous: Record<string, unknown>;
+    runningBalances?: Map<string, number | null | undefined>;
+  }>());
 
   /**
    * 「显示范围」滑轨两端（全量数据的最早/最晚一天）。
@@ -635,17 +675,40 @@ export function BasicDetailPanel({
     }
   }, [accountId, clientPaginationEnabled, hideBalanceReconcile, hideMoneyIncome, t]);
   /**
-   * 表头筛选的**展示值**口径：分页模式下从 URL 的 `tableFilters` 恢复（漏斗勾选态）。
-   * 「全部」模式仍是本地筛选，筛选态由表格自己持久化，这里不参与。
+   * 分母丢了就补一次。
+   *
+   * 侧栏带 `_detailCache=1` 时 RSC 故意不带行，`originalCount` 是 0（未知），
+   * 客户端又从缓存读不出这一页（有表头筛选时缓存一律跳过），于是表头停在
+   * 「共 0 条」而表格里还有几十行。行已经有了、分母还是 0 就说明只是没取到，
+   * 按当前视图 / 时间范围补取一次；真没数据（分子也是 0）时不要白跑一趟。
    */
-  const [initialTableFilters] = useState<DetailFilterDict | undefined>(() => {
-    // 服务端给的那份优先：首帧必须与 RSC 直出的 HTML 完全一致。没有（老调用方）才在
-    // 客户端读地址栏兜底。
-    if (initialTableFiltersProp) return initialTableFiltersProp;
-    if (typeof window === "undefined") return undefined;
-    const raw = new URL(window.location.href).searchParams.get("tableFilters");
-    return parseDetailTableFiltersParam(raw) ?? undefined;
-  });
+  useEffect(() => {
+    if (!clientPaginationEnabled) return;
+    if (localOriginalCount > 0 || localTotalCount <= 0) return;
+    void loadOriginalCount(detailDateRange);
+  }, [clientPaginationEnabled, detailDateRange, loadOriginalCount, localOriginalCount, localTotalCount]);
+  /**
+   * 表头筛选的**展示值**口径（漏斗勾选态）。
+   *
+   * 2026-11-29 起与 `detailServerFilters` 一样不再来自地址栏：RSC 从
+   * `DetailFilterState` 读出后作为 prop 下来，之后由 `handleTableFiltersChange`
+   * 在本地维护并异步落库。两份都随「作用域」重置（换账户 / 换投资口径）。
+   */
+  const [detailDisplayFilters, setDetailDisplayFilters] = useState<Record<string, string[]>>(
+    () => (initialTableFiltersProp ?? {}) as Record<string, string[]>,
+  );
+  const detailDisplayFiltersRef = useRef(detailDisplayFilters);
+  detailDisplayFiltersRef.current = detailDisplayFilters;
+  /**
+   * 正在飞的「取一页」请求数（`reloadDetailPage` 里增减）。
+   *
+   * 自适应页大小必须避开这段窗口：请求在飞时工具栏会多出一行「正在加载…」，表格
+   * 可视高度少 24px，量出来的容量就少一行。真按它改页大小，页数据身份跟着变，
+   * 刚返回的那一页会被判成过期丢掉，再查一次；新请求又带出加载提示，于是 28/27
+   * 无限往返（2026-11-29 实测 8 秒 8 次整页重取）。用请求计数而不是 `isPageLoading`
+   * 状态：abort 之后 state 可能来不及复位，计数在 finally 里一定会减。
+   */
+  const pageFetchInFlightRef = useRef(0);
   /**
    * 页码 / 每页行数 / 全部 / 自适应——**唯一**的状态点。三个事件推动它：
    *
@@ -659,7 +722,17 @@ export function BasicDetailPanel({
     scopeKey: accountScopeKey,
     rowCount: localTotalCount,
     serverPaged: !clientPaginationEnabled,
-    isBusy: () => locatingDateRef.current,
+    /**
+     * 取页期间不接受「视口容量变化」。
+     *
+     * 工具栏的「共 N 条 正在加载…」一出现会多占一行（实测 41px → 65px），表格可视
+     * 高度随之少 24px，自适应于是把页大小从 28 改成 27。页大小是页数据身份的一部分
+     * ——这一改，刚返回的筛选响应就被判成过期丢掉，只能按 27 再查一次；新请求又带出
+     * 加载提示，再改回 28…… 实测 8 秒内连发 8 次整页重取，用户看到的就是「筛选项
+     * 选中后要等 3~4 秒表格才换」。取页期间的测量只记账（`fitRows`），落地后由
+     * ResizeObserver 的高度回落再量一次，正常尺寸照样生效。
+     */
+    isBusy: () => locatingDateRef.current || pageFetchInFlightRef.current > 0,
     initial: {
       mode: initialDetailAll ? "all" : initialAutoFit ? "fit" : "manual",
       rows: normalizedInitialPageSize,
@@ -734,15 +807,31 @@ export function BasicDetailPanel({
   // 否则分页 effect 会立刻又取一次第 1 页。
   const safePage = detailAll ? 1 : locatingDateRef.current ? Math.max(1, page) : detailPager.safePage;
   /**
-   * 当前查询串上的明细筛选（服务端口径）。分页模式下表头筛选就写在这里：
-   * 翻页、重取、导出都必须沿用它，否则翻到第 2 页就退回「未筛选」。
+   * 表头筛选（第三层结果集）的**服务端口径**当前值。
+   *
+   * 2026-11-29 起不再读 URL：URL 只保留视图 / 时间轴 / 页码。筛选由服务端
+   * (`DetailFilterState`) 保存，初值随 RSC props 下来；翻页、重取、定位、导出
+   * 都沿用这一份 state，否则翻到第 2 页就退回「未筛选」。
    */
-  const readUrlDetailFilters = useCallback((): DetailFilterDict | null => {
-    if (typeof window === "undefined") return null;
-    return parseDetailFiltersParam(new URL(window.location.href).searchParams.get("filters"));
+  const [detailServerFilters, setDetailServerFilters] = useState<DetailFilterDict>(() => initialServerFiltersProp ?? {});
+  const detailServerFiltersRef = useRef(detailServerFilters);
+  detailServerFiltersRef.current = detailServerFilters;
+  /**
+   * 换账户 / 换收益口径才是另一份筛选（作用域变了），这时才用新 props 覆盖本地；
+   * 同作用域下的 RSC 重渲染（保存流水后的 router.refresh）不回写，免得把用户
+   * 刚改、还没来得及落库的筛选冲掉。
+   *
+   * 对齐放在**渲染期**（`allViewFiltersJson` 声明之后那一小段），不放 effect：
+   * React 先跑子组件（表格）的 effect，表格会先按上一账户的勾选态做一次
+   * hydration 并把旧条件上抛，等于把旧筛选落库到新账户。
+   */
+  const filterScopeRef = useRef(accountScopeKey);
+  const readDetailFilters = useCallback((): DetailFilterDict | null => {
+    const current = detailServerFiltersRef.current;
+    return Object.keys(current).length > 0 ? current : null;
   }, []);
   /**
-   * 一次取数 / 一次定位要下推的筛选：URL 上的表头筛选 + 「收益」开关。
+   * 一次取数 / 一次定位要下推的筛选：当前表头筛选 + 「收益」开关。
    *
    * 取一页、只刷文本、定位页码三处必须同一口径。定位少了这一份，服务端就按
    * 「未筛选」算页码与总数 —— 用户切每页行数时表头的「共 N 条」会跳回全量，
@@ -752,7 +841,7 @@ export function BasicDetailPanel({
    * 翻页 / 换页大小一律不许改它。
    */
   const buildPageFilters = useCallback((hideIncomeOverride?: boolean): DetailFilterDict => {
-    const filters: DetailFilterDict = { ...(readUrlDetailFilters() ?? {}) };
+    const filters: DetailFilterDict = { ...(detailServerFiltersRef.current) };
     const excluded = [
       ...(filters.entryOriginNot ?? []),
       ...((hideIncomeOverride ?? hideMoneyIncome) ? [TRANSACTION_SOURCE_MONEY_INCOME] : []),
@@ -760,14 +849,16 @@ export function BasicDetailPanel({
     ];
     if (excluded.length > 0) filters.entryOriginNot = Array.from(new Set(excluded));
     return filters;
-  }, [hideBalanceReconcile, hideMoneyIncome, readUrlDetailFilters]);
+  }, [hideBalanceReconcile, hideMoneyIncome]);
   /**
    * 一份页数据的身份：页码 + 页大小 + 时间戳范围 + 侧筛选。
    * 侧筛选必须在内 —— 否则「筛 A」和「筛 B」的响应会被当成同一页互相覆盖。
+   * 读 ref 而不是 state：改筛选的那一刻要在 setState 之前就把条件对齐（见
+   * `handleTableFiltersChange`），否则请求按旧条件发出、响应又因 key 变了被判过期。
    */
   const buildDetailPageRequestKey = useCallback((pageNo: number, size: number, all: boolean) => (
-    `${accountId}|${all ? "all" : String(pageNo)}|${size}|${serverDateRangeKey}|${JSON.stringify(readUrlDetailFilters() ?? {})}`
-  ), [accountId, readUrlDetailFilters, serverDateRangeKey]);
+    `${accountId}|${all ? "all" : String(pageNo)}|${size}|${serverDateRangeKey}|${JSON.stringify(detailServerFiltersRef.current)}`
+  ), [accountId, serverDateRangeKey]);
   /**
    * 键盘 PageUp / PageDown：明细页的页码由这里持有（页数据是切好/取好再传给表格的），
    * 表格自己算不出下一页，所以由这里翻页。返回 true = 已翻页，表格据此把活动行落到
@@ -796,6 +887,15 @@ export function BasicDetailPanel({
    * 还停一下。这里把「本地已经切好」的结论交接给 effect，一跳过就失效。
    */
   const skipPageFetchKeyRef = useRef<string | null>(null);
+  /**
+   * 刚因为「页身份变了」被丢弃的那一页，已经补取过没有（按当前身份记一次）。
+   *
+   * 自适应会在筛选 chip 出现 / 消失时重量视口（工具栏多一行，可视高度少一行），
+   * 页大小 24↔23 一变，正在路上的响应就对不上 `detailPageKeyRef` 被丢掉；而取数
+   * effect 的 key 早已记成新的，不会再来一次 —— 表格就停在「暂无记录」。补取一次
+   * 兜住这种一次性抖动，同一个身份只补一次，避免和正常取数打架。
+   */
+  const droppedRetryKeyRef = useRef("");
 
   /** 取消表头筛选时的瞬时还原快照：只用于第 1 页，且必须和当前视图口径完全一致。 */
   const unfilteredPageSnapshotRef = useRef<UnfilteredPageSnapshot | null>(null);
@@ -805,7 +905,7 @@ export function BasicDetailPanel({
 
   useEffect(() => {
     if (!clientPaginationEnabled || detailAll || safePage !== 1 || localEntries.length === 0) return;
-    if (readUrlDetailFilters()) return;
+    if (readDetailFilters()) return;
     const current = unfilteredPageSnapshotRef.current;
     if (current?.key === unfilteredSnapshotKey && current.entries === localEntries) return;
     unfilteredPageSnapshotRef.current = {
@@ -815,7 +915,7 @@ export function BasicDetailPanel({
       originalCount: localOriginalCount,
       at: Date.now(),
     };
-  }, [clientPaginationEnabled, detailAll, localEntries, localOriginalCount, localTotalCount, readUrlDetailFilters, safePage, unfilteredSnapshotKey]);
+  }, [clientPaginationEnabled, detailAll, localEntries, localOriginalCount, localTotalCount, readDetailFilters, safePage, unfilteredSnapshotKey]);
 
   useEffect(() => {
     if (!initialClientDetailCacheHint) return;
@@ -879,9 +979,24 @@ export function BasicDetailPanel({
    * 带筛选的放在 `:f:` 后缀的桶里，互不覆盖 —— 取消筛选时不需要重拉整窗口那份。
    */
   const [allViewFiltersJson, setAllViewFiltersJson] = useState(() => {
-    if (typeof window === "undefined") return "";
-    return new URL(window.location.href).searchParams.get("filters") ?? "";
+    const initial = initialServerFiltersProp ?? {};
+    return Object.keys(initial).length > 0 ? JSON.stringify(initial) : "";
   });
+  /**
+   * 换作用域（账户 / 明细·投资口径）＝另一份筛选：在**渲染期**一次性换成本轮 props。
+   *
+   * 不能放进 effect：React 先跑子组件（表格）的 effect，表格那时还拿着上一账户的
+   * `initialTableFilters` 做 hydration，会把旧勾选态上抛给新作用域（还会 PUT 落库）；
+   * 「全部」模式下这里若继续沿用旧 `allViewFiltersJson`，新账户还会按旧条件取整份
+   * ——结果就是用户报的「换账户后筛选跟着过去，新账户一条都不显示」。
+   */
+  if (filterScopeRef.current !== accountScopeKey) {
+    filterScopeRef.current = accountScopeKey;
+    const nextServer = initialServerFiltersProp ?? {};
+    setDetailServerFilters(nextServer);
+    setDetailDisplayFilters((initialTableFiltersProp ?? {}) as Record<string, string[]>);
+    setAllViewFiltersJson(Object.keys(nextServer).length > 0 ? JSON.stringify(nextServer) : "");
+  }
   const allViewFilters = useMemo(
     () => parseDetailFiltersParam(allViewFiltersJson),
     [allViewFiltersJson],
@@ -958,9 +1073,20 @@ export function BasicDetailPanel({
    * 也由服务端算好，原样返回；复用 `__all_cash__` 那份时才需要筛出本账户的行并
    * 本地补算余额。
    */
+  const scopedSharedEntriesCacheRef = useRef<WeakMap<DetailEntry[], Map<string, DetailEntry[]>>>(new WeakMap());
   const scopeEntriesOf = useCallback((shared: DetailEntry[]) => {
     if (!reuseSharedAllCash) return shared;
     const fromDay = detailDateRange.from;
+    const cacheKey = JSON.stringify([
+      accountId,
+      accountKind ?? "",
+      businessTodayKey,
+      fromDay,
+      openingBalance,
+    ]);
+    const cachedByScope = scopedSharedEntriesCacheRef.current.get(shared);
+    const cached = cachedByScope?.get(cacheKey);
+    if (cached) return cached;
     const own = shared.filter((entry) => {
       if (
         entry.accountId !== accountId
@@ -971,7 +1097,11 @@ export function BasicDetailPanel({
       if (!fromDay) return true;
       return formatDateUtc(getDetailEntryDisplayDate(entry, accountId)) >= fromDay;
     });
-    return foldRunningBalancesInDescOrder(own, accountId, accountKind, businessTodayKey, openingBalance);
+    const folded = foldRunningBalancesInDescOrder(own, accountId, accountKind, businessTodayKey, openingBalance);
+    const nextByScope = cachedByScope ?? new Map<string, DetailEntry[]>();
+    nextByScope.set(cacheKey, folded);
+    if (!cachedByScope) scopedSharedEntriesCacheRef.current.set(shared, nextByScope);
+    return folded;
   }, [accountId, accountKind, businessTodayKey, detailDateRange.from, openingBalance, reuseSharedAllCash]);
 
   const lastAppliedAllRef = useRef<{
@@ -1106,7 +1236,7 @@ export function BasicDetailPanel({
   ) => {
     if (!clientPaginationEnabled) return;
     const requestPage = pageOverride ?? safePage;
-    const urlFilters = readUrlDetailFilters();
+    const urlFilters = readDetailFilters();
     const filtersSignature = urlFilters ? JSON.stringify(urlFilters) : "";
     const requestKey = buildDetailPageRequestKey(requestPage, pageSize, detailAll);
     if (detailAll) {
@@ -1169,6 +1299,7 @@ export function BasicDetailPanel({
     // 不带 `no-store`：接口发了 ETag，刷新/重进时浏览器会带 If-None-Match 回来，
     // 没变就 304 用本地副本。
     setIsPageLoading(!cached);
+    pageFetchInFlightRef.current += 1;
     void (async () => {
       let payload: DetailPagePayload;
       try {
@@ -1187,7 +1318,20 @@ export function BasicDetailPanel({
         return;
       }
       // 期间又翻页 / 改了条件：这份结果已经不是用户要看的那一页。
-      if (requestKey !== detailPageKeyRef.current) return;
+      if (requestKey !== detailPageKeyRef.current) {
+        // 自适应可能在请求途中改掉页大小（筛选 chip 出现 / 消失都会让工具栏多一行），
+        // 这一页于是被丢弃；取数 effect 的 key 已经记成新的，不会自己再来一次。
+        // 手上没有其它请求时按当前身份补取一次，别让表格停在「暂无记录」。
+        const droppedKey = detailPageKeyRef.current;
+        window.setTimeout(() => {
+          if (!droppedKey || detailPageKeyRef.current !== droppedKey) return;
+          if (pageFetchInFlightRef.current > 0) return;
+          if (droppedRetryKeyRef.current === droppedKey) return;
+          droppedRetryKeyRef.current = droppedKey;
+          reloadDetailPageRef.current?.();
+        }, 0);
+        return;
+      }
       if (cached) {
         const unchanged =
           cached.totalCount === payload.totalCount
@@ -1205,8 +1349,12 @@ export function BasicDetailPanel({
       if (payload.totalCount != null) setLocalTotalCount(payload.totalCount);
       locatingDateRef.current = false;
       setIsPageLoading(false);
-    })();
-  }, [accountId, applyDetailAllSnapshot, buildAllViewFilters, buildDetailPageRequestKey, buildPageFilters, clientPaginationEnabled, detailAll, detailAllKey, detailAllRangeKey, hasDetailDateRange, hideBalanceReconcile, hideMoneyIncome, implicitFilters, pageSize, readCachedDetailPage, readUrlDetailFilters, resolveDetailCacheScope, safePage, serverDateRangeKey, t]);
+    })().finally(() => {
+      // 无论成功、失败还是被 abort（快速切页 / 改筛选），都算这一趟结束了，
+      // 自适应可以重新接受视口容量变化。
+      pageFetchInFlightRef.current = Math.max(0, pageFetchInFlightRef.current - 1);
+    });
+  }, [accountId, applyDetailAllSnapshot, buildAllViewFilters, buildDetailPageRequestKey, buildPageFilters, clientPaginationEnabled, detailAll, detailAllKey, detailAllRangeKey, hasDetailDateRange, hideBalanceReconcile, hideMoneyIncome, implicitFilters, pageSize, readCachedDetailPage, readDetailFilters, resolveDetailCacheScope, safePage, serverDateRangeKey, t]);
 
   /**
    * 表头「收益」开关：写回 URL（刷新/分享后口径不变），然后按新口径把表格重取一次。
@@ -1247,55 +1395,122 @@ export function BasicDetailPanel({
    * 行为不倒退。
    */
   const [tableFilterOptionRows, setTableFilterOptionRows] = useState<DetailEntry[] | undefined>(undefined);
+  /**
+   * 上面这份候选项是否已经覆盖「时间轴窗口内的整份记录」。
+   *
+   * 后台备料按 5000 行一块到达：只拿到几块时，漏斗里的候选值只是其中一部分，
+   * 勾选框的「取消一项＝排除它」会把没列出来的值一起排掉（筛出来只剩几百行）。
+   * 未到齐时 `TableColumnFilter` 会禁用勾选框，等备料补齐再恢复反选。
+   */
+  const [tableFilterOptionRowsComplete, setTableFilterOptionRowsComplete] = useState(true);
+  /** 漏斗打开期间订阅备料进度用的退订函数（备料齐了就退订）。 */
+  const tableFilterOptionsStopRef = useRef<(() => void) | null>(null);
   // 换账户 / 换时间窗口 / 切收益口径：旧行集不能继续当候选值，否则会在新账户的漏斗里
   // 列出上一个账户的分类与账户名。下一次打开漏斗自然取到新的快照。
   useEffect(() => {
     setTableFilterOptionRows(undefined);
+    setTableFilterOptionRowsComplete(true);
+    tableFilterOptionsStopRef.current?.();
+    tableFilterOptionsStopRef.current = null;
     // 换了账户 / 窗口 / 筛选口径：上一份「整份已到齐」的结论作废，徽标先回到服务端口径。
     setAllSnapshotDone(false);
   }, [detailAllKey, detailAllRangeKey, detailAllViewKey]);
-  const handleTableFilterColumnOpen = useCallback(() => {
+  useEffect(() => () => {
+    tableFilterOptionsStopRef.current?.();
+    tableFilterOptionsStopRef.current = null;
+  }, []);
+  const handleTableFilterColumnOpen = useCallback((columnKey: string | null) => {
+    // 弹层关掉：停掉候选值的分块订阅，别再为每一块重算一次候选值 / 重渲染整表。
+    // 已经拿到的行集留着，下次打开先按它渲染，再补齐。
+    if (!columnKey) {
+      tableFilterOptionsStopRef.current?.();
+      tableFilterOptionsStopRef.current = null;
+      return;
+    }
+    // 「全部」模式：表格 rows 本身就是整份结果集，候选值天然完整，不需要快照。
+    if (detailAll) return;
     // 候选值要按**第二层**（时间轴窗口内未筛的行）给，否则「全部 + 已筛选」时手上
     // 只有结果集那几百行，漏斗里就只剩当前这个值，再也换不回别的账户 / 分类。
-    // 整窗口那份缓存还在（先看过不筛的全部）就顺手用它；没有就让表格按自己的行兜底，
-    // 绝不为了候选值再拉一遍整窗口。
-    const snapshot = peekDetailAll<DetailEntry>(detailAllKey);
-    if (!snapshot || snapshot.entries.length === 0) return;
-    const windowed = filterEntriesByRange(scopeEntriesOf(snapshot.entries), detailAllRangeKey);
-    setTableFilterOptionRows(windowed.length > 0 ? windowed : undefined);
-  }, [detailAllKey, detailAllRangeKey, scopeEntriesOf]);
+    const applySnapshot = (snapshot: { entries: DetailEntry[]; totalCount: number; loadedCount: number; done: boolean }) => {
+      const windowed = filterEntriesByRange(scopeEntriesOf(snapshot.entries), detailAllRangeKey);
+      setTableFilterOptionRows(windowed.length > 0 ? windowed : undefined);
+      // 行到齐（或任务已结束）才算「完整集合」；分块途中不打开反选。
+      const total = Number.isFinite(snapshot.totalCount) ? snapshot.totalCount : snapshot.entries.length;
+      setTableFilterOptionRowsComplete(snapshot.done || snapshot.loadedCount >= total);
+    };
+    const cached = peekDetailAll<DetailEntry>(detailAllKey);
+    if (cached) applySnapshot(cached);
+    if (cached?.done) return;
+    // 备料还没到齐：打开漏斗这一刻立刻把它拉起来（不等 idle 定时器），
+    // 分块到达时把候选值补齐，用户不用关掉再开一次才看到全部分类。
+    const scope = resolveDetailCacheScope();
+    if (scope.key !== detailAllKey) return;
+    const started = ensureDetailAll<DetailEntry>({
+      key: detailAllKey,
+      accountId: scope.accountId,
+      range: detailAllRangeKey,
+      filters: implicitFilters,
+      errorMessage: t("basicDetail.loadFailed"),
+    });
+    if (started.entries.length > 0) applySnapshot(started);
+    tableFilterOptionsStopRef.current?.();
+    tableFilterOptionsStopRef.current = subscribeDetailAll<DetailEntry>(detailAllKey, (snapshot) => {
+      applySnapshot(snapshot);
+      if (!snapshot.done) return;
+      tableFilterOptionsStopRef.current?.();
+      tableFilterOptionsStopRef.current = null;
+    });
+  }, [detailAll, detailAllKey, detailAllRangeKey, implicitFilters, resolveDetailCacheScope, scopeEntriesOf, t]);
+
+  const persistDetailFilters = useCallback((
+    display: Record<string, string[]>,
+    server: DetailFilterDict,
+  ) => {
+    const scopeKey = detailFilterScopeKey(accountId, isInvestAccount);
+    void fetch("/api/v1/transactions/detail/filters", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ scopeKey, display, server }),
+    }).then((response) => {
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    }).catch((error) => {
+      console.error("Save detail table filters failed:", error);
+    });
+  }, [accountId, isInvestAccount]);
 
   /**
-   * 表头列筛选在分页模式下的落点：**下推服务端**，作用于「时间轴范围内的全部记录」，
-   * 而不是当前这一页；「全部」模式整份已在本地，仍由表格自己筛（`remoteTableFilters`）。
+   * 分页模式下表头筛选下推服务端，作用于时间轴窗口内的全部记录；「全部」模式保留本地
+   * 筛选，以免为候选值额外取一份未筛行集。
    *
-   * 为什么走整页刷新（router.replace + RSC 重渲染）而不是 `reloadDetailPage`：
-   * 分页模式的第一页和「共 N 条」是 RSC 按查询串直出的，页码 / 合计 / 余额折叠加总
-   * 都必须和服务端同一口径重算。只在客户端换一页会把「共 N 条」留在旧值上。
+   * 2026-11-29 起条件不写 URL：本地 state（`detailServerFilters` / `detailDisplayFilters`）
+   * 是唯一真源，同时异步 PUT 到 `DetailFilterState` 供 RSC 首屏恢复。
    */
   const handleTableFiltersChange = useCallback((next: {
     display: Partial<Record<string, string[]>>;
     server: DetailFilterDict;
   }) => {
-    if (typeof window === "undefined") return;
-    const url = new URL(window.location.href);
-    const currentDisplayJson = url.searchParams.get("tableFilters") ?? "";
-    const currentFiltersJson = url.searchParams.get("filters") ?? "";
     // 展示值口径：只用来恢复漏斗勾选态。
-    const nextDisplayJson = Object.keys(next.display).length > 0 ? JSON.stringify(next.display) : "";
+    const nextDisplay = Object.fromEntries(
+      Object.entries(next.display ?? {}).filter((entry): entry is [string, string[]] =>
+        Array.isArray(entry[1]) && entry[1].length > 0),
+    ) as Record<string, string[]>;
     // 服务端口径：保留查找窗 / 收益开关这类非表头条件，只替换表头那几个 key。
-    const merged: DetailFilterDict = { ...(parseDetailFiltersParam(url.searchParams.get("filters")) ?? {}) };
+    const previousServer = detailServerFiltersRef.current;
+    const previousDisplay = detailDisplayFiltersRef.current;
+    const merged: DetailFilterDict = { ...previousServer };
     for (const key of TABLE_FILTER_SERVER_KEYS) delete merged[key];
     Object.assign(merged, next.server);
-    const nextFiltersJson = Object.keys(merged).length > 0 ? JSON.stringify(merged) : "";
-    // 从 URL 恢复勾选态后，组件会主动把同一份条件再抛一次；一模一样就别再取一遍。
-    if (nextDisplayJson === currentDisplayJson && nextFiltersJson === currentFiltersJson) {
+    // 表格挂载后会把初值再抛一次；一模一样就别重取、别重存。
+    if (
+      detailFilterSignature(nextDisplay) === detailFilterSignature(previousDisplay)
+      && detailFilterSignature(merged) === detailFilterSignature(previousServer)
+    ) {
       return;
     }
     // 进入筛选时留住未筛选的第 1 页：后台整份缓存还没到齐时，取消筛选不能让用户
     // 干等服务端。快照只存一页，口径键不同就自动失效。
-    const enteringFilter = !currentFiltersJson && !!nextFiltersJson;
-    const clearingFilter = !!currentFiltersJson && !nextFiltersJson;
+    const enteringFilter = !hasResultSetFilter(previousServer) && hasResultSetFilter(merged);
+    const clearingFilter = hasResultSetFilter(previousServer) && !hasResultSetFilter(merged);
     if (enteringFilter && clientPaginationEnabled && !detailAll && safePage === 1 && localEntries.length > 0) {
       unfilteredPageSnapshotRef.current = {
         key: unfilteredSnapshotKey,
@@ -1305,16 +1520,22 @@ export function BasicDetailPanel({
         at: Date.now(),
       };
     }
-    if (nextDisplayJson) url.searchParams.set("tableFilters", nextDisplayJson);
-    else url.searchParams.delete("tableFilters");
-    if (nextFiltersJson) url.searchParams.set("filters", nextFiltersJson);
-    else url.searchParams.delete("filters");
-    // 条件变了，页码回到第一页。参数名是 `detailPage`（见 onPersist），不是 `page`：
-    // 删错名字等于没删，地址栏会带着旧页码让 RSC 按新条件取第 5 页。
-    url.searchParams.delete("detailPage");
-    const nextHref = `${url.pathname}${url.search}${url.hash}`;
-    // 分页模式下列表由本组件持有，RSC 重渲染不会覆盖它 —— 必须自己按新口径取一次。
-    replaceCurrentRouteUrl(nextHref);
+    // 本地状态先对齐（ref 同步赋值：紧接着的请求要按新条件发出、并按新条件算页身份），
+    // 落库走后台，界面不等网络。
+    detailDisplayFiltersRef.current = nextDisplay;
+    detailServerFiltersRef.current = merged;
+    setDetailDisplayFilters(nextDisplay);
+    setDetailServerFilters(merged);
+    persistDetailFilters(nextDisplay, merged);
+    // 地址栏只留浏览位置：老链接上残留的筛选参数一并清掉，页码回到第一页。
+    // 参数名是 `detailPage`（见 onPersist），不是 `page`：删错名字等于没删。
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("tableFilters");
+      url.searchParams.delete("filters");
+      url.searchParams.delete("detailPage");
+      replaceCurrentRouteUrl(`${url.pathname}${url.search}${url.hash}`);
+    }
     // 取消筛选：先同步把刚才那一帧的未筛选第 1 页放回去，用户立刻看到全量记录；
     // 服务端重取和后台缓存补料照常在后面跑，回来后按同一口径校正行数 / 合计。
     if (clearingFilter && clientPaginationEnabled && !detailAll && safePage === 1) {
@@ -1333,13 +1554,14 @@ export function BasicDetailPanel({
       }
       unfilteredPageSnapshotRef.current = null;
     }
-    // 「全部」模式：整份加载按第三层结果集取数（见 `detailAllViewKey`）。条件刚写进
-    // URL，这里把口径状态推过去，加载 effect 会按新 key 重取一份；旧口径那份留在
+    // 「全部」模式：整份加载按第三层结果集取数（见 `detailAllViewKey`）。条件已在
+    // `allViewFiltersJson` 里，加载 effect 会按新 key 重取一份；旧口径那份留在
     // 它自己的缓存桶里，切回去不用重拉。表格此刻仍按本地行先筛，等新结果到齐再整体换。
     if (detailAll) {
-      setAllViewFiltersJson(nextFiltersJson);
+      setAllViewFiltersJson(detailFilterSignature(merged) ? JSON.stringify(merged) : "");
       return;
     }
+    if (!clientPaginationEnabled) return;
     // 条件变了，旧页码没有意义；页码回第 1 页与「按新条件重取」是两件事——
     // 以前这里在非第 1 页直接 return，指望分页状态变更顺手触发一次取数，
     // 但 ref 身份没对齐时那次取数会被过期判定丢掉，界面就停在旧结果上
@@ -1348,7 +1570,7 @@ export function BasicDetailPanel({
     // 先把「当前页身份」对齐到新条件，否则请求回来的结果会被过期判定（requestKey !== ref）丢掉。
     detailPageKeyRef.current = buildDetailPageRequestKey(1, pageSize, detailAll);
     reloadDetailPage(undefined, undefined, false, 1);
-  }, [buildDetailPageRequestKey, clientPaginationEnabled, detailAll, goDetailPage, localEntries, localOriginalCount, localTotalCount, pageSize, reloadDetailPage, safePage, unfilteredSnapshotKey]);
+  }, [buildDetailPageRequestKey, clientPaginationEnabled, detailAll, goDetailPage, localEntries, localOriginalCount, localTotalCount, pageSize, persistDetailFilters, reloadDetailPage, safePage, unfilteredSnapshotKey]);
 
   /**
    * 只改行文本（备注 / 分类 / 标签…）时的最低限度刷新，只在索引分页视图使用：
@@ -1585,6 +1807,65 @@ export function BasicDetailPanel({
   }, [accountId, accountScopeKey, clientPaginationEnabled, entries, focusEntryId, initialAutoFit, initialDateRange, initialDetailAll, initialPage, initialRangeKey, normalizedInitialPageSize, originalCount, replaceDetailPagination, totalCount]);
 
   useEffect(() => {
+    const handleOptimisticRowPatch = (event: Event) => {
+      const detail = (event as CustomEvent<OptimisticDetailRowPatchDetail>).detail;
+      if (!detail?.transactionId || !detail.entryId) return;
+      if (detail.phase === "apply" && detail.patch) {
+        const current = localEntries.find((entry) => entry.id === detail.entryId);
+        let runningBalances: Map<string, number | null | undefined> | undefined;
+        if (current) {
+          const keys = Object.keys(detail.patch);
+          const nextRows = localEntries.map((entry) => (
+            entry.id === detail.entryId ? { ...entry, ...detail.patch } as DetailEntry : entry
+          ));
+          if (
+            detail.recalculateBalance
+            && accountId === detail.recalculateBalance.accountId
+            && !allViewResultFiltered
+            && Object.keys(detailServerFiltersRef.current).length === 0
+          ) {
+            runningBalances = new Map(localEntries.map((entry) => [entry.id, entry.runningBalance]));
+            const recalculated = recalculateLoadedRunningBalancesFromSnapshot(
+              nextRows,
+              accountId,
+              accountKind,
+              detail.recalculateBalance.todayKey ?? businessTodayKey,
+              localEntries,
+            );
+            if (recalculated) nextRows.splice(0, nextRows.length, ...recalculated);
+          }
+          optimisticRowSnapshotsRef.current.set(detail.transactionId, {
+            entryId: detail.entryId,
+            previous: Object.fromEntries(keys.map((key) => [
+              key,
+              (current as unknown as Record<string, unknown>)[key],
+            ])),
+            runningBalances,
+          });
+          setLocalEntries(nextRows);
+        }
+        return;
+      }
+      const snapshot = optimisticRowSnapshotsRef.current.get(detail.transactionId);
+      optimisticRowSnapshotsRef.current.delete(detail.transactionId);
+      if (detail.phase !== "rollback" || !snapshot) return;
+      setLocalEntries((rows) => rows.map((entry) => (
+        entry.id === snapshot.entryId || snapshot.runningBalances?.has(entry.id)
+          ? {
+              ...entry,
+              ...(entry.id === snapshot.entryId ? snapshot.previous : {}),
+              ...(snapshot.runningBalances?.has(entry.id)
+                ? { runningBalance: snapshot.runningBalances.get(entry.id) }
+                : {}),
+            } as DetailEntry
+          : entry
+      )));
+    };
+    window.addEventListener(DETAIL_ROW_OPTIMISTIC_PATCH_EVENT, handleOptimisticRowPatch);
+    return () => window.removeEventListener(DETAIL_ROW_OPTIMISTIC_PATCH_EVENT, handleOptimisticRowPatch);
+  }, [accountId, accountKind, allViewResultFiltered, businessTodayKey, localEntries]);
+
+  useEffect(() => {
     const handleFinanceChange = (event: Event) => {
       const detail = (event as CustomEvent<FinanceDataChangedDetail>).detail ?? {};
       // ① 行情 / 净值 / 开机巡检：明细行一行都没变，不刷界面也不作废缓存。
@@ -1628,6 +1909,40 @@ export function BasicDetailPanel({
         return;
       }
 
+      if (detail.detailCachePatched) {
+        // 保存前已经把可见行与各作用域缓存就地改过，这里默认不再重取 —— 这是
+        // 「最小刷新」的来源。只有两种情况本地补丁算不出服务端口径，必须落回普通刷新：
+        //   ① 当前视图带表头筛选：改分类 / 对向方 / 标签可能让这一行进出结果集；
+        //   ② 转账只改对方账户：这一行已经不属于原对方账户，正看着那个账户时同理。
+        // 分页视图落回 ③ 只重取当前一页；只有「全部」+ 筛选才会整份重拉。
+        const filteredView = hasResultSetFilter(
+          detailAll ? allViewFilters : detailServerFiltersRef.current,
+        );
+        const rowLeftThisAccount = (detail.balanceAccountIds ?? []).includes(accountId);
+        const balanceAccountIds = detail.balanceAccountIds ?? eventAccountIds;
+        if ((showRunningBalance ?? !isInvestAccount) && detail.balanceChanged !== false) {
+          invalidateDetailOpeningBalance(
+            balanceAccountIds.length > 0 ? balanceAccountIds : undefined,
+          );
+        }
+        if (!filteredView && !rowLeftThisAccount) {
+          // 这一行已经不属于的账户：它们的整份缓存里不该再有这条，丢掉让下次重取。
+          // 当前视图照旧用补丁后的行，不触发任何重取。
+          const foreignBalanceKeys = (detail.balanceAccountIds ?? [])
+            .filter((id) => id !== accountId);
+          if (foreignBalanceKeys.length > 0) {
+            dropDetailAllCache(
+              foreignBalanceKeys.flatMap((id) => [
+                detailAllCacheKey(id),
+                `${detailAllCacheKey(id)}:hideIncome`,
+              ]),
+              { entryIds: detail.entryIds, includeVariants: true },
+            );
+          }
+          return;
+        }
+      }
+
       // ③ 只改行文本：行数 / 排序 / 逐笔余额 / 总条数都不变。
       //    索引分页视图 → 取回当前页完整行、按 id 覆盖，零整份重拉、零期初余额重算；
       //    不命中当前视图 → 只让受影响账户的缓存失效，界面一行不动；
@@ -1650,6 +1965,7 @@ export function BasicDetailPanel({
       const cacheChangeOptions = {
         entryIds: detail.entryIds,
         deletedEntryIds,
+        includeVariants: true,
       };
       dropDetailAllCache(affectedKeys, cacheChangeOptions);
       if (isBulkFinanceEntryChange(detail)) invalidateDetailAll(affectedKeys, cacheChangeOptions);
@@ -1705,7 +2021,7 @@ export function BasicDetailPanel({
     return () => {
       window.removeEventListener(FINANCE_DATA_CHANGED_EVENT, handleFinanceChange);
     };
-  }, [accountId, accountKind, clientPaginationEnabled, detailAll, detailDateRange, isInvestAccount, loadOriginalCount, localEntries, openingBalance, refreshOnGlobalEvent, refreshTextOnlyPage, reloadDetailPage, router, scopeAccountIds, showRunningBalance]);
+  }, [allViewFilters, accountId, accountKind, clientPaginationEnabled, detailAll, detailDateRange, isInvestAccount, loadOriginalCount, localEntries, openingBalance, refreshOnGlobalEvent, refreshTextOnlyPage, reloadDetailPage, router, scopeAccountIds, showRunningBalance]);
 
   // 取数实现放进 ref：下面这个 effect 只在「页码 / 页大小 / 时间范围」变的那一刻重取。
   // 不能把 reloadDetailPage 当依赖 —— 它随 openingBalancePending、缓存快照、期初余额换
@@ -1744,8 +2060,13 @@ export function BasicDetailPanel({
     const rscPage = rscPageWindowRef.current;
     if (
       !detailAll
-      && safePage === 1
+      // `count === 0` = 首屏这一页没有行（侧栏带 `_detailCache=1` 时 RSC 故意不带行，
+      // 交给客户端从缓存 / 接口取）。不能当成「服务端已经给了这一页」直接收工，
+      // 否则切回一个存过筛选的账户时，唯一那次取数被丢弃后就再也没人补，表格停在
+      // 「暂无记录」。
       && rscPage != null
+      && rscPage.count > 0
+      && safePage === 1
       && rscPage.accountId === accountId
       && rscPage.rangeKey === serverDateRangeKey
       && rscPage.count >= Math.min(pageSize, localTotalCount)
@@ -1758,7 +2079,12 @@ export function BasicDetailPanel({
     const controller = new AbortController();
     reloadDetailPageRef.current(controller.signal, undefined, initialEntriesFromClientCache);
 
-    return () => controller.abort();
+    // 不在这里 abort：这一帧里 accountId / 页大小 / 行数每变一次 effect 就会重跑，
+    // 清理掉还没回来的请求之后，key 守卫又认定「这一页已经取过了」，那一次取数
+    // 就彻底没了（切回存过筛选的账户时表格停在上一账户的行）。响应本身按
+    // `requestKey === detailPageKeyRef.current` 校验，身份变了的一样会被丢掉，
+    // 所以留着它跑完是安全的。
+    return;
   }, [accountId, clientPaginationEnabled, detailAll, hasDetailDateRange, initialDateRange, initialEntriesFromClientCache, localEntries, localTotalCount, pageSize, safePage, serverDateRangeKey]);
 
   // 时间轴两端（双滑块的可拖范围）永远取自**全量**数据：不受时间范围本身、也不受
@@ -2199,10 +2525,11 @@ export function BasicDetailPanel({
           dateRangeBoundsLoading={serverDateBoundsLoading}
           onDateRangeChange={handleDetailDateRangeChange}
           detailQueryRange={hasDetailDateRange ? serverDateRangeKey : undefined}
-          // 表头列筛选：分页模式 -> 下推服务端（作用于时间轴内的全部记录）；
-          // 「全部」模式整份都在本地，保持表格自己的本地筛选。
+          // 分页时下推服务端；「全部」已有完整行集，本地筛选保持即时响应。
           remoteTableFilters={!detailAll}
-          initialTableFilters={initialTableFilters}
+          // 勾选态的唯一真源在本组件（初值来自服务端保存的那份）：从「全部」切回
+          // 按页、表格重挂载都读它，不再回地址栏找。
+          initialTableFilters={detailDisplayFilters}
           onTableFiltersChange={handleTableFiltersChange}
           // 筛选徽标按服务端口径报「筛选后/全部」：分页模式下表格只有一页行，
           // 按页内行数算会显示成「23/23」，跟筛选无关。「全部」模式整份在本地，
@@ -2217,6 +2544,7 @@ export function BasicDetailPanel({
           // 分页模式下 `rows` 只有当前页：漏斗候选值单独用「时间轴范围内的整份记录」
           // 汇总，打开漏斗时取一次最新快照。
           filterOptionRows={tableFilterOptionRows}
+          filterOptionRowsComplete={tableFilterOptionRowsComplete}
           onFilterColumnOpen={handleTableFilterColumnOpen}
           reconcileEnabled={showReconcile}
           // 有明细筛选时列表由 RSC 的 entries prop 持有，DetailViewClient 的
@@ -2273,9 +2601,8 @@ export function BasicDetailPanel({
                       loadRows: fullRangeExport
                         ? async ({ start, end }) => {
                           const params = new URLSearchParams({ accountId, export: "1" });
-                          // 导出是独立的只读动作：URL 的 filters / tableFilters 只用来
-                          // 恢复表格漏斗，绝不进入导出口径；range 也只取弹层里选的
-                          // 那一段，不是表格的显示范围。
+                          // 导出是独立的只读动作：表头筛选（现在存在服务端）与表格时间轴
+                          // 都不进入导出口径；range 只取弹层里选的那一段。
                           if (start || end) params.set("range", `${start}~${end}`);
                           const response = await fetch(`/api/v1/transactions/detail?${params.toString()}`, { cache: "no-store" });
                           const payload = await response.json().catch(() => null);

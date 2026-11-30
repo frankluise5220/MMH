@@ -839,7 +839,7 @@ export function SidebarClient({
       const detail = (event as CustomEvent<FinanceDataChangedDetail>).detail;
       // Remark-only edits do not change balances: skip the sidebar refresh.
       if (detail?.balanceChanged === false) return;
-      const scopedIds = Array.from(new Set((detail?.accountIds ?? []).map((id) => String(id ?? "").trim()).filter(Boolean)));
+      const scopedIds = Array.from(new Set((detail?.balanceAccountIds ?? detail?.accountIds ?? []).map((id) => String(id ?? "").trim()).filter(Boolean)));
       if (scopedIds.length > 0) {
         if (pendingScopedAccountIds.current !== "full") {
           const current = pendingScopedAccountIds.current;
