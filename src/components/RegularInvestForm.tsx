@@ -106,6 +106,28 @@ function getRegularInvestSaveErrorMessage(
   return result?.error || result?.message || t("regularInvest.alert.saveFailed");
 }
 
+/**
+ * 新建计划的默认保存通道：调用方既没传 server action 也没传 apiAction 时（例如
+ * 「基金资料」页就地新增本基金的计划），直接打同一个 REST 接口。
+ * 以前这种情况会弹「保存入口未配置」，等于资料页的新增按钮永远存不下来。
+ */
+async function postRegularInvestCreate(
+  payload: any,
+): Promise<{ ok: boolean; error?: string; message?: string; code?: string }> {
+  try {
+    const res = await fetch("/api/v1/regular-invest", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => null);
+    if (!data) return { ok: false, error: `HTTP ${res.status}` };
+    return data as { ok: boolean; error?: string; message?: string; code?: string };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "" };
+  }
+}
+
 function toDateInput(value?: string | Date | null): string {
   if (!value) return "";
   const date = value instanceof Date ? value : new Date(value);
@@ -1284,7 +1306,7 @@ export function RegularInvestForm({
             setActualOpen(false);
             resetForm();
           }
-        } else if (apiAction) {
+        } else {
           const payload = {
             accountId: formData.accountId,
             taskType: formData.taskType,
@@ -1317,7 +1339,7 @@ export function RegularInvestForm({
             skipPendingPreceding: formData.skipPendingPreceding,
           };
 
-          const res = await apiAction(payload);
+          const res = apiAction ? await apiAction(payload) : await postRegularInvestCreate(payload);
           if (!res.ok) {
             window.alert(getRegularInvestSaveErrorMessage(res, t));
             return;
@@ -1330,8 +1352,6 @@ export function RegularInvestForm({
             setActualOpen(false);
             resetForm();
           }
-        } else {
-          window.alert(t("regularInvest.alert.noSaveEntry"));
         }
       }
     } catch (err) {
