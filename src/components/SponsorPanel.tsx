@@ -1,5 +1,6 @@
 "use client";
 import { ModalLayer } from "@/components/ModalLayer";
+import { SponsorAutoPay } from "@/components/SponsorAutoPay";
 
 import { useEffect, useState } from "react";
 import Image from "next/image";
@@ -37,8 +38,47 @@ export function SponsorPanel() {
   const [selectedTierId, setSelectedTierId] = useState<(typeof TIERS)[number]["id"]>("19.90");
   const [qrFailedById, setQrFailedById] = useState<Partial<Record<(typeof TIERS)[number]["id"], boolean>>>({});
   const [zoomedTierId, setZoomedTierId] = useState<(typeof TIERS)[number]["id"] | null>(null);
+  const [tipServiceAvailable, setTipServiceAvailable] = useState(false);
+  const [tipChannels, setTipChannels] = useState<{ alipay: boolean; afdian: boolean }>({
+    alipay: false,
+    afdian: false,
+  });
+
+  // The author-hosted tip service is optional: when it is not configured the
+  // panel keeps the fixed-amount QR codes and the manual reconciliation flow.
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/v1/sponsor/tips/intent", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (cancelled) return;
+        setTipServiceAvailable(Boolean(json?.data?.available));
+        setTipChannels({
+          alipay: Boolean(json?.data?.channels?.alipay),
+          afdian: Boolean(json?.data?.channels?.afdian),
+        });
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setTipServiceAvailable(false);
+        setTipChannels({ alipay: false, afdian: false });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const selectedTier = TIERS.find((tier) => tier.id === selectedTierId) ?? TIERS[1];
+  const autoTitleKey = tipChannels.afdian
+    ? tipChannels.alipay
+      ? "settings.sponsor.auto.titleBoth"
+      : "settings.sponsor.auto.titleAfdian"
+    : "settings.sponsor.auto.title";
+  const autoDescKey = tipChannels.afdian
+    ? tipChannels.alipay
+      ? "settings.sponsor.auto.descBoth"
+      : "settings.sponsor.auto.descAfdian"
+    : "settings.sponsor.auto.desc";
   const qrHint = selectedTier.id === "custom"
     ? t("settings.sponsor.qrCustomAmountHint")
     : t("settings.sponsor.qrAmountHint", { amount: selectedTier.amount ?? "" });
@@ -88,11 +128,19 @@ export function SponsorPanel() {
         <div className="flex items-start gap-2.5">
           <QrCode className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
           <div>
-            <h3 className="text-sm font-semibold text-slate-800">{t("settings.sponsor.qrGridTitle")}</h3>
-            <p className="mt-1 text-xs text-slate-500">{t("settings.sponsor.qrGridDesc")}</p>
+            <h3 className="text-sm font-semibold text-slate-800">
+              {t(tipServiceAvailable ? autoTitleKey : "settings.sponsor.qrGridTitle")}
+            </h3>
+            <p className="mt-1 text-xs text-slate-500">
+              {t(tipServiceAvailable ? autoDescKey : "settings.sponsor.qrGridDesc")}
+            </p>
           </div>
         </div>
 
+        {tipServiceAvailable ? (
+          <SponsorAutoPay channels={tipChannels} />
+        ) : (
+          <>
         <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
           {TIERS.map((tier) => {
             const active = tier.id === selectedTierId;
@@ -178,6 +226,8 @@ export function SponsorPanel() {
             {t("settings.sponsor.forgotEmail")}
           </button>
         </p>
+          </>
+        )}
       </section>
 
       <section className="rounded-xl border border-slate-200 bg-white px-4 py-4">
