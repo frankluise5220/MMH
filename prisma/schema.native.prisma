@@ -1794,6 +1794,21 @@ model SystemSetting {
   updatedAt DateTime @default(now()) @updatedAt
 }
 
+/// 明细表头筛选的服务端落点（第三层结果集条件）。
+/// 用户裁定 2026-11-29：筛选条件不再写进 URL —— URL 只保留视图 / 时间轴 / 页码，
+/// 筛选由这里保存，RSC 首屏按 (household, user, scope) 直接读出来下推 SQL。
+model DetailFilterState {
+  id          String   @id @default(cuid())
+  householdId String
+  userId      String
+  scopeKey    String
+  payload     String
+  updatedAt   DateTime @default(now()) @updatedAt
+
+  @@unique([householdId, userId, scopeKey])
+  @@index([updatedAt])
+}
+
 model EmailAccount {
   id           String    @id @default(cuid())
   householdId  String

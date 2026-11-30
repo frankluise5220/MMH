@@ -22,6 +22,11 @@ import {
   recomputeAggregateAccountBalance,
   refreshParentAggregateBalance,
 } from "@/lib/server/account-hierarchy";
+import {
+  classifyTransactionEditImpact,
+  TRANSACTION_BALANCE_IMPACT_FIELDS,
+  transactionEditImpactSelect,
+} from "@/lib/transaction-edit-impact";
 
 const FX_CONVERSION_SOURCE = "fx_conversion";
 const BALANCE_ENTRY_PAGE_SIZE = 5000;
@@ -35,33 +40,22 @@ const BALANCE_ANCHOR_MAX_ROWS = 2000;
 const INVESTMENT_CASH_IN_SUBTYPES = [FundSubtype.redeem, FundSubtype.dividend_cash, FundSubtype.switch_out];
 
 export const BALANCE_ENTRY_SELECT = {
-  id: true,
-  date: true,
-  postedAt: true,
-  createdAt: true,
-  dayOrder: true,
-  type: true,
-  amount: true,
-  accountId: true,
-  toAccountId: true,
-  toNote: true,
-  source: true,
-  principalAmount: true,
-  fundProductType: true,
-  fundSubtype: true,
-  fundConfirmDate: true,
-  fundArrivalDate: true,
-  fundArrivalAmount: true,
-  depositInterest: true,
-  depositSourceEntryId: true,
-  deletedAt: true,
-  // 对账锁定锚点：reconciledBalance 非空的行在余额折叠里等价「余额校准」。
-  reconciledAt: true,
-  reconciledBalance: true,
-} as const;
+  ...transactionEditImpactSelect(TRANSACTION_BALANCE_IMPACT_FIELDS),
+} satisfies Prisma.TxRecordSelect;
 
 type BalanceEntryRow = Prisma.TxRecordGetPayload<{ select: typeof BALANCE_ENTRY_SELECT }>;
 export type EntryBalanceChange = { entryId: string; previous?: BalanceEntryRow | null };
+
+/**
+ * Whether a transaction edit changed any persisted field used by account-balance
+ * folding. Text/category/tag edits can skip the balance maintenance path.
+ */
+export function balanceEntrySnapshotChanged(
+  previous: Partial<BalanceEntryRow> | null | undefined,
+  current: Partial<BalanceEntryRow> | null | undefined,
+) {
+  return classifyTransactionEditImpact(previous, current).balance;
+}
 
 type AccountBalanceLike = {
   id: string;
@@ -1066,28 +1060,36 @@ export async function recalcAndSaveAccountBalance(accountId: string) {
   return saved;
 }
 
-export async function applyEntryChangesToAccountBalances(changes: EntryBalanceChange[]) {
+export async function applyEntryChangesToAccountBalances(
+  changes: EntryBalanceChange[],
+  options?: { accountIds?: Iterable<string | null | undefined> },
+) {
   if (changes.length === 0) return;
   // 增量维护允许失败，但失败必须留痕：把涉及的账户标脏，交给后台全量重算。
   // 所有调用点都写成 `void applyEntryChangesToAccountBalances(...).catch(() => {})`，
   // 异常在那里被完全吞掉——这正是「存储余额长期落后于账本，却没有任何补偿
   // 路径」的根源。有了这道兜底，漏一次最多到下一轮维护就被纠正。
-  const dirtyCandidates = new Set<string>();
-  for (const change of changes) {
-    const previous = change.previous ?? null;
-    if (!previous) continue;
-    if (previous.accountId) dirtyCandidates.add(previous.accountId);
-    if (previous.toAccountId && previous.source !== FX_CONVERSION_SOURCE) dirtyCandidates.add(previous.toAccountId);
+  const scopedAccountIds = options?.accountIds
+    ? new Set(Array.from(options.accountIds).map((id) => String(id ?? "").trim()).filter(Boolean))
+    : null;
+  const dirtyCandidates = new Set<string>(scopedAccountIds ?? []);
+  if (!scopedAccountIds) {
+    for (const change of changes) {
+      const previous = change.previous ?? null;
+      if (!previous) continue;
+      if (previous.accountId) dirtyCandidates.add(previous.accountId);
+      if (previous.toAccountId && previous.source !== FX_CONVERSION_SOURCE) dirtyCandidates.add(previous.toAccountId);
+    }
   }
   try {
-    await applyEntryChangesWithLoadedRows(changes);
+    await applyEntryChangesWithLoadedRows(changes, scopedAccountIds);
   } catch (error) {
     logger.warn("account balance incremental apply failed; marking accounts dirty", "account-balance", { error });
     await markAccountBalancesDirty(dirtyCandidates);
   }
 }
 
-async function applyEntryChangesWithLoadedRows(changes: EntryBalanceChange[]) {
+async function applyEntryChangesWithLoadedRows(changes: EntryBalanceChange[], scopedAccountIds?: Set<string> | null) {
   // 单账户重算失败不能静默跳过：标脏，让后台维护重新折叠一次。
   const recalcOrMarkDirty = (accountId: string) =>
     recalcAndSaveAccountBalance(accountId).catch(() => markAccountBalancesDirty([accountId]));
@@ -1106,6 +1108,11 @@ async function applyEntryChangesWithLoadedRows(changes: EntryBalanceChange[]) {
       if (!entry) continue;
       if (entry.accountId) accountIds.add(entry.accountId);
       if (entry.toAccountId && entry.source !== FX_CONVERSION_SOURCE) accountIds.add(entry.toAccountId);
+    }
+  }
+  if (scopedAccountIds) {
+    for (const accountId of Array.from(accountIds)) {
+      if (!scopedAccountIds.has(accountId)) accountIds.delete(accountId);
     }
   }
   if (accountIds.size === 0) return;

@@ -137,7 +137,7 @@ export function LiveAccountBalance({
       const detail = (event as CustomEvent<FinanceDataChangedDetail>).detail;
       // Remark-only edits do not change balances: skip the top-summary refresh.
       if (detail?.balanceChanged === false) return;
-      const scopedIds = Array.from(new Set((detail?.accountIds ?? []).map((id) => String(id ?? "").trim()).filter(Boolean)));
+      const scopedIds = Array.from(new Set((detail?.balanceAccountIds ?? detail?.accountIds ?? []).map((id) => String(id ?? "").trim()).filter(Boolean)));
       if (mode === "account" && accountId && scopedIds.length > 0 && !scopedIds.includes(accountId)) return;
       if (scopedIds.length > 0) {
         if (pendingScopedAccountIds.current !== "full") {

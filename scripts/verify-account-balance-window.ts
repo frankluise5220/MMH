@@ -176,7 +176,57 @@ const redeemDb = {
 
 async function main() {
   process.env.DATABASE_URL ??= "postgresql://mmh:mmh@127.0.0.1:5432/mmh_test";
-  const { foldOversizedBalanceWindow, foldAccountBalanceBatched, computeAccountDisplayBalances } = await import("../src/lib/server/account-balance");
+  const {
+    balanceEntrySnapshotChanged,
+    foldOversizedBalanceWindow,
+    foldAccountBalanceBatched,
+    computeAccountDisplayBalances,
+  } = await import("../src/lib/server/account-balance");
+
+  const balanceSnapshot = {
+    id: "snapshot-entry",
+    date: new Date("2026-11-30T00:00:00.000Z"),
+    postedAt: null,
+    createdAt: new Date("2026-11-30T00:00:00.000Z"),
+    dayOrder: null,
+    type: "expense",
+    amount: 191.4,
+    accountId: "account-1",
+    toAccountId: null,
+    toNote: null,
+    source: "manual",
+    principalAmount: null,
+    fundProductType: null,
+    fundSubtype: null,
+    fundConfirmDate: null,
+    fundArrivalDate: null,
+    fundArrivalAmount: null,
+    depositInterest: null,
+    depositSourceEntryId: null,
+    deletedAt: null,
+    reconciledAt: null,
+    reconciledBalance: null,
+  };
+  assert.equal(
+    balanceEntrySnapshotChanged(balanceSnapshot, { ...balanceSnapshot, categoryId: "new-category" }),
+    false,
+    "Category-only edits must skip account-balance maintenance",
+  );
+  assert.equal(
+    balanceEntrySnapshotChanged(balanceSnapshot, { ...balanceSnapshot, amount: 192.4 }),
+    true,
+    "Amount edits must maintain account balances",
+  );
+  assert.equal(
+    balanceEntrySnapshotChanged(balanceSnapshot, { ...balanceSnapshot, accountId: "account-2" }),
+    true,
+    "Account edits must maintain both account balances",
+  );
+  assert.equal(
+    balanceEntrySnapshotChanged(balanceSnapshot, { ...balanceSnapshot, date: new Date("2026-12-01T00:00:00.000Z") }),
+    true,
+    "Effective-date edits must maintain account balances",
+  );
 
   const oversized = await foldOversizedBalanceWindow(
     oversizedDb as never,

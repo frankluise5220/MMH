@@ -13,6 +13,12 @@ import {
   type EntryBalanceChange,
 } from "@/lib/server/account-balance";
 import { CREDIT_BILL_IMPACT_SELECT, invalidateCreditCardCycleCacheForAccountIds } from "@/lib/server/credit-card-cycle-cache";
+import {
+  classifyTransactionEditImpact,
+  isTransferCounterpartyOnlyBalanceChange,
+  TRANSACTION_LINKED_ASSET_IMPACT_FIELDS,
+  transactionEditImpactSelect,
+} from "@/lib/transaction-edit-impact";
 import { depositLotBelongsToAccount } from "@/lib/server/deposit-lot-options";
 import { isDepositRedemptionDateAllowed, loadDepositLotBalance, loadLatestDepositInterestDate } from "@/lib/server/deposit-lot-balance";
 import { prepareEntryUndo, saveCreatedEntryUndo, saveEntryUndo } from "@/lib/server/entry-undo";
@@ -60,6 +66,7 @@ import { getServerT } from "@/lib/server/i18n";
 import { touchAccountUsage } from "@/lib/server/account-usage";
 import { creditBillEffectiveDate } from "@/lib/credit/billing";
 import { toStatementMonth, toNumber } from "@/lib/date-utils";
+import { INCOME_EXPENSE_INSTITUTION_TYPES } from "@/lib/institution-rules";
 import {
   isPeriodicDepositInterestPayout,
   normalizeDepositInterestPayoutInput,
@@ -3518,15 +3525,24 @@ export async function updateTransactionFromDialog(formData: FormData) {
   try {
     const ctx = await getHouseholdScope();
     const undo = await prepareEntryUndo(prisma, ctx.householdId, [entryId]);
-    const previousBalanceEntry = await prisma.txRecord.findUnique({
+    const previousImpactEntry = await prisma.txRecord.findUnique({
       where: { id: entryId },
-      select: BALANCE_ENTRY_SELECT,
+      select: {
+        ...BALANCE_ENTRY_SELECT,
+        ...CREDIT_BILL_IMPACT_SELECT,
+        ...transactionEditImpactSelect(TRANSACTION_LINKED_ASSET_IMPACT_FIELDS),
+      },
     });
-    // 账单口径快照：只改备注/分类/标签时账单金额与账期都没变，不必重算整卡账单。
-    const billImpactBefore = await prisma.txRecord.findUnique({
-      where: { id: entryId },
-      select: CREDIT_BILL_IMPACT_SELECT,
-    });
+    const previousBalanceEntry = previousImpactEntry;
+    const billImpactBefore = previousImpactEntry;
+    const undoEntryIndex = undo?.entryIds.indexOf(entryId) ?? -1;
+    const originalTagIds = (undoEntryIndex >= 0
+      ? undo?.snapshots[undoEntryIndex]?._entryTagIds as string[] | undefined
+      : undefined) ?? [];
+    const tagsChanged = classifyTransactionEditImpact(
+      { tagIds: originalTagIds },
+      { tagIds },
+    ).presentation;
     let investRecalcAccountId: string | null = null;
     let investRecalcFundCode: string | null = null;
     const fixedAssetAccountId = String(formData.get("fixedAssetAccountId") ?? "").trim();
@@ -3545,7 +3561,9 @@ export async function updateTransactionFromDialog(formData: FormData) {
       if (entry.accountId) touchedAccountIds.add(entry.accountId);
       if (entry.toAccountId) touchedAccountIds.add(entry.toAccountId);
 
-      await replaceEntryTags({ tx, entryId, householdId: entry.householdId, tagIds });
+      if (tagsChanged) {
+        await replaceEntryTags({ tx, entryId, householdId: entry.householdId, tagIds });
+      }
 
       if (type === "transfer") {
         const formFromAccountId = String(formData.get("fromAccountId") ?? "").trim();
@@ -3991,11 +4009,23 @@ export async function updateTransactionFromDialog(formData: FormData) {
       const formHasDepositLot = formData.has("depositSourceEntryId");
       const formDepositLotId = String(formData.get("depositSourceEntryId") ?? "").trim();
 
-      const [acc, cat] = await Promise.all([
+      const [acc, cat, counterpartyInstitution] = await Promise.all([
         accountId ? tx.account.findUnique({ where: { id: accountId }, include: { Institution: true } }) : Promise.resolve(null),
         categoryId ? tx.category.findUnique({ where: { id: categoryId } }) : Promise.resolve(null),
+        counterpartyInstitutionId
+          ? tx.institution.findFirst({
+              where: {
+                id: counterpartyInstitutionId,
+                householdId: ctx.householdId,
+                type: { in: [...INCOME_EXPENSE_INSTITUTION_TYPES] },
+              },
+            })
+          : Promise.resolve(null),
       ]);
       if (!acc) throw new Error(t("investForm.selectAccount"));
+      if (counterpartyInstitutionId && !counterpartyInstitution) {
+        throw new Error("收支对向方不能选择往来人员、往来组织或家庭成员");
+      }
       touchedAccountIds.add(acc.id);
       if (type === "income" && formHasDepositLot && formDepositLotId
         && !(await depositLotBelongsToAccount({ householdId: ctx.householdId, accountId: acc.id, lotId: formDepositLotId }))) {
@@ -4062,6 +4092,8 @@ export async function updateTransactionFromDialog(formData: FormData) {
         accountName: acc.name,
         categoryId: cat ? cat.id : null,
         categoryName: cat?.name ?? null,
+        counterpartyInstitutionId: counterpartyInstitution?.id ?? null,
+        counterpartyInstitutionName: counterpartyInstitution?.name ?? null,
         statementMonth,
         ...(type === "income" && formHasDepositLot
           ? { depositSourceEntryId: formDepositLotId || null }
@@ -4176,8 +4208,23 @@ export async function updateTransactionFromDialog(formData: FormData) {
     }
 
     const updatedEntry = await prisma.txRecord.findUnique({ where: { id: entryId } });
+    const editImpact = classifyTransactionEditImpact(
+      previousImpactEntry ? { ...previousImpactEntry, tagIds: originalTagIds } : null,
+      updatedEntry ? { ...updatedEntry, tagIds } : null,
+    );
+    const existingFixedAssetLink = type === "expense" && fixedAssetAccountId
+      ? await prisma.propertyTransaction.findFirst({
+          where: { householdId: ctx.householdId, cashEntryId: entryId, deletedAt: null },
+          select: { accountId: true, propertyAssetId: true },
+        })
+      : null;
+    const fixedAssetLinkChanged = Boolean(fixedAssetAccountId) && (
+      !existingFixedAssetLink ||
+      existingFixedAssetLink.accountId !== fixedAssetAccountId ||
+      Boolean(fixedAssetAssetId && existingFixedAssetLink.propertyAssetId !== fixedAssetAssetId)
+    );
     if (updatedEntry) {
-      if (type === "expense" && fixedAssetAccountId) {
+      if (type === "expense" && fixedAssetAccountId && (fixedAssetLinkChanged || editImpact.linkedAsset)) {
         await linkExpenseToFixedAsset(prisma, {
           householdId: ctx.householdId,
           propertyAccountId: fixedAssetAccountId,
@@ -4188,7 +4235,7 @@ export async function updateTransactionFromDialog(formData: FormData) {
         touchedAccountIds.add(fixedAssetAccountId);
         fixedAssetAccountIdsToRecalc.add(fixedAssetAccountId);
         touchedFixedAsset = true;
-      } else {
+      } else if (editImpact.linkedAsset) {
         const syncResult = await syncLinkedFixedAssetTransactionFromCashEntry(prisma, {
           householdId: ctx.householdId,
           cashEntry: updatedEntry,
@@ -4202,7 +4249,18 @@ export async function updateTransactionFromDialog(formData: FormData) {
         }
       }
     }
-    await applyEntryChangesToAccountBalances([{ entryId, previous: previousBalanceEntry }]).catch(() => {});
+    const balanceEntryChanged = editImpact.balance;
+    if (balanceEntryChanged || type === "investment" || touchedFixedAsset) {
+      const transferCounterpartyOnlyBalanceChange = type === "transfer"
+        && isTransferCounterpartyOnlyBalanceChange(previousBalanceEntry, updatedEntry);
+      const balanceAccountIds = transferCounterpartyOnlyBalanceChange
+        ? [previousBalanceEntry?.toAccountId, updatedEntry?.toAccountId]
+        : undefined;
+      await applyEntryChangesToAccountBalances(
+        [{ entryId, previous: previousBalanceEntry }],
+        balanceAccountIds ? { accountIds: balanceAccountIds } : undefined,
+      ).catch(() => {});
+    }
     await invalidateCreditCardCycleCacheForAccountIds(touchedAccountIds, {
       billImpact: { before: billImpactBefore, after: updatedEntry },
     }).catch(() => {});

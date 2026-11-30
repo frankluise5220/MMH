@@ -24,7 +24,14 @@ import { buildAccountDisplayOption, buildGroupedAccountOptions, counterpartyQual
 import { institutionFullName } from "@/lib/institution-display";
 import { recordRecentAccounts, sortByAccountUsage, useAccountUsage } from "@/lib/client/recentAccounts";
 import { useResetEntryModalReconciledReadOnlyOnClose } from "@/lib/client/entryModalLock";
-import { dispatchFinanceDataChanged } from "@/lib/client/refresh";
+import { dispatchFinanceDataChanged, type FinanceDataChangedDetail } from "@/lib/client/refresh";
+import { runDetailMutation } from "@/lib/client/detail-mutation";
+import {
+  classifyTransactionEditImpact,
+  isTransferCounterpartyOnlyBalanceChange,
+  transactionEditAccountScopeUnchanged,
+  transactionEditTransferCounterpartyChanged,
+} from "@/lib/transaction-edit-impact";
 import { isEntryConversionRequest } from "@/lib/client/entry-conversion";
 /** 必填字段红框（统一实现，见该模块注释）。 */
 import { REQUIRED_FIELD_CLASS } from "@/lib/client/required-field";
@@ -40,7 +47,7 @@ import {
 } from "@/lib/client/settingsCache";
 import { useCloseOnNavigation } from "@/lib/client/useCloseOnNavigation";
 import { showConfirmDialog } from "@/lib/client/confirm-dialog";
-import { parseDateInputToUtc as dateInputToUtcDate, todayDateLocalYmd } from "@/lib/date-utils";
+import { parseDateInputToUtc as dateInputToUtcDate, todayDateBusinessYmd, todayDateLocalYmd } from "@/lib/date-utils";
 import {
   FIXED_ASSET_EXPENSE_CATEGORY_NAME,
   isFixedAssetAccountLike,
@@ -444,6 +451,13 @@ export function TransactionFormModal({
     type: TxType;
     amountStored: number;
     date: string;
+    postedAt?: string | null;
+    currency?: string | null;
+    originalCurrency?: string | null;
+    locationId?: string | null;
+    voucherAmount?: number | null;
+    counterpartyInstitutionId?: string | null;
+    advanceAccountId?: string | null;
     accountId?: string;
     fromAccountId?: string;
     toAccountId?: string;
@@ -1962,6 +1976,13 @@ export function TransactionFormModal({
         type: detail.type,
         amountStored: Number(detail.amount),
         date: detail.date || today,
+        postedAt: detail.postedAt ?? null,
+        currency: detail.currency ?? null,
+        originalCurrency: detail.originalCurrency ?? null,
+        locationId: detail.locationId ?? null,
+        voucherAmount: detail.voucherAmount == null ? null : Number(detail.voucherAmount),
+        counterpartyInstitutionId: detail.counterpartyInstitutionId ?? null,
+        advanceAccountId: detail.advanceAccountId ?? null,
         accountId: detail.accountId ?? undefined,
         fromAccountId: detail.fromAccountId ?? undefined,
         toAccountId: detail.toAccountId ?? undefined,
@@ -2167,33 +2188,198 @@ export function TransactionFormModal({
       .catch(() => {});
   }, [accountMetaById, open, isCreditCardAccount, txType, toAccountId, fromAccountIdEdited]);
 
-  function currentFinanceRefreshDetail() {
+  function currentFinanceRefreshDetail(): FinanceDataChangedDetail {
+    const original = editOriginalRef.current;
     const accountIds = txType === "transfer" || txType === "fx"
-      ? compactIds([fromAccountId, toAccountId])
+      ? compactIds([fromAccountId, toAccountId, original?.fromAccountId, original?.toAccountId])
       : txType === "investment"
         ? compactIds([accountId, fromAccountId, toAccountId, defaultAccountId])
-        : compactIds([accountId, toAccountId, defaultAccountId, fixedAssetLinked ? fixedAssetAccountId : ""]);
+        : compactIds([
+            accountId,
+            toAccountId,
+            defaultAccountId,
+            original?.accountId,
+            original?.toAccountId,
+            fixedAssetLinked ? fixedAssetAccountId : "",
+          ]);
 
     // A save only skips the heavy refresh when editing an existing record and
     // every balance-affecting field (type, amount, date, accounts) is unchanged.
-    const original = editOriginalRef.current;
-    const currentStoredAmount = dialogAmountToStoredAmount(txType, amount);
-    const balanceChanged = !editEntryId || !original
+    const currentStoredAmount = dialogAmountToStoredAmount(txType, amount)
+      + (txType === "expense" ? Math.abs(parseMoneyDraft(voucherAmount)) : 0);
+    const beforeImpact = original
+      ? {
+          date: dateInputToUtcDate(original.date),
+          postedAt: original.postedAt ? new Date(original.postedAt) : dateInputToUtcDate(original.date),
+          type: original.type,
+          amount: original.amountStored,
+          accountId: original.type === "transfer" || original.type === "fx"
+            ? original.fromAccountId
+            : original.accountId,
+          toAccountId: original.type === "advance" ? original.advanceAccountId : original.toAccountId,
+        }
+      : null;
+    const afterImpact = {
+      date: dateInputToUtcDate(date),
+      postedAt: dateInputToUtcDate(postedAt || date),
+      type: txType,
+      amount: currentStoredAmount,
+      accountId: txType === "transfer" || txType === "fx" ? fromAccountId : accountId,
+      toAccountId: txType === "advance" ? advanceAccountId : toAccountId,
+    };
+    const balanceChanged = !editEntryId || !beforeImpact
       ? true
-      : !(
-          original.type === txType &&
-          Math.abs(original.amountStored - currentStoredAmount) < 0.005 &&
-          original.date === date &&
-          (txType === "transfer" || txType === "fx"
-            ? original.fromAccountId === fromAccountId && original.toAccountId === toAccountId
-            : original.accountId === accountId && original.toAccountId === toAccountId)
-        );
+      : classifyTransactionEditImpact(beforeImpact, afterImpact).balance;
+    const balanceAccountIds = beforeImpact && isTransferCounterpartyOnlyBalanceChange(beforeImpact, afterImpact)
+      ? compactIds([original?.toAccountId, toAccountId])
+      : undefined;
 
     return {
       reason: "transaction-save",
       accountIds: accountIds.length > 0 ? accountIds : undefined,
+      balanceAccountIds: balanceAccountIds?.length ? balanceAccountIds : undefined,
       entryIds: editEntryId ? [editEntryId] : undefined,
       balanceChanged,
+    };
+  }
+
+  function optimisticRowUpdate() {
+    if (!editEntryId || !editOriginalRef.current) return null;
+    const original = editOriginalRef.current;
+    if (!["expense", "income", "advance", "transfer"].includes(txType) || original.type !== txType) return null;
+    const currentAmount = dialogAmountToStoredAmount(txType, amount)
+      + (txType === "expense" ? Math.abs(parseMoneyDraft(voucherAmount)) : 0);
+    const dateChanged = original.date !== date;
+    const amountChanged = txType === "transfer"
+      ? Math.abs(Math.abs(original.amountStored) - Math.abs(currentAmount)) >= 0.005
+      : (txType === "expense" || txType === "income")
+        && Math.abs(original.amountStored - currentAmount) >= 0.005;
+    const transferCounterpartyChanged = txType === "transfer"
+      && transactionEditTransferCounterpartyChanged(
+        original,
+        { fromAccountId, toAccountId },
+      );
+    const accountsUnchanged = transactionEditAccountScopeUnchanged(
+      txType,
+      original,
+      txType === "transfer"
+        ? { fromAccountId, toAccountId }
+        : { accountId },
+    );
+    const safeTransferCounterpartyEdit = transferCounterpartyChanged
+      && isTransferCounterpartyOnlyBalanceChange(
+        {
+          date: original.date,
+          postedAt: original.postedAt,
+          type: original.type,
+          amount: original.amountStored,
+          accountId: original.fromAccountId ?? original.accountId,
+          toAccountId: original.toAccountId,
+        },
+        {
+          date: dateInputToUtcDate(date),
+          postedAt: dateInputToUtcDate(postedAt || date),
+          type: txType,
+          amount: currentAmount,
+          accountId: fromAccountId,
+          toAccountId,
+        },
+      );
+    if (!accountsUnchanged && !safeTransferCounterpartyEdit) return null;
+    if (txType === "advance" && (original.advanceAccountId ?? "") !== advanceAccountId) return null;
+
+    const editImpact = classifyTransactionEditImpact(
+      {
+        date: original.date,
+        postedAt: original.postedAt,
+        type: original.type,
+        amount: original.amountStored,
+        accountId: original.type === "transfer" ? original.fromAccountId : original.accountId,
+        toAccountId: original.toAccountId,
+      },
+      {
+        date: dateInputToUtcDate(date),
+        postedAt: dateInputToUtcDate(postedAt || date),
+        type: txType,
+        amount: currentAmount,
+        accountId: txType === "transfer" ? fromAccountId : accountId,
+        toAccountId,
+      },
+    );
+
+    const patch: Record<string, unknown> = {
+      date: dateInputToUtcDate(date)?.toISOString() ?? null,
+      postedAt: dateInputToUtcDate(postedAt || date)?.toISOString() ?? null,
+    };
+    if (txType === "transfer") {
+      if (editNoteScopeRef.current === "toNote") patch.toNote = note || null;
+      else patch.note = note || null;
+      patch.toNote = note || null;
+    } else {
+      patch.note = note || null;
+    }
+    if (txType === "expense" || txType === "income" || txType === "advance") {
+      const selectedCategory = categoryList.find((category) => category.id === categoryId)
+        ?? (editCategoryFallback?.id === categoryId ? editCategoryFallback : null);
+      patch.categoryId = categoryId || null;
+      patch.categoryName = selectedCategory ? getCategoryLeafName(selectedCategory.label) : null;
+    }
+    if (txType === "expense" || txType === "income" || txType === "transfer") {
+      const selectedCounterparty = incomeExpenseInstitutionOptions.find(
+        (institution) => institution.id === counterpartyInstitutionId,
+      );
+      patch.counterpartyInstitutionId = counterpartyInstitutionId || null;
+      patch.counterpartyInstitutionName = selectedCounterparty?.name ?? null;
+    }
+    if (safeTransferCounterpartyEdit) {
+      const selectedToAccount = transferAccountList.find((option) => option.id === toAccountId)
+        ?? accountList.find((option) => option.id === toAccountId);
+      patch.toAccountId = toAccountId || null;
+      patch.toAccountName = selectedToAccount?.label ?? null;
+    }
+    if (txType === "expense") {
+      const voucher = Math.abs(parseMoneyDraft(voucherAmount));
+      patch.voucherAmount = voucher > 0 ? voucher : null;
+      patch.locationId = locationId || null;
+      const merchant = ((localNestedFieldData ?? nestedFieldData)?.merchantId ?? [])
+        .find((item) => item.id === locationId);
+      patch.locationName = (merchant as { name?: string; shortName?: string | null } | undefined)?.shortName?.trim()
+        || merchant?.name
+        || null;
+    }
+    patch.entryTags = selectedTagIds.map((tagId) => {
+      const tag = tagList.find((item) => item.id === tagId);
+      return {
+        tagId,
+        Tag: tag ? { name: tag.name, color: tag.color ?? "" } : null,
+      };
+    });
+    const balanceAccountId = accountId;
+    const balanceAccount = accountMetaById.get(balanceAccountId);
+    const amountCanBeRecalculated = (txType === "expense" || txType === "income")
+      && !original.originalCurrency
+      && !fxPostingV2
+      && !txCurrency
+      && !fixedAssetLinked
+      && !fixedAssetAccountId
+      && !createInstallment
+      && (!original.currency || !balanceAccount?.currency || normalizeCurrencyLabel(original.currency) === normalizeCurrencyLabel(balanceAccount.currency));
+    if (amountChanged && !amountCanBeRecalculated) return null;
+    if (amountChanged && amountCanBeRecalculated) patch.amount = currentAmount;
+    const balanceContext = amountChanged && amountCanBeRecalculated && !dateChanged
+      ? {
+          accountId: balanceAccountId,
+          accountKind: balanceAccount?.kind ?? null,
+          todayKey: todayDateBusinessYmd(),
+        }
+      : undefined;
+    if (editImpact.balance && !balanceContext && !safeTransferCounterpartyEdit) {
+      patch.runningBalance = null;
+    }
+    return {
+      patch,
+      balanceContext,
+      detailCachePatched: !editImpact.balance || safeTransferCounterpartyEdit,
     };
   }
 
@@ -2224,13 +2410,20 @@ export function TransactionFormModal({
         formData.set("keepFundDetail", "true");
         setSubmitting(true);
         try {
-          const res = await (editAction ?? action)(formData);
+          const optimisticUpdate = optimisticRowUpdate();
+          const res = await runDetailMutation({
+            entryId: editEntryId,
+            optimisticPatch: optimisticUpdate?.patch,
+            balanceContext: optimisticUpdate?.balanceContext,
+            persist: () => (editAction ?? action)(formData),
+          });
           if (!res.ok) {
             window.alert(res.error);
             return;
           }
           requestAnimationFrame(() => {
             const refreshDetail = currentFinanceRefreshDetail();
+          if (optimisticUpdate?.detailCachePatched) refreshDetail.detailCachePatched = true;
             recordRecentAccounts(refreshDetail.accountIds ?? []);
             dispatchFinanceDataChanged(refreshDetail);
           });
@@ -2569,9 +2762,32 @@ export function TransactionFormModal({
     // 按 TxRecord.date 的聚合永远进不了第一排，所以保存成功后本地再记一份。
     const savedCategoryId = String(formData.get("categoryId") ?? "").trim();
     setSubmitting(true);
+    // 乐观补丁命中时先关窗、让用户马上看到行已改好；落库被拒 / 抛错再把弹窗
+    // 原样打开，草稿不清 —— 关窗只是视觉上的，不能连用户输入一起丢。
+    let earlyClosed = false;
     try {
-      const res = editEntryId ? await (editAction ?? action)(formData) : await action(formData);
+      const optimisticUpdate = editEntryId ? optimisticRowUpdate() : null;
+      const refreshDetail = editEntryId ? currentFinanceRefreshDetail() : null;
+      if (refreshDetail && optimisticUpdate?.detailCachePatched) {
+        refreshDetail.detailCachePatched = true;
+      }
+      const savePromise = editEntryId
+        ? runDetailMutation({
+            entryId: editEntryId,
+            optimisticPatch: optimisticUpdate?.patch,
+            balanceContext: optimisticUpdate?.balanceContext,
+            persist: () => (editAction ?? action)(formData),
+          })
+        : action(formData);
+      // runDetailMutation applies its cache patch synchronously before returning
+      // the persistence promise, so safe edits can leave the dialog immediately.
+      if (refreshDetail && optimisticUpdate) {
+        setOpen(false);
+        earlyClosed = true;
+      }
+      const res = await savePromise;
       if (!res.ok) {
+        if (earlyClosed) setOpen(true);
         window.alert(res.error);
         return;
       }
@@ -2594,9 +2810,9 @@ export function TransactionFormModal({
       recordRecentCategory(savedCategoryId);
       invalidateCategoryUsage();
       requestAnimationFrame(() => {
-        const refreshDetail = currentFinanceRefreshDetail();
-        recordRecentAccounts(refreshDetail.accountIds ?? []);
-        dispatchFinanceDataChanged(refreshDetail);
+        const detail = refreshDetail ?? currentFinanceRefreshDetail();
+        recordRecentAccounts(detail.accountIds ?? []);
+        dispatchFinanceDataChanged(detail);
       });
       if (submitModeRef.current === "repeat" && !editEntryId) {
         repeatDraft();
@@ -2605,6 +2821,7 @@ export function TransactionFormModal({
         resetDraft();
       }
     } catch (err) {
+      if (earlyClosed) setOpen(true);
       const msg = err instanceof Error ? err.message : t("txForm.alert.saveFailed");
       window.alert(msg);
     } finally {

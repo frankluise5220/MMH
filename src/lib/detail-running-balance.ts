@@ -163,6 +163,25 @@ export function recalculateLoadedRunningBalances(
 }
 
 /**
+ * Recalculate a loaded slice after an edit while preserving its server-computed
+ * opening balance. The oldest row's existing balance supplies the exact seed;
+ * if that row is unavailable or has no balance, callers must use server data.
+ */
+export function recalculateLoadedRunningBalancesFromSnapshot<T extends RunningBalanceEntry>(
+  entries: T[],
+  accountId: string,
+  accountKind?: string | null,
+  todayKey: string = todayDateBusinessYmd(),
+  baselineEntries: readonly T[] = entries,
+): T[] | null {
+  const oldest = [...baselineEntries].sort((a, b) => compareDetailEntriesAsc(a, b, accountId))[0];
+  if (!oldest || oldest.runningBalance == null) return null;
+  const openingBalance = toNumber(oldest.runningBalance)
+    - runningBalanceContribution(oldest, accountId, accountKind, todayKey);
+  return recalculateLoadedRunningBalances(entries, accountId, accountKind, todayKey, openingBalance) as T[];
+}
+
+/**
  * 按调用方给的顺序（服务端顺序：新 → 旧）折叠出每行的余额。
  *
  * 与服务端 `balanced` CTE 等价：锚点行把余额钉到目标值并重新开始累加，

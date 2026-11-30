@@ -15,6 +15,7 @@
 
 import {
   recalculateLoadedRunningBalances,
+  recalculateLoadedRunningBalancesFromSnapshot,
   removeEntriesAndUpdateRunningBalances,
   type RunningBalanceEntry,
 } from "../src/lib/detail-running-balance";
@@ -260,6 +261,34 @@ const cases: Case[] = [
 console.log("明细余额删除重算 · 口径校验");
 console.log("");
 for (const testCase of cases) runCase(testCase);
+const amountEditRows = recalculateLoadedRunningBalances(
+  [
+    { ...entry("AMOUNT_EDIT", "2026-01-01", -20), runningBalance: null },
+    { ...entry("AFTER_EDIT", "2026-01-02", 10), runningBalance: null },
+  ],
+  "acc",
+  null,
+  "2026-11-30",
+  1000,
+);
+const amountEditResult = recalculateLoadedRunningBalancesFromSnapshot(
+  amountEditRows.map((row) => row.id === "AMOUNT_EDIT" ? { ...row, amount: -35 } : row),
+  "acc",
+  null,
+  "2026-11-30",
+  amountEditRows,
+);
+if (
+  amountEditResult
+  && Math.abs((amountEditResult.find((row) => row.id === "AMOUNT_EDIT")?.runningBalance ?? Number.NaN) - 965) < 0.005
+  && Math.abs((amountEditResult.find((row) => row.id === "AFTER_EDIT")?.runningBalance ?? Number.NaN) - 975) < 0.005
+) {
+  passed += 1;
+  console.log("✓ 乐观金额编辑：沿用服务端已加载窗口的余额基准重算后续行");
+} else {
+  failed += 1;
+  console.error("✗ 乐观金额编辑：余额窗口重算不一致");
+}
 console.log("");
 console.log(`通过 ${passed}，失败 ${failed}`);
 if (failed > 0) process.exit(1);
