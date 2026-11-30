@@ -29,6 +29,7 @@ import {
   type FinanceDataChangedDetail,
   type OptimisticDetailRowPatchDetail,
 } from "@/lib/client/refresh";
+import { planEntryEditRefresh } from "@/lib/entry-edit-refresh";
 import { formatDateUtc, todayDateBusinessYmd } from "@/lib/date-utils";
 import { getTimeZonePreference } from "@/lib/client/appPreferences";
 import { getDetailEntryDisplayDate } from "@/lib/detail-entry-order";
@@ -58,6 +59,7 @@ import {
   patchDetailAllRowFields,
   patchDetailAllRows,
   peekDetailAll,
+  pinDetailAll,
   subscribeDetailAll,
   subscribeDetailAllCacheAvailability,
   type DetailAllSnapshot,
@@ -826,6 +828,15 @@ export function BasicDetailPanel({
    * hydration 并把旧条件上抛，等于把旧筛选落库到新账户。
    */
   const filterScopeRef = useRef(accountScopeKey);
+  /**
+   * 表头计数 / 「全部」加载进度属于哪个作用域。
+   *
+   * 切换账户时这个组件实例是复用的（不重新挂载），这些数字必须与筛选初值一样在
+   * **渲染期**换成新视图的 props：effect 要等这一帧提交后才跑，期间工具栏会把上一个
+   * 视图的总数当成自己的 —— 从「全部记录」（几万条）切到单账户，表头会先闪一行
+   * 「正在加载全部 35804 条记录（已加载 500 条）」，下一帧才跳成这个账户的 6931。
+   */
+  const countScopeRef = useRef(accountScopeKey);
   const readDetailFilters = useCallback((): DetailFilterDict | null => {
     const current = detailServerFiltersRef.current;
     return Object.keys(current).length > 0 ? current : null;
@@ -1022,6 +1033,19 @@ export function BasicDetailPanel({
     : detailAllKey;
   // 「全部 + 筛选」这次加载的结果集条数（进度文案用；表头那行仍是第二层的未筛总数）。
   const [allViewTotal, setAllViewTotal] = useState(0);
+  // 换作用域（账户 / 明细·投资口径）：计数与「全部」进度当帧换成新视图的 props。
+  // 上一视图是「全部记录」时这里还是它的 3 万多条，等 effect 跑完才换会出现
+  // 「正在加载全部 35804 条记录（已加载 500 条）」再跳成新账户的 6931 —— 用户看到
+  // 的就是两个不同总数的加载文案连在一起。
+  if (countScopeRef.current !== accountScopeKey) {
+    countScopeRef.current = accountScopeKey;
+    setLocalEntries(entries);
+    setLocalTotalCount(totalCount);
+    setLocalOriginalCount(originalCount);
+    setAllLoadedCount(0);
+    setAllViewTotal(0);
+    setAllSnapshotDone(false);
+  }
   const businessTodayKey = todayDateBusinessYmd(getTimeZonePreference());
 
   /**
@@ -1265,6 +1289,21 @@ export function BasicDetailPanel({
       });
       // 空快照 = 刚发起的任务还没有数据，别把已有列表清空。
       if (snapshot.entries.length > 0 || snapshot.done) applyDetailAllSnapshot(snapshot);
+      // 未筛的整窗口那一份跟「筛了什么」无关，必须一直有：编辑一笔 / 切「收益」都会
+      // 把它作废，这里顺手补建，否则下一次取消筛选又要从 0 重拉整份。
+      if (effectiveKey !== baseKey) {
+        const baseOrigins = [
+          ...(hide ? [TRANSACTION_SOURCE_MONEY_INCOME] : []),
+          ...(hideBalanceReconcile ? [BALANCE_RECONCILE_SOURCE] : []),
+        ];
+        ensureDetailAll<DetailEntry>({
+          key: baseKey,
+          accountId: scope.accountId,
+          range: detailAllRangeKey,
+          filters: baseOrigins.length > 0 ? { entryOriginNot: baseOrigins } : undefined,
+          errorMessage: t("basicDetail.loadFailed"),
+        });
+      }
       return;
     }
     // 缓存优先：窗口内数据齐了就从本地切这一页。
@@ -1615,6 +1654,25 @@ export function BasicDetailPanel({
     }
   }, [accountId, buildPageFilters, detailAllKey, hasDetailDateRange, pageSize, reloadDetailPage, safePage, serverDateRangeKey, t]);
 
+  /**
+   * 视图挂着就一直用这份缓存（用户 2026-11-30 裁定：只要页面还开着就永不失效）。
+   *
+   * TTL / 容量淘汰只该发生在没人看着的时候；正在看的整份一旦过期或被挤掉，下一次
+   * 取消筛选 / 换回上一个筛选又要从第 1 页重拉。钉住的是「当前作用域的未筛整份」
+   * 和「当前结果集」两个 key，换账户 / 换筛选时自动改钉新的，旧的随卸载解钉。
+   * 注意：钉住只挡过期与淘汰，**不挡作废** —— 本地记一笔仍由 `finance:changed` 正常
+   * 丢掉缓存后重取。
+   */
+  useEffect(() => {
+    if (!clientPaginationEnabled) return;
+    const releaseBase = pinDetailAll(detailAllKey);
+    const releaseView = detailAllViewKey === detailAllKey ? null : pinDetailAll(detailAllViewKey);
+    return () => {
+      releaseBase();
+      releaseView?.();
+    };
+  }, [clientPaginationEnabled, detailAllKey, detailAllViewKey]);
+
   // 后台按「当前窗口」（默认就是设置里的观测年数）把整份明细读进缓存，与页码无关：
   // 之后翻到哪一页、把窗口缩小都只在本地切，不再产生请求。窗口放大到超出已拉范围时
   // 才重新拉一份更宽的 —— 缩窗永远不丢缓存。任务归 detail-all-store 所有，
@@ -1631,14 +1689,27 @@ export function BasicDetailPanel({
       const scope = resolveDetailCacheScope();
       // 缓存状态在定时器等待期间变了：等 key 切换后本 effect 重跑，别按旧口径备料。
       if (scope.key !== detailAllKey) return;
-      // 「全部」按第三层结果集取数；分页模式那份备料仍按整窗口（本地切页要用未筛的行）。
+      // 未筛的整窗口那一份**永远要有**：它是这个视图的基础数据，跟当前筛了什么无关。
+      // 「全部」首次打开时带着筛选（条件存在服务端，URL 不再带），以前只建了 `:f:`
+      // 那个桶，一取消筛选就只能从 0 重拉整份（用户看到「正在加载全部 3605 条」）。
+      // 现在两条一起发起：结果集那份负责首屏立刻能看，基础那份后台补齐并常驻。
       ensureDetailAll<DetailEntry>({
-        key: detailAll ? detailAllViewKey : detailAllKey,
+        key: detailAllKey,
         accountId: scope.accountId,
         range: detailAllRangeKey,
-        filters: detailAll ? allViewFetchFilters : implicitFilters,
+        filters: implicitFilters,
         errorMessage: t("basicDetail.loadFailed"),
       });
+      // 分页模式那份备料就是上面这份；「全部」带第三层筛选时结果集另取一份。
+      if (detailAll && detailAllViewKey !== detailAllKey) {
+        ensureDetailAll<DetailEntry>({
+          key: detailAllViewKey,
+          accountId: scope.accountId,
+          range: detailAllRangeKey,
+          filters: allViewFetchFilters,
+          errorMessage: t("basicDetail.loadFailed"),
+        });
+      }
     };
     if (detailAll) {
       start();
@@ -1882,6 +1953,25 @@ export function BasicDetailPanel({
         accountId,
         isAllCashDetailScope(accountId) ? scopeAccountIds : undefined,
       );
+      // 这次编辑动了哪些维度（由编辑窗算好随事件带来）+ 本视图当前口径 → 一张判定表。
+      // 表头「共 N 条」只在行进出窗口时才变；左侧余额由 LiveAccountBalance 自己刷。
+      const activeFilters = detailAll ? allViewFilters : detailServerFiltersRef.current;
+      const activeFilterKeys = Object.keys(activeFilters ?? {}).filter(
+        (key) => ((activeFilters ?? {})[key]?.length ?? 0) > 0,
+      );
+      const showsRunningBalanceHere = showRunningBalance ?? !isInvestAccount;
+      // 本视图读的缓存桶是不是行子集：子集缺行，逐笔余额链在本地推不出来。
+      const partialCache = hideMoneyIncome
+        || hideBalanceReconcile
+        || hasResultSetFilter(activeFilters ?? null);
+      const editPlan = detail.editFields?.length
+        ? planEntryEditRefresh(detail.editFields, {
+            activeFilterKeys,
+            hasDateRange: Boolean(hasDetailDateRange),
+            showsRunningBalance: showsRunningBalanceHere,
+            partialCache,
+          })
+        : null;
       // ② 按影响域算出要作废的缓存 key：受影响账户 + 被它们影响的「全部收支」共享缓存。
       const affectsCashScope = eventAccountIds.some((id) => scopeAccountIds?.includes(id) ?? true);
       const affectedKeys = eventAccountIds.length === 0
@@ -1909,23 +1999,35 @@ export function BasicDetailPanel({
         return;
       }
 
-      if (detail.detailCachePatched) {
-        // 保存前已经把可见行与各作用域缓存就地改过，这里默认不再重取 —— 这是
-        // 「最小刷新」的来源。只有两种情况本地补丁算不出服务端口径，必须落回普通刷新：
-        //   ① 当前视图带表头筛选：改分类 / 对向方 / 标签可能让这一行进出结果集；
-        //   ② 转账只改对方账户：这一行已经不属于原对方账户，正看着那个账户时同理。
-        // 分页视图落回 ③ 只重取当前一页；只有「全部」+ 筛选才会整份重拉。
-        const filteredView = hasResultSetFilter(
-          detailAll ? allViewFilters : detailServerFiltersRef.current,
-        );
+      // 保存前已经把可见行与各作用域缓存就地改过。要不要再取数，只看判定表：
+      //   - 行没换位置、没可能进出结果集 → 一行都不用取（改金额 / 改备注 / 改分类…）；
+      //   - 改日期 / 改账户 / 改类型 → 结构档，按影响域作废缓存重取；
+      //   - 转账只改对方账户 → 当前视图留补丁，丢掉对方账户那份旧列表。
+      // 判定表在 src/lib/entry-edit-refresh.ts，与编辑窗共用同一份口径。
+      const patchedLocally = editPlan !== null && editPlan.refetch === "none";
+      if (patchedLocally) {
         const rowLeftThisAccount = (detail.balanceAccountIds ?? []).includes(accountId);
         const balanceAccountIds = detail.balanceAccountIds ?? eventAccountIds;
-        if ((showRunningBalance ?? !isInvestAccount) && detail.balanceChanged !== false) {
+        const openingInvalid = editPlan ? editPlan.invalidateOpeningBalance : detail.balanceChanged !== false;
+        if (showsRunningBalanceHere && openingInvalid) {
           invalidateDetailOpeningBalance(
             balanceAccountIds.length > 0 ? balanceAccountIds : undefined,
           );
         }
-        if (!filteredView && !rowLeftThisAccount) {
+        // 余额链在本地推不出来的桶（`:hide` 变体）由 store 层跳过了金额补丁，
+        // 但行字段本身还是同一份值：本视图不显示余额列时，把正在读的桶补齐，
+        // 免得下一次重挂载又冒出旧金额。有余额列的视图不会走到这里（判定表已拦）。
+        const rowPatch = detail.rowEditPatch;
+        if (!showsRunningBalanceHere && rowPatch && (detail.entryIds?.length ?? 0) > 0) {
+          const patches = (detail.entryIds ?? []).map((id) => ({ id, ...rowPatch }));
+          for (const key of new Set([detailAllKey, detailAllViewKey])) {
+            patchDetailAllRowFields(key, patches);
+          }
+        }
+        // editPlan 已经把「筛选是否被改到的字段命中」算进 refetch，这里不再一刀切；
+        // 唯一还要现场判的是「这一行还属不属于当前视图」——转账换对方账户时，
+        // 正看着原对方账户的那一侧必须重取，否则会留着一条已经转走的行。
+        if (!rowLeftThisAccount) {
           // 这一行已经不属于的账户：它们的整份缓存里不该再有这条，丢掉让下次重取。
           // 当前视图照旧用补丁后的行，不触发任何重取。
           const foreignBalanceKeys = (detail.balanceAccountIds ?? [])
@@ -1947,7 +2049,8 @@ export function BasicDetailPanel({
       //    索引分页视图 → 取回当前页完整行、按 id 覆盖，零整份重拉、零期初余额重算；
       //    不命中当前视图 → 只让受影响账户的缓存失效，界面一行不动；
       //    「全部」/ 筛选 / 标签视图 → 行可能不在当前页或会进出筛选结果集，落到 ④ 重算。
-      if (impact === "text") {
+      //    判定表说「可能进出结果集」时也不走这条：按 id 覆盖只会改文本，不会让行消失。
+      if (impact === "text" && !editPlan?.resultSetMayChange) {
         if (isCurrentAccountEvent && clientPaginationEnabled && refreshOnGlobalEvent && !detailAll) {
           void refreshTextOnlyPage();
           return;
@@ -2021,7 +2124,7 @@ export function BasicDetailPanel({
     return () => {
       window.removeEventListener(FINANCE_DATA_CHANGED_EVENT, handleFinanceChange);
     };
-  }, [allViewFilters, accountId, accountKind, clientPaginationEnabled, detailAll, detailDateRange, isInvestAccount, loadOriginalCount, localEntries, openingBalance, refreshOnGlobalEvent, refreshTextOnlyPage, reloadDetailPage, router, scopeAccountIds, showRunningBalance]);
+  }, [allViewFilters, accountId, accountKind, clientPaginationEnabled, detailAll, detailAllKey, detailAllViewKey, detailDateRange, hasDetailDateRange, hideBalanceReconcile, hideMoneyIncome, isInvestAccount, loadOriginalCount, localEntries, openingBalance, refreshOnGlobalEvent, refreshTextOnlyPage, reloadDetailPage, router, scopeAccountIds, showRunningBalance]);
 
   // 取数实现放进 ref：下面这个 effect 只在「页码 / 页大小 / 时间范围」变的那一刻重取。
   // 不能把 reloadDetailPage 当依赖 —— 它随 openingBalancePending、缓存快照、期初余额换
