@@ -1132,7 +1132,9 @@ export function BasicDetailConvertWatcher() {
       const depositWarning = (data.depositGeneratedRecordCount ?? 0) > 0
         ? ` ${t("entriesDelete.depositGeneratedWarning", { count: data.depositGeneratedRecordCount ?? 0 })}`
         : "";
-      setDeleteMessage(`${t("detail.convert.removed", { target: session.targetLabel })}${depositWarning}`);
+      // 转换成功不提示「已转换为…，原记录已删除」：转换这个动作本身就说明了结果，
+      // 再弹一条只是噪音（2026-11-29 用户要求）。只有真的顺带生成了押金记录才提示。
+      if (depositWarning) setDeleteMessage(depositWarning.trim());
     } catch (error) {
       setDeleteMessage(t("detail.convert.removeFailed", {
         target: session.targetLabel,
