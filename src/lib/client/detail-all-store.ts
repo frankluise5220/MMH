@@ -17,7 +17,9 @@ import { recalculateLoadedRunningBalancesFromSnapshot } from "@/lib/detail-runni
  * - 同一 key 的在途任务永远不会并发启动第二份。
  *
  * 数据时效：`finance:changed` 里显式 `invalidateDetailAll()`；另外 TTL 兜底
- * 后台任务 / 其它设备的写入（它们不会触发本端事件）。
+ * 后台任务 / 其它设备的写入（它们不会触发本端事件）。TTL 与容量淘汰都只作用于
+ * **没人看着**的缓存：视图挂载期间用 `pinDetailAll` 钉住的 key 不过期、不淘汰
+ * （用户 2026-11-30 裁定：只要页面还开着就永不失效）。
  */
 export type DetailAllSnapshot<T> = {
   entries: T[];
@@ -50,7 +52,10 @@ type Job<T> = {
 };
 
 const TTL_MS = 10 * 60 * 1000;
-/** 最多留几个已完成账户的整份明细，避免切账户切出几百 MB。 */
+/**
+ * 已完成明细最多留几份，避免切账户切出几百 MB。
+ * 未筛的整份（key 不带 `:f:`）与筛选派生桶各算一份额度：见 `pruneCache`。
+ */
 const MAX_CACHED_JOBS = 3;
 
 const jobs = new Map<string, Job<unknown>>();
@@ -158,6 +163,43 @@ export function detailRangeCovers(loaded: string | undefined, wanted: string | u
 }
 
 /**
+ * 页面还开着就一直用的 key（引用计数）。
+ *
+ * TTL / 容量淘汰是为「没人看着」的时候兜底的：其它设备写入、切了几十个账户。
+ * 但用户正看着这道明细时，整份被过期 / 被挤掉，下一次取消筛选就得从第 1 页重拉
+ * 几万行 —— 正是「取个筛选怎么又在加载全部 N 条」。所以只要视图还挂着，就钉住它
+ * 用到的那几个 key：不过期、也不参与淘汰。本地写入仍走 `finance:changed` 正常作废。
+ */
+const pinnedCacheKeys = new Map<string, number>();
+
+/** 钉住一个 key（可重入，返回解钉函数）。组件挂载时调用，卸载时解钉。 */
+export function pinDetailAll(key: string) {
+  pinnedCacheKeys.set(key, (pinnedCacheKeys.get(key) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const next = (pinnedCacheKeys.get(key) ?? 1) - 1;
+    if (next <= 0) pinnedCacheKeys.delete(key);
+    else pinnedCacheKeys.set(key, next);
+  };
+}
+
+function isPinned(key: string) {
+  return pinnedCacheKeys.has(key);
+}
+
+/**
+ * 这份已完成的结果是不是该被当成「没有」：过期，且没有页面在钉住它。
+ *
+ * 过期只影响复用与淘汰，不影响正在显示的表格 —— 调用方各自决定过期后怎么取数。
+ */
+export function detailAllCacheExpired(key: string, finishedAt: number, now = Date.now()) {
+  if (isPinned(key)) return false;
+  return now - finishedAt > TTL_MS;
+}
+
+/**
  * 某个 key 的整份明细是不是已经到齐、且覆盖当前窗口（渲染期只读）。
  *
  * 与 `ensureDetailAll` 的复用判断同一口径：没完成、已过期、窗口比缓存更宽都不算
@@ -166,7 +208,8 @@ export function detailRangeCovers(loaded: string | undefined, wanted: string | u
  */
 export function isDetailAllReady(key: string, range?: string): boolean {
   const job = jobs.get(key);
-  if (!job || !job.done || Date.now() - job.finishedAt > TTL_MS) return false;
+  if (!job || !job.done) return false;
+  if (detailAllCacheExpired(key, job.finishedAt)) return false;
   return detailRangeCovers(job.range, range);
 }
 
@@ -208,7 +251,7 @@ function emit<T>(key: string, job: Job<T>) {
 export function peekDetailAll<T>(key: string): DetailAllSnapshot<T> | null {
   const job = jobs.get(key) as Job<T> | undefined;
   if (!job) return null;
-  if (job.done && Date.now() - job.finishedAt > TTL_MS) {
+  if (job.done && detailAllCacheExpired(key, job.finishedAt)) {
     jobs.delete(key);
     staleSnapshots.delete(key);
     notifyCacheAvailabilityChanged();
@@ -245,12 +288,31 @@ export function subscribeDetailAll<T>(key: string, listener: Listener<T>) {
   };
 }
 
+/**
+ * 淘汰已完成的任务：**先动筛选派生桶，别挤掉未筛的整份**。
+ *
+ * 未筛的整份（key 不带 `:f:`）是视图的基础数据 —— 取消筛选、切回按页、漏斗备料全靠它。
+ * 以前所有 key 放在一个池子里按 `finishedAt` 淘汰，勾几次筛选就能把基础那份挤出去，
+ * 用户一取消筛选又看到「正在加载全部 N 条」。现在两组各有一份额度，派生桶只在自己
+ * 的额度内互相淘汰。
+ */
 function pruneCache() {
-  const settled = [...jobs.entries()].filter(([, job]) => job.done);
-  if (settled.length <= MAX_CACHED_JOBS) return;
-  settled.sort((a, b) => a[1].finishedAt - b[1].finishedAt);
-  settled.slice(0, settled.length - MAX_CACHED_JOBS).forEach(([key]) => jobs.delete(key));
-  notifyCacheAvailabilityChanged();
+  // 钉住的 key 是用户正看着的，淘汰它等于让下一次筛选变化重拉整份。
+  const settled = [...jobs.entries()].filter(([key, job]) => job.done && !isPinned(key));
+  const groups: Array<[Array<[string, Job<unknown>]>, number]> = [
+    [settled.filter(([key]) => key.includes(":f:")), MAX_CACHED_JOBS],
+    [settled.filter(([key]) => !key.includes(":f:")), MAX_CACHED_JOBS],
+  ];
+  let changed = false;
+  for (const [group, limit] of groups) {
+    if (group.length <= limit) continue;
+    group.sort((a, b) => a[1].finishedAt - b[1].finishedAt);
+    group.slice(0, group.length - limit).forEach(([key]) => {
+      jobs.delete(key);
+      changed = true;
+    });
+  }
+  if (changed) notifyCacheAvailabilityChanged();
 }
 
 /**
@@ -270,7 +332,7 @@ export function ensureDetailAll<T>(options: {
   // 已加载的范围覆盖当前请求的范围 → 直接复用，缩小窗口不会重新拉数据。
   if (
     existing
-    && (!existing.done || Date.now() - existing.finishedAt < TTL_MS)
+    && (!existing.done || !detailAllCacheExpired(options.key, existing.finishedAt))
     && detailRangeCovers(existing.range, options.range)
     && (existing.filtersKey ?? "") === filtersKey
   ) {

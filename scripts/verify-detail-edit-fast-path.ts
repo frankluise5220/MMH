@@ -7,6 +7,7 @@ import {
   transactionEditAccountScopeUnchanged,
   transactionEditTransferCounterpartyChanged,
 } from "../src/lib/transaction-edit-impact";
+import { planEntryEditRefresh } from "../src/lib/entry-edit-refresh";
 
 class TestCustomEvent<T> extends Event {
   detail: T;
@@ -200,6 +201,81 @@ async function main() {
     false,
     "Tag ordering alone must not be treated as a data change",
   );
+
+  // ── 刷新判定表：每个维度该重算什么，一张表说了算 ──────────────────────────
+  const amountOnly = planEntryEditRefresh(["amount"], {
+    showsRunningBalance: false,
+  });
+  assert.equal(amountOnly.refetch, "none", "改金额不该重取任何一行（全部收支没有余额列）");
+  assert.equal(amountOnly.patchRow, true, "改金额要就地补丁本行");
+  assert.equal(amountOnly.recalcRunningBalance, true, "改金额要重算逐笔余额链");
+  assert.equal(amountOnly.invalidateOpeningBalance, true, "改金额要让期初余额失效");
+  assert.equal(amountOnly.windowCountMayChange, false, "改金额不影响表头「共 N 条」");
+  assert.equal(amountOnly.resultSetMayChange, false, "无筛选时改金额不影响结果集");
+  assert.equal(amountOnly.orderMayChange, false, "改金额不改行位置");
+
+  const amountWithAmountFilter = planEntryEditRefresh(["amount"], {
+    activeFilterKeys: ["amount"],
+    showsRunningBalance: false,
+  });
+  assert.equal(amountWithAmountFilter.refetch, "scopes", "金额区间筛选在用：改金额可能让行进出结果集");
+  assert.equal(amountWithAmountFilter.resultSetMayChange, true);
+
+  const amountInAccountView = planEntryEditRefresh(["amount"], {
+    showsRunningBalance: true,
+    partialCache: false,
+  });
+  assert.equal(amountInAccountView.refetch, "none", "完整账户视图可以就地补丁 + 本地重算余额链");
+
+  const amountInHiddenSubset = planEntryEditRefresh(["amount"], {
+    showsRunningBalance: true,
+    partialCache: true,
+  });
+  assert.equal(amountInHiddenSubset.refetch, "scopes", "子集缓存缺行推不出余额链，有余额列时必须重取");
+
+  const noteOnly = planEntryEditRefresh(["note"], { activeFilterKeys: ["category"] });
+  assert.equal(noteOnly.refetch, "none", "改备注而当前只筛了分类：行不可能进出结果集");
+  assert.equal(noteOnly.recalcRunningBalance, false, "改备注不动余额链");
+  assert.equal(noteOnly.windowCountMayChange, false);
+
+  assert.equal(
+    planEntryEditRefresh(["note"], { activeFilterKeys: ["keyword"] }).refetch,
+    "scopes",
+    "关键字筛选覆盖备注：改备注要让结果集重算",
+  );
+  assert.equal(
+    planEntryEditRefresh(["category"], { activeFilterKeys: ["category"] }).resultSetMayChange,
+    true,
+    "改分类且正在按分类筛：结果集可能变",
+  );
+
+  const dateEdit = planEntryEditRefresh(["date"], { hasDateRange: true, showsRunningBalance: true });
+  assert.equal(dateEdit.refetch, "scopes", "改日期要重排，必须重取");
+  assert.equal(dateEdit.orderMayChange, true);
+  assert.equal(dateEdit.windowCountMayChange, true, "有时间窗口时改日期可能让行出窗口");
+  assert.equal(
+    planEntryEditRefresh(["date"], { hasDateRange: false }).windowCountMayChange,
+    false,
+    "没有时间窗口时改日期不影响窗口总数",
+  );
+
+  const transferCounterpartyPlan = planEntryEditRefresh(["transferCounterparty"]);
+  assert.equal(transferCounterpartyPlan.refetch, "none", "只换转账对方账户：当前视图留补丁");
+  assert.equal(transferCounterpartyPlan.dropForeignScopes, true, "对方账户那份旧列表要丢掉");
+  assert.equal(transferCounterpartyPlan.windowCountMayChange, true, "两个账户的条数都变了");
+
+  const accountEditPlan = planEntryEditRefresh(["account"]);
+  assert.equal(accountEditPlan.refetch, "scopes", "换账户是结构变化，必须重取");
+  assert.equal(accountEditPlan.patchRow, false);
+
+  const reconcilePlan = planEntryEditRefresh(["reconcile"]);
+  assert.equal(reconcilePlan.refetch, "none");
+  assert.equal(reconcilePlan.recalcRunningBalance, false, "对账锁定只写两列，不动余额链");
+  assert.equal(reconcilePlan.invalidateOpeningBalance, false);
+
+  const emptyPlan = planEntryEditRefresh([]);
+  assert.equal(emptyPlan.refetch, "none");
+  assert.equal(emptyPlan.recalcRunningBalance, false);
 
   const committedEvents = listenForMutationEvents();
   let resolveWrite!: (result: { ok: true }) => void;

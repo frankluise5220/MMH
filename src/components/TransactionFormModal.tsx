@@ -33,6 +33,7 @@ import {
   transactionEditTransferCounterpartyChanged,
 } from "@/lib/transaction-edit-impact";
 import { isEntryConversionRequest } from "@/lib/client/entry-conversion";
+import type { EntryEditField } from "@/lib/entry-edit-refresh";
 /** 必填字段红框（统一实现，见该模块注释）。 */
 import { REQUIRED_FIELD_CLASS } from "@/lib/client/required-field";
 import type { DepositLotOption } from "@/lib/server/deposit-lot-options";
@@ -457,6 +458,9 @@ export function TransactionFormModal({
     locationId?: string | null;
     voucherAmount?: number | null;
     counterpartyInstitutionId?: string | null;
+    categoryId?: string | null;
+    note?: string | null;
+    tagIds?: string[];
     advanceAccountId?: string | null;
     accountId?: string;
     fromAccountId?: string;
@@ -1982,6 +1986,9 @@ export function TransactionFormModal({
         locationId: detail.locationId ?? null,
         voucherAmount: detail.voucherAmount == null ? null : Number(detail.voucherAmount),
         counterpartyInstitutionId: detail.counterpartyInstitutionId ?? null,
+        categoryId: detail.categoryId ?? null,
+        note: detail.note ?? null,
+        tagIds: detail.tagIds ?? [],
         advanceAccountId: detail.advanceAccountId ?? null,
         accountId: detail.accountId ?? undefined,
         fromAccountId: detail.fromAccountId ?? undefined,
@@ -2376,10 +2383,35 @@ export function TransactionFormModal({
     if (editImpact.balance && !balanceContext && !safeTransferCounterpartyEdit) {
       patch.runningBalance = null;
     }
+    // 这次编辑到底动了哪些维度：交给明细页用同一张表判断要不要重取，
+    // 不再用「有没有动余额」一刀切（金额只动余额，不动行集合与顺序）。
+    const changedFields: EntryEditField[] = [];
+    if (amountChanged) changedFields.push("amount");
+    if (dateChanged) changedFields.push("date");
+    else if (original.postedAt && postedAt
+      && new Date(original.postedAt).getTime() !== new Date(postedAt).getTime()) {
+      changedFields.push("postedAt");
+    }
+    if (transferCounterpartyChanged) changedFields.push("transferCounterparty");
+    if (["expense", "income", "advance"].includes(txType)
+      && String(original.categoryId ?? "") !== String(categoryId ?? "")) changedFields.push("category");
+    if (["expense", "income", "transfer"].includes(txType)
+      && String(original.counterpartyInstitutionId ?? "") !== String(counterpartyInstitutionId ?? "")) {
+      changedFields.push("counterparty");
+    }
+    const originalTagIds = Array.from(new Set((original.tagIds ?? []).map(String))).sort();
+    const nextTagIds = Array.from(new Set(selectedTagIds.map(String))).sort();
+    if (originalTagIds.length !== nextTagIds.length
+      || originalTagIds.some((tagId, index) => tagId !== nextTagIds[index])) {
+      changedFields.push("tags");
+    }
+    if ((note ?? "") !== (original.note ?? "")) changedFields.push("note");
+    if (txType === "expense"
+      && String(original.locationId ?? "") !== String(locationId ?? "")) changedFields.push("location");
     return {
       patch,
       balanceContext,
-      detailCachePatched: !editImpact.balance || safeTransferCounterpartyEdit,
+      changedFields,
     };
   }
 
@@ -2423,7 +2455,10 @@ export function TransactionFormModal({
           }
           requestAnimationFrame(() => {
             const refreshDetail = currentFinanceRefreshDetail();
-          if (optimisticUpdate?.detailCachePatched) refreshDetail.detailCachePatched = true;
+            if (optimisticUpdate) {
+              refreshDetail.editFields = optimisticUpdate.changedFields;
+              refreshDetail.rowEditPatch = optimisticUpdate.patch;
+            }
             recordRecentAccounts(refreshDetail.accountIds ?? []);
             dispatchFinanceDataChanged(refreshDetail);
           });
@@ -2768,8 +2803,9 @@ export function TransactionFormModal({
     try {
       const optimisticUpdate = editEntryId ? optimisticRowUpdate() : null;
       const refreshDetail = editEntryId ? currentFinanceRefreshDetail() : null;
-      if (refreshDetail && optimisticUpdate?.detailCachePatched) {
-        refreshDetail.detailCachePatched = true;
+      if (refreshDetail && optimisticUpdate) {
+        refreshDetail.editFields = optimisticUpdate.changedFields;
+        refreshDetail.rowEditPatch = optimisticUpdate.patch;
       }
       const savePromise = editEntryId
         ? runDetailMutation({
