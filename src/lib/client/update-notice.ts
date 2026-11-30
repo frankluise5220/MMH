@@ -12,6 +12,11 @@ import { useCallback, useEffect, useState } from "react";
  *
  * 「稍后再说」按**版本号**记：0.1.86 被忽略之后，0.1.87 发布时还要重新提示，
  * 否则用户一次点掉就永远收不到后续升级通知了。
+ *
+ * 缓存必须带**版本锚点**（`appVersion`）：Docker 更新完成后容器已经换了，但
+ * localStorage 里仍是更新前那次「有新版本」的结论，按节流窗口可以再挂 6 小时。
+ * 页面里服务端渲染的 `html[data-app-version]` 是当前真正在跑的版本，两者不一致
+ * 就说明这条缓存属于上一版，直接作废并立刻重查。
  */
 
 export const UPDATE_NOTICE_EVENT = "mmh:update-notice";
@@ -27,6 +32,11 @@ export type UpdateNotice = {
   remoteVersion: string;
   remoteCommit: string;
   checkedAt: number;
+  /**
+   * 拿到这份结果时正在运行的版本（服务端 `getAppVersion()`）。空串表示老版本
+   * 写下的缓存或服务端读不到版本，按「无法判断」处理。
+   */
+  appVersion: string;
 };
 
 function parseNotice(raw: string | null): UpdateNotice | null {
@@ -42,6 +52,7 @@ function parseNotice(raw: string | null): UpdateNotice | null {
       remoteVersion: String(parsed.remoteVersion ?? ""),
       remoteCommit: String(parsed.remoteCommit ?? ""),
       checkedAt: parsed.checkedAt,
+      appVersion: String(parsed.appVersion ?? ""),
     };
   } catch {
     return null;
@@ -64,6 +75,40 @@ function writeUpdateNotice(notice: UpdateNotice) {
     window.dispatchEvent(new CustomEvent(UPDATE_NOTICE_EVENT));
   } catch {
     // 本地缓存写失败不影响主流程，下次挂载再查一遍
+  }
+}
+
+/**
+ * 丢掉本地缓存的提示（更新成功、或换了版本之后的旧结论）。
+ *
+ * 「稍后再说」按版本号记，不属于「这份结论」，所以不清。
+ */
+export function clearCachedUpdateNotice() {
+  if (typeof window === "undefined") return;
+  try {
+    if (window.localStorage.getItem(STORAGE_KEY) === null) return;
+    window.localStorage.removeItem(STORAGE_KEY);
+    window.dispatchEvent(new CustomEvent(UPDATE_NOTICE_EVENT));
+  } catch {
+    // ignore
+  }
+}
+
+function dropCachedUpdateNoticeSilently() {
+  try {
+    window.localStorage.removeItem(STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+/** 页面里服务端渲染的「运行中版本」（见 app/layout.tsx 的 data-app-version）。 */
+export function readRunningAppVersion(): string {
+  if (typeof document === "undefined") return "";
+  try {
+    return (document.documentElement?.dataset?.appVersion ?? "").trim();
+  } catch {
+    return "";
   }
 }
 
@@ -105,6 +150,7 @@ async function fetchUpdateNotice(): Promise<UpdateNotice | null> {
       remoteVersion: String(data.remoteVersion ?? ""),
       remoteCommit: String(data.remoteCommit ?? ""),
       checkedAt: Number(data.checkedAt) || Date.now(),
+      appVersion: String(data.appVersion ?? ""),
     };
   } catch {
     return null;
@@ -115,6 +161,19 @@ async function fetchUpdateNotice(): Promise<UpdateNotice | null> {
 function needsRefresh(notice: UpdateNotice | null): boolean {
   if (!notice) return true;
   return Date.now() - notice.checkedAt > CHECK_INTERVAL_MS;
+}
+
+/**
+ * 缓存是不是上一版程序留下的。Docker 更新完成后容器换了、页面重新加载了，
+ * 但 localStorage 里仍躺着更新前那次「有新版本」的结论，按 6 小时节流还会
+ * 一直把它当成本次的结果 —— 用户看到的就是「更新完了提示还在」。
+ *
+ * 老版本写的缓存没有 `appVersion`（空串），同样按过期处理：升级到本版后
+ * 每个浏览器多查一次，正好把卡住的那条提示清掉。
+ */
+function isStaleForRunningVersion(notice: UpdateNotice, runningVersion: string): boolean {
+  if (!runningVersion) return false;
+  return notice.appVersion !== runningVersion;
 }
 
 export function useUpdateNotice() {
@@ -128,10 +187,16 @@ export function useUpdateNotice() {
       setNotice(readUpdateNotice());
       setDismissedKey(readDismissedUpdateKey());
     };
+
+    const runningVersion = readRunningAppVersion();
+    const cached = readUpdateNotice();
+    if (cached && isStaleForRunningVersion(cached, runningVersion)) {
+      // 先静默清掉再 sync：更新后的第一帧不能先闪出上一版那条「有新版本」。
+      dropCachedUpdateNoticeSilently();
+    }
     sync();
 
-    const current = readUpdateNotice();
-    if (needsRefresh(current)) {
+    if (needsRefresh(readUpdateNotice())) {
       void fetchUpdateNotice().then((next) => {
         if (!cancelled && next) writeUpdateNotice(next);
       });

@@ -12,6 +12,7 @@ import {
   type DesktopUpdateStatus,
   type MmhDesktopBridge,
 } from "@/lib/client/desktop-bridge";
+import { clearCachedUpdateNotice } from "@/lib/client/update-notice";
 import { useI18n } from "@/lib/i18n";
 import { RELEASE_HISTORY } from "@/lib/release-notes-history";
 
@@ -681,6 +682,9 @@ export default function SystemUpdatePage() {
               setUpdateOk(Boolean(event.ok));
               setUpdateError(event.error || "");
               setUpdating(false);
+              // 更新成功就得把通知栏那份「有新版本」的缓存作废，否则重新加载后
+              // 还是旧结论，提示一直挂着。
+              if (event.ok) clearCachedUpdateNotice();
               if (event.ok) loadVersionInfo();
             } else if (event.step) {
               setSteps((prev) =>
@@ -760,6 +764,8 @@ export default function SystemUpdatePage() {
           setUpdateOk(true);
           setUpdating(false);
           shouldContinue = false;
+          // 同 streamed 版本：作废通知栏缓存里的「有新版本」，重新加载后不再提示。
+          clearCachedUpdateNotice();
           // No auto-reload here on purpose: reloading would wipe the console
           // panel the operator just asked for. The success card offers a manual
           // reload button instead.

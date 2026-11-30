@@ -11,6 +11,7 @@ import { I18nProvider } from "@/components/I18nProvider";
 import { DeviceKindProvider } from "@/components/DeviceKindProvider";
 import PreferencesSync from "@/components/PreferencesSync";
 import { getDeviceKind } from "@/lib/server/device-kind";
+import { getAppVersion } from "@/lib/server/system-update/service";
 import { DISPLAY_LANGUAGE_COOKIE } from "@/lib/server/i18n";
 import type { DisplayLanguage } from "@/lib/client/appPreferences";
 import { MMH_BASE_PATH, withBasePath } from "@/lib/base-path";
@@ -249,9 +250,18 @@ export default async function RootLayout({
   // 设备形态在服务端一次定好：子树里的客户端组件据此选 UI 树，形如
   // `<html data-device="mobile">` 也让纯 CSS 场景能跟着切。
   const deviceKind = await getDeviceKind();
+  // 服务端渲染的「运行中版本」。前端拿它判断 localStorage 里的更新提示是不是
+  // 上一版留下的：Docker 更新后浏览器里缓存着 available=true 的旧结果，光靠
+  // 「6 小时才再问一次」会让提示一直挂着，直到缓存过期为止。
+  const appVersion = getAppVersion();
 
   return (
-    <html lang={displayLanguage} data-device={deviceKind} suppressHydrationWarning>
+    <html
+      lang={displayLanguage}
+      data-device={deviceKind}
+      data-app-version={appVersion || undefined}
+      suppressHydrationWarning
+    >
       <body
         suppressHydrationWarning
         className="antialiased h-screen overflow-x-hidden overflow-y-hidden"

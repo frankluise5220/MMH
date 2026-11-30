@@ -35,6 +35,7 @@ export async function GET() {
     remoteCommit: notice.remoteCommit,
     source: notice.source,
     checkedAt: notice.checkedAt,
+    appVersion: notice.appVersion,
     fetchError: notice.fetchError,
   });
 }
