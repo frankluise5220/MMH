@@ -1039,8 +1039,6 @@ export function BasicDetailPanel({
   // 的就是两个不同总数的加载文案连在一起。
   if (countScopeRef.current !== accountScopeKey) {
     countScopeRef.current = accountScopeKey;
-    setLocalEntries(entries);
-    setLocalTotalCount(totalCount);
     setLocalOriginalCount(originalCount);
     setAllLoadedCount(0);
     setAllViewTotal(0);
