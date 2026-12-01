@@ -20,6 +20,20 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const DB_PROBE_TIMEOUT_MS = 3000;
+/**
+ * 连续多少次探测失败后主动退出进程。
+ *
+ * Docker 只会把容器标成 unhealthy，不会因为 unhealthy 重启它；没有这段自愈，
+ * 「连接池被死连接占满」这类故障会一直挂着，直到有人手动 `docker restart`
+ * （2026-12-01 实测：群晖测试机因此静默挂了 2 天，页面一直报「页面出错了」）。
+ * 按 30s 一次的 healthcheck 间隔，默认 6 次 ≈ 3 分钟，避免数据库瞬断就重启。
+ * 设 0 关闭。
+ */
+const SELF_HEAL_AFTER_FAILURES = (() => {
+  const raw = Number(process.env.MMH_HEALTH_RESTART_AFTER_FAILURES);
+  return Number.isInteger(raw) && raw >= 0 ? raw : 6;
+})();
+let consecutiveDbProbeFailures = 0;
 const BYTES_PER_MB = 1024 * 1024;
 const MEMORY_WARNING_RATIO = 0.85;
 const MEMORY_CRITICAL_RATIO = 0.95;
@@ -69,8 +83,18 @@ async function probeDatabase(): Promise<"ok" | "unavailable"> {
         setTimeout(() => reject(new Error("DB_PROBE_TIMEOUT")), Math.max(0, deadline - Date.now()));
       }),
     ]);
+    consecutiveDbProbeFailures = 0;
     return "ok";
   } catch {
+    consecutiveDbProbeFailures += 1;
+    if (SELF_HEAL_AFTER_FAILURES > 0 && consecutiveDbProbeFailures >= SELF_HEAL_AFTER_FAILURES) {
+      console.error(
+        `[health] db probe failed ${consecutiveDbProbeFailures} times in a row; exiting so the container restarts`,
+      );
+      consecutiveDbProbeFailures = 0;
+      // 先让本次 503 发出去再退出，否则健康检查只会看到连接被重置。
+      setTimeout(() => process.exit(1), 1000);
+    }
     return "unavailable";
   }
 }

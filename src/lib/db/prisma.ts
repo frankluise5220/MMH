@@ -104,6 +104,19 @@ function createClient(): PrismaClient {
     idleTimeoutMillis: Number(process.env.PG_IDLE_TIMEOUT_MS ?? 30_000),
     keepAlive: true,
     keepAliveInitialDelayMillis: Number(process.env.PG_KEEPALIVE_INITIAL_DELAY_MS ?? 10_000),
+    /**
+     * 连接寿命上限（pg >= 8.11）。
+     *
+     * NAS 上的 Docker 网桥会把长时间空闲的 TCP 连接静默丢掉：socket 已经不存在，
+     * pg-pool 却仍把它算在 `max` 里，于是池被这批「死连接」占满，之后每条查询都要
+     * 等到 `connectionTimeoutMillis` 才失败（2026-12-01 实测：群晖测试机启动 1h50m
+     * 后全站 500，日志刷 `timeout exceeded when trying to connect`，同一时刻从容器
+     * 内 pg 直连只需 77ms，PG 侧也看不到任何来自应用的连接）。
+     *
+     * keepAlive 只能发现「对端已关闭」的连接；连接被中间设备静默丢弃时它探测不到，
+     * 所以必须再加一道「到期强制回收」：连接活过 5 分钟就在归还空闲时销毁重建。
+     */
+    maxLifetimeSeconds: Number(process.env.PG_MAX_LIFETIME_SECONDS ?? 300),
   });
   // 空闲连接被服务端/中间设备掐断时 pg 会在这里抛错；没有监听器会变成
   // unhandled 'error' 事件直接带走进程，日志里也看不到原因。
