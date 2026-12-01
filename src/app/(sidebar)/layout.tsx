@@ -6,6 +6,7 @@ import { FirstUseGuide } from "@/components/FirstUseGuide";
 import { StatementMailAutoImportHost } from "@/components/StatementMailAutoImportHost";
 import { MobileNavigation } from "@/components/layout/MobileNavigation";
 import { MobilePullToRefresh } from "@/components/layout/MobilePullToRefresh";
+import { ViewSwitchOverlay } from "@/components/ViewSwitchOverlay";
 import { getCurrentUser } from "@/lib/server/auth";
 import { getDeviceKind } from "@/lib/server/device-kind";
 import { cookies } from "next/headers";
@@ -64,11 +65,15 @@ export default async function SidebarLayout({
       <main
         className={
           isMobileDevice
-            ? "flex h-dvh min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-hidden bg-background pb-[calc(5.75rem+env(safe-area-inset-bottom))] pt-[env(safe-area-inset-top)]"
-            : "flex h-dvh min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-hidden bg-background"
+            ? "relative flex h-dvh min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-hidden bg-background pb-[calc(5.75rem+env(safe-area-inset-bottom))] pt-[env(safe-area-inset-top)]"
+            : "relative flex h-dvh min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-hidden bg-background"
         }
       >
         <FirstUseGuide>{children}</FirstUseGuide>
+        {/* 切账户 / 切视图是「同路由只换 query」的软导航，没有 loading.tsx 兜底：
+            旧页面会一直挂到新数据回来。盖一层内容区遮罩，别让旧视图的加载文案
+            被当成新视图的数字。 */}
+        <ViewSwitchOverlay />
       </main>
       {isMobileDevice ? null : (
         <div className="hidden h-dvh shrink-0 xl:block">
