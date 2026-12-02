@@ -30,6 +30,9 @@
 .DS_Store
 *.pem
 
+# fnOS 开发者签名材料：私钥/CSR/证书一律不提交
+/.fnos-signing/
+
 # debug
 npm-debug.log*
 yarn-debug.log*

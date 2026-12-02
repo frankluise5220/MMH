@@ -12,6 +12,7 @@ import { calculateConfirmedBuyUnits } from "@/lib/fund/refund-link";
 import { ensureFundTransactionCashFlowLinks } from "@/lib/fund/transactions";
 import { logger } from "@/lib/logger";
 import { getHouseholdScope } from "@/lib/server/household-scope";
+import { invalidateInvestmentReportCache } from "@/lib/server/investment-report-cache";
 
 /**
  * POST /api/v1/fund/refresh
@@ -187,6 +188,9 @@ export async function POST(req: NextRequest) {
     }
 
     const heldNavResult = await refreshHeldFundLatestNavs({ accountId });
+    // 这里既可能写 FundTransaction（补确认净值/份额），也可能刷新最新净值；
+    // 两条都会改变投资收益，清掉进程内报表缓存，别让概览停在旧收益上。
+    if (entryFilled > 0 || heldNavResult.latestNavAvailable) invalidateInvestmentReportCache();
 
     // Client-side handles page refresh
 

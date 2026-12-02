@@ -1578,8 +1578,6 @@ export async function loadInvestmentProfitReport(
     month: number;
     /** Year-period only: start the yearly buckets from this year ("从哪一年起"). */
     startYear?: number | null;
-    /** Also resolve the household's first investment year for day/month periods (used by the date picker). */
-    includeFirstDataYear?: boolean;
     accountIds?: string[] | null;
     tagIds?: string[] | null;
     fundValuationMode?: FundValuationMode;
@@ -1603,9 +1601,12 @@ function investmentReportCacheKey(
     ctx.hidFilter,
     params.period,
     params.year,
-    params.month,
-    params.startYear ?? null,
-    params.includeFirstDataYear ?? false,
+    // month 只参与日视图（日桶）的计算；月/年视图是「该年 12 个月 / 若干年」，
+    // 与 month 无关。带进 key 会让概览（month:1）、每日盈亏（month:1）与报表页
+    // （默认当前月）把同一份年度汇总各算一遍。
+    params.period === "day" ? params.month : null,
+    // startYear 只影响年视图的桶起点（"从哪一年起"）。
+    params.period === "year" ? (params.startYear ?? null) : null,
     params.accountIds?.length ? [...params.accountIds].sort() : null,
     params.tagIds?.length ? [...params.tagIds].sort() : null,
     params.fundValuationMode ?? null,
@@ -1621,8 +1622,6 @@ async function buildInvestmentProfitReport(
     month: number;
     /** Year-period only: start the yearly buckets from this year ("从哪一年起"). */
     startYear?: number | null;
-    /** Also resolve the household's first investment year for day/month periods (used by the date picker). */
-    includeFirstDataYear?: boolean;
     accountIds?: string[] | null;
     tagIds?: string[] | null;
     fundValuationMode?: FundValuationMode;
@@ -1886,6 +1885,9 @@ async function buildInvestmentProfitReport(
     ...wealthEntries.flatMap((entry) => [entry.id, entry.entryId]),
   ]);
 
+  // 日/月视图也解析一次「首个投资年份」（报表页的年份下拉要用）：
+  // 这样三个入口（概览、每日盈亏、报表）拿的是同一份结果，不再因为某个入口
+  // 多要这个字段就把整份年度汇总重算一遍。
   const dataFirstYear = params.period === "year"
     ? findFirstDataYear({
         currentYear,
@@ -1894,17 +1896,15 @@ async function buildInvestmentProfitReport(
         propertyTxRows: scopedPropertyTxRows,
         eventRows: [...txEntries, ...fundStatisticEntries, ...wealthEntries],
       })
-    : params.includeFirstDataYear
-      ? await findFirstDataYearFromDb({
-          ctx,
-          snapshotAccountIds,
-          stockAccountIds,
-          propertyAccountIds,
-          propertyActions,
-          investmentAccountIds,
-          currentYear,
-        })
-      : params.year;
+    : await findFirstDataYearFromDb({
+        ctx,
+        snapshotAccountIds,
+        stockAccountIds,
+        propertyAccountIds,
+        propertyActions,
+        investmentAccountIds,
+        currentYear,
+      });
   // Year buckets start at the household's first investment year; an explicit
   // startYear ("从哪一年起") only moves the bucket start later. Clamping to
   // [dataFirstYear, currentYear] keeps the baseline chain valid: the first

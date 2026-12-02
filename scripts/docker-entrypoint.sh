@@ -142,6 +142,18 @@ apply_node_memory_limit() {
       ;;
   esac
 
+  # 老版本给每个账户各写一条 `mmh_detail_pagination_*` cookie（一年有效），账户
+  # 多的账簿浏览器每次请求要带几十 KB 的 Cookie 头；Node 默认 16KB 请求头上限会
+  # 直接把整站回成 431。抬到 64KB，让这些浏览器还能打开页面、由前端清掉遗留
+  # cookie（新写入已改为单个 `mmh_detail_prefs`）。
+  case "${NODE_OPTIONS:-}" in
+    *--max-http-header-size*)
+      ;;
+    *)
+      NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--max-http-header-size=65536"
+      ;;
+  esac
+
   export MMH_NODE_MAX_OLD_SPACE_MB NODE_OPTIONS
 }
 

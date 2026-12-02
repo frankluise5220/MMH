@@ -110,6 +110,24 @@ export function normalizeDetailPage(value: unknown, fallback = 1) {
  */
 export const DETAIL_LAST_FIT_ROWS_COOKIE = "mmh_detail_last_fit_rows";
 
+/**
+ * 明细分页偏好（每页行数 / 页码 / 全部模式 / 时间轴范围）的 cookie。
+ *
+ * 这些偏好以前是「每个作用域一个 cookie」（`mmh_detail_pagination_<accountId>`），
+ * 一年有效期、从不过期：272 个账户的账簿，只要挨个点过，浏览器每次请求都要带
+ * 几十 KB 的 Cookie 头。Node 的 HTTP 解析器默认只允许 16KB 请求头，超了直接回
+ * 431 —— 2026-12-01 用户现场就是「点某个银行账户后页面只剩 HTTP ERROR 431」。
+ *
+ * 现在所有作用域共用这一个 cookie，只保留最近写过的若干个（单个 cookie 上限
+ * 约 4KB，超了浏览器会整条丢弃）；更早的作用域仍落在 sessionStorage 里，不进
+ * 请求头，SSR 首屏读不到就按默认窗口渲染、水合后再纠正。
+ */
+export const DETAIL_PREFERENCES_COOKIE = "mmh_detail_prefs";
+const DETAIL_PREFERENCES_MAX_SCOPES = 16;
+const DETAIL_PREFERENCES_MAX_LENGTH = 3500;
+const LEGACY_DETAIL_PREFERENCE_COOKIE_PREFIX = "mmh_detail_pagination_";
+
+/** sessionStorage 里每个作用域的键（cookie 已不再按这个名字写）。 */
 export function detailPaginationCookieName(accountId: string) {
   const safeAccountId = String(accountId ?? "").replace(/[^A-Za-z0-9_-]/g, "_");
   return `mmh_detail_pagination_${safeAccountId}`;
@@ -158,13 +176,93 @@ function readCookieValue(name: string) {
   return match ? match[1] : null;
 }
 
-/** Read the account's detail pagination preference from sessionStorage (falling back to cookie). */
+/** 解析 `mmh_detail_prefs` 里「作用域 → 编码后的偏好」那张表。 */
+export function parseDetailPreferenceMap(raw: string | null | undefined): Record<string, string> {
+  if (!raw) return {};
+  // 服务端 `cookies()` 拿到的值已经由 Next 解过一次码，客户端 `document.cookie`
+  // 拿到的还是原始值（整串百分号编码）——先按原样 JSON.parse，不行再解码。
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    try {
+      parsed = JSON.parse(decodeURIComponent(raw));
+    } catch {
+      return {};
+    }
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+  const map: Record<string, string> = {};
+  for (const [scope, value] of Object.entries(parsed as Record<string, unknown>)) {
+    if (typeof scope === "string" && scope && typeof value === "string" && value) map[scope] = value;
+  }
+  return map;
+}
+
+/**
+ * 服务端首屏用：从 `mmh_detail_prefs` 的 cookie 值里取某个作用域的那份偏好。
+ * 返回值仍是「编码后的字符串」，交给 `decodeDetailPaginationPreference` 解析。
+ */
+export function readDetailPaginationPreferenceCookieValue(
+  raw: string | null | undefined,
+  scopeId: string | null | undefined,
+): string | null {
+  const scope = String(scopeId ?? "").trim();
+  if (!scope) return null;
+  return parseDetailPreferenceMap(raw)[scope] ?? null;
+}
+
+function readDetailPreferenceMap(): Record<string, string> {
+  return parseDetailPreferenceMap(readCookieValue(DETAIL_PREFERENCES_COOKIE));
+}
+
+function writeDetailPreferenceMap(map: Record<string, string>) {
+  if (typeof document === "undefined") return;
+  const entries = Object.entries(map);
+  const kept: Record<string, string> = {};
+  // 最近写入的排最后：超量时从最旧的那个开始丢。
+  for (const [scope, value] of entries.slice(-DETAIL_PREFERENCES_MAX_SCOPES)) kept[scope] = value;
+  let serialized = encodeURIComponent(JSON.stringify(kept));
+  while (serialized.length > DETAIL_PREFERENCES_MAX_LENGTH && Object.keys(kept).length > 1) {
+    delete kept[Object.keys(kept)[0]];
+    serialized = encodeURIComponent(JSON.stringify(kept));
+  }
+  document.cookie = `${DETAIL_PREFERENCES_COOKIE}=${serialized}; path=/; max-age=31536000; SameSite=Lax`;
+}
+
+/**
+ * 清掉旧版本的「每个账户一个 cookie」。
+ *
+ * 这些 cookie 一年有效且没有任何清理入口，账户多的账簿会把 Cookie 头撑到几十 KB
+ * （Node 16KB 上限 → 431）。新写入已经走单个 `mmh_detail_prefs`，这里顺手把
+ * 遗留的一次性删掉，用户不必手动清站点数据。
+ */
+export function cleanupLegacyDetailPreferenceCookies() {
+  if (typeof document === "undefined") return;
+  const names = document.cookie
+    .split(";")
+    .map((part) => part.split("=")[0]?.trim() ?? "")
+    .filter((name) => name.startsWith(LEGACY_DETAIL_PREFERENCE_COOKIE_PREFIX));
+  for (const name of names) {
+    document.cookie = `${name}=; path=/; max-age=0; SameSite=Lax`;
+  }
+}
+
+/** Read the account's detail pagination preference from sessionStorage (falling back to local + cookie). */
 export function readStoredDetailPreference(accountId: string): DetailPaginationPreference | null {
   const key = detailPaginationCookieName(accountId);
   const stored = typeof window === "undefined"
     ? null
-    : decodeDetailPaginationPreference(window.sessionStorage.getItem(key));
-  return stored ?? decodeDetailPaginationPreference(readCookieValue(key));
+    : decodeDetailPaginationPreference(window.sessionStorage.getItem(key) ?? readLocalPreference(key));
+  return stored ?? decodeDetailPaginationPreference(readDetailPreferenceMap()[accountId]);
+}
+
+function readLocalPreference(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
 }
 
 /** Write the detail pagination preference to sessionStorage + cookie. */
@@ -176,22 +274,22 @@ export function writeStoredDetailPreference(
   autoFit?: boolean,
 ) {
   if (typeof window === "undefined") return;
-  const cookieName = detailPaginationCookieName(accountId);
+  const storageKey = detailPaginationCookieName(accountId);
   // Panels that do not manage auto-fit themselves must not flip the flag:
   // keep the previously stored value when the caller omits it.
   const previous = decodeDetailPaginationPreference(
-    window.sessionStorage.getItem(cookieName) ?? readCookieValue(cookieName),
+    window.sessionStorage.getItem(storageKey) ?? readLocalPreference(storageKey) ?? readDetailPreferenceMap()[accountId],
   );
   const value = encodeDetailPaginationPreference({
     pageSize,
     detailAll,
     detailPage,
     autoFit: autoFit ?? previous?.autoFit,
-    // 翻页 / 改行数不该顺手把用户选的时间轴范围抹掉：cookie 是一个整体，重写
+    // 翻页 / 改行数不该顺手把用户选的时间轴范围抹掉：偏好是一个整体，重写
     // 时必须把没参与的字段带上。
     range: previous?.range ?? null,
   });
-  persistPreference(cookieName, value);
+  persistPreference(accountId, value);
   // 只有「自适应」的落地值才代表这台设备这个窗口能放多少行；手选的固定行数
   // 不能拿去给别的账户当首屏兜底。
   if (autoFit === true) {
@@ -209,9 +307,9 @@ export function writeStoredDetailPreference(
  */
 export function writeStoredDetailRangePreference(accountId: string, range: DetailDateRangePreference | null) {
   if (typeof window === "undefined") return;
-  const cookieName = detailPaginationCookieName(accountId);
+  const storageKey = detailPaginationCookieName(accountId);
   const previous = decodeDetailPaginationPreference(
-    window.sessionStorage.getItem(cookieName) ?? readCookieValue(cookieName),
+    window.sessionStorage.getItem(storageKey) ?? readLocalPreference(storageKey) ?? readDetailPreferenceMap()[accountId],
   );
   const value = encodeDetailPaginationPreference({
     pageSize: previous?.pageSize ?? 40,
@@ -220,10 +318,26 @@ export function writeStoredDetailRangePreference(accountId: string, range: Detai
     autoFit: previous?.autoFit,
     range,
   });
-  persistPreference(cookieName, value);
+  persistPreference(accountId, value);
 }
 
-function persistPreference(cookieName: string, value: string) {
-  window.sessionStorage.setItem(cookieName, value);
-  document.cookie = `${cookieName}=${value}; path=/; max-age=31536000; SameSite=Lax`;
+function persistPreference(accountId: string, value: string) {
+  const storageKey = detailPaginationCookieName(accountId);
+  try {
+    window.sessionStorage.setItem(storageKey, value);
+  } catch {
+    // 隐私模式下 sessionStorage 可能写不进去；cookie 那份仍然要更新。
+  }
+  // localStorage 兜住被 cookie 上限挤掉的老账户：不进请求头，翻回旧账户时
+  // 客户端仍然能按上次的范围/行数恢复（只是 SSR 首屏会先用默认窗口）。
+  try {
+    window.localStorage.setItem(storageKey, value);
+  } catch {
+    // 同上，配额满了就只靠 sessionStorage + cookie。
+  }
+  const map = readDetailPreferenceMap();
+  // 删掉再写回：让这个作用域排到末尾（= 最近使用），写满时先挤掉最旧的那个。
+  delete map[accountId];
+  map[accountId] = value;
+  writeDetailPreferenceMap(map);
 }

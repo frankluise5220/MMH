@@ -35,11 +35,14 @@ export function writeInvestmentReportCache(key: string, promise: Promise<unknown
     if (oldest !== undefined) cache.delete(oldest);
   }
   // 失败的结果不留在缓存里，否则一次瞬时 DB 错误会连续 TTL 内都返回失败。
-  const guarded = promise.catch((error) => {
-    cache.delete(key);
+  // 只删「自己」这一条：失败前可能已经失效并写入了同 key 的新结果，
+  // 按 key 直接删会把那份新结果一起误删。
+  const entry: CacheEntry = { at: Date.now(), promise };
+  entry.promise = promise.catch((error) => {
+    if (cache.get(key) === entry) cache.delete(key);
     throw error;
   });
-  cache.set(key, { at: Date.now(), promise: guarded });
+  cache.set(key, entry);
 }
 
 export function invalidateInvestmentReportCache() {

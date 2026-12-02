@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { fetchHistoricalNavList, preloadNavListToCache } from "@/lib/fund/navCache";
+import { invalidateInvestmentReportCache } from "@/lib/server/investment-report-cache";
 
 /**
  * NAV library expansion API
@@ -38,6 +39,8 @@ export async function POST(req: NextRequest) {
 
     // Write the NAV list into the cache table
     const written = await preloadNavListToCache(fundCode, navList);
+    // 补进来的历史净值参与收益估值，报表缓存里可能还留着按旧净值算的结果。
+    if (written > 0) invalidateInvestmentReportCache();
 
     return NextResponse.json({
       ok: true,

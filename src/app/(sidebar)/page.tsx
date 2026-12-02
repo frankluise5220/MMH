@@ -132,10 +132,11 @@ import {
   DETAIL_ALL_PAGE_SIZE,
   DETAIL_LAST_FIT_ROWS_COOKIE,
   DETAIL_PAGED_FIRST_FETCH_ROWS,
+  DETAIL_PREFERENCES_COOKIE,
   decodeDetailPaginationPreference,
-  detailPaginationCookieName,
   normalizeDetailPage,
   normalizeDetailPageSize,
+  readDetailPaginationPreferenceCookieValue,
 } from "@/lib/detail-pagination-preference";
 import { ACCOUNT_LABEL_FIELDS_COOKIE, accountLabelFieldsFromCookieValue } from "@/lib/server/account-label-fields";
 import { getServerT } from "@/lib/server/i18n";
@@ -483,7 +484,10 @@ export default async function Home({
   const accountLabelFields = accountLabelFieldsFromCookieValue(cookieStore.get(ACCOUNT_LABEL_FIELDS_COOKIE)?.value);
   const isAllCashViewParam = viewParamValue === "allcash";
   const detailPaginationPref = decodeDetailPaginationPreference(
-    cookieStore.get(detailPaginationCookieName(isAllCashViewParam ? ALL_CASH_DETAIL_SCOPE_ID : accountId))?.value,
+    readDetailPaginationPreferenceCookieValue(
+      cookieStore.get(DETAIL_PREFERENCES_COOKIE)?.value,
+      isAllCashViewParam ? ALL_CASH_DETAIL_SCOPE_ID : accountId,
+    ),
   );
   // 该账户还没有自己的落地值时（新账户 / 清过 cookie），用这台设备最近一次
   // 自适应量到的行数当首屏兜底。同一窗口里所有账户能放的行数是一样的，比写死
@@ -1324,7 +1328,7 @@ export default async function Home({
 
   // Build hierarchical SmartSelect options: grouped by AccountGroup (isHeader),
   // ungrouped accounts shown flat with institution as subLabel
-  type SSOpt = { id: string; label: string; subLabel?: string; title?: string; isHeader?: boolean; isGroup?: boolean; parentId?: string; kind?: string | null; investProductType?: string | null; liabilityDirection?: string | null; institutionId?: string | null; institutionType?: string | null; counterpartyId?: string | null; counterpartyName?: string | null; isSettlementAccount?: boolean | null; isConsumerLoan?: boolean | null; billingDay?: number | null; currency?: string | null; isAggregate?: boolean | null; linkedFundCode?: string | null };
+  type SSOpt = { id: string; label: string; subLabel?: string; title?: string; isHeader?: boolean; isGroup?: boolean; parentId?: string; kind?: string | null; investProductType?: string | null; liabilityDirection?: string | null; institutionId?: string | null; institutionName?: string | null; institutionType?: string | null; counterpartyId?: string | null; counterpartyName?: string | null; isSettlementAccount?: boolean | null; isConsumerLoan?: boolean | null; billingDay?: number | null; currency?: string | null; isAggregate?: boolean | null; linkedFundCode?: string | null };
   const joinSSSubLabel = (parts: Array<string | null | undefined>) => {
     const result: string[] = [];
     const seen = new Set<string>();
@@ -1362,6 +1366,8 @@ export default async function Home({
           investProductType: a.investProductType ?? null,
           liabilityDirection: a.liabilityDirection ?? null,
           institutionId: a.institutionId || null,
+          // 合并还款按「往来对象」分组时，机构名是贷款账户唯一可读的对象名。
+          institutionName: a.institutionName || null,
           institutionType: a.institutionType || null,
           counterpartyId: a.counterpartyId || null,
           counterpartyName: a.counterpartyName || null,
@@ -1407,6 +1413,7 @@ export default async function Home({
         investProductType: a.investProductType ?? null,
         liabilityDirection: a.liabilityDirection ?? null,
         institutionId: a.institutionId || null,
+        institutionName: a.institutionName || null,
         institutionType: a.institutionType || null,
         counterpartyId: a.counterpartyId || null,
         counterpartyName: a.counterpartyName || null,
@@ -1430,6 +1437,7 @@ export default async function Home({
       investProductType: a.investProductType ?? null,
       liabilityDirection: a.liabilityDirection ?? null,
       institutionId: a.institutionId || null,
+      institutionName: a.institutionName || null,
       institutionType: a.institutionType || null,
       counterpartyId: a.counterpartyId || null,
       counterpartyName: a.counterpartyName || null,

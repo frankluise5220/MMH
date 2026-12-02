@@ -486,7 +486,6 @@ export default async function ReportsPage({
       year: profitYear,
       month: profitMonth,
       startYear: profitPeriod === "year" ? profitStartYear : null,
-      includeFirstDataYear: true,
       accountIds: scopedInvestmentAccountIds,
       fundValuationMode: "daily_nav_delta",
     }, language);
