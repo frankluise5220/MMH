@@ -88,6 +88,9 @@ export function revalidateAfterFundShellChange() {
   expireTagNow("invest-balances");
   expireTagNow("fund-holding");
   revalidateTag("invest-account-data", "max");
+  // 基金 / 货基 / 理财的买卖也在这里落库；进程内报表缓存同样要清，
+  // 否则记完一笔回概览，3 分钟内还是旧收益（该路径不经过 revalidateAfterTxChange）。
+  invalidateInvestmentReportCache();
 }
 
 /**
@@ -108,6 +111,9 @@ export function revalidateAfterSettingsChange() {
   expireTagNow("common-data");
   expireTagNow("invest-balances");
   expireTagNow("category-usage");
+  // 账户设置（成本口径 / 份额小数位 / 交易日历 / 产品类型）直接参与投资收益重算，
+  // 改了之后那份进程内缓存也必须作废。
+  invalidateInvestmentReportCache();
   revalidatePath("/");
   revalidatePath("/accounts");
   revalidatePath("/settings/accounts");

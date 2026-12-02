@@ -57,16 +57,22 @@ function resolveNodeMaxOldSpaceMb(env) {
 
 function withDefaultNodeOptions(env) {
   const maxOldSpaceMb = resolveNodeMaxOldSpaceMb(env);
-  const nodeOptions = env.NODE_OPTIONS || "";
+  let nodeOptions = env.NODE_OPTIONS || "";
   const hasOldSpaceLimit =
     nodeOptions.includes("--max-old-space-size") || nodeOptions.includes("--max_old_space_size");
+  const appendOption = (option) => {
+    nodeOptions = nodeOptions ? `${nodeOptions} ${option}` : option;
+  };
+  if (!hasOldSpaceLimit) appendOption(`--max-old-space-size=${maxOldSpaceMb}`);
+  // 遗留的「每账户一条明细分页 cookie」能把 Cookie 头撑过 Node 默认的 16KB 请求头
+  // 上限，服务端直接回 431、整站打不开。抬到 64KB，让这些浏览器还能加载页面并由
+  // 前端清掉遗留 cookie（新写入已改为单个 `mmh_detail_prefs`）。
+  if (!nodeOptions.includes("--max-http-header-size")) appendOption("--max-http-header-size=65536");
 
   return {
     ...env,
     MMH_NODE_MAX_OLD_SPACE_MB: maxOldSpaceMb,
-    NODE_OPTIONS: hasOldSpaceLimit
-      ? nodeOptions
-      : `${nodeOptions ? `${nodeOptions} ` : ""}--max-old-space-size=${maxOldSpaceMb}`,
+    NODE_OPTIONS: nodeOptions,
   };
 }
 

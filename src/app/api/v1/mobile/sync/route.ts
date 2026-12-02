@@ -13,6 +13,7 @@ import { loadCreditCardBillGroupBalances } from "@/lib/server/credit-card-displa
 import { optionalPrismaFindMany } from "@/lib/server/optional-prisma-delegate";
 import { categoryOrderBy } from "@/lib/category-order";
 import { decodeScheduledTaskMemo, isSystemManagedScheduledTask, normalizeScheduledTaskType, scheduledTaskTypeLabel } from "@/lib/scheduled-task";
+import { invalidateInvestmentReportCache } from "@/lib/server/investment-report-cache";
 
 export const runtime = "nodejs";
 
@@ -490,6 +491,9 @@ export async function GET(req: Request) {
 
     if (refreshDaily && fundCodes.length) {
       await Promise.allSettled(fundCodes.map((fundCode) => refreshLatestFundNav(fundCode)));
+      // 移动端同步刷新了最新净值（写入 FundNavCache），网页端概览/报表的
+      // 进程内缓存也要一起作废，否则同一个账簿在两个端上收益对不上。
+      invalidateInvestmentReportCache();
     }
 
     const latestNavByCode = await getEffectiveLatestFundNavMap(fundCodes);

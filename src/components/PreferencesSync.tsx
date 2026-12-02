@@ -2,6 +2,7 @@
 
 import { useEffect } from "react";
 import { applyRemotePreferences } from "@/lib/client/appPreferences";
+import { cleanupLegacyDetailPreferenceCookies } from "@/lib/detail-pagination-preference";
 
 /**
  * 把数据库中的账簿设置同步到本机 cookie 镜像。
@@ -11,6 +12,10 @@ import { applyRemotePreferences } from "@/lib/client/appPreferences";
  */
 export default function PreferencesSync() {
   useEffect(() => {
+    // 旧版本按账户各写一个 `mmh_detail_pagination_*`（一年有效），账户一多就会
+    // 把 Cookie 头撑过 Node 的 16KB 上限、整站 431。新写入已改为单个 cookie，
+    // 这里把遗留的一并删掉，不必让用户手动清站点数据。
+    cleanupLegacyDetailPreferenceCookies();
     let cancelled = false;
     void (async () => {
       try {

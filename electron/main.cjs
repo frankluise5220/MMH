@@ -513,6 +513,12 @@ function startServer() {
       MMH_APP_VERSION: runtimeVersion,
       MMH_DATA_DIR: userDataDir,
       MMH_SESSION_SECRET: ensureSessionSecret(),
+      // 遗留的「每账户一条明细分页 cookie」能把 Cookie 头撑过 Node 默认的 16KB
+      // 请求头上限，服务端直接回 431、整站打不开。与 Docker / fnOS / 群晖的启动
+      // 脚本一致抬到 64KB，让这些浏览器还能打开页面并由前端清掉遗留 cookie。
+      NODE_OPTIONS: /--max-http-header-size/.test(process.env.NODE_OPTIONS || "")
+        ? process.env.NODE_OPTIONS
+        : `${process.env.NODE_OPTIONS ? `${process.env.NODE_OPTIONS} ` : ""}--max-http-header-size=65536`,
     };
     log("Starting server on " + bindHost + ":" + port + " (allowLan=" + desktopConfig.allowLan + ")");
     serverProc = spawn(nodeExe, ["server.js"], {

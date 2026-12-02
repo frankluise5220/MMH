@@ -1949,6 +1949,15 @@ apply_node_memory_limit () {
       NODE_OPTIONS="\${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=$MMH_NODE_MAX_OLD_SPACE_MB"
       ;;
   esac
+  # 遗留的「每账户一条明细分页 cookie」会把 Cookie 头撑过 Node 的 16KB 上限并回
+  # 431；抬到 64KB 让这些浏览器还能打开、由前端清理（见 docker-entrypoint.sh）。
+  case "\${NODE_OPTIONS:-}" in
+    *--max-http-header-size*)
+      ;;
+    *)
+      NODE_OPTIONS="\${NODE_OPTIONS:+$NODE_OPTIONS }--max-http-header-size=65536"
+      ;;
+  esac
   export MMH_NODE_MAX_OLD_SPACE_MB NODE_OPTIONS
 }
 

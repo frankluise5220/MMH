@@ -2,7 +2,7 @@
 
 import { replaceCurrentRouteUrl } from "@/lib/client/route-url-sync";
 
-import { ArrowLeftRight, ArrowRight, RefreshCw } from "lucide-react";
+import { ArrowLeftRight, ArrowRight, Minus, Plus, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { CalcInput } from "./CalcInput";
@@ -47,6 +47,7 @@ import {
   type SettingsDataChangedDetail,
 } from "@/lib/client/settingsCache";
 import { useCloseOnNavigation } from "@/lib/client/useCloseOnNavigation";
+import { fetchScopedAccountBalances } from "@/lib/client/account-balances-fetch";
 import { showConfirmDialog } from "@/lib/client/confirm-dialog";
 import { parseDateInputToUtc as dateInputToUtcDate, todayDateBusinessYmd, todayDateLocalYmd } from "@/lib/date-utils";
 import {
@@ -60,7 +61,7 @@ import {
   summarizeCreditCardInstallments,
   type CreditCardInstallmentRateType,
 } from "@/lib/credit/installment";
-import { formatAmountDraft } from "@/lib/format";
+import { formatAmountDraft, formatMoney } from "@/lib/format";
 import { filterIncomeExpenseInstitutions, INCOME_EXPENSE_INSTITUTION_TYPES } from "@/lib/institution-rules";
 import { buildCategoryParentOptions, buildCategoryTreeOptions } from "@/components/categorySmartSelect";
 import {
@@ -73,7 +74,7 @@ import { readAccountDisplaySettings } from "@/lib/client/account-display-setting
 import { getAccountDropdownGroupByPreference } from "@/lib/client/appPreferences";
 import { normalizeOptionalCurrency } from "@/lib/currency";
 
-type TxType = "expense" | "income" | "advance" | "transfer" | "fx" | "investment";
+type TxType = "expense" | "income" | "advance" | "transfer" | "combined_repay" | "fx" | "investment";
 type FxDirection = "buy" | "sell";
 type TransactionActionResult =
   | { ok: true; data?: { id?: string | null; cashEntryId?: string | null } | null }
@@ -91,9 +92,14 @@ type AccountOption = {
   liabilityDirection?: string | null;
   institutionId?: string | null;
   institutionType?: string | null;
+  institutionName?: string | null;
   counterpartyId?: string | null;
   /** 往来款/贷款账户挂的往来对象显示名（page.tsx 组装时带入，下拉标签靠它补「张三·欠款」）。 */
   counterpartyName?: string | null;
+  /** 悬浮补充信息（标准账户下拉口径：只补行内看不到的机构/所有人/币种）。 */
+  title?: string;
+  /** 账户所有人（AccountGroup 名），合并还款的对象悬浮要带出来。 */
+  ownerName?: string | null;
   isSettlementAccount?: boolean | null;
   isConsumerLoan?: boolean | null;
   currency?: string | null;
@@ -332,6 +338,12 @@ function settingsAccountToOption(account: SettingsAccountRecord): AccountOption 
     isSettlementAccount: account.isSettlementAccount ?? null,
     institutionId: account.institutionId ?? null,
     institutionType: account.Institution?.type ?? null,
+    // 合并还款按「往来对象」聚合时，机构名/往来对象名是唯一能把同一对象下多笔款项
+    // 归到一组的依据；缺了它们会退化成按单账户分组、「被还款项目」永远不出现。
+    institutionName: account.Institution?.shortName?.trim() || account.Institution?.name || null,
+    counterpartyName: account.Counterparty?.shortName?.trim() || account.Counterparty?.name || null,
+    title: display.hoverTitle || undefined,
+    ownerName: account.AccountGroup?.name?.trim() || display.groupName || null,
     currency: account.currency ?? null,
     billingDay: account.billingDay ?? null,
   };
@@ -380,6 +392,7 @@ type SettingsAccountRecord = {
   currency?: string | null;
   billingDay?: number | null;
   Institution?: { name: string | null; shortName?: string | null; type?: string | null } | null;
+  Counterparty?: { name: string | null; shortName?: string | null } | null;
   AccountGroup?: { id: string; name: string | null } | null;
 };
 
@@ -808,6 +821,17 @@ export function TransactionFormModal({
   const [locationId, setLocationId] = useState("");
   const [note, setNote] = useState("");
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
+  /**
+   * 「合并还款」：被还款账户按「往来对象」分组（同一对象下的多笔往来款/贷款是一个组），
+   * 组内多于一笔时再用「被还款项目」选具体是哪一笔；信用卡没有项目，账户本身就是还款目标。
+   */
+  const [repayObjectKey, setRepayObjectKey] = useState("");
+  const [repayAccountId, setRepayAccountId] = useState("");
+  const [combinedRepayRows, setCombinedRepayRows] = useState<{ accountId: string; amount: string }[]>([
+    { accountId: "", amount: "" },
+  ]);
+  /** 被还款账户的当前余额（选中后据此显示「剩余应还」并自动填入还款金额）。 */
+  const [repayBalanceById, setRepayBalanceById] = useState<Map<string, number>>(new Map());
   /** 标签下拉选项与「就地新建」回调：收支页签与转账页签共用一套，避免两处各写一份新建逻辑。 */
   const tagSelectOptions = useMemo(
     () => tagList.map((tag) => ({ id: tag.id, label: tag.name, color: tag.color })),
@@ -975,6 +999,194 @@ export function TransactionFormModal({
     const qualified = merged.map((option) => qualifyCounterpartyAccountLabel(option as AccountOption));
     return sortByAccountUsage(qualified, accountUsage);
   }, [accountUsage, fromAccountId, localTransferAccountSSOpts, stockCashAccountId, stockTransferMode, toAccountId, transferAccountList, transferFiltered, transferVisibleOptionIds, qualifyCounterpartyAccountLabel]);
+
+  // 「合并还款」可还款账户：信用卡 / 贷款 / 往来款。往来款/贷款按「往来对象」分组，
+  // 同一对象下的多笔款项靠「被还款项目」再选一次；信用卡一张卡就是一个对象，没有项目。
+  const repayTargetAccounts = useMemo(
+    () => displayTransferOptions
+      .map((option) => option as AccountOption & { groupName?: string | null })
+      .map((option) => ({
+        ...option,
+        // 页面首屏选项用 `groupName` 表示所有人，设置页刷新出来的用 `ownerName`，合并期两边都认。
+        ownerName: option.ownerName ?? option.groupName ?? null,
+      }))
+      .filter((option) => {
+        if (option.kind !== "bank_credit" && option.kind !== "loan" && option.kind !== "settlement") return false;
+        // 别人欠我的款项（应收）还进来是「收回」，资金方向相反，不放进还款目标。
+        return option.kind === "bank_credit" || option.liabilityDirection !== "receivable";
+      }),
+    [displayTransferOptions],
+  );
+  type RepayTargetGroup = { key: string; label: string; accounts: AccountOption[] };
+  const repayTargetGroups = useMemo<RepayTargetGroup[]>(() => {
+    const groups = new Map<string, RepayTargetGroup>();
+    for (const account of repayTargetAccounts) {
+      const isCard = account.kind === "bank_credit";
+      const counterpartyId = (account.counterpartyId ?? "").trim();
+      // 只有「同一个往来对象」下的多笔款项才合成一个对象；同一家银行的两笔贷款是
+      // 两个独立的还款目标，必须各自显示「机构·账户」，不能缩成「招行」这种对象名
+      // （2026-12-02 用户口径：显示机构名称和账户名称，悬浮补其余信息）。
+      const key = isCard || !counterpartyId ? `acc:${account.id}` : `cp:${counterpartyId}`;
+      const label = isCard || !counterpartyId
+        ? account.label
+        : (account.counterpartyName ?? "").trim() || account.label;
+      const existing = groups.get(key);
+      if (existing) existing.accounts.push(account);
+      else groups.set(key, { key, label, accounts: [account] });
+    }
+    return Array.from(groups.values()).map((group) => ({
+      ...group,
+      // 只有一笔时没有「被还款项目」，标签必须是账户本身（机构·账户），
+      // 不能只留对象名；多笔时才用对象名当组标签，账户名进副行。
+      label: group.accounts.length > 1 ? group.label : group.accounts[0].label,
+      accounts: sortByAccountUsage(group.accounts, accountUsage),
+    }));
+  }, [accountUsage, repayTargetAccounts]);
+  const repayObjectOptions = useMemo(
+    () => repayTargetGroups.map((group) => {
+      const multi = group.accounts.length > 1;
+      const unique = (values: Array<string | null | undefined>) =>
+        Array.from(new Set(values.map((value) => (value ?? "").trim()).filter(Boolean)));
+      const visibleSubLabel = (account: AccountOption) =>
+        unique([account.ownerName, account.subLabel])
+          .filter((part) => !(account.label ?? "").includes(part))
+          .join("·") || undefined;
+      // 单笔与普通账户下拉同口径：行内「机构·账户」+ 所有人/类型，悬浮只补行内没有的；
+      // 多笔合并成一个对象时，行内放账户名，类型和所有人进悬浮。
+      const title = multi
+        ? unique([
+            ...group.accounts.map((account) => account.subLabel),
+            ...group.accounts.map((account) => account.ownerName),
+          ]).join("·")
+        : unique([group.accounts[0].title])
+            .filter((part) =>
+              !(group.accounts[0].label ?? "").includes(part)
+              && !(visibleSubLabel(group.accounts[0]) ?? "").includes(part))
+            .join("·");
+      return {
+        id: group.key,
+        label: group.label,
+        subLabel: multi ? group.accounts.map((account) => account.label).join("、") : visibleSubLabel(group.accounts[0]),
+        title: title || undefined,
+      };
+    }),
+    [repayTargetGroups],
+  );
+  const selectedRepayGroup = useMemo(
+    () => repayTargetGroups.find((group) => group.key === repayObjectKey) ?? null,
+    [repayObjectKey, repayTargetGroups],
+  );
+  const repayProjectOptions = useMemo(
+    () => (selectedRepayGroup && selectedRepayGroup.accounts.length > 1
+      ? selectedRepayGroup.accounts.map((account) => ({
+          id: account.id,
+          label: account.label,
+          subLabel: Array.from(new Set([account.ownerName, account.subLabel].map((part) => (part ?? "").trim()).filter(Boolean)))
+            .filter((part) => !(account.label ?? "").includes(part))
+            .join("·") || undefined,
+          title: account.title,
+        }))
+      : []),
+    [selectedRepayGroup],
+  );
+  // 资金账户只能是现金 / 借记卡 / 电子钱包，且不能选成被还款账户。
+  const repayFundingOptions = useMemo(
+    () => displayTransferOptions
+      .map((option) => option as AccountOption)
+      .filter((option) => {
+        if (option.kind !== "cash" && option.kind !== "bank_debit" && option.kind !== "ewallet") return false;
+        return option.id !== repayAccountId;
+      }),
+    [displayTransferOptions, repayAccountId],
+  );
+  const combinedRepayAllocated = combinedRepayRows
+    .reduce((sum, row) => sum + Math.abs(parseMoneyDraft(row.amount)), 0);
+  const combinedRepayTotal = Math.abs(parseMoneyDraft(amount));
+  // 剩余应还的取数口径按账户类型不同：
+  // - 贷款 / 往来款：余额本身就是负数欠款，取绝对值；
+  // - 信用卡：`/api/v1/accounts/balances` 返回的是**本期账单剩余的正数**（侧边栏显示时才取负号），
+  //   直接按「余额 < 0」判断会永远是 0，选中卡后既不显示也不自动填入（2026-12-02 修）。
+  const repayBalanceKindById = useMemo(
+    () => new Map(repayTargetAccounts.map((account) => [account.id, account.kind])),
+    [repayTargetAccounts],
+  );
+  function remainingForRepayTarget(accountId: string) {
+    const balance = repayBalanceById.get(accountId);
+    if (typeof balance !== "number" || !Number.isFinite(balance)) return null;
+    if (repayBalanceKindById.get(accountId) === "bank_credit") return Math.max(0, balance);
+    return balance < 0 ? Math.abs(balance) : 0;
+  }
+  const repayRemaining = repayAccountId ? remainingForRepayTarget(repayAccountId) : null;
+  function amountForRepayTarget(accountId: string) {
+    const remaining = remainingForRepayTarget(accountId) ?? 0;
+    return remaining > 0 ? formatAmountDraft(remaining) : "";
+  }
+  function handleRepayObjectChange(key: string) {
+    setRepayObjectKey(key);
+    const group = repayTargetGroups.find((item) => item.key === key);
+    const nextId = group?.accounts[0]?.id ?? "";
+    setRepayAccountId(nextId);
+    setAmount(amountForRepayTarget(nextId));
+  }
+  function handleRepayProjectChange(accountId: string) {
+    setRepayAccountId(accountId);
+    setAmount(amountForRepayTarget(accountId));
+  }
+  function updateCombinedRepayRow(index: number, patch: Partial<{ accountId: string; amount: string }>) {
+    setCombinedRepayRows((prev) => prev.map((row, rowIndex) => (rowIndex === index ? { ...row, ...patch } : row)));
+  }
+  function addCombinedRepayRow() {
+    setCombinedRepayRows((prev) => (prev.length >= 3 ? prev : [...prev, { accountId: "", amount: "" }]));
+  }
+  function removeCombinedRepayRow(index: number) {
+    setCombinedRepayRows((prev) => (prev.length <= 1 ? prev : prev.filter((_, rowIndex) => rowIndex !== index)));
+  }
+  // 打开合并还款页签时补齐默认值：优先当前账户/上次还款目标，资金账户优先当前账户。
+  useEffect(() => {
+    if (!open || txType !== "combined_repay") return;
+    if (!repayObjectKey) {
+      const preferred = repayTargetGroups.find((group) =>
+        group.accounts.some((account) => account.id === (defaultAccountId || toAccountId)));
+      if (preferred) {
+        setRepayObjectKey(preferred.key);
+        setRepayAccountId(
+          preferred.accounts.some((account) => account.id === defaultAccountId)
+            ? String(defaultAccountId)
+            : preferred.accounts[0].id,
+        );
+      }
+    }
+    setCombinedRepayRows((prev) => {
+      if (prev.some((row) => row.accountId)) return prev;
+      const preferred = repayFundingOptions.find((option) => option.id === defaultAccountId) ?? repayFundingOptions[0];
+      if (!preferred) return prev;
+      return prev.map((row, index) => (index === 0 ? { ...row, accountId: preferred.id } : row));
+    });
+  }, [defaultAccountId, open, repayFundingOptions, repayObjectKey, repayTargetGroups, toAccountId, txType]);
+
+  // 合并还款：进入页签时取一次可还款账户的余额，用来显示「剩余应还」并自动填入金额。
+  useEffect(() => {
+    if (!open || txType !== "combined_repay") return;
+    const ids = repayTargetAccounts.map((account) => account.id);
+    if (ids.length === 0) return;
+    let cancelled = false;
+    fetchScopedAccountBalances(ids)
+      .then((payload) => {
+        if (cancelled || !payload) return;
+        setRepayBalanceById(new Map(payload.data.map((item) => [item.id, item.balance])));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open, repayTargetAccounts, txType]);
+  // 余额到位后补一次自动填入（只在还款金额还空着时，避免覆盖用户已经改过的金额）。
+  useEffect(() => {
+    if (!open || txType !== "combined_repay") return;
+    if (!repayAccountId || amount.trim()) return;
+    if (repayRemaining == null || repayRemaining <= 0) return;
+    setAmount(formatAmountDraft(repayRemaining));
+  }, [amount, open, repayAccountId, repayRemaining, txType]);
 
   // Stock-to-cash transfer target: securities cash account of the current stock institution + cash accounts of the same owner.
   const stockTransferToOptions = useMemo(() => {
@@ -1263,8 +1475,10 @@ export function TransactionFormModal({
       { id: "income", label: t("transaction.type.income") },
       { id: "advance", label: t("txForm.advance") },
       { id: "transfer", label: t("transaction.type.transfer") },
+      // 合并还款只支持新建：编辑既有转账要按单笔改金额/利息，与多笔合并不是一回事。
+      ...(editEntryId ? [] : [{ id: "combined_repay", label: t("txForm.combinedRepay") }]),
     ];
-  }, [lockedType, t, txType]);
+  }, [editEntryId, lockedType, t, txType]);
 
   // 窗口底按钮行：在 FT 卡片**外面**（卡片按内容高度收在备注下面），由 `FolderTabsCard` 贴窗口底边。
   const entryFooter = (
@@ -1635,6 +1849,9 @@ export function TransactionFormModal({
     setFxPostingV2(true);
     setNote("");
     setSelectedTagIds([]);
+    setRepayObjectKey("");
+    setRepayAccountId("");
+    setCombinedRepayRows([{ accountId: "", amount: "" }]);
     setPendingAttachmentFiles([]);
     setRequestId(null);
     setConversionEntry(false);
@@ -1689,6 +1906,7 @@ export function TransactionFormModal({
     setLocalAmount("");
     setInstallmentAmount("");
     setInstallmentAmountEdited(false);
+    setCombinedRepayRows((prev) => prev.map((row) => ({ ...row, amount: "" })));
     setPendingAttachmentFiles([]);
     setRequestId(null);
     setConversionEntry(false);
@@ -2430,7 +2648,7 @@ export function TransactionFormModal({
         const formData = new FormData(e.currentTarget);
         formData.set("type", txType);
         formData.set("date", date);
-        if (txType === "expense" || txType === "income" || txType === "transfer") formData.set("postedAt", postedAt);
+        if (txType === "expense" || txType === "income" || txType === "transfer" || txType === "combined_repay") formData.set("postedAt", postedAt);
         formData.set("amount", String(dialogAmountToStoredAmount(txType, amount)));
         // 默认一个备注：note 与 toNote 同值。
         // 例外——在转账的对方账户里编辑时，备注只写第二备注，第一备注由服务端保留原值。
@@ -2492,6 +2710,30 @@ export function TransactionFormModal({
     } else if ((txType === "income" || txType === "expense" || txType === "advance") && !accountId) {
       window.alert(t("txForm.alert.selectAccount"));
       return;
+    }
+
+    // 合并还款：被还款账户 + 最多三行资金账户，各行金额必须为正且合计等于还款金额。
+    if (txType === "combined_repay") {
+      if (!repayAccountId) {
+        window.alert(t("txForm.repayAccountRequired"));
+        return;
+      }
+      const rows = combinedRepayRows.filter((row) => row.accountId);
+      if (rows.length === 0 || rows.some((row) => !(Math.abs(parseMoneyDraft(row.amount)) > 0))) {
+        window.alert(t("txForm.repayRowAmountInvalid"));
+        return;
+      }
+      if (rows.some((row) => row.accountId === repayAccountId)
+        || new Set(rows.map((row) => row.accountId)).size !== rows.length) {
+        window.alert(t("txForm.repayRowDuplicate"));
+        return;
+      }
+      const total = Math.abs(parseMoneyDraft(amount));
+      const allocated = rows.reduce((sum, row) => sum + Math.abs(parseMoneyDraft(row.amount)), 0);
+      if (!(total > 0) || Math.abs(Math.round((total - allocated) * 100) / 100) > 0.005) {
+        window.alert(t("txForm.repayRowsMismatch"));
+        return;
+      }
     }
 
     // 转入外币到本币资金账户（2026-10-18 用户裁定）：币种不一致且转入账户是资金类
@@ -2710,7 +2952,7 @@ export function TransactionFormModal({
       formData = new FormData();
       formData.set("type", txType);
       formData.set("date", date);
-      if (txType === "expense" || txType === "income" || txType === "transfer") formData.set("postedAt", postedAt);
+      if (txType === "expense" || txType === "income" || txType === "transfer" || txType === "combined_repay") formData.set("postedAt", postedAt);
       formData.set("amount", String(dialogAmountToStoredAmount(txType, amount)));
       // 券 / 包抵扣：仅支出 / 转账 / 代付页签有该字段。
       if (txType === "expense" || txType === "transfer" || txType === "advance") {
@@ -2739,6 +2981,16 @@ export function TransactionFormModal({
           formData.set("categoryId", categoryId);
           formData.set("counterpartyInstitutionId", counterpartyInstitutionId);
           formData.set("advanceAccountId", advanceAccountId);
+        } else if (txType === "combined_repay") {
+          formData.set("toAccountId", repayAccountId);
+          formData.set(
+            "combinedRepayRows",
+            JSON.stringify(
+              combinedRepayRows
+                .filter((row) => row.accountId)
+                .map((row) => ({ accountId: row.accountId, amount: Math.abs(parseMoneyDraft(row.amount)) })),
+            ),
+          );
         } else {
           formData.set("accountId", accountId);
           formData.set("categoryId", categoryId);
@@ -3677,6 +3929,140 @@ export function TransactionFormModal({
                         wrapperClassName="flex-1"
                         name="note"
                         placeholder={fxDirection === "sell" ? t("txForm.fxSellNotePlaceholder") : t("txForm.fxNotePlaceholder")}
+                        value={note}
+                        onValueChange={setNote}
+                        className="form-input"
+                      />
+                      <EntryAttachmentButton
+                        entryId={editEntryId}
+                        pendingFiles={pendingAttachmentFiles}
+                        onPendingFilesChange={setPendingAttachmentFiles}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {txType === "combined_repay" && (
+                <div className="space-y-3">
+                  {/* 上：日期 + 被还款账户（往来对象 / 信用卡） */}
+                  <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] gap-3">
+                    <div className="space-y-1">
+                      <div className="form-label">{t("detail.column.date")}</div>
+                      <DateStepper name="date" value={date} onChange={setDate} />
+                    </div>
+                    <div className="col-span-2 space-y-1">
+                      <div className="flex items-baseline justify-between">
+                        <div className="form-label">{t("txForm.repayAccount")}</div>
+                        {repayRemaining != null ? (
+                          <span className="text-[11px] text-slate-500">
+                            {t("txForm.repayRemaining", { amount: formatMoney(repayRemaining) })}
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className={REQUIRED_FIELD_CLASS}>
+                        <SmartSelect
+                          mode="single"
+                          value={repayObjectKey}
+                          onChange={handleRepayObjectChange}
+                          options={repayObjectOptions}
+                          placeholder={t("txForm.selectPlaceholder")}
+                          behavior={{ hierarchy: false, search: true, clearable: false }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 中：被还款项目（同一往来对象有多笔时才出现）+ 还款金额 */}
+                  <div className={repayProjectOptions.length > 0 ? "grid grid-cols-2 gap-3" : "space-y-1"}>
+                    {repayProjectOptions.length > 0 ? (
+                      <div className="space-y-1">
+                        <div className="form-label">{t("txForm.repayProject")}</div>
+                        <div className={REQUIRED_FIELD_CLASS}>
+                          <SmartSelect
+                            mode="single"
+                            value={repayAccountId}
+                            onChange={handleRepayProjectChange}
+                            options={repayProjectOptions}
+                            placeholder={t("txForm.selectPlaceholder")}
+                            behavior={{ hierarchy: false, search: true, clearable: false }}
+                          />
+                        </div>
+                      </div>
+                    ) : null}
+                    <div className="space-y-1">
+                      <div className="form-label">{t("txForm.repayAmount")}</div>
+                      <CalcInput
+                        value={amount}
+                        onChange={setAmount}
+                        placeholder={t("txForm.amountExample")}
+                        label={t("txForm.repayAmount")}
+                        precision={2}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 下：资金账户 + 金额，可加到 3 行 */}
+                  <div className="space-y-2">
+                    <div className="form-label">{t("txForm.fundingAccount")}</div>
+                    {combinedRepayRows.map((row, index) => (
+                      <div key={index} className="grid grid-cols-[minmax(0,1fr)_9rem_auto] items-end gap-2">
+                        <div className={REQUIRED_FIELD_CLASS}>
+                          <SmartSelect
+                            mode="single"
+                            value={row.accountId}
+                            onChange={(value) => updateCombinedRepayRow(index, { accountId: value })}
+                            options={repayFundingOptions}
+                            placeholder={t("txForm.selectPlaceholder")}
+                            behavior={{ hierarchy: false, search: true, clearable: false }}
+                          />
+                        </div>
+                        <CalcInput
+                          value={row.amount}
+                          onChange={(value) => updateCombinedRepayRow(index, { amount: value })}
+                          placeholder={t("txForm.amount")}
+                          label={t("txForm.amount")}
+                          precision={2}
+                        />
+                        {/* 首行行尾是「+」加一行，不显示删除；新增出来的行才是「−」删掉自己。 */}
+                        {index === 0 ? (
+                          <button
+                            type="button"
+                            className="secondary-button h-9 w-9 px-0 text-slate-600"
+                            onClick={addCombinedRepayRow}
+                            disabled={combinedRepayRows.length >= 3}
+                            title={t("txForm.addFundingAccount")}
+                          >
+                            <Plus className="w-4 h-4" />
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="secondary-button h-9 w-9 px-0 text-slate-600"
+                            onClick={() => removeCombinedRepayRow(index)}
+                            title={t("txForm.removeFundingAccount")}
+                          >
+                            <Minus className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                    <div className="text-right text-xs text-slate-500">
+                      {t("txForm.repayAllocated", {
+                        sum: formatAmountDraft(combinedRepayAllocated),
+                        total: formatAmountDraft(Math.abs(combinedRepayTotal)),
+                      })}
+                    </div>
+                  </div>
+
+                  {/* 备注 + 附件 */}
+                  <div className="space-y-1">
+                    <div className="form-label">{t("detail.column.remark")}</div>
+                    <div className="flex items-start gap-2">
+                      <ClearableNoteField
+                        wrapperClassName="flex-1"
+                        name="note"
+                        placeholder={t("stockFee.optional")}
                         value={note}
                         onValueChange={setNote}
                         className="form-input"

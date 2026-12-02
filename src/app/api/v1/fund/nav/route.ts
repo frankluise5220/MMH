@@ -11,6 +11,7 @@ import { calculateConfirmedBuyUnits } from "@/lib/fund/refund-link";
 import { ensureFundTransactionCashFlowLinks, findFundTransactionForEntryId } from "@/lib/fund/transactions";
 import { logger } from "@/lib/logger";
 import { getHouseholdScope } from "@/lib/server/household-scope";
+import { invalidateInvestmentReportCache } from "@/lib/server/investment-report-cache";
 import { getFundProfile } from "@/lib/fund/fundProfile";
 import type { FundNavQueryDiagnostics } from "@/lib/fund/queryApi";
 
@@ -358,6 +359,9 @@ export async function POST(req: NextRequest) {
 
     // Recalculate positions
     await recalcFundPositions(accountId).catch(logger.catchLog("操作失败", "route.ts"));
+    // 补填写的是 FundTransaction.nav / units，投资收益报表直接读这些字段；
+    // 这条路径不发 RSC 重取、也不走 revalidateAfterTxChange，必须自己清报表缓存。
+    invalidateInvestmentReportCache();
     // Client-side handles page refresh
 
     return NextResponse.json({
@@ -386,6 +390,8 @@ export async function PUT(req: NextRequest) {
       return NextResponse.json({ ok: false, code: "MISSING_PARAMETERS", error: "缺少参数" }, { status: 400 });
     }
     await setFundNav(fundCode, new Date(date+"T00:00:00Z"), nav);
+    // 手工净值直接改估值口径，报表缓存必须立即作废。
+    invalidateInvestmentReportCache();
     return NextResponse.json({ ok: true });
   } catch (e) {
     return NextResponse.json({ ok: false, code: "SAVE_FAILED", error: e instanceof Error ? e.message : "保存失败" }, { status: 500 });
