@@ -23,7 +23,7 @@ permissions:
   contents: write
 
 env:
-  FNOS_FNPACK_VERSION: 1.2.1
+  FNOS_FNPACK_VERSION: 1.3.3
 
 jobs:
   # 2026-11-18: 公开 Release 只挂轻量变体（external-node，~21MB，运行时用应用中心装的
@@ -49,7 +49,7 @@ jobs:
           if [ "$EVENT" = "release" ]; then
             variant="external-node"
           fi
-          legs='[{"target_arch":"x86","node_arch":"x64","fnpack_arch":"amd64","runner":"ubuntu-22.04","package_variant":"bundled","node_major":22},{"target_arch":"arm64","node_arch":"arm64","fnpack_arch":"arm64","runner":"ubuntu-22.04-arm","package_variant":"bundled","node_major":22},{"target_arch":"x86","node_arch":"x64","fnpack_arch":"amd64","runner":"ubuntu-22.04","package_variant":"external-node","node_major":22},{"target_arch":"arm64","node_arch":"arm64","fnpack_arch":"arm64","runner":"ubuntu-22.04-arm","package_variant":"external-node","node_major":22}]'
+          legs='[{"target_arch":"x86","node_arch":"x64","fnpack_arch":"amd64","runner":"ubuntu-22.04","package_variant":"bundled","node_major":22},{"target_arch":"arm64","node_arch":"arm64","fnpack_arch":"arm","runner":"ubuntu-22.04-arm","package_variant":"bundled","node_major":22},{"target_arch":"x86","node_arch":"x64","fnpack_arch":"amd64","runner":"ubuntu-22.04","package_variant":"external-node","node_major":22},{"target_arch":"arm64","node_arch":"arm64","fnpack_arch":"arm","runner":"ubuntu-22.04-arm","package_variant":"external-node","node_major":22}]'
           case "$variant" in
             all) matrix=$(echo "$legs" | jq -c '{include: .}') ;;
             bundled) matrix=$(echo "$legs" | jq -c '{include: [.[] | select(.package_variant == "bundled")]}') ;;
@@ -105,6 +105,26 @@ jobs:
             echo "::error::Do not upload release-artifacts/fnos/*-fpk-source.tgz as a user package; only .fpk is valid for release."
             exit 1
           fi
+
+      - name: Import fnOS developer certificate
+        shell: bash
+        env:
+          FNOS_DEVELOPER_KEY: ${{ secrets.FNOS_DEVELOPER_KEY }}
+          FNOS_DEVELOPER_CRT: ${{ secrets.FNOS_DEVELOPER_CRT }}
+        run: |
+          set -euo pipefail
+          if [ -z "${FNOS_DEVELOPER_KEY:-}" ] || [ -z "${FNOS_DEVELOPER_CRT:-}" ]; then
+            echo "::error::FNOS_DEVELOPER_KEY / FNOS_DEVELOPER_CRT secrets are missing. The fnOS App Center only accepts signed .fpk packages."
+            exit 1
+          fi
+          signing_dir="${RUNNER_TEMP}/mmh-fnos-signing"
+          mkdir -p "$signing_dir"
+          printf '%s\n' "$FNOS_DEVELOPER_KEY" > "$signing_dir/developer.key"
+          printf '%s\n' "$FNOS_DEVELOPER_CRT" > "$signing_dir/developer.crt"
+          chmod 600 "$signing_dir/developer.key"
+          fnpack cert import -key "$signing_dir/developer.key" -crt "$signing_dir/developer.crt"
+          fnpack cert status
+          rm -rf "$signing_dir"
 
       - name: Download Linux Node runtime
         shell: bash
