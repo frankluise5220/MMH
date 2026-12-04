@@ -951,3 +951,23 @@ html {
 td:has([data-edit-bill-active="true"]) {
   background-color: #dbeafe;
 }
+
+/* ── 输入框右侧的「清空 ×」───────────────────────────────────────────────
+   ClearableInputsHost 给有内容的文本输入框打上 data-auto-clear / data-auto-clear-value，
+   这里只负责把 × 画出来（点击热区在组件里接管右侧 30px）。
+   用背景图而不是插入按钮节点：不参与 React 协调，也不受弹窗 / 下拉层级影响。
+   这两条必须留在所有 @layer 之外——否则 `px-2 / px-3` 这类工具类会盖掉右侧内边距，
+   文字就压到 × 底下了。 */
+input[data-auto-clear][data-auto-clear-value],
+textarea[data-auto-clear][data-auto-clear-value] {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7.2' fill='%23e2e8f0'/%3E%3Cpath d='M5.7 5.7l4.6 4.6M10.3 5.7l-4.6 4.6' stroke='%2364748b' stroke-width='1.4' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.375rem center;
+  background-size: 1rem 1rem;
+  padding-right: 1.625rem;
+}
+
+/* 多行输入框的 × 贴右上角，避免在整块文本中间。 */
+textarea[data-auto-clear][data-auto-clear-value] {
+  background-position: right 0.375rem top 0.5rem;
+}

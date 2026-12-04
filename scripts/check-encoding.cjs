@@ -37,6 +37,8 @@ const skipDirs = new Set([
 
 const skipMojibakeScanFiles = new Set([
   "scripts/check-encoding.cjs",
+  // 拼音首字母表按 GB2312 全字集生成，其中包含「锟」「烫」等会误报警的汉字。
+  "src/lib/pinyin-initials-data.ts",
 ]);
 
 const mojibakePatterns = [

@@ -1,7 +1,7 @@
 "use client";
 
 import { forwardRef, useEffect, useRef, useState, useCallback } from "react";
-import { Calculator } from "lucide-react";
+import { Calculator, X } from "lucide-react";
 import { createPortal } from "react-dom";
 import { hasAmountFieldReference } from "@/lib/amount-field-expression";
 import { evaluateArithmeticExpression } from "@/lib/arithmetic-expression";
@@ -303,6 +303,27 @@ export const CalcInput = forwardRef<HTMLInputElement, CalcInputProps>(function C
     { label: "1/2", val: "1/2" },
   ];
 
+  // 右侧「清空 ×」：只有标准表单形态才加。表格单元格（bare / compact）太窄，
+  // 只读汇总框与禁用态没有可清的内容，都跳过。计算器按钮在时，× 排在它左边。
+  const showCalculator = !bare && !compact && !hideCalculator && !readOnly;
+  const canShowClear =
+    !bare
+    && !compact
+    && !disabled
+    && !readOnly
+    && visibleValue.trim().length > 0
+    && visibleValue.trim() !== "-";
+  const clearRightPx = showCalculator ? TRIGGER_RESERVED_PX + 2 : 6;
+  const reservedPaddingRight = bare
+    ? undefined
+    : compact
+      ? TRIGGER_RESERVED_COMPACT_PX
+      : showCalculator
+        ? TRIGGER_RESERVED_PX + (canShowClear ? 20 : 0)
+        : canShowClear
+          ? 26
+          : undefined;
+
   return (
     <div className={`relative ${className ?? ""}`}>
       <input
@@ -320,9 +341,7 @@ export const CalcInput = forwardRef<HTMLInputElement, CalcInputProps>(function C
         aria-label={ariaLabel}
         style={{
           caretColor: "var(--foreground)",
-          ...(bare || hideCalculator || readOnly
-            ? {}
-            : { paddingRight: compact ? TRIGGER_RESERVED_COMPACT_PX : TRIGGER_RESERVED_PX }),
+          ...(reservedPaddingRight === undefined ? {} : { paddingRight: reservedPaddingRight }),
         }}
         className={
           bare
@@ -334,6 +353,27 @@ export const CalcInput = forwardRef<HTMLInputElement, CalcInputProps>(function C
               : `form-input font-mono placeholder:text-slate-300 caret-slate-800 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-500 ${readOnly ? "bg-slate-50 text-slate-900" : ""} ${inputClassName ?? ""}`
         }
       />
+
+      {/* 清空 ×：有值才出现，压在计算器按钮左边（没有计算器按钮时贴右边缘）。
+          与备注框的 × 保持同一套观感；mousedown 阻止默认，避免先把光标挪走。 */}
+      {canShowClear ? (
+        <button
+          type="button"
+          tabIndex={-1}
+          title={t("table.clear")}
+          aria-label={t("table.clear")}
+          style={{ right: clearRightPx }}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            onChange("");
+          }}
+          className="absolute top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full bg-slate-200/80 text-slate-500 transition-colors hover:bg-slate-300 hover:text-slate-700"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      ) : null}
 
       {/* 计算器按钮**内缩 1px**、尺寸减 2px：与输入框边框留出 1px 缝，
           否则它会盖住输入框右侧边框与焦点环（红/蓝外框在右侧缺一段）。

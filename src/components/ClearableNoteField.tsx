@@ -48,7 +48,7 @@ export function ClearableNoteField({
     : "absolute right-2 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full bg-slate-200/80 text-slate-500 transition-colors hover:bg-slate-300 hover:text-slate-700";
 
   return (
-    <div className={wrapperClassName ? `relative ${wrapperClassName}` : "relative"}>
+    <div className={wrapperClassName ? `relative ${wrapperClassName}` : "relative"} data-clearable="">
       {multiline ? (
         <textarea
           name={name}
