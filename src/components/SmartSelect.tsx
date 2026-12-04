@@ -20,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import { matchesPinyinInitials, findPinyinInitialMatch } from "@/lib/pinyin-initials";
 
 /**
  * 控件高度阶梯的唯一来源是 `globals.css` 的 `--field-h`（= 字号 × 18/7，14px 字号下 36px）。
@@ -236,6 +237,61 @@ function optionSearchText(option: SmartSelectOption) {
   return `${stripIndent(option.label)} ${option.subLabel ?? ""} ${option.title ?? ""}`.toLowerCase();
 }
 
+/** 文本包含匹配之外再加拼音首字母匹配：银行分期 → yh / yhf / yhfq。
+ *  拼音只看主标签：subLabel/title 常是类型说明（如「支出」），按拼音入索引会把整类都筛出来。 */
+function optionMatchesQuery(option: SmartSelectOption, query: string) {
+  const text = optionSearchText(option);
+  return text.includes(query) || matchesPinyinInitials(stripIndent(option.label), query);
+}
+
+type HighlightRange = { start: number; end: number };
+
+/** 文本命中的所有区间（用于把命中的字符框出来）。 */
+function textHighlightRanges(label: string, query: string): HighlightRange[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [];
+  const text = label.toLowerCase();
+  const ranges: HighlightRange[] = [];
+  let cursor = 0;
+  while (cursor <= text.length - q.length) {
+    const index = text.indexOf(q, cursor);
+    if (index < 0) break;
+    ranges.push({ start: index, end: index + q.length });
+    cursor = index + q.length;
+  }
+  return ranges;
+}
+
+/** 命中区间：优先按文字命中，否则按拼音首字母命中的那几个汉字。 */
+function labelHighlightRanges(label: string, query: string): HighlightRange[] {
+  const ranges = textHighlightRanges(label, query);
+  if (ranges.length > 0) return ranges;
+  const pinyinMatch = findPinyinInitialMatch(label, query);
+  return pinyinMatch ? [pinyinMatch] : [];
+}
+
+function renderHighlightedLabel(label: string, query: string): ReactNode {
+  const ranges = labelHighlightRanges(label, query);
+  if (ranges.length === 0) return label;
+
+  const nodes: ReactNode[] = [];
+  let cursor = 0;
+  for (const range of ranges) {
+    if (range.start > cursor) nodes.push(label.slice(cursor, range.start));
+    nodes.push(
+      <span
+        key={`${range.start}:${range.end}`}
+        className="rounded-[3px] border border-amber-400/70 bg-amber-50/70 px-[1px]"
+      >
+        {label.slice(range.start, range.end)}
+      </span>,
+    );
+    cursor = range.end;
+  }
+  if (cursor < label.length) nodes.push(label.slice(cursor));
+  return nodes;
+}
+
 /**
  * Whether a row's right-side subLabel only repeats text already shown in the
  * main label (e.g. label "人民币 CNY" + subLabel "CNY", or an account label
@@ -284,11 +340,17 @@ function resolveSearchBehavior(
 function filterFlatOptions(options: SmartSelectOption[], search: string) {
   if (!search.trim()) return options;
   const q = search.trim().toLowerCase();
-  return options.filter((option) => optionSearchText(option).includes(q));
+  return options.filter((option) => optionMatchesQuery(option, q));
 }
 
-function filterWithGroups(options: SmartSelectOption[], search: string) {
-  if (!search.trim()) return options;
+type HierarchyFilterResult = {
+  options: SmartSelectOption[];
+  /** 搜索时为了让命中的子项露出来而必须展开的组（命中项的所有祖先）。 */
+  autoExpanded: Set<string>;
+};
+
+function filterWithGroups(options: SmartSelectOption[], search: string): HierarchyFilterResult {
+  if (!search.trim()) return { options, autoExpanded: new Set() };
   const q = search.trim().toLowerCase();
   const optionById = new Map(options.map((option) => [option.id, option]));
   const matchedIds = new Set<string>();
@@ -296,21 +358,45 @@ function filterWithGroups(options: SmartSelectOption[], search: string) {
 
   for (const option of options) {
     if (option.isHeader) continue;
-    if (optionSearchText(option).includes(q)) {
-      matchedIds.add(option.id);
-      keepIds.add(option.id);
+    if (optionMatchesQuery(option, q)) matchedIds.add(option.id);
+  }
+
+  // 命中的是分组（例如二级分类）时，连它的子项一起保留：
+  // 只留下组名会让这一行变成点不开的空壳，用户没法再往下选。
+  const childrenByParentId = new Map<string, SmartSelectOption[]>();
+  for (const option of options) {
+    if (!option.parentId) continue;
+    const list = childrenByParentId.get(option.parentId) ?? [];
+    list.push(option);
+    childrenByParentId.set(option.parentId, list);
+  }
+  function keepDescendants(groupId: string) {
+    for (const child of childrenByParentId.get(groupId) ?? []) {
+      if (keepIds.has(child.id)) continue;
+      keepIds.add(child.id);
+      keepDescendants(child.id);
     }
   }
 
   for (const id of matchedIds) {
+    keepIds.add(id);
+    const matched = optionById.get(id);
+    if (matched?.isGroup) keepDescendants(id);
+  }
+
+  // 命中项自己所在的分组要打开（否则看不到命中项）；但命中的分组本身不强开，
+  // 让用户自己决定要不要展开下一级。
+  const autoExpanded = new Set<string>();
+  for (const id of matchedIds) {
     let current = optionById.get(id);
     while (current?.parentId) {
       keepIds.add(current.parentId);
+      autoExpanded.add(current.parentId);
       current = optionById.get(current.parentId);
     }
   }
 
-  return options.filter((option) => keepIds.has(option.id));
+  return { options: options.filter((option) => keepIds.has(option.id)), autoExpanded };
 }
 
 function buildGroupChildCounts(options: SmartSelectOption[]) {
@@ -627,6 +713,9 @@ export function SmartSelect(props: SmartSelectProps) {
   const [search, setSearch] = useState("");
   const [focusedIndex, setFocusedIndex] = useState(-1);
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
+  // 搜索态的展开状态：默认只展开「命中项所在的祖先组」，命中的分组本身保持收起，
+  // 用户点箭头时的临时改动记在这里；换搜索词就清空。
+  const [searchGroupOverrides, setSearchGroupOverrides] = useState<Map<string, boolean>>(new Map());
   const [dropdownPos, setDropdownPos] = useState({
     top: 0,
     bottom: null as number | null,
@@ -650,14 +739,28 @@ export function SmartSelect(props: SmartSelectProps) {
   const [creating, setCreating] = useState(false);
   const inlineCreateInputRef = useRef<HTMLInputElement>(null);
 
-  const filtered = useMemo(() => {
-    if (!searchable) return effectiveOptions;
-    return hierarchy ? filterWithGroups(effectiveOptions, search) : filterFlatOptions(effectiveOptions, search);
+  const hierarchyFilter = useMemo(() => {
+    if (!searchable) return { options: effectiveOptions, autoExpanded: new Set<string>() };
+    if (!hierarchy) return { options: filterFlatOptions(effectiveOptions, search), autoExpanded: new Set<string>() };
+    return filterWithGroups(effectiveOptions, search);
   }, [effectiveOptions, hierarchy, search, searchable]);
 
+  const filtered = hierarchyFilter.options;
+  const searchActive = search.trim().length > 0;
+  const activeCollapsedGroups = useMemo(() => {
+    if (!searchActive) return collapsedGroups;
+    const collapsed = new Set<string>();
+    for (const option of filtered) {
+      if (!option.isGroup) continue;
+      const open = searchGroupOverrides.get(option.id) ?? hierarchyFilter.autoExpanded.has(option.id);
+      if (!open) collapsed.add(option.id);
+    }
+    return collapsed;
+  }, [collapsedGroups, filtered, hierarchyFilter.autoExpanded, searchActive, searchGroupOverrides]);
+
   const visible = useMemo(
-    () => buildVisibleOptions(filtered, collapsedGroups, search.trim().length > 0, hierarchy),
-    [collapsedGroups, filtered, hierarchy, search],
+    () => buildVisibleOptions(filtered, activeCollapsedGroups, false, hierarchy),
+    [activeCollapsedGroups, filtered, hierarchy],
   );
   const visibleOptionById = useMemo(
     () => new Map(visible.map((option) => [option.id, option])),
@@ -797,18 +900,16 @@ export function SmartSelect(props: SmartSelectProps) {
       initialCollapsedAll,
       defaultCollapsedGroupKey ? new Set(defaultCollapsedGroupKey.split("\u0001")) : undefined,
     );
-    const nextFiltered = searchable
-      ? (hierarchy ? filterWithGroups(effectiveOptions, "") : filterFlatOptions(effectiveOptions, ""))
-      : effectiveOptions;
-    const nextVisible = buildVisibleOptions(nextFiltered, nextCollapsed, false, hierarchy);
+    const nextVisible = buildVisibleOptions(effectiveOptions, nextCollapsed, false, hierarchy);
 
     setCollapsedGroups(nextCollapsed);
+    setSearchGroupOverrides(new Map());
     setSearch("");
     setShowNew(false);
     setOpen(true);
     setFocusedIndex(findInitialFocusedIndex(nextVisible, mode, value, preferredIndex));
     window.requestAnimationFrame(() => calcPosition());
-  }, [calcPosition, collapsibleGroups, defaultCollapsedGroupKey, effectiveOptions, hierarchy, initialCollapsedAll, mode, searchable, value]);
+  }, [calcPosition, collapsibleGroups, defaultCollapsedGroupKey, effectiveOptions, hierarchy, initialCollapsedAll, mode, value]);
 
   useEffect(() => {
     if (!autoOpen) {
@@ -821,7 +922,7 @@ export function SmartSelect(props: SmartSelectProps) {
   }, [autoOpen, open, openDropdown]);
 
   const toggleGroup = useCallback((groupId: string) => {
-    setCollapsedGroups((prev) => {
+    const apply = (prev: Set<string>) => {
       if (accordionGroups) {
         const optionById = new Map(effectiveOptions.map((option) => [option.id, option]));
         const target = optionById.get(groupId);
@@ -855,8 +956,23 @@ export function SmartSelect(props: SmartSelectProps) {
       if (next.has(groupId)) next.delete(groupId);
       else next.add(groupId);
       return next;
-    });
-  }, [accordionGroups, effectiveOptions]);
+    };
+    if (search.trim()) {
+      setSearchGroupOverrides((prev) => {
+        const next = new Map(prev);
+        const currentlyOpen = prev.get(groupId) ?? hierarchyFilter.autoExpanded.has(groupId);
+        next.set(groupId, !currentlyOpen);
+        return next;
+      });
+      return;
+    }
+    setCollapsedGroups(apply);
+  }, [accordionGroups, effectiveOptions, hierarchyFilter.autoExpanded, search]);
+
+  // 搜索词一变就回到默认展开规则（只开命中项的祖先组），别沿用上一次搜索的手动开合。
+  useEffect(() => {
+    setSearchGroupOverrides(new Map());
+  }, [search]);
 
   useEffect(() => {
     if (!open) return;
@@ -931,7 +1047,7 @@ export function SmartSelect(props: SmartSelectProps) {
   function selectOrToggleSingleGroup(option: SmartSelectOption) {
     if (expandOnGroupSelect && selectableGroups && !groupSelectOnDoubleClick && hierarchy && collapsibleGroups) {
       selectSingle(option.id, { close: false });
-      if (collapsedGroups.has(option.id)) toggleGroup(option.id);
+      if (activeCollapsedGroups.has(option.id)) toggleGroup(option.id);
       return;
     }
     if ((!selectableGroups || groupSelectOnDoubleClick) && hierarchy && collapsibleGroups) {
@@ -1119,7 +1235,7 @@ export function SmartSelect(props: SmartSelectProps) {
   function isGroupedPanelParent(option: SmartSelectOption) {
     return groupedSingleHierarchy
       && !!option.isGroup
-      && !collapsedGroups.has(option.id)
+      && !activeCollapsedGroups.has(option.id)
       && (visibleChildrenByParentId.get(option.id)?.length ?? 0) > 0;
   }
 
@@ -1138,7 +1254,7 @@ export function SmartSelect(props: SmartSelectProps) {
   function renderSingleGroupOption(option: SmartSelectOption, insidePanel = false) {
     const index = visibleIndexById.get(option.id) ?? 0;
     const selected = option.id === value;
-    const collapsed = collapsedGroups.has(option.id) && search.trim().length === 0;
+    const collapsed = activeCollapsedGroups.has(option.id);
     const capsuleLayout = Boolean(singleGridColumns) || insidePanel;
     const focused = index === focusedIndex;
     const optionLabel = capsuleLayout ? stripIndent(option.label) : option.label;
@@ -1193,7 +1309,7 @@ export function SmartSelect(props: SmartSelectProps) {
             : "min-w-0 flex-1 truncate"}
           title={option.title || stripIndent(option.label)}
         >
-          {optionLabel}
+          {renderHighlightedLabel(optionLabel, search)}
         </span>
         {!singleGridColumns && !insidePanel && rowSubLabel(option) ? (
           <span className="max-w-[48%] shrink-0 truncate text-[10px] text-slate-400" title={option.subLabel}>{option.subLabel}</span>
@@ -1240,7 +1356,7 @@ export function SmartSelect(props: SmartSelectProps) {
 
   function renderGroupedHeaderRow(option: SmartSelectOption) {
     const index = visibleIndexById.get(option.id) ?? 0;
-    const collapsed = collapsedGroups.has(option.id) && search.trim().length === 0;
+    const collapsed = activeCollapsedGroups.has(option.id);
     return (
       <div
         key={option.id}
@@ -1485,7 +1601,7 @@ export function SmartSelect(props: SmartSelectProps) {
           >
             {groupedSingleHierarchy ? renderGroupedSingleOptions() : visible.map((option, index) => {
               if (option.isHeader) {
-                const collapsed = collapsedGroups.has(option.id) && search.trim().length === 0;
+                const collapsed = activeCollapsedGroups.has(option.id);
                 return (
                   <div
                     key={option.id}
@@ -1541,7 +1657,7 @@ export function SmartSelect(props: SmartSelectProps) {
                         index === focusedIndex ? "bg-blue-50" : ""
                       } ${selected ? "font-medium text-blue-700" : "text-slate-700"}`}
                 >
-                  <span className="min-w-0 flex-1 truncate" title={option.title || optionLabel}>{optionLabel}</span>
+                  <span className="min-w-0 flex-1 truncate" title={option.title || optionLabel}>{renderHighlightedLabel(optionLabel, search)}</span>
                   {rowSubLabel(option) ? (
                     <span className="max-w-[48%] shrink-0 truncate text-[10px] text-slate-400" title={option.subLabel}>{option.subLabel}</span>
                   ) : null}
@@ -1694,7 +1810,7 @@ export function SmartSelect(props: SmartSelectProps) {
                     {checked ? <Check className="h-3 w-3" /> : null}
                   </span>
                   <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: color }} />
-                  <span className="truncate text-slate-700">{option.label}</span>
+                  <span className="truncate text-slate-700">{renderHighlightedLabel(option.label, search)}</span>
                 </div>
               );
             })}
