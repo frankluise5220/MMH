@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db/prisma";
 import { z } from "zod";
+import type { Prisma } from "@prisma/client";
 import { getHouseholdScope } from "@/lib/server/household-scope";
 import { revalidateAfterSettingsChange } from "@/lib/server/revalidate";
 import { loadReadableTagsByRecentUse } from "@/lib/server/tag-scope";
@@ -9,22 +10,27 @@ export const runtime = "nodejs";
 
 /**
  * GET /api/v1/tags
- * Returns tags readable in the active household: current-household tags plus global/system tags.
+ * Returns readable tags in the active household: current-household tags plus global/system tags.
+ * Disabled tags are included by default; `?activeOnly=1` returns only enabled tags.
  * Response: { ok: true, tags } or { ok: false, code, error }.
  *
  * POST /api/v1/tags
  * Body: { name: string, color?: string }. Creates a current-household tag.
  *
  * PUT /api/v1/tags
- * Body: { id: string, name: string, color?: string }. Updates a readable tag's display fields.
+ * Body: { id: string, name?, color?, isActive? }. Updates a readable tag's display fields
+ * or toggles `isActive` (disabled tags stay on historical entries but leave pickers).
  *
  * DELETE /api/v1/tags?id=...
  * Deletes a current-household tag or a global/system tag when it exists.
  */
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
     const { householdId } = await getHouseholdScope();
-    const tags = await loadReadableTagsByRecentUse(householdId);
+    const activeOnly = ["1", "true", "yes"].includes(
+      (req.nextUrl.searchParams.get("activeOnly") ?? "").toLowerCase(),
+    );
+    const tags = await loadReadableTagsByRecentUse(householdId, { activeOnly });
     return NextResponse.json({ ok: true, tags });
   } catch {
     return NextResponse.json({ ok: false, code: "INTERNAL_ERROR", error: "Failed to fetch tags" }, { status: 500 });
@@ -36,8 +42,11 @@ const CreateSchema = z.object({
   color: z.string().optional(),
 });
 
-const UpdateSchema = CreateSchema.extend({
+const UpdateSchema = z.object({
   id: z.string().min(1),
+  name: z.string().min(1).max(40).optional(),
+  color: z.string().nullable().optional(),
+  isActive: z.boolean().optional(),
 });
 
 export async function POST(req: NextRequest) {
@@ -59,7 +68,7 @@ export async function PUT(req: NextRequest) {
   const body = await req.json().catch(() => null);
   const parsed = UpdateSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ ok: false, code: "NAME_REQUIRED", error: "Name is required (1-40 characters)" }, { status: 400 });
+    return NextResponse.json({ ok: false, code: "INVALID_INPUT", error: "Invalid tag payload" }, { status: 400 });
   }
 
   const { householdId } = await getHouseholdScope();
@@ -69,12 +78,14 @@ export async function PUT(req: NextRequest) {
     return NextResponse.json({ ok: false, code: "FORBIDDEN", error: "Forbidden" }, { status: 403 });
   }
 
+  const data: Prisma.TagUpdateInput = {};
+  if (parsed.data.name !== undefined) data.name = parsed.data.name.trim();
+  if (parsed.data.color !== undefined) data.color = parsed.data.color || null;
+  if (parsed.data.isActive !== undefined) data.isActive = parsed.data.isActive;
+
   const tag = await prisma.tag.update({
     where: { id: parsed.data.id },
-    data: {
-      name: parsed.data.name.trim(),
-      color: parsed.data.color || null,
-    },
+    data,
   });
   revalidateAfterSettingsChange();
   return NextResponse.json({ ok: true, tag });

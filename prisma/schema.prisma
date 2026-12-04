@@ -1896,6 +1896,8 @@ model Tag {
   id          String     @id @default(cuid())
   name        String
   color       String?
+  /// 停用后不再出现在标签选择列表里；历史记录上的关联保留。
+  isActive    Boolean    @default(true)
   householdId String?
   EntryTag    EntryTag[]
   Household   Household? @relation(fields: [householdId], references: [id])

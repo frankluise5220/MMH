@@ -16,7 +16,7 @@ import {
   SettingsTd,
   SettingsTh,
 } from "@/components/settings/SettingsPageScaffold";
-import { fetchSettingsTags, getCachedSettingsTags, notifySettingsDataChanged, setSettingsTags } from "@/lib/client/settingsCache";
+import { notifySettingsDataChanged } from "@/lib/client/settingsCache";
 import { BasicDataImportExportActions, BasicDataSubmenuHeader } from "@/components/settings/BasicDataImportExport";
 import { useI18n } from "@/lib/i18n";
 import { TAG_COLORS } from "@/lib/tag-colors";
@@ -25,6 +25,7 @@ type Tag = {
   id: string;
   name: string;
   color: string | null;
+  isActive: boolean;
 };
 
 export default function SettingsTagsClient({
@@ -40,35 +41,48 @@ export default function SettingsTagsClient({
   const [editing, setEditing] = useState<Tag | null>(null);
 
   useEffect(() => {
-    if (initialLoaded) {
-      setSettingsTags(initialTags);
-      return;
-    }
-    const cached = getCachedSettingsTags();
-    if (cached) {
-      setTags(cached);
-      return;
-    }
-    fetchTags();
-  }, [initialLoaded, initialTags]);
+    if (initialLoaded) return;
+    void fetchTags();
+  }, [initialLoaded]);
 
+  // 管理页要看得到停用标签，所以直接取全量，并把它们写回页面 state；
+  // 不再写进 settingsCache（那是「可被选择」的列表，混入停用标签会让
+  // 表单/批量替换在下一次打开时又列出它们）。
   async function fetchTags() {
-    const next = await fetchSettingsTags().catch(() => null);
-    if (next) setTags(next);
+    const res = await fetch("/api/v1/tags", { cache: "no-store" }).catch(() => null);
+    const data = await res?.json().catch(() => null) as { ok?: boolean; tags?: Tag[] } | null;
+    if (data?.ok && Array.isArray(data.tags)) setTags(data.tags);
   }
 
   async function handleDelete(id: string) {
     const res = await fetch(`/api/v1/tags?id=${encodeURIComponent(id)}`, { method: "DELETE" });
     const data = await res.json();
     if (data.ok) {
-      setTags(prev => {
-        const next = prev.filter(t => t.id !== id);
-        setSettingsTags(next);
-        return next;
-      });
+      setTags(prev => prev.filter(t => t.id !== id));
       void notifySettingsDataChanged({ scope: "tags", reason: "tag:delete", prefetch: true });
     }
     else window.alert(data.error || t("settings.tags.deleteFailed"));
+  }
+
+  // 停用：从所有选择列表里消失，但历史记录上的关联保留（不做任何 EntryTag 删除）。
+  async function handleToggleActive(tag: Tag) {
+    const nextActive = !tag.isActive;
+    const res = await fetch("/api/v1/tags", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: tag.id, isActive: nextActive }),
+    });
+    const data = await res.json().catch(() => null) as { ok?: boolean; error?: string; tag?: Tag } | null;
+    if (!res.ok || !data?.ok || !data.tag) {
+      window.alert(data?.error || t("settings.tags.saveFailed"));
+      return;
+    }
+    setTags((prev) => prev.map((item) => (item.id === tag.id ? data.tag! : item)));
+    void notifySettingsDataChanged({
+      scope: "tags",
+      reason: nextActive ? "tag:enable" : "tag:disable",
+      prefetch: true,
+    });
   }
 
   async function handleSaveTag(input: { id?: string; name: string; color: string }) {
@@ -81,13 +95,9 @@ export default function SettingsTagsClient({
     if (!res.ok || !data?.ok || !data.tag) {
       throw new Error(data?.error || t("settings.tags.saveFailed"));
     }
-    setTags((prev) => {
-      const next = input.id
-        ? prev.map((tag) => (tag.id === input.id ? data.tag! : tag))
-        : [...prev, data.tag!];
-      setSettingsTags(next);
-      return next;
-    });
+    setTags((prev) => input.id
+      ? prev.map((tag) => (tag.id === input.id ? data.tag! : tag))
+      : [...prev, data.tag!]);
     void notifySettingsDataChanged({ scope: "tags", reason: input.id ? "tag:update" : "tag:create", prefetch: true });
   }
 
@@ -128,8 +138,8 @@ export default function SettingsTagsClient({
       <SettingsSection
         title={t("settings.tags.listTitle")}
         count={tags.length}
-        actions={<>{importExportActions}<SettingsPrimaryAddButton onClick={() => setEditing({ id: "", name: "", color: TAG_COLORS[6] })}>{t("settings.tags.add")}</SettingsPrimaryAddButton></>}
-        mobileActions={<SettingsPrimaryAddButton onClick={() => setEditing({ id: "", name: "", color: TAG_COLORS[6] })}>{t("settings.tags.add")}</SettingsPrimaryAddButton>}
+        actions={<>{importExportActions}<SettingsPrimaryAddButton onClick={() => setEditing({ id: "", name: "", color: TAG_COLORS[6], isActive: true })}>{t("settings.tags.add")}</SettingsPrimaryAddButton></>}
+        mobileActions={<SettingsPrimaryAddButton onClick={() => setEditing({ id: "", name: "", color: TAG_COLORS[6], isActive: true })}>{t("settings.tags.add")}</SettingsPrimaryAddButton>}
         fillHeight
       >
         <SettingsMobileList>
@@ -140,6 +150,11 @@ export default function SettingsTagsClient({
               title={tag.name}
               meta={(
                 <>
+                  {!tag.isActive ? (
+                    <span className="shrink-0 whitespace-nowrap rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                      {t("settings.tags.disabled")}
+                    </span>
+                  ) : null}
                   <span className="h-3 w-3 rounded-full" style={{ backgroundColor: tag.color || "#64748B" }} />
                   <span className="font-mono text-[11px] text-slate-500">{tag.color || "#64748B"}</span>
                   <span className="text-slate-300">·</span>
@@ -148,6 +163,11 @@ export default function SettingsTagsClient({
               )}
               actions={(
                 <>
+                  <SettingsActionButton
+                    label={tag.isActive ? t("settings.tags.disable") : t("settings.tags.enable")}
+                    variant={tag.isActive ? "hide" : "view"}
+                    onClick={() => void handleToggleActive(tag)}
+                  />
                   <SettingsActionButton
                     label={t("settings.tags.edit")}
                     variant="edit"
@@ -180,10 +200,19 @@ export default function SettingsTagsClient({
             {tags.length ? tags.map((tag) => (
               <tr
                 key={tag.id}
-                className="cursor-pointer hover:bg-slate-50"
+                className={`cursor-pointer hover:bg-slate-50 ${tag.isActive ? "" : "text-slate-400"}`}
                 onDoubleClick={() => openTagDetail(tag)}
               >
-                <SettingsTd className="text-sm font-medium text-slate-800">{tag.name}</SettingsTd>
+                <SettingsTd className={`text-sm font-medium ${tag.isActive ? "text-slate-800" : "text-slate-400"}`}>
+                  <div className="flex items-center gap-2">
+                    <span>{tag.name}</span>
+                    {!tag.isActive ? (
+                      <span className="shrink-0 whitespace-nowrap rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                        {t("settings.tags.disabled")}
+                      </span>
+                    ) : null}
+                  </div>
+                </SettingsTd>
                 <SettingsTd>
                   <div className="flex items-center gap-2">
                     <span className="h-3 w-3 rounded-full" style={{ backgroundColor: tag.color || "#64748B" }} />
@@ -192,6 +221,11 @@ export default function SettingsTagsClient({
                 </SettingsTd>
                 <SettingsTd align="right" onDoubleClick={(event) => event.stopPropagation()}>
                   <SettingsRowActions>
+                    <SettingsActionButton
+                      label={tag.isActive ? t("settings.tags.disable") : t("settings.tags.enable")}
+                      variant={tag.isActive ? "hide" : "view"}
+                      onClick={() => void handleToggleActive(tag)}
+                    />
                     <SettingsActionButton
                       label={t("settings.tags.edit")}
                       variant="edit"

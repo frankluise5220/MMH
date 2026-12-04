@@ -2961,7 +2961,7 @@ export function LiabilityTransactionModal({
                             <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2">
                               {renderLoanTotalField()}
                               <div className={isLoanBorrowEditLocked ? "pointer-events-none opacity-70" : undefined}>
-                                <EntryTagsField value={selectedTagIds} onChange={isLoanBorrowEditLocked ? () => {} : setSelectedTagIds} />
+                                <EntryTagsField value={selectedTagIds} onChange={isLoanBorrowEditLocked ? () => {} : setSelectedTagIds} excludeInactive={!editingEntryId} />
                               </div>
                             </div>
                           </>

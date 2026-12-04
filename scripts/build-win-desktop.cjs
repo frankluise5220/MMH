@@ -470,6 +470,10 @@ function applyRuntimeMigrations(db) {
   // 漏掉会让升级后的桌面库读写明细时报 "no such column: voucherAmount"。
   addColumnIfMissing(db, "transactions", "voucherAmount", "DECIMAL(18,2)");
   addColumnIfMissing(db, "transactions", "voucherSourceEntryId", "TEXT");
+  // 2026-12-04 标签停用：与 prisma/migrations/20261204_add_tag_is_active、
+  // build-fnos-package.cjs 的 20261204_add_tag_is_active 同义。存量标签默认启用，
+  // 漏掉这段：升级后的桌面库读写标签会报 "no such column: isActive"。
+  addColumnIfMissing(db, "Tag", "isActive", "BOOLEAN NOT NULL DEFAULT 1");
   // 2026-10-17 金属交易到账日。与 build-fnos-package.cjs 的
   // 20261017_add_metal_arrival_date 同义（可空，读取侧回退到 date）。
   // 0.1.74 漏了这段，升级后的桌面库查贵金属会报 "no such column: arrivalDate"。

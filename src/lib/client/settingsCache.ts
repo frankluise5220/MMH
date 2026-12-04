@@ -15,7 +15,7 @@ type SettingsAccountData = {
   counterparties?: SettingsCounterparty[];
   users?: SettingsUser[];
 };
-type SettingsTag = { id: string; name: string; color: string | null };
+type SettingsTag = { id: string; name: string; color: string | null; isActive?: boolean };
 type SettingsBootstrapData = SettingsAccountData & {
   users: SettingsUser[];
   categories: SettingsCategory[];

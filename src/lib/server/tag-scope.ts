@@ -7,6 +7,15 @@ export function readableTagWhere(householdId: string | null | undefined): Prisma
     : { householdId: null };
 }
 
+/**
+ * Tags offered in pickers: readable AND not disabled.
+ * Used only by callers that must hide disabled tags (e.g. the create-transaction
+ * form). `not: false` keeps rows created before `isActive` existed selectable.
+ */
+export function selectableTagWhere(householdId: string | null | undefined): Prisma.TagWhereInput {
+  return { AND: [readableTagWhere(householdId), { isActive: { not: false } }] };
+}
+
 type TagUsage = {
   date: number;
   updatedAt: number;
@@ -15,16 +24,24 @@ type TagUsage = {
 /**
  * Returns readable tags with recently used tags first.
  * Usage is derived from active transaction dates because EntryTag has no own timestamp.
+ *
+ * Returns every readable tag by default: disabling a tag only affects the
+ * create-entry pickers (the client filters `isActive` there), while editing,
+ * batch replace, reports and statistics keep the full list.
  */
-export async function loadReadableTagsByRecentUse(householdId: string | null | undefined) {
+export async function loadReadableTagsByRecentUse(
+  householdId: string | null | undefined,
+  options?: { activeOnly?: boolean },
+) {
+  const tagWhere = options?.activeOnly ? selectableTagWhere(householdId) : readableTagWhere(householdId);
   const [tags, usages] = await Promise.all([
     prisma.tag.findMany({
-      where: readableTagWhere(householdId),
+      where: tagWhere,
     }),
     householdId
       ? prisma.entryTag.findMany({
           where: {
-            Tag: readableTagWhere(householdId),
+            Tag: tagWhere,
             transactions: {
               householdId,
               deletedAt: null,
