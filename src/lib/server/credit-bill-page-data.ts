@@ -571,7 +571,10 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
             if (toNumber(row.amount) >= 0) return sum;
             if (!(row.date instanceof Date)) return sum;
             const ms = row.date.getTime();
-            return ms >= cycleEndExclusiveMs && ms < repayEndExclusiveMs ? sum.plus(row.amount) : sum;
+            return ms >= cycleEndExclusiveMs && ms < repayEndExclusiveMs
+              // 券 / 包抵扣：卡实际收到「实付 + 券包」，已还金额按全额算。
+              ? sum.plus(row.amount).minus(toNumber(row.voucherAmount ?? 0))
+              : sum;
           }, new Prisma.Decimal(0));
           const paidAgg = { _sum: { amount: paidDecimal } };
 
@@ -1103,6 +1106,8 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
             source: e.source,
             insuranceProductId: e.insuranceProductId ?? null,
             principalAmount: e.principalAmount != null ? toNumber(e.principalAmount) : null,
+            // 券 / 包抵扣：明细表靠 signedCreditBillAmountFromCardSide 把券包加进卡侧金额。
+            voucherAmount: e.voucherAmount != null ? toNumber(e.voucherAmount) : null,
             interestAmount: e.interestAmount != null ? toNumber(e.interestAmount) : null,
             feeAmount: e.feeAmount != null ? toNumber(e.feeAmount) : null,
             depositAnnualRate: e.depositAnnualRate != null ? toNumber(e.depositAnnualRate) : null,

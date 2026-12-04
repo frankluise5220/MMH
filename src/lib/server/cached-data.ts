@@ -127,6 +127,11 @@ async function _loadEntriesForAccount(
     ...txRecordAccountScopeWhere(accountId),
     deletedAt: null,
     ...hid,
+    // 券 / 包抵扣的收入腿是内部平衡分录：单账户明细里券包金额算在到达账户
+    // 那笔转账上（balance-reconcile 的 amountForAccount），这里不再单独列出。
+    // 不能用 `source: { not: "voucher" }`：SQL 的 `<>` 会把 source 为 NULL 的
+    // 普通流水整类筛掉。
+    AND: [{ OR: [{ source: null }, { source: { not: "voucher" } }] }],
   };
 
   return prisma.txRecord.findMany({

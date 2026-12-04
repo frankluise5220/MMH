@@ -71,6 +71,8 @@ const creditBillEntrySelectArgs = Prisma.validator<Prisma.TxRecordDefaultArgs>()
     reconciledBalance: true,
     fundConfirmDate: true,
     fundArrivalDate: true,
+    // 券 / 包抵扣：转账还卡时卡侧按「实付 + 券包」入账（见 credit/billing.ts）。
+    voucherAmount: true,
   },
 });
 
@@ -225,7 +227,17 @@ export const loadCreditBillEntryChannel = cache(
     const rows = await prisma.txRecord.findMany({
       where: {
         householdId,
-        ...txRecordAccountScopeWhere(accountIds),
+        // 账户范围本身带 `OR`，必须和券包腿排除放在同一个 AND 里；
+        // 同级再写一个 `OR` 会把范围条件整个覆盖掉（读到全账簿流水）。
+        AND: [
+          txRecordAccountScopeWhere(accountIds),
+          // 券 / 包抵扣的收入腿不进账单流水：券包金额已经算在转入这张卡的那笔
+          // 转账上（见 credit/billing.ts 的 toBillAccount 分支），否则账单明细会
+          // 多出一行「红包优惠券」（2026-12-03 用户口径）。
+          // 不能写 `source: { not: "voucher" }`：SQL 的 `<>` 会把 source 为 NULL
+          // 的普通流水整类筛掉。
+          { OR: [{ source: null }, { source: { not: "voucher" } }] },
+        ],
       },
       ...creditBillEntrySelectArgs,
       orderBy: [{ date: "desc" }, { createdAt: "desc" }],
