@@ -236,6 +236,42 @@ function actualPaymentAmount(amount: string, voucherAmount: string) {
   return Math.max(0, Math.abs(parseMoneyDraft(amount)) - Math.abs(parseMoneyDraft(voucherAmount)));
 }
 
+/**
+ * 合并还款的「数字」一共是：还款金额 1 个 + 每个资金账户金额若干个。
+ * 其中任意（总数 − 1）个有值时，把剩下那个算出来：分项都齐了就补还款金额（= 分项合计），
+ * 否则补唯一空着的分项（= 还款金额 − 其余分项）。只由用户的输入触发，
+ * 清空格子时不回填，否则旧数字删不掉、没法重输。
+ */
+function fillCombinedRepayRemainder(
+  rows: { accountId: string; amount: string }[],
+  totalDraft: string,
+): { rows: { accountId: string; amount: string }[]; amount: string | null } | null {
+  const activeIndexes = rows.flatMap((row, index) => (row.accountId ? [index] : []));
+  if (activeIndexes.length === 0) return null;
+  const total = totalDraft.trim() ? Math.abs(parseMoneyDraft(totalDraft)) : null;
+  const values = activeIndexes.map((index) => {
+    const draft = rows[index].amount;
+    return draft.trim() ? Math.abs(parseMoneyDraft(draft)) : null;
+  });
+  const missing = (total == null ? 1 : 0) + values.filter((value) => value == null).length;
+  if (missing !== 1) return null;
+  const round2 = (value: number) => Math.round(value * 100) / 100;
+  const sum = round2(values.reduce<number>((acc, value) => acc + (value ?? 0), 0));
+  if (total == null) {
+    if (!(sum > 0)) return null;
+    return { rows, amount: formatAmountDraft(sum) };
+  }
+  const blankIndex = values.findIndex((value) => value == null);
+  if (blankIndex < 0) return null;
+  const next = round2(total - sum);
+  if (!(next > 0)) return null;
+  const targetIndex = activeIndexes[blankIndex];
+  return {
+    rows: rows.map((row, index) => (index === targetIndex ? { ...row, amount: formatAmountDraft(next) } : row)),
+    amount: null,
+  };
+}
+
 function compactIds(ids: Array<string | null | undefined>) {
   return Array.from(new Set(ids.map((id) => String(id ?? "").trim()).filter(Boolean)));
 }
@@ -832,6 +868,11 @@ export function TransactionFormModal({
   ]);
   /** 被还款账户的当前余额（选中后据此显示「剩余应还」并自动填入还款金额）。 */
   const [repayBalanceById, setRepayBalanceById] = useState<Map<string, number>>(new Map());
+  /**
+   * 已经按余额自动填过还款金额的目标账户。同一目标不再重复填：
+   * 否则用户把还款金额清空（想用资金账户金额倒算总额）时会被立刻写回。
+   */
+  const repayAutoFilledTargetRef = useRef("");
   /** 标签下拉选项与「就地新建」回调：收支页签与转账页签共用一套，避免两处各写一份新建逻辑。 */
   const tagSelectOptions = useMemo(
     () => tagList.map((tag) => ({ id: tag.id, label: tag.name, color: tag.color })),
@@ -1121,19 +1162,35 @@ export function TransactionFormModal({
     const remaining = remainingForRepayTarget(accountId) ?? 0;
     return remaining > 0 ? formatAmountDraft(remaining) : "";
   }
+  /** 改写还款金额（用户手填 / 换被还款账户），并按「填好总数 − 1 个数」的规则补出空着的数字。 */
+  function applyRepayTotal(nextTotal: string) {
+    setAmount(nextTotal);
+    if (!nextTotal.trim()) return;
+    const filled = fillCombinedRepayRemainder(combinedRepayRows, nextTotal);
+    if (!filled) return;
+    setCombinedRepayRows(filled.rows);
+    if (filled.amount !== null) setAmount(filled.amount);
+  }
   function handleRepayObjectChange(key: string) {
     setRepayObjectKey(key);
     const group = repayTargetGroups.find((item) => item.key === key);
     const nextId = group?.accounts[0]?.id ?? "";
     setRepayAccountId(nextId);
-    setAmount(amountForRepayTarget(nextId));
+    applyRepayTotal(amountForRepayTarget(nextId));
   }
   function handleRepayProjectChange(accountId: string) {
     setRepayAccountId(accountId);
-    setAmount(amountForRepayTarget(accountId));
+    applyRepayTotal(amountForRepayTarget(accountId));
   }
   function updateCombinedRepayRow(index: number, patch: Partial<{ accountId: string; amount: string }>) {
-    setCombinedRepayRows((prev) => prev.map((row, rowIndex) => (rowIndex === index ? { ...row, ...patch } : row)));
+    const nextRows = combinedRepayRows.map((row, rowIndex) => (rowIndex === index ? { ...row, ...patch } : row));
+    // 只有「刚填进一个数」才联动；清空格子时留空，否则用户没法把旧数字删掉重输。
+    const typed = patch.amount !== undefined
+      ? patch.amount.trim() !== ""
+      : Boolean(patch.accountId) && nextRows[index].amount.trim() !== "";
+    const filled = typed ? fillCombinedRepayRemainder(nextRows, amount) : null;
+    setCombinedRepayRows(filled ? filled.rows : nextRows);
+    if (filled?.amount != null) setAmount(filled.amount);
   }
   function addCombinedRepayRow() {
     setCombinedRepayRows((prev) => (prev.length >= 3 ? prev : [...prev, { accountId: "", amount: "" }]));
@@ -1181,10 +1238,17 @@ export function TransactionFormModal({
     };
   }, [open, repayTargetAccounts, txType]);
   // 余额到位后补一次自动填入（只在还款金额还空着时，避免覆盖用户已经改过的金额）。
+  // 同一目标只填一次：用户清空还款金额、想用资金账户的金额倒算总额时不会被立刻写回。
   useEffect(() => {
     if (!open || txType !== "combined_repay") return;
-    if (!repayAccountId || amount.trim()) return;
+    if (!repayAccountId) return;
+    if (amount.trim()) {
+      repayAutoFilledTargetRef.current = repayAccountId;
+      return;
+    }
+    if (repayAutoFilledTargetRef.current === repayAccountId) return;
     if (repayRemaining == null || repayRemaining <= 0) return;
+    repayAutoFilledTargetRef.current = repayAccountId;
     setAmount(formatAmountDraft(repayRemaining));
   }, [amount, open, repayAccountId, repayRemaining, txType]);
 
@@ -1852,6 +1916,7 @@ export function TransactionFormModal({
     setRepayObjectKey("");
     setRepayAccountId("");
     setCombinedRepayRows([{ accountId: "", amount: "" }]);
+    repayAutoFilledTargetRef.current = "";
     setPendingAttachmentFiles([]);
     setRequestId(null);
     setConversionEntry(false);
@@ -1900,6 +1965,7 @@ export function TransactionFormModal({
    */
   function repeatDraft() {
     setAmount("");
+    setVoucherAmount("");
     setFxToAmount("");
     setFxRate("");
     setFxFeeAmount("");
@@ -3994,7 +4060,7 @@ export function TransactionFormModal({
                       <div className="form-label">{t("txForm.repayAmount")}</div>
                       <CalcInput
                         value={amount}
-                        onChange={setAmount}
+                        onChange={applyRepayTotal}
                         placeholder={t("txForm.amountExample")}
                         label={t("txForm.repayAmount")}
                         precision={2}
