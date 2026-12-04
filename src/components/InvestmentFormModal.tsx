@@ -2367,6 +2367,7 @@ export function InvestmentFormModal({
     feeRaw?: string;
     feeRateRaw?: string;
     refundRaw?: string;
+    refundEnabled?: boolean;
     recalculateFeeFromRate?: boolean;
   }) {
     // 金属买入与基金同构：金额 = 克数 × 单价 + 手续费，所以手续费/份额的联动规则一致。
@@ -2376,6 +2377,9 @@ export function InvestmentFormModal({
     const nextAmountRaw = options?.amountRaw ?? amount;
     const nextNavRaw = options?.navRaw ?? nav;
     const nextRefundRaw = options?.refundRaw ?? arrivalAmount;
+    // 退款是否参与计算必须由调用方显式给出：改退款金额的那一次 onChange 里，
+    // buyResultStatus 还是上一次渲染的值，读 state 会把「刚填的全额退款」当成 0。
+    const refundEnabled = options?.refundEnabled ?? (buyResultStatus === "refund");
     let nextFeeRaw = options?.feeRaw ?? fee;
 
     if (options?.recalculateFeeFromRate) {
@@ -2385,7 +2389,7 @@ export function InvestmentFormModal({
         feeRateRaw: options?.feeRateRaw ?? feeRate,
         navRaw: nextNavRaw,
         refundRaw: nextRefundRaw,
-        refundEnabled: buyResultStatus === "refund",
+        refundEnabled,
       });
       nextFeeRaw = rateCalc.computedFee || "0";
       setFee(nextFeeRaw);
@@ -2406,7 +2410,7 @@ export function InvestmentFormModal({
       feeRaw: nextFeeRaw,
       refundRaw: nextRefundRaw,
       navRaw: nextNavRaw,
-      refundEnabled: buyResultStatus === "refund",
+      refundEnabled,
     });
     if (keepsTypedQuantity && !nextCalc.computedUnits) return true;
     setUnits(nextCalc.computedUnits);
@@ -2535,8 +2539,11 @@ export function InvestmentFormModal({
 
   function calculateUnitsAfterRefundChange(nextRefundRaw: string) {
     unitsEditedRef.current = false;
-    if (!recalculateBuyUnitsFromInputs({ refundRaw: nextRefundRaw, recalculateFeeFromRate: shouldRecalculateFeeFromRateForCurrentInputs() })) {
-      calculateBuyUnits(amount, fee, nextRefundRaw, nav, p(nextRefundRaw) > 0 || buyResultStatus === "refund", true);
+    // 退款金额本身决定是否按退款计算：本次输入有值就必须立刻生效，
+    // 不能等 buyResultStatus 下一次渲染，否则粘贴/一次填满时份额不会当场归零。
+    const refundEnabled = p(nextRefundRaw) > 0 || buyResultStatus === "refund";
+    if (!recalculateBuyUnitsFromInputs({ refundRaw: nextRefundRaw, refundEnabled, recalculateFeeFromRate: shouldRecalculateFeeFromRateForCurrentInputs() })) {
+      calculateBuyUnits(amount, fee, nextRefundRaw, nav, refundEnabled, true);
     }
   }
 
@@ -2969,6 +2976,14 @@ export function InvestmentFormModal({
       window.alert(t("fundUnitsReconcile.enterValidUnits"));
       return;
     }
+    // 退款额已覆盖全部本金（可购本金 ≤ 0）时，份额必须显式落成 0。编辑态若省掉
+    // fundUnits 字段，服务端会当成「不修改」保留旧份额，只有展示层按退款派生才
+    // 看着是 0，持仓汇总仍按旧份额计算。
+    const unitsMustBeCleared =
+      subtype === "buy" &&
+      buyResultStatus === "refund" &&
+      p(arrivalAmount) > 0 &&
+      investmentCalculation.confirmedBuyAmount - investmentCalculation.effectiveFee <= 0;
     const finalFee = investmentCalculation.effectiveFee;
     const finalFeeRate = p(feeRate);
     const currentMetalType = productType === "metal" ? selectedMetalType() : null;
@@ -3152,6 +3167,9 @@ export function InvestmentFormModal({
       }
       if (!isDividend(subtype) || subtype === "dividend_reinvest") {
         if (finalUnits > 0) formData.set("fundUnits", String(finalUnits));
+        // 空串 = 显式清零（服务端把「有该字段但值为空」解析为 null），
+        // 与创建态一致；字段缺失才是「不修改」。
+        else if (unitsMustBeCleared || userClearedUnits) formData.set("fundUnits", "");
       }
       if (shouldSubmitFundNavFields) {
         if (productType === "money") formData.set("fundNav", "1");
