@@ -23,6 +23,10 @@ export const STANDARD_IMAGE_SOURCE_ORDER = IMAGE_FALLBACK_ORDER.filter((source) 
 export const UPDATER_DEFAULT_TIMEOUT_MS = 5_000;
 export const VERSION_CHECK_TIMEOUT_MS = 5_000;
 export const IMAGE_VERSION_CHECK_TIMEOUT_MS = 20_000;
+/** app 侧留的余量：执行器按 20s 预算收口，这里多等几秒，别把它正常收尾当成超时。 */
+const IMAGE_VERSION_CHECK_MARGIN_MS = 6_000;
+/** 逐源重试时单源预算：执行器只探测一个源，5s 足够它走完 registry 或 buildx。 */
+const IMAGE_VERSION_CHECK_FALLBACK_TIMEOUT_MS = 5_000;
 
 const GITHUB_REPO_API_URL = "https://api.github.com/repos/frankluise5220/MMH";
 
@@ -261,10 +265,15 @@ function getImageVersionSourceOrder(imageSourceConfig: ImageSourceConfig | null)
   const configuredSource = imageSourceConfig?.source || "auto";
   const customAppImage = imageSourceConfig?.customAppImage || "";
   if (configuredSource === "custom") return ["custom"];
-  if (configuredSource && configuredSource !== "auto") {
-    return [configuredSource, ...STANDARD_IMAGE_SOURCE_ORDER.filter((source) => source !== configuredSource)];
+  // 先查这台机器实际在用的源：digest 只有同源才可比。fnvps 是自己重新构建的
+  // 镜像，digest 与 ghcr 系镜像不同；如果固定按 fnvps 优先，nju/ghcr 装的机器
+  // 会被判成「同一版本、digest 不同 = 有更新」。
+  const preferred = inferRunningImageSource(imageSourceConfig);
+  const base = customAppImage ? [...STANDARD_IMAGE_SOURCE_ORDER, "custom"] : STANDARD_IMAGE_SOURCE_ORDER;
+  if (preferred && base.includes(preferred)) {
+    return [preferred, ...base.filter((source) => source !== preferred)];
   }
-  return customAppImage ? [...STANDARD_IMAGE_SOURCE_ORDER, "custom"] : STANDARD_IMAGE_SOURCE_ORDER;
+  return base;
 }
 
 function getImageVersionCheckBody(imageSourceConfig: ImageSourceConfig | null) {
@@ -274,6 +283,63 @@ function getImageVersionCheckBody(imageSourceConfig: ImageSourceConfig | null) {
     return { source: "custom", customAppImage, timeoutMs: IMAGE_VERSION_CHECK_TIMEOUT_MS };
   }
   return { customAppImage, timeoutMs: IMAGE_VERSION_CHECK_TIMEOUT_MS };
+}
+
+/** 这台机器实际在用哪个镜像源：显式选过就用它，否则按 .env 里 app 镜像的域名反推。 */
+export function inferRunningImageSource(imageSourceConfig: ImageSourceConfig | null): string {
+  const configured = String(imageSourceConfig?.source || "auto").trim();
+  if (configured && configured !== "auto") return configured;
+  const image = String(imageSourceConfig?.appImage || "").toLowerCase();
+  if (!image) return "";
+  if (image.includes("fnapp.floatingice.win")) return "fnvps";
+  if (image.includes("ghcr.nju.edu.cn")) return "nju";
+  if (image.includes("dockerproxy")) return "dockerproxy";
+  if (image.includes("daocloud")) return "daocloud";
+  if (image.includes("ghcr.io/")) return "ghcr";
+  return "";
+}
+
+/**
+ * 向执行器要一轮镜像版本探测结果（设置页与通知栏共用）。
+ *
+ * 正常一次 `/speed` 就够；但 0.1.90 及更早的执行器把五个镜像源放在同一轮里
+ * 探测，任一源卡住（自建源 fnapp.floatingice.win:5000 只讲明文 HTTP，当年
+ * HTTPS 探测失败后还会再跑 docker buildx）就会拖过 app 的等待窗口，整页只剩
+ * 「更新执行器响应超时」。所以超时后按这台机器实际在用的源单独重试一次：
+ * 执行器只探测这一个源，不会再被其他源拖住。
+ */
+export async function requestImageVersionSpeed(imageSourceConfig: ImageSourceConfig | null): Promise<any> {
+  const body = getImageVersionCheckBody(imageSourceConfig);
+  const request = (payload: Record<string, unknown>, timeoutMs: number) =>
+    callUpdater(
+      "/speed",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+      timeoutMs,
+    );
+
+  try {
+    return await request(body, IMAGE_VERSION_CHECK_TIMEOUT_MS + IMAGE_VERSION_CHECK_MARGIN_MS);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const fallbackSource = /超时/.test(message) ? inferRunningImageSource(imageSourceConfig) : "";
+    if (!fallbackSource) throw error;
+    try {
+      return await request(
+        {
+          source: fallbackSource,
+          customAppImage: (body as { customAppImage?: string }).customAppImage || "",
+          timeoutMs: IMAGE_VERSION_CHECK_FALLBACK_TIMEOUT_MS,
+        },
+        IMAGE_VERSION_CHECK_FALLBACK_TIMEOUT_MS + 4_000,
+      );
+    } catch {
+      throw error;
+    }
+  }
 }
 
 function getComparableShortCommit(value: string | undefined) {
@@ -324,15 +390,7 @@ async function checkImageUpdateNotice(): Promise<UpdateNotice> {
 
   let data: any;
   try {
-    data = await callUpdater(
-      "/speed",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(getImageVersionCheckBody(imageSourceConfig)),
-      },
-      IMAGE_VERSION_CHECK_TIMEOUT_MS + 2_000,
-    );
+    data = await requestImageVersionSpeed(imageSourceConfig);
   } catch (error) {
     return unavailableNotice(target, "image", error instanceof Error ? error.message : String(error));
   }
@@ -370,8 +428,13 @@ async function checkImageUpdateNotice(): Promise<UpdateNotice> {
     getComparableShortCommit(remoteVersionObj.revision || remoteVersionObj.commit) || remoteDigestShort;
 
   const canCheck = Boolean(remoteCommit) && Boolean(localCommit || localDigest);
+  // digest 只有同源才可比：本地镜像是从这台机器的在用源拉下来的，若这次选中的
+  // 是别的源（在用源刚好探不通），退回 commit 比较，别把「同版本、不同源的
+  // digest 不同」当成有更新。
+  const preferredSource = inferRunningImageSource(imageSourceConfig);
+  const sameRegistry = !preferredSource || String(selected.source || "") === preferredSource;
   const available = canCheck
-    ? remoteDigest && localDigest
+    ? remoteDigest && localDigest && sameRegistry
       ? remoteDigest !== localDigest
       : localCommit !== remoteCommit
     : false;
