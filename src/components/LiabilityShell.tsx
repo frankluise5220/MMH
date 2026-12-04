@@ -9,6 +9,7 @@ import { AccountTypeQuickEdit, type AccountQuickEditValue, type LoanQuickEditVal
 import { AdvancedDataTable, ROW_ACTION_BUTTON_BOX_CLASS, type AdvancedDataTableColumn, type AdvancedDataTableSortState } from "./AdvancedDataTable";
 import { DateStepper } from "./DateStepper";
 import { DebitBalanceReconcileButton } from "./DebitBalanceReconcileButton";
+import { useIsMobileDevice } from "./DeviceKindProvider";
 import { dispatchEntryEdit, EntryRowActions } from "./EntryRowActions";
 import { ResizableVerticalSplit } from "./ResizableVerticalSplit";
 import {
@@ -112,8 +113,24 @@ const REIMBURSEMENT_STAGE_INDEX: Record<ReimbursementStage, number> = {
   paid: 2,
 };
 
+/**
+ * 合并还款汇总行的行 key 前缀：`repayGroup:<transferGroupId>`。
+ * 它没有对应的 TxRecord —— 编辑 / 勾选 / 对账都不认它，展开后才铺开真实的子行。
+ */
+const REPAY_GROUP_ENTRY_ID_PREFIX = "repayGroup:";
+const isRepayGroupSummary = (entry: { repayGroupLegCount?: number; repayGroupLegs?: unknown[] }) =>
+  (entry.repayGroupLegCount ?? 0) > 1 && (entry.repayGroupLegs?.length ?? 0) > 1;
+
 type LiabilityEntry = {
   id: string;
+  /** 合并还款批次：同一次还款的多笔转账（不同资金账户）共用一个 id，表格折叠成一行。 */
+  transferGroupId?: string | null;
+  /** 仅折叠出来的汇总行有值：这一行代表的原始子行（按当前显示顺序）。 */
+  repayGroupLegs?: LiabilityEntry[];
+  /** 仅汇总行：这一行代表几笔转账。 */
+  repayGroupLegCount?: number;
+  /** 展开后铺开的子行：只用来加缩进 / 弱化样式。 */
+  repayGroupLeg?: boolean;
   date: string;
   typeLabel: string;
   collateralLabel?: string | null;
@@ -523,6 +540,8 @@ export function LiabilityShell({
 }) {
   const router = useRouter();
   const { t, language } = useI18n();
+  // 手机上不摆表格：账户 / 明细 / 还款表各自用卡片列表渲染（表格横向滚动在手机上不可用）。
+  const isMobileDevice = useIsMobileDevice();
   const todayKey = todayDateLocalYmd();
   const [detailTab, setDetailTab] = useState<"entries" | "schedule">("entries");
   const [showPaidScheduleRows, setShowPaidScheduleRows] = useState(false);
@@ -631,6 +650,16 @@ export function LiabilityShell({
       const next = new Set(current);
       if (next.has(rowKey)) next.delete(rowKey);
       else next.add(rowKey);
+      return next;
+    });
+  }, []);
+  // 合并还款折叠：同一 transferGroupId 的多笔转账在明细里只占一行，展开才铺开子行。
+  const [expandedRepayGroups, setExpandedRepayGroups] = useState<Set<string>>(() => new Set());
+  const toggleRepayGroup = useCallback((groupId: string) => {
+    setExpandedRepayGroups((current) => {
+      const next = new Set(current);
+      if (next.has(groupId)) next.delete(groupId);
+      else next.add(groupId);
       return next;
     });
   }, []);
@@ -822,6 +851,38 @@ export function LiabilityShell({
       rowClickTimerRef.current = null;
     }, 360);
   }
+
+  /**
+   * 手机卡片没有「双击」这一说：点一下立即选中，不能再等 360ms 的双击判定窗口，
+   * 否则用户会觉得点了没反应。
+   */
+  function selectLiabilityRowNow(row: LiabilityRow) {
+    if (rowClickTimerRef.current) {
+      window.clearTimeout(rowClickTimerRef.current);
+      rowClickTimerRef.current = null;
+    }
+    selfSelectedRowKeyRef.current = row.key;
+    const params = new URLSearchParams(window.location.search);
+    params.set("view", "liability");
+    params.set("liabilityPerson", row.key);
+    router.push(`/?${params.toString()}`, { scroll: false });
+  }
+
+  /** 手机卡片点击整张卡＝编辑这一笔（汇总行在调用处换成展开 / 收起）。 */
+  const dispatchLiabilityEntryEdit = (entry: LiabilityEntry) => {
+    const loanType = accountLoanType(accountEditDataById.get(selectedRow?.accountId ?? ""));
+    const customEditEvent = entry.balanceReconcileEdit
+      ? { name: "mmh:balance-reconcile:edit", detail: { ...entry.balanceReconcileEdit } }
+      : entry.liabilityEdit
+        ? {
+            name: entry.liabilityEdit.dialogType === "loan" ? "mmh:loan:create" : "mmh:settlement:create",
+            detail: entry.liabilityEdit.dialogType === "loan"
+              ? { ...entry.liabilityEdit, loanType }
+              : { ...entry.liabilityEdit },
+          }
+        : undefined;
+    dispatchEntryEdit({ entryId: entry.id, edit: entry.edit, customEditEvent });
+  };
 
   const openLiabilityAccountProperties = useCallback((row: LiabilityRow) => {
     if (rowClickTimerRef.current) {
@@ -1479,10 +1540,58 @@ export function LiabilityShell({
       ),
     },
   ], [t, language, isRedUp, remainingTotalLabel, childrenByParentKey, expandedLiabilityRowKeys, toggleLiabilityRowExpanded, isLoanTableView, loanViewTypeLabel, openLiabilityAccountProperties]);
+  // 手机卡片不经过 AdvancedDataTable 内部的筛选/排序管线，这里自己按展开态铺平一次。
+  const mobileRows = useMemo(
+    () => buildLiabilityTreeRows(baseRows, {}, rowColumns, expandedLiabilityRowKeys),
+    [baseRows, rowColumns, expandedLiabilityRowKeys],
+  );
 
   const entryColumns = useMemo<AdvancedDataTableColumn<LiabilityEntry>[]>(() => {
     const columns: AdvancedDataTableColumn<LiabilityEntry>[] = [
-      { key: "date", label: t("detail.column.date"), width: 100, minWidth: 80, filterText: (entry) => entry.date, render: (entry) => <span className="tabular-nums text-slate-700">{entry.date}</span> },
+      {
+        key: "date",
+        label: t("detail.column.date"),
+        width: 150,
+        minWidth: 120,
+        filterText: (entry) => entry.date,
+        render: (entry) => {
+          if (!isRepayGroupSummary(entry)) {
+            return (
+              <span className="whitespace-nowrap tabular-nums text-slate-700">
+                {entry.repayGroupLeg ? <span className="mr-1 text-slate-300">↳</span> : null}
+                {entry.date}
+              </span>
+            );
+          }
+          const groupId = String(entry.transferGroupId ?? "");
+          const expanded = expandedRepayGroups.has(groupId);
+          return (
+            <span className="flex min-w-0 items-center gap-1">
+              <button
+                type="button"
+                title={expanded ? t("detailView.collapseRepayGroup") : t("detailView.expandRepayGroup")}
+                aria-label={expanded ? t("detailView.collapseRepayGroup") : t("detailView.expandRepayGroup")}
+                aria-expanded={expanded}
+                onPointerDown={(event) => event.stopPropagation()}
+                onMouseDown={(event) => event.stopPropagation()}
+                onDoubleClick={(event) => event.stopPropagation()}
+                onClick={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  toggleRepayGroup(groupId);
+                }}
+                className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[10px] text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+              >
+                {expanded ? "▾" : "▸"}
+              </button>
+              <span className="whitespace-nowrap tabular-nums text-slate-700">{entry.date}</span>
+              <span className="shrink-0 rounded bg-slate-100 px-1 text-[10px] font-medium text-slate-500">
+                {t("detailView.repayGroupLegs", { count: entry.repayGroupLegCount ?? 0 })}
+              </span>
+            </span>
+          );
+        },
+      },
       {
         key: "type",
         label: t("liabilityShell.colType"),
@@ -1670,7 +1779,7 @@ export function LiabilityShell({
       { key: "note", label: t("detail.column.remark"), width: 260, minWidth: 120, hideable: true, filterText: (entry) => entry.note, render: (entry) => <span className="block truncate text-slate-600" title={entry.note}>{entry.note || "-"}</span> },
     );
     return columns;
-  }, [t, isRedUp, isLoanTableView, isSelectedBankLoan, isSelectedCollateralLoan]);
+  }, [t, isRedUp, isLoanTableView, isSelectedBankLoan, isSelectedCollateralLoan, expandedRepayGroups, toggleRepayGroup]);
 
   const repaymentScheduleColumns = useMemo<AdvancedDataTableColumn<RepaymentScheduleRow>[]>(() => [
     {
@@ -1705,8 +1814,43 @@ export function LiabilityShell({
     { key: "remainingPrincipal", label: t("liabilityShell.colRemainingPrincipal"), width: 140, minWidth: 104, align: "right", render: (row) => <span className="font-semibold tabular-nums text-slate-700">{formatMoney(row.remainingPrincipal)}</span> },
   ], [t, language]);
 
+  /** 明细区的操作按钮（报销入口 + 余额校准）：桌面工具栏与手机卡片头共用。 */
+  const renderEntryToolbarActions = (row: LiabilityRow) => (
+    <>
+      {!row.isGroup && !row.isLoan && row.counterpartyId && row.counterpartyReimbursementEnabled ? (
+        <button
+          type="button"
+          onClick={() => router.push(`/reimbursements?accountId=${encodeURIComponent(row.accountId)}`)}
+          className="inline-flex h-7 items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 text-xs font-medium text-blue-700 transition hover:bg-blue-100"
+          title={t("reimburse.modalTitle")}
+        >
+          <ReceiptText className="h-3.5 w-3.5" />
+          {t("reimburse.entry")}
+        </button>
+      ) : null}
+      {/*
+        贷款账户也要挂这个按钮：新建贷款账户时填的「初始余额」在明细里是一条
+        余额初始化行，它的编辑动作派发 mmh:balance-reconcile:edit，没有监听方
+        就点了没反应（2026-11-19 #30 第 2 条）。
+      */}
+      {!row.isGroup && row.accountId ? (
+        <DebitBalanceReconcileButton
+          accountId={row.accountId}
+          accountLabel={row.name}
+          currentBalance={row.net}
+          editRequest={
+            pendingLoanReconcileEdit?.accountId === row.accountId
+              ? pendingLoanReconcileEdit
+              : null
+          }
+          onEditRequestHandled={handleReconcileEditRequestHandled}
+        />
+      ) : null}
+    </>
+  );
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-transparent p-4 md:p-5">
+    <div className={`flex min-h-0 flex-1 flex-col overflow-hidden bg-transparent ${isMobileDevice ? "p-0" : "p-4 md:p-5"}`}>
       {editingLiabilityAccount ? (
         <AccountTypeQuickEdit
           account={editingLiabilityAccount}
@@ -1717,6 +1861,146 @@ export function LiabilityShell({
           loanEditAction={loanEditAction}
         />
       ) : null}
+      {isMobileDevice ? (
+        /* 手机：没有分栏、没有表格，整页滚动 —— 账户卡片在上，选中账户后明细 / 还款表卡片接在下面。 */
+        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain bg-slate-100 px-3 pb-28 pt-3">
+          <div className="flex items-center justify-between gap-2 px-1">
+            <span className="inline-flex min-w-0 items-center gap-1.5 text-xs font-semibold text-slate-600">
+              <HandCoins className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+              <span className="truncate">{isLoanTableView && loanViewTypeLabel ? loanViewTypeLabel : t("liabilityShell.title")}</span>
+            </span>
+            <label className="flex shrink-0 cursor-pointer items-center gap-1.5 text-[11px] text-slate-500">
+              <input
+                type="checkbox"
+                checked={showSettledRows}
+                onChange={(event) => {
+                  const next = event.target.checked;
+                  setShowSettledRows(next);
+                  try {
+                    window.localStorage.setItem(SHOW_SETTLED_ROWS_STORAGE_KEY, next ? "1" : "0");
+                  } catch {
+                    // 隐私模式下写不进去，本次会话内仍然生效。
+                  }
+                }}
+                className="h-3.5 w-3.5 accent-blue-600"
+              />
+              {t("liabilityShell.showSettledRows")}{settledCount > 0 ? `(${settledCount})` : ""}
+            </label>
+          </div>
+
+          <LiabilityMobileRowCards
+            rows={mobileRows}
+            selectedKey={selectedRow?.key ?? ""}
+            expandedKeys={expandedLiabilityRowKeys}
+            isLoanTableView={isLoanTableView}
+            isRedUp={isRedUp}
+            onSelect={selectLiabilityRowNow}
+            onToggleExpand={toggleLiabilityRowExpanded}
+            onEdit={openLiabilityAccountProperties}
+            emptyText={t("liabilityShell.emptyRows")}
+          />
+
+          {selectedRow ? (
+            <section className="rounded-lg border border-slate-200 bg-white">
+              <div className="flex items-start justify-between gap-2 border-b border-slate-100 px-3 py-2">
+                <div className="min-w-0">
+                  <div className="truncate text-sm font-semibold text-slate-900">{selectedRow.name}</div>
+                  <div className="truncate text-[11px] text-slate-500">
+                    {[selectedRow.objectName, selectedRow.itemName].filter(Boolean).join(" · ") || "-"}
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  {isSelectedBankLoan ? (
+                    <div className="inline-flex rounded-full border border-slate-200 bg-slate-50 p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setDetailTab("entries")}
+                        className={`h-6 rounded-full px-2.5 text-[11px] font-medium transition ${detailTab === "entries" ? "bg-slate-900 text-white shadow-sm" : "text-slate-600"}`}
+                      >
+                        {t("liabilityShell.tabEntries")}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDetailTab("schedule")}
+                        className={`h-6 rounded-full px-2.5 text-[11px] font-medium transition ${detailTab === "schedule" ? "bg-slate-900 text-white shadow-sm" : "text-slate-600"}`}
+                      >
+                        {t("liabilityShell.tabSchedule")}
+                      </button>
+                    </div>
+                  ) : null}
+                  <button
+                    type="button"
+                    aria-label={t("common.close")}
+                    title={t("common.close")}
+                    onClick={() => {
+                      const params = new URLSearchParams(window.location.search);
+                      params.delete("liabilityPerson");
+                      router.push(`/?${params.toString()}`, { scroll: false });
+                    }}
+                    className="inline-flex h-6 w-6 items-center justify-center rounded text-slate-400 transition hover:bg-slate-100 hover:text-slate-600"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-100 px-3 py-2">
+                {isSelectedBankLoan ? (
+                  <button
+                    type="button"
+                    disabled={!canAdjustRateSelectedRow}
+                    onClick={() => selectedRow && openRateAdjustment(selectedRow)}
+                    className="inline-flex h-7 items-center gap-1.5 rounded-full border border-blue-200 bg-blue-50 px-2.5 text-[11px] font-medium text-blue-700 transition hover:bg-blue-100 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-50 disabled:text-slate-400"
+                    title={canAdjustRateSelectedRow ? t("liabilityShell.rateAdjust.title") : t("liabilityShell.rateAdjust.disabledTitle")}
+                  >
+                    <Percent className="h-3 w-3" />
+                    {t("liabilityShell.rateAdjustment")}
+                  </button>
+                ) : null}
+                {renderEntryToolbarActions(selectedRow)}
+              </div>
+
+              <div className="px-3 py-2.5">
+                {detailTab === "entries" || !isSelectedBankLoan ? (
+                  <LiabilityMobileEntryCards
+                    entries={entries}
+                    expandedGroups={expandedRepayGroups}
+                    isLoanTableView={isLoanTableView}
+                    isRedUp={isRedUp}
+                    onToggleGroup={toggleRepayGroup}
+                    onEdit={dispatchLiabilityEntryEdit}
+                    emptyText={t("liabilityShell.emptyEntries")}
+                  />
+                ) : (
+                  <div className="space-y-2">
+                    <label className="flex cursor-pointer items-center justify-between gap-2 rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-medium text-slate-600">
+                      <span className="min-w-0 truncate">
+                        {showPaidScheduleRows
+                          ? t("liabilityShell.scheduleVisibleCount", { visible: schedulePeriodCounts.visible, total: schedulePeriodCounts.total })
+                          : t("liabilityShell.scheduleUnpaidCount", { count: schedulePeriodCounts.visible })}
+                      </span>
+                      <span className="flex shrink-0 items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={showPaidScheduleRows}
+                          onChange={(event) => setShowPaidScheduleRows(event.target.checked)}
+                          className="h-3.5 w-3.5 accent-blue-600"
+                        />
+                        {t("liabilityShell.showPaid")}
+                      </span>
+                    </label>
+                    <LiabilityMobileScheduleCards rows={visibleRepaymentScheduleRows} emptyText={t("liabilityShell.emptySchedule")} />
+                  </div>
+                )}
+              </div>
+            </section>
+          ) : (
+            <div className="rounded-lg border border-dashed border-slate-300 bg-white px-4 py-8 text-center text-sm text-slate-500">
+              {t("liabilityShell.selectRowFirst")}
+            </div>
+          )}
+        </div>
+      ) : (
       <ResizableVerticalSplit
         storageKey="mmh:liability:split-height"
         hasLowerPane={!!selectedRow}
@@ -1844,41 +2128,11 @@ export function LiabilityShell({
                 }
                 columns={entryColumns}
                 entries={entries}
+                expandedRepayGroups={expandedRepayGroups}
+                onToggleRepayGroup={toggleRepayGroup}
                 isLoanTableView={isLoanTableView}
                 loanType={accountLoanType(accountEditDataById.get(selectedRow.accountId))}
-                toolbarActions={(
-                  <>
-                    {!selectedRow.isGroup && !selectedRow.isLoan && selectedRow.counterpartyId && selectedRow.counterpartyReimbursementEnabled ? (
-                      <button
-                        type="button"
-                        onClick={() => router.push(`/reimbursements?accountId=${encodeURIComponent(selectedRow.accountId)}`)}
-                        className="inline-flex h-7 items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 text-xs font-medium text-blue-700 transition hover:bg-blue-100"
-                        title={t("reimburse.modalTitle")}
-                      >
-                        <ReceiptText className="h-3.5 w-3.5" />
-                        {t("reimburse.entry")}
-                      </button>
-                    ) : null}
-                    {/*
-                      贷款账户也要挂这个按钮：新建贷款账户时填的「初始余额」在明细里是一条
-                      余额初始化行，它的编辑动作派发 mmh:balance-reconcile:edit，没有监听方
-                      就点了没反应（2026-11-19 #30 第 2 条）。
-                    */}
-                    {!selectedRow.isGroup && selectedRow.accountId ? (
-                      <DebitBalanceReconcileButton
-                        accountId={selectedRow.accountId}
-                        accountLabel={selectedRow.name}
-                        currentBalance={selectedRow.net}
-                        editRequest={
-                          pendingLoanReconcileEdit?.accountId === selectedRow.accountId
-                            ? pendingLoanReconcileEdit
-                            : null
-                        }
-                        onEditRequestHandled={handleReconcileEditRequestHandled}
-                      />
-                    ) : null}
-                  </>
-                )}
+                toolbarActions={renderEntryToolbarActions(selectedRow)}
               />
             </BasicDetailSelectionProvider>
           ) : (
@@ -1919,6 +2173,7 @@ export function LiabilityShell({
           )}
         </section>
       </ResizableVerticalSplit>
+      )}
 
         {rateCardOpen ? (
           <ModalLayer className="app-modal-backdrop">
@@ -2098,6 +2353,356 @@ export function LiabilityShell({
   );
 }
 
+/**
+ * 合并还款折叠后的展示行：同一 `transferGroupId` 的多笔转账合成一行汇总，
+ * 展开后把真实子行按原顺序插回去。桌面表格与手机卡片共用这一份。
+ */
+function buildLiabilityEntryDisplayRows(
+  entries: LiabilityEntry[],
+  expandedRepayGroups: Set<string>,
+): LiabilityEntry[] {
+  const legsByGroupId = new Map<string, LiabilityEntry[]>();
+  for (const entry of entries) {
+    const groupId = String(entry.transferGroupId ?? "").trim();
+    if (!groupId) continue;
+    const legs = legsByGroupId.get(groupId);
+    if (legs) legs.push(entry);
+    else legsByGroupId.set(groupId, [entry]);
+  }
+  if (legsByGroupId.size === 0) return entries;
+  const joinUnique = (values: string[]) => Array.from(new Set(values.filter(Boolean))).join("、");
+  const emitted = new Set<string>();
+  const rows: LiabilityEntry[] = [];
+  for (const entry of entries) {
+    const groupId = String(entry.transferGroupId ?? "").trim();
+    const legs = groupId ? legsByGroupId.get(groupId) : undefined;
+    if (!groupId || !legs || legs.length < 2) {
+      rows.push(entry);
+      continue;
+    }
+    if (emitted.has(groupId)) continue;
+    emitted.add(groupId);
+    rows.push({
+      ...entry,
+      id: `${REPAY_GROUP_ENTRY_ID_PREFIX}${groupId}`,
+      repayGroupLegs: legs,
+      repayGroupLegCount: legs.length,
+      principal: legs.reduce((sum, leg) => sum + leg.principal, 0),
+      interest: legs.reduce((sum, leg) => sum + leg.interest, 0),
+      paymentTotal: legs.every((leg) => leg.paymentTotal != null)
+        ? legs.reduce((sum, leg) => sum + (leg.paymentTotal ?? 0), 0)
+        : null,
+      amount: legs.reduce((sum, leg) => sum + leg.amount, 0),
+      fromAccountLabel: joinUnique(legs.map((leg) => leg.fromAccountLabel)),
+      counterpartyAccountLabel: joinUnique(legs.map((leg) => leg.counterpartyAccountLabel)),
+      flowFromLabel: joinUnique(legs.map((leg) => leg.flowFromLabel)),
+      tagLabels: Array.from(new Set(legs.flatMap((leg) => leg.tagLabels))),
+      // 汇总行不可编辑：编辑窗只认具体的那一笔。
+      edit: undefined,
+      liabilityEdit: undefined,
+      balanceReconcileEdit: undefined,
+      reimbursementLink: null,
+    });
+    if (expandedRepayGroups.has(groupId)) {
+      for (const leg of legs) rows.push({ ...leg, repayGroupLeg: true });
+    }
+  }
+  return rows;
+}
+
+/** 手机卡片里的一格「标签 + 值」。 */
+function MobileMetric({ label, value, valueClassName }: { label: string; value: string; valueClassName?: string }) {
+  return (
+    <div className="min-w-0">
+      <div className="text-[10px] text-slate-400">{label}</div>
+      <div className={`mt-0.5 truncate text-xs tabular-nums text-slate-700 ${valueClassName ?? ""}`} title={value}>{value}</div>
+    </div>
+  );
+}
+
+/** 手机端账户列表：一行一张卡，点卡片选中，铅笔进账户属性。 */
+function LiabilityMobileRowCards({
+  rows,
+  selectedKey,
+  expandedKeys,
+  isLoanTableView,
+  isRedUp,
+  onSelect,
+  onToggleExpand,
+  onEdit,
+  emptyText,
+}: {
+  rows: LiabilityRow[];
+  selectedKey: string;
+  expandedKeys: Set<string>;
+  isLoanTableView: boolean;
+  isRedUp: boolean;
+  onSelect: (row: LiabilityRow) => void;
+  onToggleExpand: (key: string) => void;
+  onEdit: (row: LiabilityRow) => void;
+  emptyText: string;
+}) {
+  const { t, language } = useI18n();
+  if (rows.length === 0) {
+    return <div className="rounded-lg border border-dashed border-slate-300 bg-white px-4 py-10 text-center text-sm text-slate-500">{emptyText}</div>;
+  }
+  return (
+    <div className="space-y-2">
+      {rows.map((row) => {
+        const selected = row.key === selectedKey;
+        const childCount = row.isGroup ? rows.filter((child) => child.parentKey === row.key).length : 0;
+        const expanded = expandedKeys.has(row.key);
+        const totalLabel = row.objectType === "银行贷款"
+          ? t("liabilityShell.remainingTotal.payable")
+          : row.objectType === "银行应收"
+            ? t("liabilityShell.remainingTotal.receivable")
+            : t("liabilityShell.remainingTotal.both");
+        return (
+          <article
+            key={row.key}
+            onClick={() => onSelect(row)}
+            style={{ marginLeft: `${Math.max(0, row.depth ?? 0) * 10}px` }}
+            className={`rounded-lg border px-3 py-2.5 shadow-sm transition ${selected ? "border-blue-300 bg-blue-50/70" : row.parentKey ? "border-slate-200 bg-slate-50/70" : "border-slate-200 bg-white"}`}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="flex min-w-0 items-center gap-1">
+                  {childCount > 0 ? (
+                    <button
+                      type="button"
+                      title={t(expanded ? "common.collapse" : "common.expand")}
+                      aria-label={t(expanded ? "common.collapse" : "common.expand")}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onToggleExpand(row.key);
+                      }}
+                      className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                    >
+                      {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                    </button>
+                  ) : null}
+                  <span className={`truncate text-sm font-semibold ${selected ? "text-blue-700" : "text-slate-900"}`}>
+                    {isLoanTableView ? row.name : (row.objectType || row.name)}
+                  </span>
+                </div>
+                <div className="mt-0.5 truncate text-[11px] text-slate-500">
+                  {[row.objectName, isLoanTableView ? "" : row.itemName].filter(Boolean).join(" · ") || "-"}
+                </div>
+              </div>
+              <div className="shrink-0 text-right">
+                <div className={`text-base font-semibold tabular-nums ${amountClass(row.net, isRedUp)}`}>
+                  {formatMoney(Math.abs(row.remainingTotal))}
+                </div>
+                <div className="mt-0.5 text-[10px] text-slate-400">{totalLabel}</div>
+              </div>
+            </div>
+
+            <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1.5">
+              <MobileMetric label={t("liabilityShell.colRemainingPrincipal")} value={formatMoney(Math.abs(row.remainingPrincipal))} />
+              <MobileMetric label={t("liabilityShell.colAnnualRate")} value={formatRate(row.annualRate, language)} />
+              <MobileMetric label={t("liabilityShell.colPaidPrincipal")} value={formatMoney(Math.abs(row.paidPrincipal))} valueClassName="text-emerald-700" />
+              <MobileMetric label={t("liabilityShell.colPaidInterest")} value={formatMoney(Math.abs(row.paidInterest))} valueClassName="text-amber-700" />
+              <MobileMetric label={t("liabilityShell.colRemainingInterest")} value={formatMoney(Math.abs(row.remainingInterest))} valueClassName="text-amber-700" />
+              <MobileMetric label={t("liabilityShell.colRepaymentMethod")} value={row.repaymentMethod || "-"} />
+            </div>
+
+            {row.accountId ? (
+              <div className="mt-2 flex items-center justify-end gap-2 border-t border-slate-100 pt-1.5">
+                <button
+                  type="button"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onEdit(row);
+                  }}
+                  className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-600 transition hover:bg-slate-50 hover:text-blue-600"
+                >
+                  <Pencil className="h-3 w-3" />
+                  {t("liabilityShell.editRow")}
+                </button>
+              </div>
+            ) : null}
+          </article>
+        );
+      })}
+    </div>
+  );
+}
+
+/** 手机端交易明细：一张卡一笔，合并还款汇总卡可展开子卡。 */
+function LiabilityMobileEntryCards({
+  entries,
+  expandedGroups,
+  isLoanTableView,
+  isRedUp,
+  onToggleGroup,
+  onEdit,
+  emptyText,
+}: {
+  entries: LiabilityEntry[];
+  expandedGroups: Set<string>;
+  isLoanTableView: boolean;
+  isRedUp: boolean;
+  onToggleGroup: (groupId: string) => void;
+  onEdit: (entry: LiabilityEntry) => void;
+  emptyText: string;
+}) {
+  const { t } = useI18n();
+  const rows = useMemo(() => buildLiabilityEntryDisplayRows(entries, expandedGroups), [entries, expandedGroups]);
+  if (rows.length === 0) {
+    return <div className="rounded-lg border border-dashed border-slate-300 bg-white px-4 py-10 text-center text-sm text-slate-500">{emptyText}</div>;
+  }
+  return (
+    <div className="space-y-2">
+      {rows.map((entry) => {
+        const summary = isRepayGroupSummary(entry);
+        const groupId = summary ? String(entry.transferGroupId ?? "") : "";
+        const expanded = summary && expandedGroups.has(groupId);
+        const flowText = entry.flowFromLabel && entry.flowToLabel
+          ? `${entry.flowFromLabel} → ${entry.flowToLabel}`
+          : entry.flowFromLabel || entry.flowToLabel || entry.typeLabel;
+        const amountMagnitude = formatMoney(Math.abs(entry.principal));
+        return (
+          <article
+            key={entry.id}
+            onClick={() => {
+              if (summary) {
+                onToggleGroup(groupId);
+                return;
+              }
+              onEdit(entry);
+            }}
+            className={`rounded-lg border px-3 py-2.5 shadow-sm transition ${
+              entry.repayGroupLeg
+                ? "ml-4 border-slate-100 bg-slate-50/80"
+                : summary
+                  ? "border-slate-200 bg-white"
+                  : "border-slate-200 bg-white"
+            }`}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="flex min-w-0 items-center gap-1 text-[11px] text-slate-500">
+                  {summary ? (
+                    <button
+                      type="button"
+                      title={expanded ? t("detailView.collapseRepayGroup") : t("detailView.expandRepayGroup")}
+                      aria-label={expanded ? t("detailView.collapseRepayGroup") : t("detailView.expandRepayGroup")}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onToggleGroup(groupId);
+                      }}
+                      className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[10px] text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                    >
+                      {expanded ? "▾" : "▸"}
+                    </button>
+                  ) : entry.repayGroupLeg ? (
+                    <span className="shrink-0 text-slate-300">↳</span>
+                  ) : null}
+                  <span className="shrink-0 tabular-nums">{entry.date}</span>
+                  <span className="truncate rounded bg-slate-100 px-1 text-[10px] text-slate-500">{entry.typeLabel}</span>
+                  {summary ? (
+                    <span className="shrink-0 rounded bg-slate-100 px-1 text-[10px] font-medium text-slate-500">
+                      {t("detailView.repayGroupLegs", { count: entry.repayGroupLegCount ?? 0 })}
+                    </span>
+                  ) : null}
+                </div>
+                <div className="mt-1 truncate text-sm text-slate-800" title={flowText}>{flowText}</div>
+                <div className="mt-0.5 truncate text-[11px] text-slate-500">
+                  {[entry.liabilityAccountLabel, entry.counterpartyAccountLabel].filter(Boolean).join(" · ") || "-"}
+                </div>
+              </div>
+              <div className="shrink-0 text-right">
+                <div className={`text-sm font-semibold tabular-nums ${pnlClassFromRedUp(entry.principal, isRedUp, "strong")}`}>
+                  {entry.principal === 0 ? "-" : amountMagnitude}
+                </div>
+                {entry.interest ? <div className="mt-0.5 text-[10px] text-amber-700">{t("liabilityShell.colInterest")} {formatMoney(entry.interest)}</div> : null}
+                {entry.paymentTotal != null ? (
+                  <div className="mt-0.5 text-[10px] text-slate-500">
+                    {isLoanTableView ? t("liabilityShell.colPaymentTotalLoan") : t("liabilityShell.colPaymentTotalInflow")} {formatMoney(entry.paymentTotal)}
+                  </div>
+                ) : null}
+              </div>
+            </div>
+            {(entry.note || entry.categoryLabel || entry.tagLabels.length > 0) ? (
+              <div className="mt-1.5 flex flex-wrap items-center gap-1 border-t border-slate-100 pt-1.5 text-[10px] text-slate-500">
+                {entry.categoryLabel ? <span className="rounded bg-slate-100 px-1.5 py-0.5">{entry.categoryLabel}</span> : null}
+                {entry.tagLabels.map((label) => (
+                  <span key={label} className="max-w-[7rem] truncate rounded-full bg-slate-100 px-1.5 py-0.5">{label}</span>
+                ))}
+                {entry.note ? <span className="min-w-0 flex-1 truncate" title={entry.note}>{entry.note}</span> : null}
+              </div>
+            ) : null}
+            <div className="mt-1 flex items-center justify-between text-[10px] text-slate-400">
+              <span>{t("liabilityShell.colBalance")} {formatMoney(entry.balance)}</span>
+              {summary ? <span>{expanded ? t("common.collapse") : t("common.expand")}</span> : null}
+            </div>
+          </article>
+        );
+      })}
+    </div>
+  );
+}
+
+/** 手机端还款表：一期一张卡，利率调整单独一种样式。 */
+function LiabilityMobileScheduleCards({
+  rows,
+  emptyText,
+}: {
+  rows: RepaymentScheduleRow[];
+  emptyText: string;
+}) {
+  const { t, language } = useI18n();
+  if (rows.length === 0) {
+    return <div className="rounded-lg border border-dashed border-slate-300 bg-white px-4 py-10 text-center text-sm text-slate-500">{emptyText}</div>;
+  }
+  return (
+    <div className="space-y-2">
+      {rows.map((row, index) => {
+        const isRate = row.rowType === "rate_adjustment";
+        const paid = row.status === "paid";
+        return (
+          <article
+            key={`${row.rowType}-${row.date}-${row.period}-${index}`}
+            className={`rounded-lg border px-3 py-2.5 shadow-sm ${
+              isRate ? "border-blue-200 bg-blue-50/70" : paid ? "border-emerald-100 bg-emerald-50/40" : "border-slate-200 bg-white"
+            }`}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[11px] tabular-nums text-slate-500">{row.date}</div>
+                <div className={`mt-0.5 text-sm font-semibold ${isRate ? "text-blue-700" : "text-slate-800"}`}>
+                  {isRate
+                    ? t("liabilityShell.rateAdjustment")
+                    : row.eventType === "prepayment"
+                      ? t("liabilityShell.prepayment")
+                      : `${t("liabilityShell.colPeriod")} ${row.period}`}
+                </div>
+              </div>
+              <div className="shrink-0 text-right">
+                <div className={`text-base font-semibold tabular-nums ${isRate ? "text-blue-700" : "text-slate-800"}`}>
+                  {isRate ? formatRate(row.annualRate, language) : formatMoney(row.payment)}
+                </div>
+                {isRate ? null : (
+                  <span className={`mt-0.5 inline-block rounded-full px-2 py-0.5 text-[10px] font-medium ${paid ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>
+                    {paid ? t("liabilityShell.paid") : t("liabilityShell.planned")}
+                  </span>
+                )}
+              </div>
+            </div>
+            {isRate ? null : (
+              <div className="mt-2 grid grid-cols-3 gap-x-3 gap-y-1.5">
+                <MobileMetric label={t("liabilityShell.colPrincipal")} value={formatMoney(row.principal)} valueClassName="text-emerald-700" />
+                <MobileMetric label={t("liabilityShell.colInterest")} value={formatMoney(row.interest)} valueClassName="text-amber-700" />
+                <MobileMetric label={t("liabilityShell.colRemainingPrincipal")} value={formatMoney(row.remainingPrincipal)} />
+              </div>
+            )}
+          </article>
+        );
+      })}
+    </div>
+  );
+}
+
 function LiabilityEntriesTable({
   accountOptions,
   categoryOptions,
@@ -2105,6 +2710,8 @@ function LiabilityEntriesTable({
   contextAccountIds,
   columns,
   entries,
+  expandedRepayGroups,
+  onToggleRepayGroup,
   isLoanTableView,
   loanType,
   toolbarActions,
@@ -2116,6 +2723,9 @@ function LiabilityEntriesTable({
   contextAccountIds?: string[];
   columns: AdvancedDataTableColumn<LiabilityEntry>[];
   entries: LiabilityEntry[];
+  /** 已展开的合并还款批次（`transferGroupId`）。 */
+  expandedRepayGroups: Set<string>;
+  onToggleRepayGroup: (groupId: string) => void;
   /** 贷款视图：表头叫「贷款账户」，批量字段也要跟着改名，两处才对得上。 */
   isLoanTableView?: boolean;
   loanType: LoanTypeValue;
@@ -2149,13 +2759,26 @@ function LiabilityEntriesTable({
       detail,
     };
   };
+  /**
+   * 合并还款折叠：同一次还款的多笔转账（同一 `transferGroupId`）只留一行汇总。
+   *
+   * 汇总行金额取合计、余额沿用首行（子行按日期倒序，首行就是最后发生的那笔），
+   * 账户 / 流向列把各腿的短名去重后拼在一起（「0214、0429 → MODEL Y」）。
+   * 汇总行没有对应的 TxRecord：编辑 / 勾选 / 对账都不认它，展开后才铺开真实子行。
+   */
+  const displayRows = useMemo(
+    () => buildLiabilityEntryDisplayRows(entries, expandedRepayGroups),
+    [entries, expandedRepayGroups],
+  );
 
   return (
     <AdvancedDataTable
       storageKey="mmh_liability_entries_table_v1"
       resetKey={`liability-entries:${contextAccountId ?? "all"}`}
       columns={columns}
-      rows={entries}
+      rows={displayRows}
+      // 展开后的子行排序值（金额 / 利息）与汇总行不同：按列排序时整组要跟着汇总行走。
+      rowSortGroupKey={(entry) => String(entry.transferGroupId ?? "").trim() || null}
       rowKey={(entry) => entry.id}
       minTableWidth={1240}
       emptyText={t("liabilityShell.emptyEntries")}
@@ -2171,7 +2794,14 @@ function LiabilityEntriesTable({
       selectOnRowClick
       selectedKeys={selectedIds}
       onSelectionChange={setSelection}
+      // 合并还款汇总行没有对应的 TxRecord：不能勾选，点整行就是展开 / 收起。
+      rowSelectable={(entry) => !isRepayGroupSummary(entry)}
+      onRowClick={(entry) => {
+        if (!isRepayGroupSummary(entry)) return;
+        onToggleRepayGroup(String(entry.transferGroupId ?? ""));
+      }}
       onRowDoubleClick={(entry) => {
+        if (isRepayGroupSummary(entry)) return;
         const customEditEvent = getCustomEditEvent(entry);
         dispatchEntryEdit({
           entryId: entry.id,
@@ -2179,10 +2809,11 @@ function LiabilityEntriesTable({
           customEditEvent,
         });
       }}
-      rowClassName={() => "hover:bg-blue-50/40"}
+      rowClassName={(entry) => entry.repayGroupLeg ? "bg-slate-50/70 hover:bg-slate-100/70" : "hover:bg-blue-50/40"}
       rowActions={(entry) => (
-        <>
-          {entry.reimbursementLink ? (
+        isRepayGroupSummary(entry) ? null : (
+          <>
+            {entry.reimbursementLink ? (
             <button
               type="button"
               onClick={() => {
@@ -2203,7 +2834,8 @@ function LiabilityEntriesTable({
             customEditEvent={getCustomEditEvent(entry)}
             reconciled={isReconciled(entry.id)}
           />
-        </>
+          </>
+        )
       )}
       rowActionsWidth={148}
       rowActionsMinWidth={124}

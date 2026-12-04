@@ -10,6 +10,8 @@ import { ResizableVerticalSplit } from "@/components/ResizableVerticalSplit";
 import { EntryAttachmentWindow } from "@/components/EntryAttachmentWindow";
 import { EntryRowActions } from "@/components/EntryRowActions";
 import { DetailTablePaginationControls } from "@/components/DetailTablePaginationControls";
+import { useIsMobileDevice } from "@/components/DeviceKindProvider";
+import { MobileRecordCards } from "@/components/mobile/MobileRecordCards";
 import {
   BasicDetailBatchDeleteButton,
   BasicDetailBatchDeleteMessage,
@@ -304,6 +306,100 @@ function FixedAssetTransactionTable({
     }
     return Array.from(types);
   }, [selectedEntries]);
+  const isMobileDevice = useIsMobileDevice();
+  // 手机卡片不走表格内置分页，这里按同一个 pager 切当前页。
+  const mobilePageEntries = useMemo(() => {
+    if (transactionPager.all) return selectedEntries;
+    const size = transactionPager.rows > 0 ? transactionPager.rows : selectedEntries.length || 1;
+    const start = Math.max(0, (transactionPager.safePage - 1) * size);
+    return selectedEntries.slice(start, start + size);
+  }, [selectedEntries, transactionPager.all, transactionPager.rows, transactionPager.safePage]);
+  const toggleEntrySelection = (key: string, next: boolean) => {
+    const nextKeys = new Set(selectedIds);
+    if (next) nextKeys.add(key);
+    else nextKeys.delete(key);
+    setSelection(nextKeys);
+  };
+  const renderTransactionActions = (entry: FixedAssetTransaction) => (
+    <>
+      {entry.attachments && entry.attachments.length > 0 ? (
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            onAttachmentView(entry.id);
+          }}
+          title={entry.attachments.map((attachment) => attachment.name).join(", ") || t("attachments.title")}
+          aria-label={t("attachments.title")}
+          className={`${ROW_ACTION_BUTTON_BOX_CLASS} border-amber-200 bg-white text-amber-600 hover:border-amber-300 hover:bg-amber-50`}
+        >
+          <Paperclip />
+        </button>
+      ) : null}
+      {/* 房产行的 id 就是它背后的 TxRecord（编辑/删除都按它走），所以 cashEntryId
+          缺失时也要给操作入口 —— 旧数据没写这个标记，之前整行操作被藏掉了。 */}
+      <EntryRowActions
+        entryId={entry.id}
+        customEditEvent={buildPropertyEditEvent(entry)}
+        reconciled={isReconciled(entry.id)}
+      />
+    </>
+  );
+
+  if (isMobileDevice) {
+    return (
+      <MobileRecordCards
+        layout="flow"
+        columns={transactionColumns}
+        rows={mobilePageEntries}
+        rowKey={(entry) => entry.id}
+        titleKey="date"
+        headlineKey="amount"
+        hideKeys={["postedAt", "currency"]}
+        emptyText={t("propertyShell.emptyTransactions")}
+        toolbar={(
+          <div className="space-y-2">
+            <div className="flex min-w-0 items-center gap-2 text-sm font-semibold text-slate-800">
+              <span className="shrink-0">{t("propertyShell.transactionDetails")}</span>
+              <span className="truncate text-xs font-normal text-slate-500">{selectedPosition.name}</span>
+              <span className="shrink-0 text-xs font-normal text-slate-400">
+                {t("propertyShell.transactionCount", { count: selectedEntries.length })}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <BasicDetailBatchReplaceButton
+                  accountOptions={normalizedAccountOptions}
+                  categoryOptions={categoryOptions}
+                  tagOptions={tagOptions}
+                  categoryTypes={categoryTypes}
+                  targetLabel={t("propertyShell.transactionDetails")}
+                  contextAccountId={accountId}
+                />
+                <BasicDetailBatchDeleteButton />
+              </div>
+              <DetailTablePaginationControls pager={transactionPager} />
+            </div>
+          </div>
+        )}
+        selectable
+        rowSelectable={(entry) => Boolean(entry.cashEntryId)}
+        selectedKeys={selectedIds}
+        onToggleRow={toggleEntrySelection}
+        rowActions={renderTransactionActions}
+        onRowClick={(entry) => {
+          if (!entry.cashEntryId) return;
+          const event = buildPropertyEditEvent(entry);
+          window.dispatchEvent(new CustomEvent(event.name, { detail: event.detail }));
+        }}
+        onRowDoubleClick={(entry) => {
+          if (!entry.cashEntryId) return;
+          const event = buildPropertyEditEvent(entry);
+          window.dispatchEvent(new CustomEvent(event.name, { detail: event.detail }));
+        }}
+      />
+    );
+  }
 
   return (
     <AdvancedDataTable
@@ -354,31 +450,7 @@ function FixedAssetTransactionTable({
         const event = buildPropertyEditEvent(entry);
         window.dispatchEvent(new CustomEvent(event.name, { detail: event.detail }));
       }}
-      rowActions={(entry) => (
-        <>
-          {entry.attachments && entry.attachments.length > 0 ? (
-            <button
-              type="button"
-              onClick={(event) => {
-                event.stopPropagation();
-                onAttachmentView(entry.id);
-              }}
-              title={entry.attachments.map((attachment) => attachment.name).join(", ") || t("attachments.title")}
-              aria-label={t("attachments.title")}
-              className={`${ROW_ACTION_BUTTON_BOX_CLASS} border-amber-200 bg-white text-amber-600 hover:border-amber-300 hover:bg-amber-50`}
-            >
-              <Paperclip />
-            </button>
-          ) : null}
-          {/* 房产行的 id 就是它背后的 TxRecord（编辑/删除都按它走），所以 cashEntryId
-              缺失时也要给操作入口 —— 旧数据没写这个标记，之前整行操作被藏掉了。 */}
-          <EntryRowActions
-            entryId={entry.id}
-            customEditEvent={buildPropertyEditEvent(entry)}
-            reconciled={isReconciled(entry.id)}
-          />
-        </>
-      )}
+      rowActions={renderTransactionActions}
       rowActionsWidth={140}
       rowActionsMinWidth={116}
       pagination={{
@@ -436,6 +508,7 @@ export function PropertyShell({
   const [savingEdit, setSavingEdit] = useState(false);
   const [attachmentViewEntryId, setAttachmentViewEntryId] = useState<string | null>(null);
   const [transactionRowCount, setTransactionRowCount] = useState(entries.length);
+  const isMobileDevice = useIsMobileDevice();
   const accountOptionById = useMemo(
     () => new Map((accountOptions ?? []).map((account) => [account.id, account])),
     [accountOptions],
@@ -1208,8 +1281,53 @@ export function PropertyShell({
 
           <div className="ft-card-surface ft-card-surface-fill">
             {/* 汇总只在表格最下面那条 summaryRow 里出现，卡片顶部不再重复一遍。 */}
-            <div className="min-h-0 flex-1 overflow-auto">
-              {showCleared ? (
+            <div className={isMobileDevice ? "min-h-0 flex-1 overflow-visible" : "min-h-0 flex-1 overflow-auto"}>
+              {isMobileDevice ? (
+                showCleared ? (
+                  <MobileRecordCards
+                    layout="flow"
+                    columns={historyColumns}
+                    rows={clearedPositions}
+                    rowKey={(row, index) => propertyAssetKey(row) || String(index)}
+                    emptyText={t("propertyShell.emptyHistory")}
+                    isRowSelected={(row) => propertyAssetKey(row) === selectedAssetId}
+                    onRowClick={(row) => toggleAssetSelection(propertyAssetKey(row))}
+                    summary={historySummaryRow ? (
+                      <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
+                        {historyColumns.filter((column) => historySummaryRow.cells[column.key] && column.key !== "asset").map((column) => (
+                          <div key={column.key} className="min-w-0">
+                            <div className="text-[10px] text-slate-400">{column.label}</div>
+                            <div className="mt-0.5 truncate text-xs text-slate-700">{historySummaryRow.cells[column.key]}</div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : undefined}
+                  />
+                ) : (
+                  <MobileRecordCards
+                    layout="flow"
+                    columns={positionColumns}
+                    rows={positions}
+                    rowKey={(position, index) => propertyAssetKey(position) || String(index)}
+                    headlineKey="marketValue"
+                    emptyText={t("propertyShell.emptyTitle")}
+                    isRowSelected={(position) => propertyAssetKey(position) === selectedAssetId}
+                    onRowClick={selectPosition}
+                    onRowDoubleClick={openFixedAssetEdit}
+                    rowActions={(position) => positionColumns.find((column) => column.key === "actions")?.render?.(position, 0)}
+                    summary={positionSummaryRow ? (
+                      <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
+                        {positionColumns.filter((column) => positionSummaryRow.cells[column.key] && column.key !== "asset").map((column) => (
+                          <div key={column.key} className="min-w-0">
+                            <div className="text-[10px] text-slate-400">{column.label}</div>
+                            <div className="mt-0.5 truncate text-xs text-slate-700">{positionSummaryRow.cells[column.key]}</div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : undefined}
+                  />
+                )
+              ) : showCleared ? (
                 <AdvancedDataTable
                   storageKey="mmh_fixed_asset_history_advanced_v1"
                   columns={historyColumns}

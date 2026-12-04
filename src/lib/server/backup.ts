@@ -821,6 +821,8 @@ const TRANSACTION_RESTORE_COLUMNS = [
   // voucherSourceEntryId 指回主交易（恢复后要能反查回填编辑窗）。
   { name: "voucherAmount", select: "NULLIF(x.\"voucherAmount\", '')::numeric" },
   { name: "voucherSourceEntryId", select: 'x."voucherSourceEntryId"' },
+  // 2026-12-02 合并还款批次：同一次还款的多笔转账共用一个 id，明细按它折叠成一行。
+  { name: "transferGroupId", select: 'x."transferGroupId"' },
 ] as const;
 
 const TRANSACTION_RESTORE_INSERT_SQL = `INSERT INTO "transactions" (${TRANSACTION_RESTORE_COLUMNS
@@ -1468,6 +1470,7 @@ export async function ensureSqliteRestoreCompatibilitySchema() {
   await ensureSqliteColumn("transactions", "depositProductId", "TEXT");
   await ensureSqliteColumn("deposit_transactions", "depositProductId", "TEXT");
   await ensureSqliteColumn("transactions", "bondProductId", "TEXT");
+  await ensureSqliteColumn("transactions", "transferGroupId", "TEXT");
   await prisma.$executeRawUnsafe(
     `CREATE INDEX IF NOT EXISTS "entry_business_links_stockTransactionId_idx" ON "entry_business_links"("stockTransactionId")`,
   );
@@ -4396,6 +4399,9 @@ async function restoreSingleHouseholdBackup(
                 item.voucherAmount == null ? null : String(item.voucherAmount),
               voucherSourceEntryId:
                 item.voucherSourceEntryId == null ? null : String(item.voucherSourceEntryId),
+              // 合并还款批次 id：丢了以后明细里那几笔会从「一行汇总」散回多行。
+              transferGroupId:
+                item.transferGroupId == null ? null : String(item.transferGroupId),
             };
           },
         {

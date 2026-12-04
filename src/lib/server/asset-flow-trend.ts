@@ -274,7 +274,13 @@ export async function loadAssetMonthEndLevels(
             balance = applyBalanceReconcileEntry(balance, entry, account.id);
             continue;
           }
-          if (entry.type !== TransactionType.transfer) continue;
+          if (entry.type !== TransactionType.transfer) {
+            // 往来款允许直接记收支，按普通账户口径计入；贷款仍只认 transfer 本金腿。
+            if (account.kind === AccountKind.settlement) {
+              balance = applyBalanceReconcileEntry(balance, entry, account.id);
+            }
+            continue;
+          }
           balance += liabilityPrincipalForAccountSide(entry, account.id);
           continue;
         }

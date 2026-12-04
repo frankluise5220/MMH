@@ -144,7 +144,14 @@ function foldBalanceEntry(
     if (isBalanceAnchorEntry(entry)) {
       return applyBalanceReconcileEntry(runningBalance, entry, account.id);
     }
-    if (entry.type !== TransactionType.transfer) return runningBalance;
+    if (entry.type !== TransactionType.transfer) {
+      // 往来款账户允许直接记收入 / 支出（isIncomeExpensePostingAccount 放行 settlement），
+      // 这类行没有任何往来本金腿，必须按普通账户口径计入，否则记了账余额不动
+      // （2026-12-04 用户报障）。贷款账户不开放直接记收支，仍只认 transfer 本金腿。
+      return account.kind === AccountKind.settlement
+        ? applyBalanceAnchorEntry(runningBalance, entry, account.id)
+        : runningBalance;
+    }
     return runningBalance + liabilityPrincipalForAccountSide(entry, account.id);
   }
   return applyBalanceAnchorEntry(runningBalance, entry, account.id);
@@ -154,7 +161,12 @@ function balanceEntryDelta(entry: BalanceEntryRow, account: AccountBalanceLike) 
   if (entry.source === VOUCHER_ENTRY_SOURCE) return 0;
   if (isBalanceAnchorEntry(entry)) return null;
   if (isLoanOrSettlementAccountKind(account.kind)) {
-    if (entry.type !== TransactionType.transfer) return 0;
+    if (entry.type !== TransactionType.transfer) {
+      // 与 foldBalanceEntry 同口径：往来款项上的普通收支按普通账户增量处理。
+      return account.kind === AccountKind.settlement
+        ? applyBalanceReconcileEntry(0, entry, account.id)
+        : 0;
+    }
     return liabilityPrincipalForAccountSide(entry, account.id);
   }
   return applyBalanceReconcileEntry(0, entry, account.id);

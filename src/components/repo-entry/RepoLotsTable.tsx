@@ -4,6 +4,8 @@ import { useMemo } from "react";
 import { Pencil, Trash2 } from "lucide-react";
 
 import { AdvancedDataTable, ROW_ACTION_BUTTON_BOX_CLASS, type AdvancedDataTableColumn } from "@/components/AdvancedDataTable";
+import { useIsMobileDevice } from "@/components/DeviceKindProvider";
+import { MobileRecordCards, MobileSummaryGrid } from "@/components/mobile/MobileRecordCards";
 import { formatCurrencyMoney, formatMoney } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 
@@ -74,6 +76,7 @@ export function RepoLotsTable({
   lockedIds,
 }: Props) {
   const { t } = useI18n();
+  const isMobileDevice = useIsMobileDevice();
 
   const columns = useMemo<AdvancedDataTableColumn<RepoLotRow>[]>(() => [
     {
@@ -303,6 +306,64 @@ export function RepoLotsTable({
     };
   }, [currency, rows, t]);
 
+  const renderRowActions = (row: RepoLotRow) => {
+    if (!onEdit && !onDelete) return null;
+    const entryId = row.relatedEntryIds?.[0] ?? "";
+    const busy = deletingIds?.has(row.id) ?? false;
+    const locked = lockedIds?.has(row.id) ?? false;
+    return (
+      <>
+        {onEdit ? (
+          <button
+            type="button"
+            disabled={!entryId}
+            onClick={(event) => {
+              event.stopPropagation();
+              onEdit(row);
+            }}
+            className={`${ROW_ACTION_BUTTON_BOX_CLASS} border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40`}
+            title={locked ? t("reconcile.readOnlyNotice") : t("repoShell.editLotTitle")}
+            aria-label={locked ? t("reconcile.readOnlyNotice") : t("repoShell.editLotTitle")}
+          >
+            <Pencil />
+          </button>
+        ) : null}
+        {onDelete ? (
+          <button
+            type="button"
+            disabled={!entryId || busy || locked}
+            onClick={(event) => {
+              event.stopPropagation();
+              onDelete(row);
+            }}
+            className={`${ROW_ACTION_BUTTON_BOX_CLASS} border-rose-200 bg-rose-50 text-rose-600 hover:border-rose-300 hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-40`}
+            title={locked ? t("reconcile.lockedError") : t("repoShell.deleteLotTitle")}
+            aria-label={locked ? t("reconcile.lockedError") : t("repoShell.deleteLotTitle")}
+          >
+            <Trash2 />
+          </button>
+        ) : null}
+      </>
+    );
+  };
+
+  if (isMobileDevice) {
+    return (
+      <MobileRecordCards
+        layout="flow"
+        className="bg-white"
+        columns={columns}
+        rows={rows}
+        rowKey={(row) => row.id}
+        titleKey="product"
+        headlineKey="principal"
+        emptyText={t("stockPanel.repoEmpty")}
+        rowActions={renderRowActions}
+        summary={summaryRow ? <MobileSummaryGrid summary={summaryRow} columns={columns} /> : undefined}
+      />
+    );
+  }
+
   return (
     <AdvancedDataTable
       storageKey="mmh_stock_shell_repo_lots_advanced_v1"
@@ -315,45 +376,7 @@ export function RepoLotsTable({
       fillHeight
       toolbarMode="none"
       draggableRows={false}
-      rowActions={onEdit || onDelete ? (row) => {
-        const entryId = row.relatedEntryIds?.[0] ?? "";
-        const busy = deletingIds?.has(row.id) ?? false;
-        const locked = lockedIds?.has(row.id) ?? false;
-        return (
-          <>
-            {onEdit ? (
-              <button
-                type="button"
-                disabled={!entryId}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onEdit(row);
-                }}
-                className={`${ROW_ACTION_BUTTON_BOX_CLASS} border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40`}
-                title={locked ? t("reconcile.readOnlyNotice") : t("repoShell.editLotTitle")}
-                aria-label={locked ? t("reconcile.readOnlyNotice") : t("repoShell.editLotTitle")}
-              >
-                <Pencil />
-              </button>
-            ) : null}
-            {onDelete ? (
-              <button
-                type="button"
-                disabled={!entryId || busy || locked}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onDelete(row);
-                }}
-                className={`${ROW_ACTION_BUTTON_BOX_CLASS} border-rose-200 bg-rose-50 text-rose-600 hover:border-rose-300 hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-40`}
-                title={locked ? t("reconcile.lockedError") : t("repoShell.deleteLotTitle")}
-                aria-label={locked ? t("reconcile.lockedError") : t("repoShell.deleteLotTitle")}
-              >
-                <Trash2 />
-              </button>
-            ) : null}
-          </>
-        );
-      } : undefined}
+      rowActions={renderRowActions}
       rowActionsWidth={onEdit && onDelete ? 96 : 64}
       rowActionsMinWidth={onEdit && onDelete ? 88 : 56}
       summaryRow={summaryRow}

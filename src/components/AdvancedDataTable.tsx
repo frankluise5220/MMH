@@ -908,6 +908,15 @@ type AdvancedDataTableProps<T> = {
     sortState: AdvancedDataTableSortState | null,
     columns: AdvancedDataTableColumn<T>[],
   ) => T[] | null | undefined;
+  /**
+   * 排序分组：给返回同一非空 key 的行（以及它们之间的相邻位置）打组。
+   *
+   * 明细里的「合并还款」是把多笔转账合成一行 + 若干展开子行，子行的排序值（金额、
+   * 日期时间戳）和汇总行不同，按列排序会把子行甩到别处、和它的父行分家。调用方
+   * 用这个钩子把同一组行绑定：排序后整组跟着组内第一条命中的位置走，组内顺序仍按
+   * 调用方传入的行序（父行在前、子行在后）。
+   */
+  rowSortGroupKey?: (row: T) => string | null | undefined;
   pagination?: AdvancedDataTablePagination;
   columnVisibilityTriggerId?: string;
   /**
@@ -1324,6 +1333,7 @@ export function AdvancedDataTable<T>({
   sortable = true,
   filterRows,
   sortRows,
+  rowSortGroupKey,
   pagination,
   columnVisibilityTriggerId,
   resetWidthsTriggerId,
@@ -2237,33 +2247,63 @@ export function AdvancedDataTable<T>({
 
   const orderedRows = useMemo(() => {
     if (!sortable || !sortState) return filteredRows;
+    const sortByColumn = (source: T[]): T[] => {
+      const column = tableColumns.find((item) => item.key === sortState.key);
+      const readValue = column?.sortValue ?? column?.filterText;
+      if (!readValue) return source;
+      return source
+        .map((row, index) => ({ row, index, value: readValue(row) }))
+        .sort((a, b) => {
+          const aEmpty = a.value == null || a.value === "";
+          const bEmpty = b.value == null || b.value === "";
+          if (aEmpty || bEmpty) {
+            if (aEmpty && bEmpty) return a.index - b.index;
+            return aEmpty ? 1 : -1;
+          }
+          const compared = typeof a.value === "number" && typeof b.value === "number"
+            ? a.value - b.value
+            : String(a.value).localeCompare(String(b.value), "zh-CN", { numeric: true });
+          return compared === 0
+            ? a.index - b.index
+            : sortState.direction === "asc" ? compared : -compared;
+        })
+        .map((item) => item.row);
+    };
+    let sortedRows: T[] = filteredRows;
     if (sortRows) {
       // Returning null/undefined lets this column fall through to the default
       // single-column sort below (custom sorts only need to own their columns).
       const customRows = sortRows(filteredRows, sortState, tableColumns);
-      if (customRows) return customRows;
+      if (customRows) sortedRows = customRows;
+      else sortedRows = sortByColumn(filteredRows);
+    } else {
+      sortedRows = sortByColumn(filteredRows);
     }
-    const column = tableColumns.find((item) => item.key === sortState.key);
-    const readValue = column?.sortValue ?? column?.filterText;
-    if (!readValue) return filteredRows;
-    return filteredRows
-      .map((row, index) => ({ row, index, value: readValue(row) }))
-      .sort((a, b) => {
-        const aEmpty = a.value == null || a.value === "";
-        const bEmpty = b.value == null || b.value === "";
-        if (aEmpty || bEmpty) {
-          if (aEmpty && bEmpty) return a.index - b.index;
-          return aEmpty ? 1 : -1;
-        }
-        const compared = typeof a.value === "number" && typeof b.value === "number"
-          ? a.value - b.value
-          : String(a.value).localeCompare(String(b.value), "zh-CN", { numeric: true });
-        return compared === 0
-          ? a.index - b.index
-          : sortState.direction === "asc" ? compared : -compared;
-      })
-      .map((item) => item.row);
-  }, [filteredRows, sortRows, sortState, sortable, tableColumns]);
+    if (!rowSortGroupKey) return sortedRows;
+    // 分组行（如合并还款的汇总行 + 展开子行）整组跟着组内首条的行序走，
+    // 组内顺序沿用调用方传入的行序，避免按金额 / 时间排序时父子分家。
+    const groups = new Map<string, T[]>();
+    for (const row of filteredRows) {
+      const key = rowSortGroupKey(row);
+      if (!key) continue;
+      const bucket = groups.get(key);
+      if (bucket) bucket.push(row);
+      else groups.set(key, [row]);
+    }
+    const emitted = new Set<string>();
+    const result: T[] = [];
+    for (const row of sortedRows) {
+      const key = rowSortGroupKey(row);
+      if (!key) {
+        result.push(row);
+        continue;
+      }
+      if (emitted.has(key)) continue;
+      emitted.add(key);
+      result.push(...(groups.get(key) ?? [row]));
+    }
+    return result;
+  }, [filteredRows, rowSortGroupKey, sortRows, sortState, sortable, tableColumns]);
   const orderedRowsRef = useRef(orderedRows);
   useEffect(() => {
     const changed = orderedRowsRef.current !== orderedRows;

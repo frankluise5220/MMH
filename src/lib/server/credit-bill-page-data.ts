@@ -1066,8 +1066,15 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
             postedAt: toDateOnlyUtcOrNull(e.postedAt),
             createdAt: toIsoOrNull(e.createdAt),
             entryOrigin: e.entryOrigin ?? null,
+            transferGroupId: e.transferGroupId ?? null,
             dayOrder: e.dayOrder ?? 0,
-            amount: toNumber(e.type === TransactionType.transfer && billAccountIdSet.has(e.toAccountId ?? "") ? Math.abs(toNumber(e.amount)) : e.amount),
+            amount: toNumber(
+              e.type === TransactionType.transfer && billAccountIdSet.has(e.toAccountId ?? "")
+                // 与 /api/v1/bill/details 一致：行金额不加券包，卡侧全额口径由
+                // signedCreditBillAmountFromCardSide 统一处理，避免明细表重复计入。
+                ? Math.abs(toNumber(e.amount))
+                : e.amount,
+            ),
             currency: e.currency ?? e.account?.currency ?? e.toAccount?.currency ?? "CNY",
             runningBalance: null,
             type: e.type,

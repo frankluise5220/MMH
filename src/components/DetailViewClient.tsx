@@ -220,6 +220,14 @@ export type DetailEntry = {
   updatedAt?: string | null;
   /** 创建来源：manual / ai_import / excel_import / scheduled_task / email_import */
   entryOrigin?: string | null;
+  /** 合并还款批次：同一批转账（同一次还款的不同资金账户）共用一个 id。 */
+  transferGroupId?: string | null;
+  /** 仅折叠出来的汇总行有值：这一行代表几笔转账。 */
+  groupEntryCount?: number;
+  /** 折叠汇总行携带的原始子行（同一笔合并还款的每一条腿），展开时按原顺序铺开。 */
+  repayGroupLegs?: DetailEntry[];
+  /** 展开后铺开的子行：只用来加缩进 / 弱化样式，不是真实记录的字段。 */
+  repayGroupLeg?: boolean;
   dayOrder?: number | null;
   amount: number;
   /**
@@ -331,6 +339,16 @@ export type DetailEntry = {
 
 const detailEntryRowKey = (entry: DetailEntry) => entry.id;
 const isSelectableDetailEntry = (entry: DetailEntry) => !entry.readOnly;
+/**
+ * 合并还款折叠行的行 key 前缀。
+ *
+ * 同一笔合并还款（`transferGroupId` 相同）在明细里只占一行，`id` 用 `repayGroup:<组 id>`：
+ * 它没有对应的 TxRecord，`readOnly` 恒为 true —— 编辑 / 拖拽 / 勾选 / 对账锁定都不认它。
+ * 展开后才把每一条真实的转账记录按原顺序插回来。
+ */
+const REPAY_GROUP_ROW_PREFIX = "repayGroup:";
+const isRepayGroupSummaryEntry = (entry: DetailEntry) =>
+  (entry.groupEntryCount ?? 0) > 1 && (entry.repayGroupLegs?.length ?? 0) > 1;
 
 function cssEscape(value: string) {
   const escape = typeof window !== "undefined" ? window.CSS?.escape : undefined;
@@ -1190,6 +1208,125 @@ export function DetailViewClient({
     }
     return rows;
   }, [entries, hideBalanceReconcile, showMoneyIncome, showMoneyIncomeToggle]);
+  /**
+   * 合并还款折叠（第 2 档：账务仍逐笔，只在明细里合成一行展示）。
+   *
+   * 同一个 `transferGroupId` 的多笔转账（同一次还款用了多个资金账户）只留一行汇总：
+   * 金额取合计、`readOnly`（没有对应 TxRecord，不能编辑 / 拖拽 / 勾选 / 对账），
+   * `groupEntryCount` 是笔数；展开后才把每一条真实的转账记录按原顺序插回来。
+   *
+   * 本地筛选（「全部」模式）下不折叠：表头漏斗按单行匹配，汇总行只带第一条腿的
+   * 账户 / 备注，勾一个只命中其他腿的值时整组会凭空消失。分页模式的行已经是服务端
+   * 按同一份筛选条件挑出来的，折叠不会漏行。
+   */
+  const headerFiltersActive = useMemo(() => {
+    const source = initialTableFilters && Object.keys(initialTableFilters).length > 0
+      ? initialTableFilters
+      : initialFilters ?? {};
+    return Object.values(source).some((values) => (Array.isArray(values) ? values.length > 0 : Boolean(values)));
+  }, [initialFilters, initialTableFilters]);
+  const [expandedRepayGroups, setExpandedRepayGroups] = useState<Set<string>>(() => new Set());
+  const toggleRepayGroup = useCallback((groupId: string) => {
+    setExpandedRepayGroups((current) => {
+      const next = new Set(current);
+      if (next.has(groupId)) next.delete(groupId);
+      else next.add(groupId);
+      return next;
+    });
+  }, []);
+  const repayGrouping = useMemo(() => {
+    const legsByGroupId = new Map<string, DetailEntry[]>();
+    for (const entry of visibleEntries) {
+      const groupId = String(entry.transferGroupId ?? "").trim();
+      if (!groupId) continue;
+      const legs = legsByGroupId.get(groupId);
+      if (legs) legs.push(entry);
+      else legsByGroupId.set(groupId, [entry]);
+    }
+    const groupIdByEntryId = new Map<string, string>();
+    for (const [groupId, legs] of legsByGroupId) {
+      if (legs.length < 2) continue;
+      for (const leg of legs) groupIdByEntryId.set(leg.id, groupId);
+    }
+    return { legsByGroupId, groupIdByEntryId };
+  }, [visibleEntries]);
+  const foldRepayGroups = remoteTableFilters || !headerFiltersActive;
+  const { displayEntries, repayGroupLegsById } = useMemo(() => {
+    const legsById = new Map<string, DetailEntry[]>();
+    if (!foldRepayGroups || repayGrouping.legsByGroupId.size === 0) {
+      return { displayEntries: visibleEntries, repayGroupLegsById: legsById };
+    }
+    const emitted = new Set<string>();
+    const rows: DetailEntry[] = [];
+    for (const entry of visibleEntries) {
+      const groupId = String(entry.transferGroupId ?? "").trim();
+      const legs = groupId ? repayGrouping.legsByGroupId.get(groupId) : undefined;
+      if (!groupId || !legs || legs.length < 2) {
+        rows.push(entry);
+        continue;
+      }
+      if (emitted.has(groupId)) continue;
+      emitted.add(groupId);
+      const summaryId = `${REPAY_GROUP_ROW_PREFIX}${groupId}`;
+      legsById.set(summaryId, legs);
+      const totals = legs.every((leg) => leg.bookAmount != null)
+        ? legs.reduce((sum, leg) => sum + toNumber(leg.bookAmount), 0)
+        : entry.bookAmount;
+      const displayTotals = legs.every((leg) => leg.displayAmount != null)
+        ? legs.reduce((sum, leg) => sum + toNumber(leg.displayAmount), 0)
+        : entry.displayAmount;
+      const mergedTags = new Map<string, DetailEntry["entryTags"][number]>();
+      for (const leg of legs) {
+        for (const tag of leg.entryTags ?? []) if (!mergedTags.has(tag.tagId)) mergedTags.set(tag.tagId, tag);
+      }
+      rows.push({
+        ...entry,
+        id: summaryId,
+        amount: legs.reduce((sum, leg) => sum + toNumber(leg.amount), 0),
+        // 券包 / 往来款本金都要按整组累加：汇总行展开前也得按「到达账户含券包」
+        // 与「往来款按本金」两个口径显示，不能只沿用第一条腿的值。
+        principalAmount: legs.some((leg) => leg.principalAmount != null)
+          ? legs.reduce((sum, leg) => sum + toNumber(leg.principalAmount), 0)
+          : entry.principalAmount,
+        voucherAmount: legs.some((leg) => toNumber(leg.voucherAmount) !== 0)
+          ? legs.reduce((sum, leg) => sum + toNumber(leg.voucherAmount), 0)
+          : entry.voucherAmount,
+        bookAmount: totals,
+        displayAmount: displayTotals,
+        groupEntryCount: legs.length,
+        repayGroupLegs: legs,
+        readOnly: true,
+        // 汇总行不是某一笔具体记录：余额、对账、附件 / 业务关联都只属于子行。
+        runningBalance: null,
+        reconciledAt: null,
+        reconciledBalance: null,
+        attachments: [],
+        businessLinkCount: 0,
+        businessLinkLabels: [],
+        entryTags: Array.from(mergedTags.values()),
+      });
+      if (expandedRepayGroups.has(groupId)) {
+        for (const leg of legs) rows.push({ ...leg, repayGroupLeg: true });
+      }
+    }
+    return { displayEntries: rows, repayGroupLegsById: legsById };
+  }, [expandedRepayGroups, foldRepayGroups, repayGrouping, visibleEntries]);
+  /**
+   * 定位 / 聚焦到某一条转账时，它所在的合并还款组自动展开，否则那一行在折叠态下
+   * 根本不存在（先展开，表格的 scrollToRowKey 下一帧就能找到它）。
+   */
+  useEffect(() => {
+    const targets = [focusEntryId, scrollToRowKey]
+      .map((id) => (id ? repayGrouping.groupIdByEntryId.get(id) : undefined))
+      .filter((groupId): groupId is string => Boolean(groupId));
+    if (targets.length === 0) return;
+    setExpandedRepayGroups((current) => {
+      if (targets.every((groupId) => current.has(groupId))) return current;
+      const next = new Set(current);
+      for (const groupId of targets) next.add(groupId);
+      return next;
+    });
+  }, [focusEntryId, repayGrouping, scrollToRowKey]);
   const linkDetailCashFlow = useCallback(async (entry: DetailEntry) => {
     const id = String(entry.id ?? "").trim();
     if (!id || linkingIds.has(id)) return;
@@ -1938,7 +2075,43 @@ export function DetailViewClient({
       filterText: (e) => detailCategoryLabel(e),
       render: (e) => {
         const text = detailCategoryLabel(e);
-        return <span className="block truncate text-slate-500" title={text}>{text || <span className="text-slate-300">-</span>}</span>;
+        // 合并还款汇总行：折叠箭头 + 笔数徽标。点箭头只切展示，不打开编辑窗
+        // （这一行没有对应的 TxRecord，编辑 / 拖拽 / 勾选都不认它）。
+        if (isRepayGroupSummaryEntry(e)) {
+          const groupId = String(e.transferGroupId ?? "");
+          const expanded = expandedRepayGroups.has(groupId);
+          return (
+            <span className="flex min-w-0 items-center gap-1">
+              <button
+                type="button"
+                title={expanded ? t("detailView.collapseRepayGroup") : t("detailView.expandRepayGroup")}
+                aria-label={expanded ? t("detailView.collapseRepayGroup") : t("detailView.expandRepayGroup")}
+                aria-expanded={expanded}
+                onPointerDown={(event) => event.stopPropagation()}
+                onMouseDown={(event) => event.stopPropagation()}
+                onDoubleClick={(event) => event.stopPropagation()}
+                onClick={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  toggleRepayGroup(groupId);
+                }}
+                className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[10px] text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+              >
+                {expanded ? "▾" : "▸"}
+              </button>
+              <span className="truncate text-slate-500" title={text}>{text || <span className="text-slate-300">-</span>}</span>
+              <span className="shrink-0 rounded bg-slate-100 px-1 text-[10px] font-medium text-slate-500">
+                {t("detailView.repayGroupLegs", { count: e.groupEntryCount ?? 0 })}
+              </span>
+            </span>
+          );
+        }
+        return (
+          <span className="block truncate text-slate-500" title={text}>
+            {e.repayGroupLeg ? <span className="mr-1 text-slate-300">↳</span> : null}
+            {text || <span className="text-slate-300">-</span>}
+          </span>
+        );
       },
     },
     {
@@ -2141,7 +2314,7 @@ export function DetailViewClient({
         </span>
       ),
     },
-  ], [accountColumnDefaultHidden, accountColumnDisplayFallback, accountColumnTarget, resolvedAccountColumnLabel, accountColumnMode, accountDisplayFallback, accountId, accountOptionById, accountTypeFilterTextOf, buildEntryEditRequest, dateDisplayFormat, detailCategoryLabel, detailFlowAmountOf, entryProductTypeOf, flowAccountIdOf, inflowCls, outflowCls, openEntryEditor, relatedAccountDefaultHidden, relatedAccountTarget, renderNavigableAccountLabel, runningBalanceDefaultHidden, showAccountColumn, showRunningBalance, t]);
+  ], [accountColumnDefaultHidden, accountColumnDisplayFallback, accountColumnTarget, resolvedAccountColumnLabel, accountColumnMode, accountDisplayFallback, accountId, accountOptionById, accountTypeFilterTextOf, buildEntryEditRequest, dateDisplayFormat, detailCategoryLabel, detailFlowAmountOf, entryProductTypeOf, expandedRepayGroups, flowAccountIdOf, inflowCls, outflowCls, openEntryEditor, relatedAccountDefaultHidden, relatedAccountTarget, renderNavigableAccountLabel, runningBalanceDefaultHidden, showAccountColumn, showRunningBalance, t, toggleRepayGroup]);
 
   const customToolbarLeft = toolbarMode === "custom" ? (
     <div className="flex min-w-0 items-center gap-2">
@@ -2322,14 +2495,14 @@ export function DetailViewClient({
   const mobileGroups = useMemo(() => {
     if (!isMobileDevice) return [];
     const groups: Array<{ date: string; entries: DetailEntry[] }> = [];
-    for (const entry of visibleEntries) {
+    for (const entry of displayEntries) {
       const date = detailEntryDayKey(entry, flowAccountIdOf(entry)) || t("detailView.noDate");
       const current = groups[groups.length - 1];
       if (current?.date === date) current.entries.push(entry);
       else groups.push({ date, entries: [entry] });
     }
     return groups;
-  }, [accountId, flowAccountIdOf, isMobileDevice, t, visibleEntries]);
+  }, [accountId, displayEntries, flowAccountIdOf, isMobileDevice, t]);
 
   /** 表头筛选控件：绑定货基的钱包显示「收益」开关。 */
   const tableToolbarFilters = showMoneyIncomeToggle ? (
@@ -2373,15 +2546,22 @@ export function DetailViewClient({
                     ? relatedDisplay.label
                     : entry.fundName || note;
                   const { edit, customEditEvent } = buildEntryEditRequest(entry);
+                  const groupSummary = isRepayGroupSummaryEntry(entry);
+                  const groupId = groupSummary ? String(entry.transferGroupId ?? "") : "";
+                  const groupExpanded = groupSummary && expandedRepayGroups.has(groupId);
                   return (
                     <button
                       key={entry.id}
                       type="button"
                       onClick={() => {
+                        if (groupSummary) {
+                          toggleRepayGroup(groupId);
+                          return;
+                        }
                         if (!edit && !customEditEvent) return;
                         dispatchEntryEdit({ entryId: entry.id, edit, customEditEvent });
                       }}
-                      className={`flex min-h-[68px] w-full items-center gap-3 px-3 py-2.5 text-left ${detailDateBackground ? (entryIndex % 2 === 0 ? "bg-white/70" : "bg-white/40") : ""}`}
+                      className={`flex min-h-[68px] w-full items-center gap-3 px-3 py-2.5 text-left ${entry.repayGroupLeg ? "bg-slate-50/60 pl-8" : ""} ${detailDateBackground && !entry.repayGroupLeg ? (entryIndex % 2 === 0 ? "bg-white/70" : "bg-white/40") : ""}`}
                     >
                       <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[10px] font-semibold ${effectiveAmount >= 0 ? "bg-emerald-50 text-emerald-700" : "bg-rose-50 text-rose-700"}`}>
                         {(entry.source === "advance" || entry.source === "reimbursement") && entry.type !== "expense"
@@ -2395,7 +2575,14 @@ export function DetailViewClient({
                               : t("detailView.badgeExpense")}
                       </span>
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm font-semibold text-slate-900">{category}</span>
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate text-sm font-semibold text-slate-900">{category}</span>
+                          {groupSummary ? (
+                            <span className="shrink-0 rounded bg-slate-100 px-1 text-[10px] font-medium text-slate-500">
+                              {t("detailView.repayGroupLegs", { count: entry.groupEntryCount ?? 0 })}
+                            </span>
+                          ) : null}
+                        </span>
                         <span className="mt-0.5 block truncate text-xs text-slate-500">{counterpart || note || t("detailView.noNote")}</span>
                       </span>
                       <span className="shrink-0 text-right">
@@ -2406,14 +2593,18 @@ export function DetailViewClient({
                           <span className="mt-0.5 block text-[11px] tabular-nums text-slate-400">{t("detailView.runningBalance", { amount: formatEntryCurrencyMoney(toNumber(entry.runningBalance), entry) })}</span>
                         ) : null}
                       </span>
-                      <EntryAttachmentIndicator entry={entry} asButton={false} onClick={() => setAttachmentViewEntryId(entry.id)} />
-                      <BasicDetailReconcileLockButton
-                        entryId={entry.id}
-                        reconciled={isReconciledEntry(entry)}
-                        contextAccountId={reconcileAccountId}
-                        asButton={false}
-                      />
-                      <span className="text-slate-300">›</span>
+                      {groupSummary ? null : (
+                        <>
+                          <EntryAttachmentIndicator entry={entry} asButton={false} onClick={() => setAttachmentViewEntryId(entry.id)} />
+                          <BasicDetailReconcileLockButton
+                            entryId={entry.id}
+                            reconciled={isReconciledEntry(entry)}
+                            contextAccountId={reconcileAccountId}
+                            asButton={false}
+                          />
+                        </>
+                      )}
+                      <span className="text-slate-300">{groupSummary ? (groupExpanded ? "▾" : "▸") : "›"}</span>
                     </button>
                   );
                 })}
@@ -2430,7 +2621,11 @@ export function DetailViewClient({
       storageKey={storageKey}
       resetKey={tableResetKey}
       columns={columns}
-      rows={visibleEntries}
+      rows={displayEntries}
+      // 折叠态下汇总行与展开子行的排序值不同：整组跟着汇总行走，父子不会被打散。
+      rowSortGroupKey={foldRepayGroups
+        ? (entry) => String(entry.transferGroupId ?? "").trim() || null
+        : undefined}
       showDateRangeFilter={showDateRangeFilter}
       dateRange={dateRange}
       onDateRangeChange={onDateRangeChange}
@@ -2467,6 +2662,11 @@ export function DetailViewClient({
       onSelectionChange={setSelection}
       // 报表合成行没有 TxRecord：勾选后批量删除 / 批量替换会拿不存在的 id 去写库。
       rowSelectable={isSelectableDetailEntry}
+      // 合并还款汇总行整行可点：展开 / 收起子行。该行 `readOnly`，点行不会顺带勾选。
+      onRowClick={(entry) => {
+        if (!isRepayGroupSummaryEntry(entry)) return;
+        toggleRepayGroup(String(entry.transferGroupId ?? ""));
+      }}
       onRowDoubleClick={(entry) => {
         if (entry.readOnly) return;
         void openEntryEditor(entry, isReconciledEntry(entry));
@@ -2565,7 +2765,18 @@ export function DetailViewClient({
             : compareDetailEntriesDesc(a, b, isAllCashDetailScope(accountId) ? undefined : accountId),
         );
       }}
-      onDisplayRowsChange={onDisplayRowsChange}
+      onDisplayRowsChange={(rows) => {
+        if (!onDisplayRowsChange) return;
+        // 汇总行没有真实 TxRecord id：还给父层时展开成原记录，导出 / 定位 / 中间行
+        // 这些按 id 反查的逻辑仍与真实行一一对应。
+        const expanded: DetailEntry[] = [];
+        for (const row of rows) {
+          const legs = repayGroupLegsById.get(row.id);
+          if (legs && legs.length > 0) expanded.push(...legs);
+          else expanded.push(row);
+        }
+        onDisplayRowsChange(expanded);
+      }}
       onRowsFitChange={onRowsFitChange}
       onPageStep={onPageStep}
       scrollToRowKey={scrollToRowKey}
