@@ -17,6 +17,8 @@ type AccountFlowEntryLike = BalanceReconcileEntryLike & {
   principalAmount?: unknown;
   fundArrivalAmount?: unknown;
   toAccountId?: string | null;
+  /** 券 / 包抵扣：到达账户那一行要把这部分算进金额（付款账户仍只记实付）。 */
+  voucherAmount?: unknown;
 };
 
 /** 负债账户是转入方：还款/提前还款/借出。资金账户是转入方的收回/借入不能走本金。 */
@@ -107,9 +109,16 @@ export function isSyntheticBalanceAnchor(entry: BalanceReconcileEntryLike) {
 function amountForAccount(entry: AccountFlowEntryLike, accountId?: string | null) {
   const amount = toNumber(entry.amount);
   if (isLiabilityAccountReceivingSide(entry, accountId)) return toNumber(entry.principalAmount);
-  return accountId && entry.toAccountId === accountId
-    ? Math.abs(toNumber(entry.fundArrivalAmount ?? amount))
-    : amount;
+  if (accountId && entry.toAccountId === accountId) {
+    // 券 / 包抵扣（2026-12-03 用户口径）：资金账户只记实付（主交易 amount），
+    // 资金到达账户这一笔要按含券包的全额体现。券包另有一条 source=voucher 的
+    // 收入腿，折叠账户余额时那条腿不再单独累加（见 account-balance.ts），
+    // 否则到达侧会多算一次。
+    const base = Math.abs(toNumber(entry.fundArrivalAmount ?? amount));
+    const voucher = Math.abs(toNumber(entry.voucherAmount ?? 0));
+    return base + voucher;
+  }
+  return amount;
 }
 
 export function effectiveAmountForAccount(entry: AccountFlowEntryLike, accountId?: string | null) {

@@ -11,6 +11,8 @@ export const TRANSACTION_BALANCE_IMPACT_FIELDS = [
   "toNote",
   "source",
   "principalAmount",
+  // 券 / 包抵扣：到达账户的余额/明细按「实付 + 券包」计，改这个值就是改余额。
+  "voucherAmount",
   "fundProductType",
   "fundSubtype",
   "fundConfirmDate",
@@ -32,6 +34,8 @@ export const TRANSACTION_CREDIT_BILL_IMPACT_FIELDS = [
   "toAccountId",
   "statementMonth",
   "source",
+  // 券 / 包抵扣会改变卡侧入账（转账还卡按全额）与券包收入腿金额。
+  "voucherAmount",
   "fundSubtype",
   "fundProductType",
 ] as const;

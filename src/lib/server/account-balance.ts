@@ -29,6 +29,11 @@ import {
 } from "@/lib/transaction-edit-impact";
 
 const FX_CONVERSION_SOURCE = "fx_conversion";
+/**
+ * 券 / 包抵扣的 internal 收入腿。金额已经算在到达账户那笔转账上，
+ * 余额折叠时这条腿不再单独累加（2026-12-03 用户口径）。
+ */
+const VOUCHER_ENTRY_SOURCE = "voucher";
 const BALANCE_ENTRY_PAGE_SIZE = 5000;
 const BALANCE_WINDOW_MAX_ROWS = 20000;
 const BALANCE_WINDOW_DAYS = 31;
@@ -125,6 +130,9 @@ function foldBalanceEntry(
   entry: BalanceEntryRow,
   account: AccountBalanceLike,
 ) {
+  // 券 / 包收入腿：券包金额已经算在到达账户的那笔转账上（amountForAccount），
+  // 这里不能再单独累加，否则到达账户会多出一份券包（2026-12-03 口径）。
+  if (entry.source === VOUCHER_ENTRY_SOURCE) return runningBalance;
   if (account.kind === AccountKind.bank_credit) return 0;
   if (isDepositAccountLike(account) && isBalanceAnchorEntry(entry)) return runningBalance;
   // Deposit principal is maintained from deposit lots and redemptions, not
@@ -143,6 +151,7 @@ function foldBalanceEntry(
 }
 
 function balanceEntryDelta(entry: BalanceEntryRow, account: AccountBalanceLike) {
+  if (entry.source === VOUCHER_ENTRY_SOURCE) return 0;
   if (isBalanceAnchorEntry(entry)) return null;
   if (isLoanOrSettlementAccountKind(account.kind)) {
     if (entry.type !== TransactionType.transfer) return 0;

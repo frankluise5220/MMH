@@ -46,6 +46,11 @@ export type CreditBillFlowRow = {
   accountId?: string | null;
   toAccountId?: string | null;
   amount?: unknown;
+  /** 交易类型：券包抵扣只随转账进入卡侧全额。 */
+  type?: string | null;
+  source?: string | null;
+  /** 券 / 包抵扣金额：转账到卡时卡侧应按「实付 + 券包」入账。 */
+  voucherAmount?: unknown;
 };
 
 /**
@@ -191,6 +196,10 @@ export function signedCreditBillAmountFromCardSide(
   const fromBillAccount = billAccountIdSet.has(entry.accountId ?? "");
   const toBillAccount = billAccountIdSet.has(entry.toAccountId ?? "");
   if (fromBillAccount && toBillAccount) return 0;
+  // 券 / 包抵扣的收入腿（source=voucher）是主转账的内部平衡分录：券包金额已经
+  // 算在转入这张卡的那一笔转账上（见下面的 toBillAccount 分支），这里跳过，
+  // 否则卡侧流入会多出一次（2026-12-03 用户口径）。
+  if (String(entry.source ?? "") === "voucher") return null;
   const amount = toNumber(entry.amount);
   if (fromBillAccount) return amount;
   /**
@@ -200,7 +209,13 @@ export function signedCreditBillAmountFromCardSide(
    * 于是「账单统计・流出」比明细的流出列多出一笔（2026-11-16 报障：差 19.01）。
    * 明细行金额本身就是按侧别取绝对值的，两边口径必须一致。
    */
-  if (toBillAccount) return Math.abs(amount);
+  if (toBillAccount) {
+    // 转账还卡用了券 / 包：卡实际收到「实付 + 券包」，账单与明细都按全额显示。
+    const voucher = entry.type === TransactionType.transfer
+      ? Math.abs(toNumber(entry.voucherAmount ?? 0))
+      : 0;
+    return Math.abs(amount) + voucher;
+  }
   return null;
 }
 

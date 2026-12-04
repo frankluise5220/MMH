@@ -246,6 +246,8 @@ export function buildDetailFilterSql(
         )
         THEN c."principalAmount"
       WHEN ${selectedSideIsTo} THEN ABS(COALESCE(c."fundArrivalAmount", c."amount"))
+        -- 券 / 包抵扣：到达账户金额含券包（与 effectiveAmountForAccount 同口径）。
+        + ABS(COALESCE(c."voucherAmount", 0))
       ELSE c."amount"
     END
   )`;

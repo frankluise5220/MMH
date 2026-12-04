@@ -267,6 +267,7 @@ function buildOrderingCtesSql(args: {
     t."toNote",
     t."source",
     t."principalAmount",
+    t."voucherAmount",
     t."fundProductType",
     t."fundSubtype",
     t."fundArrivalDate",
@@ -274,11 +275,20 @@ function buildOrderingCtesSql(args: {
     t."depositInterest",
     t."reconciledBalance"
   `;
+  // 券 / 包抵扣（2026-12-03 用户口径）：单账户明细里，券包金额算在「到达账户」
+  // 那一笔转账上（见下面的 effectiveAmountCase），`source=voucher` 的收入腿是
+  // 内部平衡分录，不再单独列成一行；否则到达侧会同时出现「实付转账 + 券包收入」两行。
+  // 全部收支（sortAccountId 为空）保持原样：那里一行只按一个方向统计，
+  // 券包腿是唯一能体现这 2 元的位置。
+  const voucherLegExclusionSql = sortAccountIdValue
+    ? Prisma.sql`AND NOT (t."source" = 'voucher' AND t."accountId" = CAST(${sortAccountIdValue} AS TEXT))`
+    : Prisma.empty;
   const scopedSource = Prisma.sql`
     FROM "transactions" t
     WHERE t."deletedAt" IS NULL
       AND t."householdId" = ${householdId}
       AND ${accountScope}
+      ${voucherLegExclusionSql}
   `;
   // 明细排序用的「生效日」。基金独立交易的 TxRecord 被有意清空了
   // fundSubtype / fundArrivalDate（业务事实只存在 fund_transactions，见
@@ -510,6 +520,8 @@ function buildOrderingCtesSql(args: {
             THEN c."principalAmount"
           WHEN c."toAccountId" = CAST(${sortAccountIdValue} AS TEXT)
             THEN ABS(COALESCE(c."fundArrivalAmount", c."amount"))
+              -- 券 / 包抵扣：到达账户这一笔含券包全额，付款账户仍只记实付（ELSE amount）。
+              + ABS(COALESCE(c."voucherAmount", 0))
           ELSE c."amount"`;
 
   // 表头漏斗 / 列排序下推（百万行不可能把全量拉到浏览器过滤）。

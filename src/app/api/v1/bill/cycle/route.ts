@@ -340,7 +340,7 @@ export async function PATCH(req: Request) {
             { OR: [{ accountId: { in: billAccountIds } }, { toAccountId: { in: billAccountIds } }] },
           ],
         },
-        select: { accountId: true, toAccountId: true, amount: true, type: true, categoryName: true },
+        select: { accountId: true, toAccountId: true, amount: true, type: true, categoryName: true, source: true, voucherAmount: true },
       });
 
       const flows = summarizeCreditBillSignedFlows(cycleFlowRows, billAccountIdSet);
