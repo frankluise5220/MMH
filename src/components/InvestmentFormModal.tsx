@@ -235,7 +235,7 @@ type InvestmentEntry = {
   refundAmount?: number | null;
   realizedProfit?: number | null;
   feeRate?: string | number | null;
-  tags?: Array<{ id?: string; tagId?: string }> | null;
+  tags?: Array<{ id?: string; tagId?: string; name?: string | null; color?: string | null }> | null;
   tagIds?: string[] | null;
 };
 
@@ -341,7 +341,7 @@ type InvestmentEditDetail = {
   refundAmount?: number | null;
   linkedCandidateEntries?: LinkedCandidateEntry[];
   feeRate?: string | number | null;
-  tags?: Array<{ id?: string; tagId?: string }> | null;
+  tags?: Array<{ id?: string; tagId?: string; name?: string | null; color?: string | null }> | null;
   tagIds?: string[] | null;
 };
 
@@ -3532,7 +3532,7 @@ export function InvestmentFormModal({
 
                   {subtype === "dividend_cash" && (
                     <div className="grid grid-cols-1 items-end gap-2 sm:grid-cols-2">
-                      <EntryTagsField value={selectedTagIds} onChange={setSelectedTagIds} />
+                      <EntryTagsField value={selectedTagIds} onChange={setSelectedTagIds} extraTags={entry?.tags} excludeInactive={mode === "create"} />
                       <div className="space-y-1">
                         <div className="text-xs font-medium text-slate-600">{t("investForm.dividendCashAmount")}</div>
                         <CalcInput
@@ -3549,7 +3549,7 @@ export function InvestmentFormModal({
 
                   {subtype === "dividend_reinvest" && (
                     <div className="grid grid-cols-1 items-end gap-2 sm:grid-cols-2">
-                      <EntryTagsField value={selectedTagIds} onChange={setSelectedTagIds} />
+                      <EntryTagsField value={selectedTagIds} onChange={setSelectedTagIds} extraTags={entry?.tags} excludeInactive={mode === "create"} />
                       <div className="space-y-1">
                         <div className="text-xs font-medium text-slate-600">{t("investForm.dividendReinvestUnits")}</div>
                         <CalcInput
@@ -4059,7 +4059,7 @@ export function InvestmentFormModal({
                       label={t("investForm.feeAmount")}
                       precision={2} />
                   </div>
-                  <EntryTagsField value={selectedTagIds} onChange={setSelectedTagIds} />
+                  <EntryTagsField value={selectedTagIds} onChange={setSelectedTagIds} extraTags={entry?.tags} excludeInactive={mode === "create"} />
                 </div>
               )}
 

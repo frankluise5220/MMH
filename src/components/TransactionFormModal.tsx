@@ -398,6 +398,7 @@ type TagOption = {
   id: string;
   name: string;
   color?: string | null;
+  isActive?: boolean | null;
 };
 
 type EditTagOption = {
@@ -873,10 +874,16 @@ export function TransactionFormModal({
    * 否则用户把还款金额清空（想用资金账户金额倒算总额）时会被立刻写回。
    */
   const repayAutoFilledTargetRef = useRef("");
-  /** 标签下拉选项与「就地新建」回调：收支页签与转账页签共用一套，避免两处各写一份新建逻辑。 */
+  /** 标签下拉选项与「就地新建」回调：收支页签与转账页签共用一套，避免两处各写一份新建逻辑。
+   *  停用标签只在「新建」时从下拉里消失；编辑旧记录仍要能显示并保留它（含停用标签）。 */
   const tagSelectOptions = useMemo(
-    () => tagList.map((tag) => ({ id: tag.id, label: tag.name, color: tag.color })),
-    [tagList],
+    () =>
+      (editEntryId ? tagList : tagList.filter((tag) => tag.isActive !== false)).map((tag) => ({
+        id: tag.id,
+        label: tag.name,
+        color: tag.color,
+      })),
+    [editEntryId, tagList],
   );
   async function createTagInline(name: string, color: string): Promise<SmartSelectOption> {
     const res = await fetch("/api/v1/tags", {
@@ -962,7 +969,7 @@ export function TransactionFormModal({
     async function refreshTags() {
       const next = await fetchSettingsTags({ force: true }).catch(() => null);
       if (cancelled || !next) return;
-      setTagList(next.map((tag) => ({ id: tag.id, name: tag.name, color: tag.color })));
+      setTagList(next.map((tag) => ({ id: tag.id, name: tag.name, color: tag.color, isActive: tag.isActive })));
     }
 
     function onSettingsChanged(ev: Event) {

@@ -2499,6 +2499,18 @@ const Database = require("better-sqlite3");
 
 const MIGRATIONS = [
   {
+    // 标签停用（2026-12-04）：停用的标签不再出现在标签选择列表里，历史记录上的
+    // 关联保留。与 prisma/migrations/20261204_add_tag_is_active 同义。
+    // 漏掉这段：升级后的库读写标签会报 "no such column: isActive"。
+    version: "20261204_add_tag_is_active",
+    introducedIn: "0.1.94",
+    description: "Add Tag.isActive for disabling tags in pickers",
+    apply(db) {
+      if (!tableExists(db, "Tag")) return;
+      addColumnIfMissing(db, "Tag", "isActive", "BOOLEAN NOT NULL DEFAULT 1");
+    },
+  },
+  {
     // 固定资产扩展属性与折旧（2026-11-15 用户裁定）：生产日期 / 重量（含单位）、
     // 折旧方式 / 折旧年限（月）/ 残值 / 累计折旧（折损）。口径实现在
     // src/lib/fixed-asset-depreciation.ts（none = 手填，straight_line = 按年限直线推算）。

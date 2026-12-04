@@ -1823,10 +1823,18 @@ export default async function Home({
     ? resolveLoanTypeValue(selectedLiabilityRow.loanType, selectedLiabilityRow.isConsumerLoan)
     : liabilityLoanTypeParam;
   const isLiabilityLoanLauncherContext = view === "liability" && !!selectedLoanTypeForLauncher;
+  // 标签停用只影响「新建交易」的标签下拉：按标签查看明细/统计时，标题仍要显示
+  // 停用标签的名字，所以这里按可读范围单独查一次。
+  const selectedTagName = tagIdParam
+    ? (await prisma.tag.findFirst({
+        where: { id: tagIdParam, ...readableTagWhere(householdId) },
+        select: { name: true },
+      }))?.name ?? ""
+    : "";
   // Liability view header title: 贷款上下文显示"贷款"，往来款上下文显示"往来款"，
   // 不再把整个负债视图硬编码成"贷款"。
   const selectedAccountLabel = (() => {
-    if (tagIdParam) return tags.find((tag) => tag.id === tagIdParam)?.name || t("statistics.allAccounts");
+    if (tagIdParam) return selectedTagName || t("statistics.allAccounts");
     if (isAllCashView) return t("nav.allCashEntries");
     if (view === "liability") return isLiabilityLoanLauncherContext ? t("account.kind.loan") : t("sidebar.section.settlements");
     if (view === "investproperty") return t("txForm.fixedAssetToggle");
@@ -3505,7 +3513,7 @@ export default async function Home({
                 defaultAccountId={accountId || undefined}
                 lastRepayToAccountId={lastRepayToAccountId} lastRepayFromAccountId={lastRepayFromAccountId}
                 isCreditCardAccount={isBillAccount} showInvestment={isInvestAccount} action={createTransaction} editAction={updateTransactionFromDialog}
-                allTags={tags.map(t => ({ id: t.id, name: t.name, color: t.color }))}
+                allTags={tags.map(t => ({ id: t.id, name: t.name, color: t.color, isActive: t.isActive }))}
                 hideTrigger
               />
               {/* 手机端底部「记一笔」：根路由 /（全部收支记录、账户明细）没有移动端表单时，

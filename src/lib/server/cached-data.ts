@@ -88,7 +88,9 @@ async function _loadCommonData(hidFilter: { householdId: string }) {
 // (observed with isReimbursable on 2026-09-21).
 // 2026-11-22 卡别：Account 新增 cardRole 列（与已有的 cardHolderName / primaryCardId
 // 一起），旧缓存对象没有这些字段，编辑窗会读成空并提交空值（服务端会拒绝保存）。
-const COMMON_DATA_CACHE_VERSION = "2026-11-22-card-role-v1";
+// 2026-12-04 标签停用：Tag 新增 isActive，旧缓存对象没有该字段会让新建交易下拉
+// 把停用标签继续列出来（`isActive === false` 判不到）。
+const COMMON_DATA_CACHE_VERSION = "2026-12-04-tag-active-v1";
 export const loadCommonData = unstable_cache(
   _loadCommonData,
   ["common-data", CATEGORY_HIERARCHY_NORMALIZATION_VERSION, COMMON_DATA_CACHE_VERSION],
@@ -127,11 +129,6 @@ async function _loadEntriesForAccount(
     ...txRecordAccountScopeWhere(accountId),
     deletedAt: null,
     ...hid,
-    // 券 / 包抵扣的收入腿是内部平衡分录：单账户明细里券包金额算在到达账户
-    // 那笔转账上（balance-reconcile 的 amountForAccount），这里不再单独列出。
-    // 不能用 `source: { not: "voucher" }`：SQL 的 `<>` 会把 source 为 NULL 的
-    // 普通流水整类筛掉。
-    AND: [{ OR: [{ source: null }, { source: { not: "voucher" } }] }],
   };
 
   return prisma.txRecord.findMany({
