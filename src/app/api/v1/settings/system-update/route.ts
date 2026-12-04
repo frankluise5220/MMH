@@ -18,16 +18,17 @@ import { existsSync } from "fs";
 import { join } from "path";
 import { getCurrentUser, isAdmin } from "@/lib/server/auth";
 import {
-  IMAGE_VERSION_CHECK_TIMEOUT_MS,
   STANDARD_IMAGE_SOURCE_ORDER,
   VERSION_CHECK_TIMEOUT_MS,
   callUpdater,
   compareReleaseVersions,
   getDeploymentTarget,
   getUpdaterConfig,
+  inferRunningImageSource,
   isDockerEnvironment,
   parseReleaseVersion,
   readLocalPackageJson,
+  requestImageVersionSpeed,
   versionFromReleaseTag,
   type ImageSourceConfig,
 } from "@/lib/server/system-update/service";
@@ -549,22 +550,14 @@ function getImageVersionSourceOrder(imageSourceConfig: ImageSourceConfig | null)
   const configuredSource = imageSourceConfig?.source || "auto";
   const customAppImage = imageSourceConfig?.customAppImage || "";
   if (configuredSource === "custom") return ["custom"];
-  if (configuredSource && configuredSource !== "auto") {
-    return [configuredSource, ...STANDARD_IMAGE_SOURCE_ORDER.filter((source) => source !== configuredSource)];
+  // digest 只有同源才可比：先把这台机器实际在用的源排在最前，避免拿 fnvps
+  // 重新构建的 digest 去和 nju/ghcr 装的镜像比出「有更新」。
+  const preferred = inferRunningImageSource(imageSourceConfig);
+  const base = customAppImage ? [...STANDARD_IMAGE_SOURCE_ORDER, "custom"] : STANDARD_IMAGE_SOURCE_ORDER;
+  if (preferred && base.includes(preferred)) {
+    return [preferred, ...base.filter((source) => source !== preferred)];
   }
-  return customAppImage ? [...STANDARD_IMAGE_SOURCE_ORDER, "custom"] : STANDARD_IMAGE_SOURCE_ORDER;
-}
-
-function getImageVersionCheckBody(imageSourceConfig: ImageSourceConfig | null) {
-  const configuredSource = imageSourceConfig?.source || "auto";
-  const customAppImage = imageSourceConfig?.customAppImage || "";
-  if (configuredSource === "custom") {
-    return { source: "custom", customAppImage, timeoutMs: IMAGE_VERSION_CHECK_TIMEOUT_MS };
-  }
-  if (configuredSource && configuredSource !== "auto") {
-    return { customAppImage, timeoutMs: IMAGE_VERSION_CHECK_TIMEOUT_MS };
-  }
-  return { customAppImage, timeoutMs: IMAGE_VERSION_CHECK_TIMEOUT_MS };
+  return base;
 }
 
 /**
@@ -601,11 +594,7 @@ async function getImageVersionFallback(
   const sourceOrder = getImageVersionSourceOrder(imageSourceConfig);
 
   try {
-    const data = await callUpdater("/speed", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(getImageVersionCheckBody(imageSourceConfig)),
-    }, IMAGE_VERSION_CHECK_TIMEOUT_MS + 2_000);
+    const data = await requestImageVersionSpeed(imageSourceConfig);
     const results = Array.isArray(data?.results) ? data.results as ImageVersionSpeedResult[] : [];
 
     const resultBySource = new Map(results.map((result) => [String(result.source || ""), result]));
@@ -628,7 +617,10 @@ async function getImageVersionFallback(
     if (!remoteCommit || (!localCommit && !localDigest)) {
       return { fetchError: describeImageVersionFailure(results, sourceOrder, "镜像缺少可比对的版本信息"), canCheckUpdate: false };
     }
-    const needsUpdate = remoteDigest && localDigest
+    // digest 只有同源才可比；选中的源不是这台机器在用的源时退回 commit 比较。
+    const preferredSource = inferRunningImageSource(imageSourceConfig);
+    const sameRegistry = !preferredSource || String(selected.source || "") === preferredSource;
+    const needsUpdate = remoteDigest && localDigest && sameRegistry
       ? remoteDigest !== localDigest
       : localCommit !== remoteCommit;
 

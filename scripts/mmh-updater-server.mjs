@@ -701,6 +701,10 @@ function captureDocker(args, timeoutMs = 5000) {
   });
 }
 
+function emptyLocalAppImageVersion() {
+  return { digest: "", digestShort: "", revision: "", commit: "", created: "", message: "", version: "" };
+}
+
 async function getLocalAppImageVersion() {
   try {
     const inspectText = await captureDocker([
@@ -728,7 +732,7 @@ async function getLocalAppImageVersion() {
       version: String(labels?.["org.opencontainers.image.version"] || ""),
     };
   } catch {
-    return { digest: "", digestShort: "", revision: "", commit: "", created: "", message: "", version: "" };
+    return emptyLocalAppImageVersion();
   }
 }
 
@@ -852,25 +856,32 @@ function versionInfoFromLabels(digest, labels) {
  * `docker buildx imagetools inspect` 会把 index 里每个子项（含 attestation）
  * 都拉一遍，公网源实测 8 秒以上，历史 bug 就出在它撞上 6 秒预算。
  */
-async function probeImageViaRegistry(image, timeoutMs) {
-  const parsed = parseImageReference(image);
-  if (!parsed) return null;
-  const base = parsed.host === "docker.io" ? "https://registry-1.docker.io" : `https://${parsed.host}`;
+function registryBaseUrls(parsed) {
+  if (parsed.host === "docker.io") return ["https://registry-1.docker.io"];
+  // 自建源 fnapp.floatingice.win:5000 只讲明文 HTTP：先按 HTTPS 探测会在 TLS
+  // 握手就失败，以前这里直接放弃、退回 `docker buildx imagetools inspect`，
+  // 一次检查要 20 秒以上，把 app 侧 22 秒的等待窗口吃光（0.1.90 用户看到
+  // 「更新执行器响应超时」就是这个）。只有传输层失败才降级到 HTTP；镜像源
+  // 返回了非 2xx 说明协议没问题，再试 HTTP 只是多花一次超时。
+  return [`https://${parsed.host}`, `http://${parsed.host}`];
+}
+
+async function probeRegistryBase(base, parsed, timeoutMs) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const timer = setTimeout(() => controller.abort(), Math.max(1000, timeoutMs));
   try {
     const manifestUrl = `${base}/v2/${parsed.repo}/manifests/${parsed.reference}`;
     const manifestResponse = await fetchRegistryResponse(manifestUrl, { Accept: MANIFEST_ACCEPT_HEADER }, controller.signal);
-    if (!manifestResponse.ok) return null;
+    if (!manifestResponse.ok) return { probe: null, transportError: false };
     const digest = manifestResponse.headers.get("docker-content-digest") || "";
     const manifest = await manifestResponse.json().catch(() => null);
-    if (!manifest) return null;
+    if (!manifest) return { probe: null, transportError: false };
     let configDigest = "";
     if (Array.isArray(manifest.manifests)) {
       const host = manifest.manifests.find((item) => (item?.platform?.os || "linux") === "linux" && item?.platform?.architecture === "amd64");
-      if (!host?.digest) return null;
+      if (!host?.digest) return { probe: null, transportError: false };
       const hostResponse = await fetchRegistryResponse(`${base}/v2/${parsed.repo}/manifests/${host.digest}`, { Accept: MANIFEST_ACCEPT_HEADER }, controller.signal);
-      if (!hostResponse.ok) return null;
+      if (!hostResponse.ok) return { probe: null, transportError: false };
       const hostManifest = await hostResponse.json().catch(() => null);
       configDigest = hostManifest?.config?.digest || "";
     } else {
@@ -884,12 +895,26 @@ async function probeImageViaRegistry(image, timeoutMs) {
         labels = config?.config?.Labels || {};
       }
     }
-    return { digest, labels };
+    return { probe: { digest, labels }, transportError: false };
   } catch {
-    return null;
+    return { probe: null, transportError: true };
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function probeImageViaRegistry(image, timeoutMs) {
+  const parsed = parseImageReference(image);
+  if (!parsed) return null;
+  const startedAt = Date.now();
+  for (const base of registryBaseUrls(parsed)) {
+    const remaining = timeoutMs - (Date.now() - startedAt);
+    if (remaining < 1000) break;
+    const { probe, transportError } = await probeRegistryBase(base, parsed, remaining);
+    if (probe) return probe;
+    if (!transportError) return null;
+  }
+  return null;
 }
 
 function inspectImageWithBuildx(source, image, timeoutMs, startedAt) {
@@ -897,7 +922,9 @@ function inspectImageWithBuildx(source, image, timeoutMs, startedAt) {
     let stdout = "";
     let stderr = "";
     let settled = false;
-    let timedOut = false;
+    // buildx 是 docker CLI 的插件子进程，只 kill CLI 不保证插件也退出；插件
+    // 还活着时 stdout/stderr 不关闭，"close" 永远不会触发，旧实现于是卡在这里
+    // 不返回，调用方只能等 app 侧超时。所以超时就直接 resolve，并按进程组杀。
     const child = spawn("docker", [
       "buildx",
       "imagetools",
@@ -905,14 +932,30 @@ function inspectImageWithBuildx(source, image, timeoutMs, startedAt) {
       image,
       "--format",
       "{{json .}}",
-    ], { cwd: workdir });
+    ], { cwd: workdir, detached: process.platform !== "win32" });
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
     const timer = setTimeout(() => {
-      if (settled || timedOut) return;
-      timedOut = true;
       try {
-        child.kill("SIGTERM");
-      } catch {}
-    }, timeoutMs);
+        if (child.pid && process.platform !== "win32") process.kill(-child.pid, "SIGKILL");
+        else child.kill("SIGKILL");
+      } catch {
+        try {
+          child.kill("SIGKILL");
+        } catch {}
+      }
+      finish({
+        source,
+        image,
+        ok: false,
+        ms: Date.now() - startedAt,
+        error: `镜像检查超时（超过 ${Math.round(timeoutMs / 1000)} 秒）`,
+      });
+    }, Math.max(1000, timeoutMs));
 
     child.stdout.on("data", (chunk) => {
       stdout += chunk.toString();
@@ -921,34 +964,28 @@ function inspectImageWithBuildx(source, image, timeoutMs, startedAt) {
       stderr += chunk.toString();
     });
     child.on("close", (code) => {
-      settled = true;
-      clearTimeout(timer);
-      const ms = Date.now() - startedAt;
-      if (timedOut) {
-        resolve({ source, image, ok: false, ms, error: `镜像检查超时（超过 ${Math.round(timeoutMs / 1000)} 秒）` });
-        return;
-      }
-      resolve({
+      finish({
         source,
         image,
         ok: code === 0,
-        ms,
+        ms: Date.now() - startedAt,
         version: code === 0 ? extractImageVersion(stdout) : undefined,
         error: code === 0 ? "" : (stderr.trim().split(/\r?\n/).slice(-1)[0] || `退出码 ${code}`),
       });
     });
     child.on("error", (error) => {
-      settled = true;
-      clearTimeout(timer);
-      resolve({ source, image, ok: false, ms: Date.now() - startedAt, error: error.message });
+      finish({ source, image, ok: false, ms: Date.now() - startedAt, error: error.message });
     });
   });
 }
 
-async function testImageManifest(source, image, timeoutMs = 20000) {
+async function testImageManifest(source, image, timeoutMs = 20000, deadline = Date.now() + timeoutMs) {
   if (!image) return { source, ok: false, error: "未填写镜像地址" };
   const startedAt = Date.now();
-  const probed = await probeImageViaRegistry(image, Math.max(3000, Math.min(timeoutMs, 10000)));
+  // 一个源最多占用一半预算给 registry HTTP，剩下留给 buildx；两者都以
+  // deadline 为上限，单个源不可能把整轮 /speed 拖过 app 的等待窗口。
+  const registryBudget = Math.max(1500, Math.min(timeoutMs * 0.4, deadline - startedAt));
+  const probed = await probeImageViaRegistry(image, registryBudget);
   if (probed) {
     return {
       source,
@@ -959,7 +996,11 @@ async function testImageManifest(source, image, timeoutMs = 20000) {
       error: "",
     };
   }
-  return await inspectImageWithBuildx(source, image, timeoutMs, startedAt);
+  const remaining = deadline - Date.now();
+  if (remaining < 1000) {
+    return { source, image, ok: false, ms: Date.now() - startedAt, error: "镜像检查超时" };
+  }
+  return await inspectImageWithBuildx(source, image, remaining, startedAt);
 }
 
 async function testImageSourceSpeed(input) {
@@ -970,14 +1011,50 @@ async function testImageSourceSpeed(input) {
   const sources = requestedSource
     ? [requestedSource]
     : [...Object.keys(imageSources), "custom"];
+  const startedAt = Date.now();
+  const deadline = startedAt + timeoutMs;
 
-  const [results, localVersion] = await Promise.all([
-    Promise.all(sources.map((source) => {
+  // 无论单个源怎么卡（registry 无响应、buildx 插件不退出），/speed 都要在
+  // timeoutMs 内回话：app 侧就按这个预算等待，超了整页只剩
+  // 「更新执行器响应超时」。没跑完的源按超时返回，成功的源正常带版本。
+  const results = sources.map((source) => ({
+    source,
+    ok: false,
+    ms: 0,
+    error: "镜像检查超时",
+  }));
+  let localVersion = emptyLocalAppImageVersion();
+
+  const work = Promise.all([
+    Promise.all(sources.map(async (source, index) => {
       const image = getImageForSpeedTest(source, env, customAppImage);
-      return testImageManifest(source, image, timeoutMs);
+      try {
+        results[index] = await testImageManifest(source, image, timeoutMs, deadline);
+      } catch (error) {
+        results[index] = {
+          source,
+          image,
+          ok: false,
+          ms: Date.now() - startedAt,
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
     })),
-    getLocalAppImageVersion(),
+    getLocalAppImageVersion().then((value) => {
+      localVersion = value;
+    }).catch(() => {}),
   ]);
+
+  let timer;
+  await Promise.race([
+    work,
+    new Promise((resolve) => {
+      timer = setTimeout(resolve, Math.max(0, deadline - Date.now()));
+      timer.unref?.();
+    }),
+  ]);
+  clearTimeout(timer);
+
   return { results, localVersion };
 }
 
