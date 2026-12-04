@@ -1882,6 +1882,8 @@ export default async function Home({
           },
           select: {
             id: true,
+            // 合并还款批次：同一次还款的几笔转账在「往来款 / 贷款」明细里折叠成一行。
+            transferGroupId: true,
             date: true,
             createdAt: true,
             dayOrder: true,
@@ -2309,6 +2311,8 @@ export default async function Home({
     updatedAt: toIsoOrNull(e.updatedAt),
     // 创建来源（手工 / AI 识别 / Excel / 邮件 / 计划任务），明细表审计列使用。
     entryOrigin: e.entryOrigin ?? null,
+    // 合并还款批次：被还款账户明细据此把同一次还款的几笔折成一行。
+    transferGroupId: e.transferGroupId ?? null,
     dayOrder: e.dayOrder ?? 0,
     amount: linkedFundAmount,
     // Legacy income rows stored no currency: fall back to the posting account currency so
@@ -3852,6 +3856,7 @@ export default async function Home({
                   defaultUpperHeight={360}
                   separatorLabel={t("sidebar.bill.resizeLabel")}
                   separatorTitle={t("sidebar.bill.resizeTitle")}
+                  stackOnMobile
                 >
                   {hasCreditBillSummaries ? (
                     <CreditBillSummaryTable

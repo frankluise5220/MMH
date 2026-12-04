@@ -18,6 +18,8 @@ import { BusinessLinkActionButton } from "./BusinessLinkActionButton";
 import { DepositPayInterestModal, type PayInterestLotInfo } from "./DepositPayInterestModal";
 import { DetailTablePaginationControls } from "./DetailTablePaginationControls";
 import { EntryRowActions } from "./EntryRowActions";
+import { useIsMobileDevice } from "./DeviceKindProvider";
+import { MobileRecordCards, MobileSummaryGrid } from "./mobile/MobileRecordCards";
 import { ProductLibraryModal } from "./ProductLibraryModal";
 import { ResizableVerticalSplit } from "./ResizableVerticalSplit";
 import { deleteEntriesWithLinkedPrompt, getDeleteRefreshAccountIds, getDeleteRefreshEntryIds } from "@/lib/api/entries-delete";
@@ -143,6 +145,7 @@ export function DepositShell({
 
   const { t } = useI18n();
   const router = useRouter();
+  const isMobileDevice = useIsMobileDevice();
   const formatText = useCallback((key: string, values?: Record<string, string | number>) => {
     let text = t(key) as string;
     if (!values) return text;
@@ -318,7 +321,8 @@ export function DepositShell({
   // 手选与「全部」是用户事件，三者共用同一个写入口（见 useDetailPagination）。
   const entryPager = useDetailPagination({
     scopeKey: "deposit",
-    rowCount: entryRowCount,
+    // 手机端没有表格回报容量，直接按明细条数给页码上限。
+    rowCount: isMobileDevice ? visibleEntries.length : entryRowCount,
   });
 
   // 换一张存单：回到第一页（每页行数保持用户或视口当前的选择）。
@@ -540,8 +544,212 @@ export function DepositShell({
     },
   ], [t]);
 
+  /** 手机端卡片一次性只铺当前页，翻页仍复用 `entryPager`。 */
+  const mobilePageEntries = useMemo(() => {
+    if (entryPager.all) return visibleEntries;
+    const size = entryPager.rows > 0 ? entryPager.rows : visibleEntries.length || 1;
+    const start = Math.max(0, (entryPager.safePage - 1) * size);
+    return visibleEntries.slice(start, start + size);
+  }, [entryPager.all, entryPager.rows, entryPager.safePage, visibleEntries]);
+
+  const toggleEntrySelection = (key: string, next: boolean) => {
+    setSelectedEntryIds((prev) => {
+      const result = new Set(prev);
+      if (next) result.add(key);
+      else result.delete(key);
+      return result;
+    });
+  };
+
+  const renderLotActions = (lot: DepositLot) => {
+    if (lotTab !== "held") return undefined;
+    return (
+      <div className="flex shrink-0 items-center gap-1">
+        {payInterestAction && isPeriodicDepositInterestPayout(lot.interestPayoutFrequency) ? (
+          <button
+            type="button"
+            disabled={lot.status !== "open"}
+            onClick={(event) => {
+              event.stopPropagation();
+              openPayInterestModal(lot);
+            }}
+            className={`${ROW_ACTION_BUTTON_BOX_CLASS} border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-40`}
+            title={t("deposit.payInterest.title")}
+            aria-label={t("deposit.payInterest.title")}
+          >
+            <Coins className="h-3.5 w-3.5" />
+          </button>
+        ) : null}
+        {renewAction ? (
+          <button
+            type="button"
+            disabled={lot.status !== "open"}
+            onClick={(event) => {
+              event.stopPropagation();
+              openRenewModal(lot);
+            }}
+            className={`${ROW_ACTION_BUTTON_BOX_CLASS} border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-40`}
+            title={t("deposit.renew.title")}
+            aria-label={t("deposit.renew.title")}
+          >
+            <Repeat className="h-3.5 w-3.5" />
+          </button>
+        ) : null}
+        <button
+          type="button"
+          disabled={lot.status !== "open" || lot.remainingAmount <= 0.0001}
+          onClick={(event) => {
+            event.stopPropagation();
+            openRedeemModal(lot);
+          }}
+          className={`${ROW_ACTION_BUTTON_BOX_CLASS} border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100 disabled:cursor-not-allowed disabled:opacity-40`}
+          title={t("deposit.redeem.title")}
+          aria-label={t("deposit.redeem.title")}
+        >
+          <ArrowDownLeft className="h-3.5 w-3.5" />
+        </button>
+      </div>
+    );
+  };
+
+  const renderEntryActions = (entry: DepositEntry) => {
+    // 利息的收入/转账条目是普通分录，没有存款业务流可关联 —— 不显示关联图标。
+    const isDepositBusinessEntry = !!entry.businessTransactionId;
+    const hasBusinessLink = (entry.businessLinkCount ?? 0) > 0;
+    const labels = entry.businessLinkLabels ?? [];
+    const title = hasBusinessLink
+      ? formatText("depositShell.linkedTitle", { labels: labels.join("、") || t("depositShell.businessRecord") })
+      : t("depositShell.unlinkedTitle");
+    return (
+      <>
+        {isDepositBusinessEntry ? (
+          <BusinessLinkActionButton
+            active={hasBusinessLink}
+            title={title}
+            busy={linkingIds.has(entry.id)}
+            onClick={() => linkDepositCashFlow(entry)}
+          />
+        ) : null}
+        <EntryRowActions entryId={entry.id} edit={entry.edit} reconciled={isReconciled(entry.id)} />
+      </>
+    );
+  };
+
+  const entryBatchToolbar = selectedEntryIds.size > 0 ? (
+    <div className="flex min-w-0 flex-wrap items-center gap-1">
+      <BatchReplacePopoverButton
+        fields={batchFields}
+        targetCount={selectedEntryIds.size}
+        targetLabel={t("stockPanel.selected")}
+        buttonTitle={t("common.edit")}
+        buttonClassName="h-6 w-6 rounded border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center [&_svg]:h-3.5 [&_svg]:w-3.5"
+        onApply={applyBatch}
+      />
+      <button
+        type="button"
+        onClick={batchDeleteEntries}
+        disabled={selectedEntryIds.size === 0}
+        className="flex h-6 w-6 items-center justify-center rounded border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-40"
+        title={t("depositShell.deleteButton")}
+        aria-label={t("depositShell.deleteButton")}
+      >
+        <Trash2 className="h-3.5 w-3.5" />
+      </button>
+      <AdvancedDataTableSelectionBadge
+        count={selectedEntryIds.size}
+        onClear={() => setSelectedEntryIds(new Set())}
+        title={t("fundShell.selectedTitle", { count: selectedEntryIds.size })}
+      />
+    </div>
+  ) : null;
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-transparent p-4 md:p-5">
+    <div className={`flex min-h-0 flex-1 flex-col overflow-hidden bg-transparent ${isMobileDevice ? "p-0" : "p-4 md:p-5"}`}>
+      {isMobileDevice ? (
+        /* 手机：不分栏、不出现表格，存单卡片在上、明细卡片在下，整页滚动。 */
+        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain bg-slate-100 px-3 pb-28 pt-3">
+          <section className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+            <div className="flex items-center justify-between gap-2 border-b border-slate-100 px-3 py-2">
+              <div className="flex min-w-0 items-center gap-1">
+                <Landmark className="h-4 w-4 shrink-0 text-cyan-600" />
+                <button
+                  type="button"
+                  onClick={() => switchLotTab("held")}
+                  className={`h-6 rounded px-2 text-xs font-medium ${lotTab === "held" ? "bg-blue-50 text-blue-700" : "text-slate-500 hover:text-slate-700"}`}
+                >
+                  {t("depositShell.holdingsTitle")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchLotTab("expired")}
+                  className={`h-6 rounded px-2 text-xs font-medium ${lotTab === "expired" ? "bg-blue-50 text-blue-700" : "text-slate-500 hover:text-slate-700"}`}
+                >
+                  {t("depositShell.expiredTitle")}
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setProductLibraryOpen(true)}
+                className="secondary-button h-7 shrink-0 gap-1 px-2 text-xs"
+                title={t("productLibrary.title.deposit")}
+              >
+                <Library className="h-3.5 w-3.5" />
+                {t("productLibrary.entryButton")}
+              </button>
+            </div>
+            <div className="px-3 pt-2 text-[11px] text-slate-400">
+              {selectedLot
+                ? formatText("depositShell.lotSelectedHint", { name: selectedLot.fundName })
+                : lotTab === "held"
+                  ? formatText("depositShell.allHoldingsHint", { scope: institutionName || accountLabel })
+                  : formatText("depositShell.allExpiredHint", { scope: institutionName || accountLabel })}
+            </div>
+            <MobileRecordCards
+              layout="flow"
+              className="bg-white"
+              columns={lotColumns}
+              rows={visibleLots}
+              rowKey={(lot) => lot.id}
+              titleKey="product"
+              headlineKey="originalAmount"
+              emptyText={lotTab === "held" ? t("depositShell.emptyHoldings") : t("depositShell.emptyExpired")}
+              onRowClick={(lot) => setSelectedLotId((current) => current === lot.id ? null : lot.id)}
+              isRowSelected={(lot) => selectedLotId === lot.id}
+              rowActions={renderLotActions}
+              summary={lotsSummaryRow ? <MobileSummaryGrid summary={lotsSummaryRow} columns={lotColumns} /> : undefined}
+            />
+          </section>
+
+          <section className="rounded-lg border border-slate-200 bg-white">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-3 py-2">
+              <div className="flex min-w-0 items-center gap-1">
+                {entryBatchToolbar}
+                <span className="ml-1 text-sm font-semibold text-slate-800">{t("depositShell.entriesTitle")}</span>
+                <span className="text-[11px] font-normal text-slate-400">
+                  {selectedLot
+                    ? formatText("depositShell.entryCountHint", { count: visibleEntries.length })
+                    : formatText("depositShell.allEntryCountHint", { count: visibleEntries.length })}
+                </span>
+              </div>
+              <DetailTablePaginationControls pager={entryPager} />
+            </div>
+            <MobileRecordCards
+              layout="flow"
+              className="bg-white"
+              columns={entryColumns}
+              rows={mobilePageEntries}
+              rowKey={(entry) => entry.id}
+              titleKey="date"
+              headlineKey="amount"
+              emptyText={selectedLot ? t("depositShell.emptyRelatedEntries") : t("depositShell.emptyAllEntries")}
+              selectable
+              selectedKeys={selectedEntryIds}
+              onToggleRow={toggleEntrySelection}
+              rowActions={renderEntryActions}
+            />
+          </section>
+        </div>
+      ) : (
       <ResizableVerticalSplit
         storageKey="mmh:deposit:split-height"
         hasLowerPane={!!selectedLot}
@@ -605,53 +813,7 @@ export function DepositShell({
               summaryRowPlacement="footer"
               onRowClick={(lot) => setSelectedLotId((current) => current === lot.id ? null : lot.id)}
               rowClassName={(lot) => `cursor-pointer ${selectedLotId === lot.id ? "bg-blue-50 hover:bg-blue-50" : "hover:bg-slate-50"}`}
-              rowActions={lotTab === "held" ? (lot) => (
-                <div className="flex shrink-0 items-center gap-1">
-                  {payInterestAction && isPeriodicDepositInterestPayout(lot.interestPayoutFrequency) ? (
-                    <button
-                      type="button"
-                      disabled={lot.status !== "open"}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        openPayInterestModal(lot);
-                      }}
-                      className={`${ROW_ACTION_BUTTON_BOX_CLASS} border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-40`}
-                      title={t("deposit.payInterest.title")}
-                      aria-label={t("deposit.payInterest.title")}
-                    >
-                      <Coins className="h-3.5 w-3.5" />
-                    </button>
-                  ) : null}
-                  {renewAction ? (
-                    <button
-                      type="button"
-                      disabled={lot.status !== "open"}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        openRenewModal(lot);
-                      }}
-                      className={`${ROW_ACTION_BUTTON_BOX_CLASS} border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-40`}
-                      title={t("deposit.renew.title")}
-                      aria-label={t("deposit.renew.title")}
-                    >
-                      <Repeat className="h-3.5 w-3.5" />
-                    </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    disabled={lot.status !== "open" || lot.remainingAmount <= 0.0001}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      openRedeemModal(lot);
-                    }}
-                    className={`${ROW_ACTION_BUTTON_BOX_CLASS} border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100 disabled:cursor-not-allowed disabled:opacity-40`}
-                    title={t("deposit.redeem.title")}
-                    aria-label={t("deposit.redeem.title")}
-                  >
-                    <ArrowDownLeft className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              ) : undefined}
+              rowActions={renderLotActions}
               rowActionsWidth={116}
             />
           </div>
@@ -730,28 +892,7 @@ export function DepositShell({
               selectAllScope="renderedRows"
               selectedKeys={selectedEntryIds}
               onSelectionChange={setSelectedEntryIds}
-              rowActions={(entry) => {
-                // 利息的收入/转账条目是普通分录，没有存款业务流可关联 —— 不显示关联图标。
-                const isDepositBusinessEntry = !!entry.businessTransactionId;
-                const hasBusinessLink = (entry.businessLinkCount ?? 0) > 0;
-                const labels = entry.businessLinkLabels ?? [];
-                const title = hasBusinessLink
-                  ? formatText("depositShell.linkedTitle", { labels: labels.join("、") || t("depositShell.businessRecord") })
-                  : t("depositShell.unlinkedTitle");
-                return (
-                  <>
-                    {isDepositBusinessEntry ? (
-                      <BusinessLinkActionButton
-                        active={hasBusinessLink}
-                        title={title}
-                        busy={linkingIds.has(entry.id)}
-                        onClick={() => linkDepositCashFlow(entry)}
-                      />
-                    ) : null}
-                    <EntryRowActions entryId={entry.id} edit={entry.edit} reconciled={isReconciled(entry.id)} />
-                  </>
-                );
-              }}
+              rowActions={renderEntryActions}
               rowActionsWidth={140}
               rowActionsMinWidth={116}
               pagination={{
@@ -766,6 +907,7 @@ export function DepositShell({
           </div>
         </section>
       </ResizableVerticalSplit>
+      )}
 
       <DepositPayInterestModal
         open={!!payInterestLot}

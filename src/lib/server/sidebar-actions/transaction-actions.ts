@@ -1,5 +1,7 @@
 "use server";
 
+import { randomUUID } from "node:crypto";
+
 import { prisma } from "@/lib/db/prisma";
 import { AccountKind, CreditCardInstallmentSourceType, FundCashFlowKind, TransactionType, FundSubtype } from "@prisma/client";
 import { recalcFundPositions } from "@/lib/fund/recalcPosition";
@@ -760,6 +762,8 @@ export async function createTransaction(formData: FormData) {
       }
 
       const createdIds: string[] = [];
+      // 同一批的各笔转账共用一个批次 id：被还款账户的明细据此折叠成一行展示。
+      const transferGroupId = randomUUID();
       await prisma.$transaction(async (tx) => {
         const target = await tx.account.findUnique({ where: { id: targetAccountId }, include: { Institution: true } });
         if (!target) throw new Error(t("sidebar.action.accountNotFound"));
@@ -845,6 +849,7 @@ export async function createTransaction(formData: FormData) {
               principalAmount: liabilityMode ? row.amount : null,
               interestAmount: liabilityMode ? 0 : null,
               feeAmount: liabilityMode ? 0 : null,
+              transferGroupId,
               ...{ householdId },
             },
           });

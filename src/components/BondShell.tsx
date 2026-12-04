@@ -11,7 +11,9 @@ import {
   type AdvancedDataTableSummaryRow,
 } from "./AdvancedDataTable";
 import { DetailTablePaginationControls } from "./DetailTablePaginationControls";
+import { useIsMobileDevice } from "./DeviceKindProvider";
 import { EntryRowActions, type EditPayload } from "./EntryRowActions";
+import { MobileRecordCards, MobileSummaryGrid } from "./mobile/MobileRecordCards";
 import { ProductLibraryModal } from "./ProductLibraryModal";
 import { ResizableVerticalSplit } from "./ResizableVerticalSplit";
 import { FOLDER_TAB_STRIP, FolderTabRuler, folderTabClass, folderTabNeighbors } from "@/app/login/FolderTabs";
@@ -109,6 +111,7 @@ export function BondShell({
 
   const { t } = useI18n();
   const router = useRouter();
+  const isMobileDevice = useIsMobileDevice();
 
   const formatText = useCallback((key: string, values?: Record<string, string | number>) => {
     let text = t(key) as string;
@@ -195,7 +198,8 @@ export function BondShell({
   // 也不会把手选值改掉。
   const entryPager = useDetailPagination({
     scopeKey: "bond",
-    rowCount: entryRowCount,
+    // 手机端没有表格回报容量，直接按明细条数给页码上限。
+    rowCount: isMobileDevice ? visibleEntries.length : entryRowCount,
   });
 
   // 换一只债券：回到第一页（每页行数保持用户或视口当前的选择）。
@@ -335,6 +339,42 @@ export function BondShell({
     },
   ], [t]);
 
+  /** 手机端卡片只铺当前页，翻页仍复用 `entryPager`。 */
+  const mobilePageEntries = useMemo(() => {
+    if (entryPager.all) return visibleEntries;
+    const size = entryPager.rows > 0 ? entryPager.rows : visibleEntries.length || 1;
+    const start = Math.max(0, (entryPager.safePage - 1) * size);
+    return visibleEntries.slice(start, start + size);
+  }, [entryPager.all, entryPager.rows, entryPager.safePage, visibleEntries]);
+
+  const toggleEntrySelection = (key: string, next: boolean) => {
+    setSelectedEntryIds((prev) => {
+      const result = new Set(prev);
+      if (next) result.add(key);
+      else result.delete(key);
+      return result;
+    });
+  };
+
+  const entryBatchToolbar = selectedEntryIds.size > 0 ? (
+    <div className="flex min-w-0 flex-wrap items-center gap-1">
+      <button
+        type="button"
+        onClick={batchDeleteEntries}
+        className="flex h-6 w-6 items-center justify-center rounded border border-red-200 bg-red-50 text-red-700 hover:bg-red-100"
+        title={t("common.delete")}
+        aria-label={t("common.delete")}
+      >
+        <Trash2 className="h-3.5 w-3.5" />
+      </button>
+      <AdvancedDataTableSelectionBadge
+        count={selectedEntryIds.size}
+        onClear={() => setSelectedEntryIds(new Set())}
+        title={t("fundShell.selectedTitle", { count: selectedEntryIds.size })}
+      />
+    </div>
+  ) : null;
+
   // 两个 FT 页签（「持有债券 / 已了结」，与股票视图的「持仓 / 清仓」同构）：
   // 持有与了结同属「这个债券账户里的东西」，共用一条页签条 + 一张 FT 卡片，
   // 切换只换卡片里的表格（列、空态、汇总行都跟着 lotTab 走）。
@@ -345,7 +385,85 @@ export function BondShell({
   ];
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-transparent p-4 md:p-5">
+    <div className={`flex min-h-0 flex-1 flex-col overflow-hidden bg-transparent ${isMobileDevice ? "p-0" : "p-4 md:p-5"}`}>
+      {isMobileDevice ? (
+        /* 手机：债券卡片在上、明细卡片在下，不分栏、不出现表格。 */
+        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain bg-slate-100 px-3 pb-28 pt-3">
+          <section className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+            <div className="flex items-center justify-between gap-2 border-b border-slate-100 px-3 py-2">
+              <div className="flex min-w-0 items-center gap-1">
+                <Landmark className="h-4 w-4 shrink-0 text-amber-600" />
+                {lotTabItems.map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => switchLotTab(tab.id)}
+                    className={`h-6 rounded px-2 text-xs font-medium ${tab.id === lotTab ? "bg-blue-50 text-blue-700" : "text-slate-500 hover:text-slate-700"}`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => setProductLibraryOpen(true)}
+                className="secondary-button h-7 shrink-0 gap-1 px-2 text-xs"
+                title={t("productLibrary.title.bond")}
+              >
+                <Library className="h-3.5 w-3.5" />
+                {t("productLibrary.entryButton")}
+              </button>
+            </div>
+            {selectedLot ? (
+              <div className="px-3 pt-2 text-[11px] text-slate-500">
+                {formatText("bondShell.lotSelectedHint", { name: selectedLot.name })}
+              </div>
+            ) : null}
+            <MobileRecordCards
+              layout="flow"
+              className="bg-white"
+              columns={lotColumns}
+              rows={visibleLots}
+              rowKey={(lot) => lot.id}
+              titleKey="bond"
+              headlineKey={lotTab === "held" ? "principal" : "realizedProfit"}
+              emptyText={lotTab === "held" ? t("bondShell.emptyHoldings") : t("bondShell.emptyCleared")}
+              onRowClick={(lot) => setSelectedLotId((current) => current === lot.id ? null : lot.id)}
+              isRowSelected={(lot) => selectedLotId === lot.id}
+              summary={lotsSummaryRow ? <MobileSummaryGrid summary={lotsSummaryRow} columns={lotColumns} /> : undefined}
+            />
+          </section>
+
+          <section className="rounded-lg border border-slate-200 bg-white">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-3 py-2">
+              <div className="flex min-w-0 items-center gap-1">
+                {entryBatchToolbar}
+                <span className="ml-1 text-sm font-semibold text-slate-800">{t("bondShell.entriesTitle")}</span>
+                <span className="text-[11px] font-normal text-slate-400">
+                  {selectedLot
+                    ? formatText("bondShell.entryCountHint", { count: visibleEntries.length })
+                    : formatText("bondShell.allEntryCountHint", { count: visibleEntries.length })}
+                </span>
+              </div>
+              <DetailTablePaginationControls pager={entryPager} />
+            </div>
+            <MobileRecordCards
+              layout="flow"
+              className="bg-white"
+              columns={entryColumns}
+              rows={mobilePageEntries}
+              rowKey={(entry) => entry.id}
+              titleKey="date"
+              headlineKey="amount"
+              emptyText={selectedLot ? t("bondShell.emptyRelatedEntries") : t("bondShell.emptyEntries")}
+              selectable
+              selectedKeys={selectedEntryIds}
+              onToggleRow={toggleEntrySelection}
+              rowActions={(entry) => <EntryRowActions entryId={entry.id} edit={entry.edit} reconciled={isReconciled(entry.id)} />}
+            />
+          </section>
+        </div>
+      ) : (
       <ResizableVerticalSplit
         storageKey="mmh:bond:split-height"
         hasLowerPane
@@ -521,6 +639,7 @@ export function BondShell({
           </div>
         </section>
       </ResizableVerticalSplit>
+      )}
 
       <ProductLibraryModal
         open={productLibraryOpen}

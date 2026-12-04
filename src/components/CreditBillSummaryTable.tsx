@@ -9,6 +9,8 @@ import { CalendarClock, CalendarDays, ChevronLeft, ChevronRight, ChevronsLeft, C
 import { AdvancedDataTable, type AdvancedDataTableColumn } from "@/components/AdvancedDataTable";
 import { CalcInput } from "@/components/CalcInput";
 import { DateStepper } from "@/components/DateStepper";
+import { useIsMobileDevice } from "@/components/DeviceKindProvider";
+import { MobileRecordCards } from "@/components/mobile/MobileRecordCards";
 import { CreditCardBillingDaySettingsDialog } from "@/components/CreditCardBillingDaySettingsDialog";
 import { SimpleModal } from "@/components/SimpleModal";
 import { currentBillingDayFromRules, type CreditBillingDayRuleView } from "@/lib/credit/billing-day-rules";
@@ -587,6 +589,7 @@ export function CreditBillSummaryTable({
   }
 
   const canPrev = safePage > 1;
+  const isMobileDevice = useIsMobileDevice();
   const canNext = safePage < totalPages;
   const billColumns: AdvancedDataTableColumn<CreditBillSummaryRow>[] = [
     {
@@ -704,6 +707,165 @@ export function CreditBillSummaryTable({
       },
     },
   ];
+
+  // 导出弹层桌面 / 手机共用一份：两套卡片分支都要能打开同一个弹层。
+  const exportDialog = exportOpen ? (
+    <SimpleModal
+      open={exportOpen}
+      onClose={() => setExportOpen(false)}
+      closeDisabled={exportBusy}
+      title={t("creditBillSummary.exportTitle")}
+      description={t("creditBillSummary.exportDesc")}
+      footer={
+        <button type="button" onClick={() => void exportBillExcel()} className="primary-button h-8 px-3 text-xs" disabled={exportBusy || exportBillOptions.length === 0}>
+          {exportBusy ? t("creditBillSummary.exporting") : t("creditBillSummary.export")}
+        </button>
+      }
+    >
+      <div className="space-y-3">
+        <label className="block">
+          <span className="mb-1 block text-xs font-medium text-slate-600">{t("creditBillSummary.exportStartLabel")}</span>
+          <select
+            value={exportStartMonth}
+            onChange={(event) => setExportStartMonth(event.target.value)}
+            className="form-input"
+          >
+            {exportBillOptions.map((row) => (
+              <option key={row.month} value={row.month}>
+                {t("creditBillSummary.exportOption", { month: row.month, start: row.periodStart, end: row.periodEnd })}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="block">
+          <span className="mb-1 block text-xs font-medium text-slate-600">{t("creditBillSummary.exportEndLabel")}</span>
+          <select
+            value={exportEndMonth}
+            onChange={(event) => setExportEndMonth(event.target.value)}
+            className="form-input"
+          >
+            {exportBillOptions.map((row) => (
+              <option key={row.month} value={row.month}>
+                {t("creditBillSummary.exportOption", { month: row.month, start: row.periodStart, end: row.periodEnd })}
+              </option>
+            ))}
+          </select>
+        </label>
+        {exportError ? <div className="rounded bg-red-50 px-3 py-2 text-xs text-red-700">{exportError}</div> : null}
+      </div>
+    </SimpleModal>
+  ) : null;
+
+  if (isMobileDevice) {
+    return (
+      <div className={["panel-surface overflow-hidden", fillHeight ? "flex h-full min-h-0 flex-col" : "", className ?? ""].filter(Boolean).join(" ")}>
+        <div className={fillHeight ? "min-h-0 flex-1" : "min-h-0"}>
+          <MobileRecordCards
+            layout="flow"
+            columns={billColumns}
+            rows={pagedRows}
+            rowKey={(row) => row.month}
+            titleKey="month"
+            emptyText={t("creditBillSummary.empty")}
+            onRowClick={(row) => selectBillMonth(row.month)}
+            isRowSelected={(row) => (localSelectedBillMonth ? localSelectedBillMonth === row.month : activeStatementMonth === row.month)}
+            toolbar={(
+              <div className="space-y-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="shrink-0 text-sm font-semibold text-slate-800">{t("creditBill.listTitle")}</span>
+                  <span className="truncate whitespace-nowrap text-xs text-slate-500">
+                    {t("creditBillSummary.cycleCount", { count: localRows.length })}
+                  </span>
+                  {totalPages > 1 ? (
+                    <div className="ml-auto flex shrink-0 items-center gap-0.5">
+                      <button type="button" onClick={() => setPage(1)} disabled={!canPrev} className={pageButtonClass(canPrev, "muted")} title={t("creditBill.firstPage")}>
+                        <ChevronsLeft className="h-3.5 w-3.5" />
+                      </button>
+                      <button type="button" onClick={() => setPage(safePage - 1)} disabled={!canPrev} className={pageButtonClass(canPrev)} title={t("creditBill.prevPage")}>
+                        <ChevronLeft className="h-3 w-3" />
+                      </button>
+                      <span className="px-1 text-xs text-slate-500">{safePage}/{totalPages}</span>
+                      <button type="button" onClick={() => setPage(safePage + 1)} disabled={!canNext} className={pageButtonClass(canNext)} title={t("creditBill.nextPage")}>
+                        <ChevronRight className="h-3 w-3" />
+                      </button>
+                      <button type="button" onClick={() => setPage(totalPages)} disabled={!canNext} className={pageButtonClass(canNext, "muted")} title={t("creditBill.lastPage")}>
+                        <ChevronsRight className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => { void recalcBillCycles(); }}
+                    disabled={recalcBusy}
+                    className="flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-xs text-slate-700 hover:bg-blue-50 hover:text-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${recalcBusy ? "animate-spin" : ""}`} />
+                    {t("creditBill.recalc")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBillingDaySettingsOpen(true)}
+                    disabled={!effectiveBillingDay}
+                    className="flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-xs text-slate-700 hover:bg-blue-50 hover:text-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <CalendarDays className="h-3.5 w-3.5" />
+                    {t("creditBill.billingDaySettings")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={openStatementInstallment}
+                    disabled={!effectiveBillingDay || localRows.length === 0}
+                    className="flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-xs text-slate-700 hover:bg-blue-50 hover:text-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <CalendarClock className="h-3.5 w-3.5" />
+                    {t("creditBillSummary.installment")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { void toggleDisplayFilter("zero"); }}
+                    disabled={displayFilterBusy !== null}
+                    className={`flex h-7 items-center rounded-md border px-2 text-xs disabled:cursor-not-allowed disabled:opacity-60 ${
+                      hideZeroBillsLocal ? "border-blue-300 bg-blue-50 text-blue-700" : "border-slate-200 bg-white text-slate-700"
+                    }`}
+                  >
+                    {t("creditBill.hideZero")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { void toggleDisplayFilter("settled"); }}
+                    disabled={displayFilterBusy !== null}
+                    className={`flex h-7 items-center gap-1 rounded-md border px-2 text-xs disabled:cursor-not-allowed disabled:opacity-60 ${
+                      hideSettledBillsLocal ? "border-blue-300 bg-blue-50 text-blue-700" : "border-slate-200 bg-white text-slate-700"
+                    }`}
+                  >
+                    {displayFilterBusy === "settled" ? <RefreshCw className="h-3 w-3 animate-spin" /> : null}
+                    {t("creditBill.hideSettled")}
+                  </button>
+                  {recalcError ? (
+                    <span className="max-w-[14rem] truncate text-xs text-rose-600" title={recalcError}>{recalcError}</span>
+                  ) : null}
+                </div>
+              </div>
+            )}
+          />
+        </div>
+        <CreditCardBillingDaySettingsDialog
+          open={billingDaySettingsOpen}
+          onClose={() => setBillingDaySettingsOpen(false)}
+          accountId={accountId}
+          billingDay={billingDay}
+          billingDayTxPeriod={billingDayTxPeriod}
+          repaymentDay={repaymentDay}
+          repaymentOffsetDays={repaymentOffsetDays}
+          rules={billingDayRulesLocal}
+          onRulesChanged={setBillingDayRulesLocal}
+        />
+        {exportDialog}
+      </div>
+    );
+  }
 
   return (
     <div className={["panel-surface overflow-hidden", fillHeight ? "flex h-full min-h-0 flex-col" : "", className ?? ""].filter(Boolean).join(" ")}>
@@ -838,52 +1000,7 @@ export function CreditBillSummaryTable({
         rules={billingDayRulesLocal}
         onRulesChanged={setBillingDayRulesLocal}
       />
-      {exportOpen ? (
-        <SimpleModal
-          open={exportOpen}
-          onClose={() => setExportOpen(false)}
-          closeDisabled={exportBusy}
-          title={t("creditBillSummary.exportTitle")}
-          description={t("creditBillSummary.exportDesc")}
-          footer={
-            <button type="button" onClick={() => void exportBillExcel()} className="primary-button h-8 px-3 text-xs" disabled={exportBusy || exportBillOptions.length === 0}>
-              {exportBusy ? t("creditBillSummary.exporting") : t("creditBillSummary.export")}
-            </button>
-          }
-        >
-          <div className="space-y-3">
-            <label className="block">
-              <span className="mb-1 block text-xs font-medium text-slate-600">{t("creditBillSummary.exportStartLabel")}</span>
-              <select
-                value={exportStartMonth}
-                onChange={(event) => setExportStartMonth(event.target.value)}
-                className="form-input"
-              >
-                {exportBillOptions.map((row) => (
-                  <option key={row.month} value={row.month}>
-                    {t("creditBillSummary.exportOption", { month: row.month, start: row.periodStart, end: row.periodEnd })}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="block">
-              <span className="mb-1 block text-xs font-medium text-slate-600">{t("creditBillSummary.exportEndLabel")}</span>
-              <select
-                value={exportEndMonth}
-                onChange={(event) => setExportEndMonth(event.target.value)}
-                className="form-input"
-              >
-                {exportBillOptions.map((row) => (
-                  <option key={row.month} value={row.month}>
-                    {t("creditBillSummary.exportOption", { month: row.month, start: row.periodStart, end: row.periodEnd })}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {exportError ? <div className="rounded bg-red-50 px-3 py-2 text-xs text-red-700">{exportError}</div> : null}
-          </div>
-        </SimpleModal>
-      ) : null}
+      {exportDialog}
       {installmentOpen ? (
         <ModalLayer className="fixed inset-0 flex items-center justify-center bg-slate-900/25 px-4">
           <div className="w-full max-w-lg overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xl">

@@ -94,6 +94,7 @@ async function loadAccountBalanceModes(accountId: string | null | undefined) {
     : null;
   return {
     liabilityAccountMode: isLoanOrSettlementAccountKind(row?.kind),
+    settlementAccountMode: row?.kind === AccountKind.settlement,
     depositAccountMode: row?.kind === AccountKind.deposit || row?.investProductType === "deposit",
   };
 }
@@ -201,6 +202,12 @@ function buildOrderingCtesSql(args: {
   /** 排序账户是贷款 / 往来款时，余额折叠走本金口径（见 liabilityPrincipalForAccountSide）。 */
   liabilityAccountMode?: boolean;
   /**
+   * 排序账户是往来款时，挂在它上面的**非转账**收支按普通账户口径计入余额
+   * （往来款允许直接记收支，贷款不允许）。必须与 account-balance.ts 的
+   * foldBalanceEntry 同口径，否则页头余额与明细首行余额会分叉。
+   */
+  settlementAccountMode?: boolean;
+  /**
    * 排序账户是存款账户时，余额列按存单本金折叠（与 `computeDepositCashValueByAccount`
    * 同口径），而不是把存入/取回的现金流逐笔累加 —— 后者方向是反的。
    */
@@ -225,6 +232,7 @@ function buildOrderingCtesSql(args: {
     timeZone,
     sortAccountId,
     liabilityAccountMode = false,
+    settlementAccountMode = false,
     depositAccountMode = false,
     filters,
     dateRange,
@@ -470,6 +478,17 @@ function buildOrderingCtesSql(args: {
             )
           -- 付息行既不开存单也不关存单；非存单款项同样不进余额（页头已剔除）。
           ELSE 0`;
+  // 往来款项上的非转账收支：与普通账户同口径（toAccountId 侧取含券包全额），
+  // 贷款账户不开放直接记收支，仍直接记 0。见 account-balance.ts foldBalanceEntry。
+  const liabilityNonTransferAmountCase = settlementAccountMode
+    ? Prisma.sql`
+            CASE
+              WHEN c."toAccountId" = CAST(${sortAccountIdValue} AS TEXT)
+                THEN ABS(COALESCE(c."fundArrivalAmount", c."amount"))
+                  + ABS(COALESCE(c."voucherAmount", 0))
+              ELSE c."amount"
+            END`
+    : Prisma.sql`0`;
   const effectiveAmountCase = depositAccountMode
     ? depositAmountCase
     : liabilityAccountMode
@@ -485,9 +504,10 @@ function buildOrderingCtesSql(args: {
               ELSE c."displayAt"
             END
           ) AS TEXT) > ${todayKey} THEN 0
-          -- 贷款 / 往来款：只有 transfer 腿参与，且本金带 source 决定的正负号。
+          -- 贷款 / 往来款：transfer 腿按本金带 source 决定的正负号；
+          -- 往来款还允许直接记收支，这类行按普通账户口径计入。
           -- Mirrors liabilityPrincipalForAccountSide in src/lib/liability.ts.
-          WHEN c."type" <> 'transfer' THEN 0
+          WHEN c."type" <> 'transfer' THEN ${liabilityNonTransferAmountCase}
           WHEN c."source" IN ('liability_borrow_in', 'liability_financed_purchase') THEN -COALESCE(c."principalAmount", ABS(c."amount"))
           WHEN c."source" IN ('liability_repay_out', 'liability_prepay_out') THEN COALESCE(c."principalAmount", ABS(c."amount"))
           WHEN c."source" = 'liability_lend_out' THEN COALESCE(c."principalAmount", ABS(c."amount"))
@@ -739,16 +759,17 @@ export async function queryDetailPage(args: DetailPageQueryArgs): Promise<Detail
   // 只有「单账户 + 逐笔余额」这一条路径需要知道账户类别：贷款 / 往来款的余额
   // 按本金口径折叠、存款账户按存单本金折叠，都与 account-balance.ts 的
   // foldBalanceEntry / computeDepositCashValueByAccount 保持一致。
-  const { liabilityAccountMode, depositAccountMode } =
+  const { liabilityAccountMode, settlementAccountMode, depositAccountMode } =
     args.includeRunningBalances && args.sortAccountId
       ? await loadAccountBalanceModes(args.sortAccountId)
-      : { liabilityAccountMode: false, depositAccountMode: false };
+      : { liabilityAccountMode: false, settlementAccountMode: false, depositAccountMode: false };
   const orderingCtes = buildOrderingCtesSql({
     accountIds,
     householdId: args.householdId,
     timeZone: await getHouseholdTimeZone(args.householdId),
     sortAccountId: args.sortAccountId,
     liabilityAccountMode,
+    settlementAccountMode,
     depositAccountMode,
     filters: args.filters,
     dateRange: args.dateRange,
@@ -926,7 +947,7 @@ export async function queryDetailRunningBalancesForEntries(args: {
   const entryIds = Array.from(new Set(args.entryIds.map((id) => String(id ?? "").trim()).filter(Boolean)));
   if (accountIds.length === 0 || entryIds.length === 0) return {};
 
-  const { liabilityAccountMode, depositAccountMode } =
+  const { liabilityAccountMode, settlementAccountMode, depositAccountMode } =
     await loadAccountBalanceModes(args.sortAccountId);
   const orderingCtes = buildOrderingCtesSql({
     accountIds,
@@ -934,6 +955,7 @@ export async function queryDetailRunningBalancesForEntries(args: {
     timeZone: await getHouseholdTimeZone(args.householdId),
     sortAccountId: args.sortAccountId,
     liabilityAccountMode,
+    settlementAccountMode,
     depositAccountMode,
   });
 
@@ -971,13 +993,14 @@ export async function queryDailyEndBalances(args: {
 }): Promise<Map<string, number>> {
   const accountId = String(args.accountId ?? "").trim();
   if (!accountId) return new Map();
-  const { liabilityAccountMode, depositAccountMode } = await loadAccountBalanceModes(accountId);
+  const { liabilityAccountMode, settlementAccountMode, depositAccountMode } = await loadAccountBalanceModes(accountId);
   const orderingCtes = buildOrderingCtesSql({
     accountIds: [accountId],
     householdId: args.householdId,
     timeZone: await getHouseholdTimeZone(args.householdId),
     sortAccountId: accountId,
     liabilityAccountMode,
+    settlementAccountMode,
     depositAccountMode,
   });
   const rows = await prisma.$queryRaw<Array<{ dayKey: string; runningBalance: unknown }>>(Prisma.sql`
@@ -1019,7 +1042,7 @@ export async function queryDetailOpeningBalanceBefore(args: {
   const beforeYmd = String(args.beforeYmd ?? "").trim();
   if (accountIds.length === 0 || !/^\d{4}-\d{2}-\d{2}$/.test(beforeYmd)) return 0;
 
-  const { liabilityAccountMode, depositAccountMode } =
+  const { liabilityAccountMode, settlementAccountMode, depositAccountMode } =
     await loadAccountBalanceModes(args.sortAccountId);
   const orderingCtes = buildOrderingCtesSql({
     accountIds,
@@ -1027,6 +1050,7 @@ export async function queryDetailOpeningBalanceBefore(args: {
     timeZone: await getHouseholdTimeZone(args.householdId),
     sortAccountId: args.sortAccountId,
     liabilityAccountMode,
+    settlementAccountMode,
     depositAccountMode,
   });
   // rowNumber 越小越新：窗口之前最新的那一行，它的事后余额就是窗口的期初余额。

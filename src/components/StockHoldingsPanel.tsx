@@ -39,6 +39,8 @@ import {
 import { BatchReplacePopoverButton, type BatchReplaceFieldConfig } from "@/components/BatchReplacePopoverButton";
 import { BusinessLinkActionButton } from "@/components/BusinessLinkActionButton";
 import { DetailTablePaginationControls } from "@/components/DetailTablePaginationControls";
+import { useIsMobileDevice } from "@/components/DeviceKindProvider";
+import { MobileRecordCards, MobileSummaryGrid } from "@/components/mobile/MobileRecordCards";
 import { StockHoldingRowActions } from "@/components/StockHoldingRowActions";
 import { RepoLotsTable, type RepoLotRow, type StockRepoPanelData } from "@/components/repo-entry/RepoLotsTable";
 import { HANDSET_HIDDEN_CLASS, ViewExcelImportMenuButton, exportRowsToXlsx } from "@/components/ViewExcelImportMenuButton";
@@ -289,6 +291,7 @@ export function StockHoldingsPanel({
   }>;
 }) {
   const { t } = useI18n();
+  const isMobileDevice = useIsMobileDevice();
   const accountOptionById = useMemo(
     () => new Map(accountOptions.map((option) => [option.id, option])),
     [accountOptions],
@@ -692,7 +695,8 @@ export function StockHoldingsPanel({
   // 「pageSize >= 总行数」隐式表达，现在改成显式的来源，与存款 / 债券视图一致。
   const detailPager = useDetailPagination({
     scopeKey: selectedPosition?.stockCode ?? "",
-    rowCount: detailTableRowCount,
+    // 手机端没有表格回报容量，直接按明细条数给页码上限。
+    rowCount: isMobileDevice ? transactions.length : detailTableRowCount,
   });
   goDetailPageRef.current = detailPager.goPage;
 
@@ -1493,8 +1497,244 @@ export function StockHoldingsPanel({
   ];
   const activePositionTab = repoOpen ? "repo" : showCleared ? "cleared" : "holding";
 
+  /** 手机端明细卡片只铺当前页，翻页仍复用 `detailPager`。 */
+  const mobileTransactions = useMemo(() => {
+    if (detailPager.all) return transactions;
+    const size = detailPager.rows > 0 ? detailPager.rows : transactions.length || 1;
+    const start = Math.max(0, (detailPager.safePage - 1) * size);
+    return transactions.slice(start, start + size);
+  }, [detailPager.all, detailPager.rows, detailPager.safePage, transactions]);
+
+  const toggleTransactionSelection = (key: string, next: boolean) => {
+    setSelectedIds((prev) => {
+      const result = new Set(prev);
+      if (next) result.add(key);
+      else result.delete(key);
+      return result;
+    });
+  };
+
+  const transactionBatchToolbar = batchTargetIds.length > 0 ? (
+    <div className="flex shrink-0 items-center gap-1">
+      <BatchReplacePopoverButton
+        fields={batchFields}
+        targetCount={batchTargetIds.length}
+        targetLabel={t("stockPanel.selected")}
+        buttonTitle={t("common.edit")}
+        buttonClassName="h-6 w-6 rounded border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center [&_svg]:h-3.5 [&_svg]:w-3.5"
+        onApply={applyBatch}
+      />
+      <button
+        type="button"
+        onClick={() => void applyBatchDelete()}
+        disabled={batchDeleting}
+        className="flex h-6 w-6 items-center justify-center rounded border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-40"
+        title={t("stockPanel.deleteSelected")}
+        aria-label={t("stockPanel.deleteSelected")}
+      >
+        <Trash2 className="h-3.5 w-3.5" />
+      </button>
+      <AdvancedDataTableSelectionBadge
+        count={batchTargetIds.length}
+        onClear={() => setSelectedIds(new Set())}
+      />
+    </div>
+  ) : null;
+
+  /** 持仓卡片右上角的「编辑 / 刷新行情」动作，取自列表定义的 actions 列。 */
+  const renderPositionActions = (position: StockPosition, index: number) =>
+    positionColumns.find((column) => column.key === "actions")?.render?.(position, index) ?? null;
+
+  const positionToolbar = (
+    <div data-advanced-table-toolbar className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-left text-xs text-slate-500">
+        {/* 余额后面带上实际资金账户名：多只资金账户并存时，用户才知道这个数字是谁的。 */}
+        <span className="flex h-6 min-w-0 shrink items-center" title={stockCashAccountHoverTitle ?? stockCashAccountName ?? undefined}>
+          <span className="shrink-0">{t("stockPanel.cashBalanceLabel")}</span>
+          {stockCashAccountName ? (
+            <span className="ml-1 max-w-[12rem] truncate text-slate-400">{stockCashAccountName}</span>
+          ) : null}
+          <span className={`ml-2 shrink-0 font-semibold tabular-nums ${pnlClass(cashBalance, isRedUp)}`}>{formatCurrencyMoney(cashBalance, currency)}</span>
+        </span>
+        {repoOpen ? (
+          <span className="flex h-6 shrink-0 items-center gap-3">
+            <span>
+              {t("stockPanel.repoOpenPrincipal")}
+              <span className={`ml-1.5 font-semibold tabular-nums ${pnlClass(repoData?.totalPrincipal ?? 0, isRedUp)}`}>
+                {formatCurrencyMoney(repoData?.totalPrincipal ?? 0, currency)}
+              </span>
+            </span>
+            <span>
+              {t("stockPanel.repoExpectedInterest")}
+              <span className={`ml-1.5 font-semibold tabular-nums ${pnlClass(repoData?.totalExpectedInterest ?? 0, isRedUp)}`}>
+                {formatCurrencyMoney(repoData?.totalExpectedInterest ?? 0, currency)}
+              </span>
+            </span>
+            <span>
+              {t("stockPanel.repoRealized")}
+              <span className={`ml-1.5 font-semibold tabular-nums ${pnlClass(repoData?.totalRealizedProfit ?? 0, isRedUp)}`}>
+                {formatCurrencyMoney(repoData?.totalRealizedProfit ?? 0, currency)}
+              </span>
+            </span>
+            {repoLoading ? <span className="text-[10px] text-slate-400">…</span> : null}
+          </span>
+        ) : null}
+      </div>
+      <div className="flex min-w-0 max-w-full items-center gap-1 overflow-x-auto whitespace-nowrap pb-0.5 text-xs [&>*]:shrink-0">
+        {/* 逆回购页签**不放**卡片内记账按钮（2026-11-12 用户：「逆回购卡片不要显示『记一笔』」）：
+            记账入口统一收敛到右上角胶囊菜单「股票 › 逆回购」，卡片只负责展示存单，
+            同一动作不再有两个入口。 */}
+        {repoOpen ? (
+          // 占款口径就地切换：改完列表的「占款/预计利息」立刻按新口径重算。
+          <label
+            className="flex h-7 items-center gap-1.5 rounded border border-slate-200 bg-white px-2 text-xs text-slate-500"
+            title={t("repoForm.occupiedMode.hint")}
+          >
+            <span className="whitespace-nowrap">{t("repoForm.occupiedMode.label")}</span>
+            <select
+              value={repoOccupiedMode}
+              onChange={(event) => void changeRepoOccupiedMode(event.target.value as RepoOccupiedDaysMode)}
+              className="h-5 cursor-pointer rounded border-0 bg-transparent pr-1 text-xs text-slate-700 outline-none"
+            >
+              <option value="actual">{t("repoForm.occupiedMode.actual")}</option>
+              <option value="term">{t("repoForm.occupiedMode.term")}</option>
+              <option value="arrival_gap">{t("repoForm.occupiedMode.arrival_gap")}</option>
+            </select>
+          </label>
+        ) : (
+          <>
+            <ViewExcelImportMenuButton
+              className={HANDSET_HIDDEN_CLASS}
+              kind="stock"
+              accountId={accountId}
+              stockAccountName={accountLabel}
+              exportItems={[{
+                label: t("viewImport.exportExcel"),
+                onClick: () => void exportStockTransactions(),
+              }]}
+            />
+            <StockFeeRuleSettingsButton accountId={accountId} accountLabel={accountLabel} currency={currency} />
+            <button
+              type="button"
+              onClick={() => void refreshClosingPrices()}
+              disabled={refreshingPrice || positions.length === 0}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-500 transition-colors hover:bg-blue-50 hover:text-blue-600 disabled:cursor-not-allowed disabled:opacity-50"
+              title={t("stockPanel.refreshPriceTitle")}
+              aria-label={t("stockPanel.refreshPriceTitle")}
+            >
+              <RefreshCcw className={`h-3.5 w-3.5 ${refreshingPrice ? "animate-spin" : ""}`} />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                window.dispatchEvent(new CustomEvent("mmh:create-transaction:open", {
+                  detail: {
+                    requestId: `stock-transfer-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+                    source: "launcher",
+                    item: { type: "transfer", remark: t("stockPanel.transfer") },
+                    lockedType: "transfer",
+                    stockTransferMode: true,
+                    stockCashAccountId: stockCashAccountId ?? "",
+                    stockCashAccountName: stockCashAccountName || "",
+                    defaultFromAccountId: "",
+                    defaultToAccountId: stockCashAccountId ?? "",
+                  },
+                }));
+              }}
+              className="h-7 rounded border border-slate-200 bg-white px-2.5 text-xs text-slate-500 hover:bg-blue-50 hover:text-blue-600"
+              title={t("stockPanel.transferTitle")}
+            >
+              {t("stockPanel.transfer")}
+            </button>
+            {refreshMessage ? <span className="px-1 text-[10px] text-slate-500">{refreshMessage}</span> : null}
+          </>
+        )}
+      </div>
+    </div>
+  );
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-transparent p-4 md:p-5">
+    <div className={`flex min-h-0 flex-1 flex-col bg-transparent ${isMobileDevice ? "p-0" : "p-4 md:p-5"}`}>
+      {isMobileDevice ? (
+        /* 手机：持仓/清仓/逆回购卡片在上、明细卡片在下，不分栏、不出现表格。 */
+        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain bg-slate-100 px-3 pb-28 pt-3">
+          <section className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+            <div className="flex items-center gap-1 border-b border-slate-100 px-3 py-2">
+              {positionTabItems.map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => selectPositionTab(tab.id)}
+                  className={`h-6 rounded px-2 text-xs font-medium ${tab.id === activePositionTab ? "bg-blue-50 text-blue-700" : "text-slate-500 hover:text-slate-700"}`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            <div className="border-b border-slate-100 px-3 py-2">{positionToolbar}</div>
+            {repoOpen ? (
+              <RepoLotsTable
+                rows={repoData?.lots ?? []}
+                currency={currency}
+                onEdit={editRepoLot}
+                onDelete={(lot) => void deleteRepoLot(lot)}
+                deletingIds={repoDeletingIds}
+                lockedIds={repoLockedIds}
+              />
+            ) : (
+              <MobileRecordCards
+                layout="flow"
+                className="bg-white"
+                columns={positionColumns}
+                rows={displayPositions}
+                rowKey={(p) => `${positionKey(p)}#${p.clearedDate ?? ""}`}
+                titleKey="stock"
+                headlineKey={showCleared ? "historical" : "marketValue"}
+                emptyText={showCleared ? t("stockPanel.noCleared") : t("stockHoldingReport.empty")}
+                onRowClick={(p) => void loadTransactions(p)}
+                isRowSelected={(p) => positionKey(p) === selectedKey}
+                rowActions={renderPositionActions}
+                summary={positionSummaryRow ? <MobileSummaryGrid summary={positionSummaryRow} columns={positionColumns} /> : undefined}
+              />
+            )}
+          </section>
+
+          {selectedPosition && !repoOpen ? (
+            <section className="rounded-lg border border-slate-200 bg-white">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-3 py-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-1">
+                  {transactionBatchToolbar}
+                  <span className="ml-1 text-sm font-semibold text-slate-800">{t("liabilityShell.tabEntries")}</span>
+                  <span className="min-w-0 truncate text-[11px] text-slate-500">{selectedPosition.name}</span>
+                  <span className="shrink-0 text-[11px] text-slate-400">{t("stockPanel.entryCount", { count: transactions.length })}</span>
+                </div>
+                <DetailTablePaginationControls pager={detailPager} />
+              </div>
+              {transactionsLoading ? (
+                <div className="flex min-h-[120px] items-center justify-center px-3 py-6 text-xs text-slate-500">{t("stockPanel.detailLoading")}</div>
+              ) : transactionsError ? (
+                <div className="flex min-h-[120px] items-center justify-center px-3 py-6 text-xs text-rose-600">{transactionsError}</div>
+              ) : (
+                <MobileRecordCards
+                  layout="flow"
+                  className="bg-white"
+                  columns={transactionColumns}
+                  rows={mobileTransactions}
+                  rowKey={(tx) => tx.id}
+                  titleKey="tradeDate"
+                  headlineKey="cash"
+                  emptyText={t("stockPanel.noTransactions")}
+                  selectable
+                  selectedKeys={selectedIds}
+                  onToggleRow={toggleTransactionSelection}
+                  onRowDoubleClick={(tx) => openEditTransaction(tx)}
+                  rowActions={transactionRowActions}
+                />
+              )}
+            </section>
+          ) : null}
+        </div>
+      ) : (
       <ResizableVerticalSplit
         storageKey={`mmh:stock-shell:${accountId}:split-height`}
         hasLowerPane={!repoOpen && Boolean(selectedPosition)}
@@ -1539,111 +1779,7 @@ export function StockHoldingsPanel({
             信息条与按钮挂 `data-advanced-table-toolbar`：顶部 12px 留白归零、底色取卡片色，
             于是「页签条 → 信息条 → 表头灰带」是同一块底色，不出现第二块背景。 */}
         <div className="ft-card-surface ft-card-surface-fill">
-          <div data-advanced-table-toolbar className="flex shrink-0 flex-wrap items-center justify-between gap-2">
-            <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-left text-xs text-slate-500">
-              {/* 余额后面带上实际资金账户名：多只资金账户并存时，用户才知道这个数字是谁的。 */}
-              <span className="flex h-6 min-w-0 shrink items-center" title={stockCashAccountHoverTitle ?? stockCashAccountName ?? undefined}>
-                <span className="shrink-0">{t("stockPanel.cashBalanceLabel")}</span>
-                {stockCashAccountName ? (
-                  <span className="ml-1 max-w-[12rem] truncate text-slate-400">{stockCashAccountName}</span>
-                ) : null}
-                <span className={`ml-2 shrink-0 font-semibold tabular-nums ${pnlClass(cashBalance, isRedUp)}`}>{formatCurrencyMoney(cashBalance, currency)}</span>
-              </span>
-              {repoOpen ? (
-                <span className="flex h-6 shrink-0 items-center gap-3">
-                  <span>
-                    {t("stockPanel.repoOpenPrincipal")}
-                    <span className={`ml-1.5 font-semibold tabular-nums ${pnlClass(repoData?.totalPrincipal ?? 0, isRedUp)}`}>
-                      {formatCurrencyMoney(repoData?.totalPrincipal ?? 0, currency)}
-                    </span>
-                  </span>
-                  <span>
-                    {t("stockPanel.repoExpectedInterest")}
-                    <span className={`ml-1.5 font-semibold tabular-nums ${pnlClass(repoData?.totalExpectedInterest ?? 0, isRedUp)}`}>
-                      {formatCurrencyMoney(repoData?.totalExpectedInterest ?? 0, currency)}
-                    </span>
-                  </span>
-                  <span>
-                    {t("stockPanel.repoRealized")}
-                    <span className={`ml-1.5 font-semibold tabular-nums ${pnlClass(repoData?.totalRealizedProfit ?? 0, isRedUp)}`}>
-                      {formatCurrencyMoney(repoData?.totalRealizedProfit ?? 0, currency)}
-                    </span>
-                  </span>
-                  {repoLoading ? <span className="text-[10px] text-slate-400">…</span> : null}
-                </span>
-              ) : null}
-            </div>
-            <div className="flex min-w-0 max-w-full items-center gap-1 overflow-x-auto whitespace-nowrap pb-0.5 text-xs [&>*]:shrink-0">
-              {/* 逆回购页签**不放**卡片内记账按钮（2026-11-12 用户：「逆回购卡片不要显示『记一笔』」）：
-                  记账入口统一收敛到右上角胶囊菜单「股票 › 逆回购」，卡片只负责展示存单，
-                  同一动作不再有两个入口。 */}
-              {repoOpen ? (
-                // 占款口径就地切换：改完列表的「占款/预计利息」立刻按新口径重算。
-                <label
-                  className="flex h-7 items-center gap-1.5 rounded border border-slate-200 bg-white px-2 text-xs text-slate-500"
-                  title={t("repoForm.occupiedMode.hint")}
-                >
-                  <span className="whitespace-nowrap">{t("repoForm.occupiedMode.label")}</span>
-                  <select
-                    value={repoOccupiedMode}
-                    onChange={(event) => void changeRepoOccupiedMode(event.target.value as RepoOccupiedDaysMode)}
-                    className="h-5 cursor-pointer rounded border-0 bg-transparent pr-1 text-xs text-slate-700 outline-none"
-                  >
-                    <option value="actual">{t("repoForm.occupiedMode.actual")}</option>
-                    <option value="term">{t("repoForm.occupiedMode.term")}</option>
-                    <option value="arrival_gap">{t("repoForm.occupiedMode.arrival_gap")}</option>
-                  </select>
-                </label>
-              ) : (
-                <>
-                  <ViewExcelImportMenuButton
-                    className={HANDSET_HIDDEN_CLASS}
-                    kind="stock"
-                    accountId={accountId}
-                    stockAccountName={accountLabel}
-                    exportItems={[{
-                      label: t("viewImport.exportExcel"),
-                      onClick: () => void exportStockTransactions(),
-                    }]}
-                  />
-                  <StockFeeRuleSettingsButton accountId={accountId} accountLabel={accountLabel} currency={currency} />
-                  <button
-                    type="button"
-                    onClick={() => void refreshClosingPrices()}
-                    disabled={refreshingPrice || positions.length === 0}
-                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-500 transition-colors hover:bg-blue-50 hover:text-blue-600 disabled:cursor-not-allowed disabled:opacity-50"
-                    title={t("stockPanel.refreshPriceTitle")}
-                    aria-label={t("stockPanel.refreshPriceTitle")}
-                  >
-                    <RefreshCcw className={`h-3.5 w-3.5 ${refreshingPrice ? "animate-spin" : ""}`} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      window.dispatchEvent(new CustomEvent("mmh:create-transaction:open", {
-                        detail: {
-                          requestId: `stock-transfer-${Date.now()}-${Math.random().toString(16).slice(2)}`,
-                          source: "launcher",
-                          item: { type: "transfer", remark: t("stockPanel.transfer") },
-                          lockedType: "transfer",
-                          stockTransferMode: true,
-                          stockCashAccountId: stockCashAccountId ?? "",
-                          stockCashAccountName: stockCashAccountName || "",
-                          defaultFromAccountId: "",
-                          defaultToAccountId: stockCashAccountId ?? "",
-                        },
-                      }));
-                    }}
-                    className="h-7 rounded border border-slate-200 bg-white px-2.5 text-xs text-slate-500 hover:bg-blue-50 hover:text-blue-600"
-                    title={t("stockPanel.transferTitle")}
-                  >
-                    {t("stockPanel.transfer")}
-                  </button>
-                  {refreshMessage ? <span className="px-1 text-[10px] text-slate-500">{refreshMessage}</span> : null}
-                </>
-              )}
-            </div>
-          </div>
+          {positionToolbar}
 
           <div className="min-h-0 flex-1">
             {repoOpen ? (
@@ -1688,28 +1824,7 @@ export function StockHoldingsPanel({
               <div className="flex min-w-0 items-center gap-1 text-sm font-semibold text-slate-800">
                 {batchTargetIds.length > 0 ? (
                   <div className="flex shrink-0 items-center gap-1">
-                    <BatchReplacePopoverButton
-                      fields={batchFields}
-                      targetCount={batchTargetIds.length}
-                      targetLabel={t("stockPanel.selected")}
-                      buttonTitle={t("common.edit")}
-                      buttonClassName="h-6 w-6 rounded border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center [&_svg]:h-3.5 [&_svg]:w-3.5"
-                      onApply={applyBatch}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => void applyBatchDelete()}
-                      disabled={batchDeleting}
-                      className="flex h-6 w-6 items-center justify-center rounded border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-40"
-                      title={t("stockPanel.deleteSelected")}
-                      aria-label={t("stockPanel.deleteSelected")}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                    <AdvancedDataTableSelectionBadge
-                      count={batchTargetIds.length}
-                      onClear={() => setSelectedIds(new Set())}
-                    />
+                    {transactionBatchToolbar}
                     <span className="mx-1 h-4 w-px bg-slate-200" />
                   </div>
                 ) : null}
@@ -1785,6 +1900,7 @@ export function StockHoldingsPanel({
         </div>
       ) : null}
       </ResizableVerticalSplit>
+      )}
     </div>
   );
 }

@@ -1493,6 +1493,8 @@ const DETAIL_LIST_ENTRY_FIELDS: ReadonlySet<string> = new Set([
   "createdAt",
   "updatedAt",
   "entryOrigin",
+  // 合并还款批次：客户端按它把同一次还款的几笔折叠成一行（不是渲染字段的普通列）。
+  "transferGroupId",
   "dayOrder",
   "amount",
   "bookAmount",
@@ -2286,6 +2288,8 @@ export async function GET(req: Request) {
       createdAt: e.createdAt?.toISOString?.() ?? null,
       updatedAt: e.updatedAt?.toISOString?.() ?? null,
       entryOrigin: e.entryOrigin ?? null,
+      // 合并还款批次：同一批转账共用一个 id，前端把被还款账户那侧的几笔折成一行。
+      transferGroupId: e.transferGroupId ?? null,
       dayOrder: e.dayOrder,
       amount: toNumber(e.amount),
       currency: e.currency ?? e.account?.currency ?? e.toAccount?.currency ?? "CNY",

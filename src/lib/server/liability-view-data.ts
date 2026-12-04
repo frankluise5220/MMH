@@ -172,6 +172,8 @@ type LiabilityRepaymentScheduleRow = {
 
 type LiabilityDetailEntry = {
   id: string;
+  /** 合并还款批次：同一次还款的几笔转账共用一个 id，表格据此折叠成一行展示。 */
+  transferGroupId?: string | null;
   date: string;
   typeLabel: string;
   collateralLabel?: string | null;
@@ -296,6 +298,7 @@ function bankLiabilityTransferTypeLabel(source: string | null | undefined, mode:
 
 export type LiabilityMetricEntry = {
   id: string;
+  transferGroupId?: string | null;
   date: Date;
   createdAt: Date;
   dayOrder?: number | null;
@@ -789,6 +792,7 @@ export function buildLiabilityDetailEntriesViewData({
 
     return {
       id: entry.id,
+      transferGroupId: entry.transferGroupId ?? null,
       date: entryDateKey,
       typeLabel: isBalanceReconcile
         ? (entry.source === BALANCE_INITIALIZATION_SOURCE ? "初始余额" : "余额校准")

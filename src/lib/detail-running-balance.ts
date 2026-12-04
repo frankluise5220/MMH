@@ -102,7 +102,10 @@ function applyEntryToRunningBalance(
   if (isFutureBalanceEntry(entry, accountId, todayKey)) return runningBalance;
   if (isLiabilityBalanceAccountKind(accountKind)) {
     if (getBalanceAnchorTarget(entry) != null) return applyBalanceAnchorEntry(runningBalance, entry, accountId);
-    if (entry.type !== "transfer") return runningBalance;
+    if (entry.type !== "transfer") {
+      // 往来款项上的普通收支按普通账户口径计入（与 account-balance.ts 同口径）。
+      return accountKind === "settlement" ? applyBalanceAnchorEntry(runningBalance, entry, accountId) : runningBalance;
+    }
     return runningBalance + liabilityPrincipalForAccountSide(entry, accountId);
   }
   if (isDepositBalanceAccountKind(accountKind)) {
@@ -121,7 +124,8 @@ function runningBalanceContribution(
   if (isFutureBalanceEntry(entry, accountId, todayKey)) return 0;
   if (isLiabilityBalanceAccountKind(accountKind)) {
     if (getBalanceAnchorTarget(entry) != null) return applyBalanceAnchorEntry(0, entry, accountId);
-    return entry.type === "transfer" ? liabilityPrincipalForAccountSide(entry, accountId) : 0;
+    if (entry.type === "transfer") return liabilityPrincipalForAccountSide(entry, accountId);
+    return accountKind === "settlement" ? applyBalanceAnchorEntry(0, entry, accountId) : 0;
   }
   if (isDepositBalanceAccountKind(accountKind)) {
     if (getBalanceAnchorTarget(entry) != null) return applyBalanceAnchorEntry(0, entry, accountId);

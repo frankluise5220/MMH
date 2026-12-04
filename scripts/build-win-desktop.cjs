@@ -470,6 +470,12 @@ function applyRuntimeMigrations(db) {
   // 漏掉会让升级后的桌面库读写明细时报 "no such column: voucherAmount"。
   addColumnIfMissing(db, "transactions", "voucherAmount", "DECIMAL(18,2)");
   addColumnIfMissing(db, "transactions", "voucherSourceEntryId", "TEXT");
+  // 2026-12-02 合并还款批次 id：同一次还款的几笔转账共用一个 id，明细据此折叠成一行。
+  // 与 prisma/migrations/20261202_add_transfer_group_id、build-fnos-package.cjs 的
+  // 20261202_add_transfer_group_id 同义（可空）。漏掉这段：升级后的桌面库读写明细会报
+  // "no such column: transferGroupId"。
+  addColumnIfMissing(db, "transactions", "transferGroupId", "TEXT");
+  db.exec('CREATE INDEX IF NOT EXISTS "transactions_transferGroupId_idx" ON "transactions"("transferGroupId")');
   // 2026-12-04 标签停用：与 prisma/migrations/20261204_add_tag_is_active、
   // build-fnos-package.cjs 的 20261204_add_tag_is_active 同义。存量标签默认启用，
   // 漏掉这段：升级后的桌面库读写标签会报 "no such column: isActive"。
