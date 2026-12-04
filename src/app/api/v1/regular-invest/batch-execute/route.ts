@@ -276,15 +276,17 @@ export async function POST(req: NextRequest) {
     }
     let navCoverageVerified = true;
     if (unverifiedConfirmDates.length > 0) {
+      const from = unverifiedConfirmDates[0]!;
+      const to = unverifiedConfirmDates[unverifiedConfirmDates.length - 1]!;
+      const navStart = Date.now();
       try {
-        const from = unverifiedConfirmDates[0]!;
-        const to = unverifiedConfirmDates[unverifiedConfirmDates.length - 1]!;
         const navList = await fetchHistoricalNavList(plan.fundCode, from, to);
         if (navList.length > 0) await preloadNavListToCache(plan.fundCode, navList);
+        logger.info(`[nav-coverage] ${plan.fundCode} ${from}~${to} 缺 ${unverifiedConfirmDates.length} 个确认日, 回源 ${navList.length} 条, 耗时 ${Date.now() - navStart}ms`, "batch-execute");
       } catch (error) {
         // 回源失败 → 无法证明该日没有净值，保守保留（照常生成记录）
         navCoverageVerified = false;
-        logger.warn(`[nav-coverage] 回源净值失败 ${plan.fundCode} ${unverifiedConfirmDates[0]}~${unverifiedConfirmDates[unverifiedConfirmDates.length - 1]}: ${error instanceof Error ? error.message : String(error)}`, "batch-execute");
+        logger.warn(`[nav-coverage] 回源净值失败 ${plan.fundCode} ${from}~${to}: ${error instanceof Error ? error.message : String(error)}`, "batch-execute");
       }
     }
 
@@ -352,7 +354,8 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // NAV data is read from the cache (the frontend calls /api/v1/fund/preload-nav first to expand the NAV cache)
+    // NAV data is read from the cache; the missing confirm dates were backfilled above
+    // (nav-coverage), so the client no longer preloads the whole range beforehand.
     const category = await resolveCategorySnapshot(prisma, householdId, {
       categoryName: REGULAR_INVEST_CATEGORY_NAME,
       type: "investment",

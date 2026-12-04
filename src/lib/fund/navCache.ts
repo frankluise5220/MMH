@@ -22,51 +22,117 @@ interface NavListItem {
   shzt: string;
 }
 
+/** 东财 lsjz 接口硬性每页 20 条（pageSize 传更大也只返回 20 条）。 */
+const NAV_PAGE_SIZE = 20;
+/** 翻页并发：同一支基金的多页同时取，单页失败不影响其它页。 */
+const NAV_PAGE_CONCURRENCY = 4;
+const NAV_PAGE_TIMEOUT_MS = 12000;
+/** 防御性上限：TotalCount 异常时不至于翻到天荒地老（1000 页 = 2 万条）。 */
+const NAV_MAX_PAGES = 1000;
+
+type NavPageResult = {
+  items: NavListItem[];
+  total: number | null;
+  ok: boolean;
+};
+
+async function fetchNavPage(
+  fundCode: string,
+  startDate: string,
+  endDate: string,
+  pageIndex: number,
+): Promise<NavPageResult> {
+  const url = `http://api.fund.eastmoney.com/f10/lsjz?fundCode=${fundCode}&pageIndex=${pageIndex}&pageSize=${NAV_PAGE_SIZE}&startDate=${startDate}&endDate=${endDate}`;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), NAV_PAGE_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, { headers: NAV_HEADERS, cache: "no-store", signal: controller.signal });
+    if (!res.ok) return { items: [], total: null, ok: false };
+    const text = await res.text();
+    let data: any;
+    try { data = JSON.parse(text); } catch { return { items: [], total: null, ok: false }; }
+
+    const list: { FSRQ: string; DWJZ: string; LJJZ: string; SGZT: string; SHZT: string }[] = data?.Data?.LSJZList ?? [];
+    const totalRaw = Number(data?.Data?.TotalCount);
+    return {
+      items: list.map((item) => ({
+        date: item.FSRQ,
+        nav: parseFloat(item.DWJZ),
+        cumNav: parseFloat(item.LJJZ),
+        sgzt: item.SGZT ?? "",
+        shzt: item.SHZT ?? "",
+      })),
+      total: Number.isFinite(totalRaw) && totalRaw > 0 ? totalRaw : null,
+      ok: true,
+    };
+  } catch {
+    return { items: [], total: null, ok: false };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 /**
- * Batch fetch a fund's historical NAVs (fetches the whole date range at once).
+ * Batch fetch a fund's historical NAVs for the given range.
  * Returns the NAV list sorted by date descending, including purchase/redemption status.
- * The Eastmoney API returns at most 20 items per page; requesting more still returns 20.
+ *
+ * 东财 lsjz 每页只给 20 条：以前一页一页串行翻，一次补几年（几百条 = 几十页）在容器里
+ * 单页 3~4s，能拖到两分钟（2026-12-04 用户报「执行计划任务卡在预加载净值」）。
+ * 现在先取第 1 页拿 TotalCount，剩下几页按 NAV_PAGE_CONCURRENCY 并发取，失败页补重试一次。
  */
 export async function fetchHistoricalNavList(
   fundCode: string,
   startDate: string,
   endDate: string
 ): Promise<NavListItem[]> {
-  const allItems: NavListItem[] = [];
-  let pageIndex = 1;
-  const pageSize = 20;
+  const first = await fetchNavPage(fundCode, startDate, endDate, 1);
+  if (!first.ok && first.items.length === 0) return [];
 
-  while (true) {
-    const url = `http://api.fund.eastmoney.com/f10/lsjz?fundCode=${fundCode}&pageIndex=${pageIndex}&pageSize=${pageSize}&startDate=${startDate}&endDate=${endDate}`;
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 12000);
-    try {
-      const res = await fetch(url, { headers: NAV_HEADERS, cache: "no-store", signal: controller.signal });
-      if (!res.ok) break;
-      const text = await res.text();
-      let data: any;
-      try { data = JSON.parse(text); } catch { break; }
+  const collected = new Map<string, NavListItem>();
+  for (const item of first.items) collected.set(item.date, item);
 
-      const list: { FSRQ: string; DWJZ: string; LJJZ: string; SGZT: string; SHZT: string }[] = data?.Data?.LSJZList ?? [];
-      if (list.length === 0) break;
-      for (const item of list) {
-        allItems.push({
-          date: item.FSRQ,
-          nav: parseFloat(item.DWJZ),
-          cumNav: parseFloat(item.LJJZ),
-          sgzt: item.SGZT ?? "",
-          shzt: item.SHZT ?? "",
-        });
-      }
-      if (list.length < pageSize) break;
+  const pageCount = first.total != null
+    ? Math.min(NAV_MAX_PAGES, Math.max(1, Math.ceil(first.total / NAV_PAGE_SIZE)))
+    : null;
+
+  if (pageCount == null) {
+    // 接口没给 TotalCount：退回逐页串行，直到某页不足 20 条。
+    let pageIndex = 2;
+    let previousSize = first.items.length;
+    while (previousSize >= NAV_PAGE_SIZE && pageIndex <= NAV_MAX_PAGES) {
+      const page = await fetchNavPage(fundCode, startDate, endDate, pageIndex);
+      if (!page.ok) break;
+      for (const item of page.items) collected.set(item.date, item);
+      previousSize = page.items.length;
       pageIndex++;
-    } catch {
-      break;
-    } finally {
-      clearTimeout(timeout);
+    }
+  } else {
+    const pending: number[] = [];
+    for (let pageIndex = 2; pageIndex <= pageCount; pageIndex++) pending.push(pageIndex);
+    let cursor = 0;
+    const failedPages: number[] = [];
+    const workers = Math.min(NAV_PAGE_CONCURRENCY, pending.length);
+    await Promise.all(Array.from({ length: workers }, async () => {
+      while (cursor < pending.length) {
+        const pageIndex = pending[cursor];
+        cursor++;
+        const page = await fetchNavPage(fundCode, startDate, endDate, pageIndex);
+        if (!page.ok) {
+          failedPages.push(pageIndex);
+          continue;
+        }
+        for (const item of page.items) collected.set(item.date, item);
+      }
+    }));
+    // 并发时偶发单页超时/限流：串行补一次，缺一页就等于缺一段净值，宁可多等一次。
+    for (const pageIndex of failedPages) {
+      const page = await fetchNavPage(fundCode, startDate, endDate, pageIndex);
+      if (!page.ok) continue;
+      for (const item of page.items) collected.set(item.date, item);
     }
   }
-  return allItems;
+
+  return Array.from(collected.values()).sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
 }
 
 /**
@@ -337,10 +403,16 @@ const PURCHASE_LIMIT_CACHE = new Map<string, number | null>();
 
 async function fetchPurchaseLimit(fundCode: string): Promise<number | null> {
   if (PURCHASE_LIMIT_CACHE.has(fundCode)) return PURCHASE_LIMIT_CACHE.get(fundCode) ?? null;
+  // 这个 HTML 页只用来补「单日累计购买上限」，拿不到也不影响净值入库。
+  // 以前没有超时：远端连接一旦卡住，整个预加载/补记请求就跟着挂到分钟级
+  // （2026-12-04 用户报「执行计划任务」卡在预加载净值两分钟，东财首包当时 4s+）。
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
   try {
     const res = await fetch(`http://fundf10.eastmoney.com/jjjz_${fundCode}.html`, {
       headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" },
       cache: "no-store",
+      signal: controller.signal,
     });
     const html = await res.text();
     const m = html.match(/\u5355\u65E5\u7D2F\u8BA1\u8D2D\u4E70\u4E0A\u9650(\d+)\u5143/);
@@ -348,8 +420,10 @@ async function fetchPurchaseLimit(fundCode: string): Promise<number | null> {
     PURCHASE_LIMIT_CACHE.set(fundCode, limit);
     return limit;
   } catch {
-    PURCHASE_LIMIT_CACHE.set(fundCode, null);
+    // 失败不缓存，下一次还能重试；但也别把「拿不到」当成「无上限」写进库。
     return null;
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
