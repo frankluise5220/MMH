@@ -17,6 +17,8 @@ function getLocalDevHostnames() {
 const allowedDevOrigins = [
   "localhost",
   "127.0.0.1",
+  // 手机/局域网通过这个域名看本机 dev（Next 会拦截非白名单位的 HMR 请求）。
+  "mmhdev.floatingice.win",
   ...getLocalDevHostnames(),
   ...String(process.env.MMH_ALLOWED_DEV_ORIGINS || "")
     .split(",")
