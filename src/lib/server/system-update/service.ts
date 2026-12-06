@@ -52,6 +52,45 @@ export function getUpdaterSetupHint() {
   return "未配置宿主机更新执行器：请在 docker-compose.yml 同目录的 .env 中设置 MMH_UPDATE_TOKEN（任意长随机字符串，app 与 updater 两个容器取值需一致），然后执行 docker compose up -d app updater 使配置生效，再回到本页重试。";
 }
 
+/**
+ * 「app 连不上 updater 容器」这类连接层错误。
+ *
+ * 它与「镜像源探不通」是两回事：app 的 fetch 抛 `TypeError: fetch failed`（cause 是
+ * ENOTFOUND / ECONNREFUSED / ETIMEDOUT）时，updater 根本没收到请求，五个镜像源一个
+ * 都没被探测。以前这种错误被拼成「已按顺序尝试：fnvps、dockerproxy…」，用户会去
+ * 换镜像源，实际要查的是两个容器还在不在同一网络。
+ */
+const UPDATER_CONNECTION_ERROR_PATTERN =
+  /fetch failed|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|EPIPE|socket hang up|other side closed|UND_ERR_/i;
+const UPDATER_UNREACHABLE_PREFIX = "连不上更新执行器";
+
+function readUpdaterConnectionCode(error: unknown): string {
+  const cause = (error as { cause?: { code?: unknown; message?: unknown } } | null)?.cause;
+  const code = typeof cause?.code === "string" ? cause.code.trim() : "";
+  if (code) return code;
+  const causeMessage = typeof cause?.message === "string" ? cause.message : "";
+  const matched = causeMessage.match(/\b(E[A-Z]{2,}(?:_[A-Z]+)*|UND_ERR_[A-Z_]+)\b/);
+  return matched?.[1] ?? "";
+}
+
+export function isUpdaterConnectionError(error: unknown): boolean {
+  const err = error as { message?: unknown; cause?: { code?: unknown; message?: unknown } } | null;
+  const text = [err?.message, err?.cause?.code, err?.cause?.message]
+    .filter((part): part is string => typeof part === "string")
+    .join(" ");
+  return UPDATER_CONNECTION_ERROR_PATTERN.test(text);
+}
+
+/** 把连接层错误改写成「该查哪里」的说明；非连接层错误返回空串。 */
+export function describeUpdaterConnectionFailure(error: unknown): string {
+  if (!isUpdaterConnectionError(error)) return "";
+  const { url } = getUpdaterConfig();
+  const code = readUpdaterConnectionCode(error);
+  const target = url || "MMH_UPDATER_URL";
+  const reason = `fetch failed${code ? ` · ${code}` : ""}`;
+  return `${UPDATER_UNREACHABLE_PREFIX}（updater）：app 容器访问 ${target} 失败（${reason}）。这一轮镜像源根本没有被探测，不是镜像或版本的问题。请在宿主机执行 docker compose ps 确认 updater 容器在运行、且与 app 在同一 Docker 网络，再执行 docker compose up -d app updater 后重试。`;
+}
+
 export async function callUpdater(path: string, init?: RequestInit, timeoutMs = UPDATER_DEFAULT_TIMEOUT_MS) {
   const { url, token } = getUpdaterConfig();
   if (!url || !token) {
@@ -79,6 +118,8 @@ export async function callUpdater(path: string, init?: RequestInit, timeoutMs = 
     if ((error as { name?: string })?.name === "AbortError") {
       throw new Error("更新执行器响应超时");
     }
+    const connectionFailure = describeUpdaterConnectionFailure(error);
+    if (connectionFailure) throw new Error(connectionFailure);
     throw error;
   } finally {
     clearTimeout(timer);
@@ -209,7 +250,7 @@ export function compareReleaseVersions(a: { parts: number[] }, b: { parts: numbe
   return 0;
 }
 
-type ImageVersionSpeedResult = {
+export type ImageVersionSpeedResult = {
   source?: string;
   image?: string;
   ok?: boolean;
@@ -348,6 +389,44 @@ function getComparableShortCommit(value: string | undefined) {
   return commit.slice(0, 7);
 }
 
+/**
+ * 镜像检查失败的文案（设置页与通知栏共用一套，别再各写一份）。
+ *
+ * 三种情况必须分开说，否则用户会照着错的方向修：
+ * - app 连不上 updater：`callUpdater` 已写成整句「连不上更新执行器……」，原样透传；
+ * - updater 连得上、但它连不上任何镜像站（容器内 DNS / 出网异常）：说的是执行器
+ *   的网络，而不是「已尝试五个源」；
+ * - 其余：逐个源都失败，列出尝试顺序与首个原始错误。
+ */
+export function describeImageVersionFailure(
+  results: ImageVersionSpeedResult[],
+  sourceOrder: string[],
+  error?: unknown,
+) {
+  const attempted = results.filter((result) => result?.source);
+  const raw = String(
+    attempted.map((result) => result?.error).find((message) => message) ||
+      (error instanceof Error ? error.message : error ? String(error) : ""),
+  ).trim();
+  if (raw.startsWith(UPDATER_UNREACHABLE_PREFIX)) return raw;
+
+  const dnsFailed = /lookup |no such host|i\/o timeout|server misbehaving|name resolution|ECONNREFUSED/i.test(raw);
+  if (dnsFailed) {
+    return raw
+      ? `无法解析更新源域名（这台机器的 DNS 不可用）：请先恢复 NAS / 路由器的 DNS 解析，或在 docker-compose.yml 给 updater 增加 extra_hosts 指向镜像站 IP 后重启该容器，再重试。（原始错误：${raw.slice(0, 200)}）`
+      : "无法解析更新源域名（这台机器的 DNS 不可用）：请先恢复 NAS / 路由器的 DNS 解析，或在 docker-compose.yml 给 updater 增加 extra_hosts 指向镜像站 IP 后重启该容器，再重试。";
+  }
+
+  // 每个源都倒在连接层：不是某个镜像站挂了，而是 updater 容器整体出不了网。
+  const allConnectionErrors =
+    attempted.length > 0 &&
+    attempted.every((result) => isUpdaterConnectionError({ message: String(result.error ?? "") }));
+  const summary = allConnectionErrors
+    ? "更新执行器连不上任何镜像站（updater 容器内的 DNS 或出网异常）：请检查该容器的 DNS（docker exec mmh-updater cat /etc/resolv.conf）与宿主机的出网，再重试。"
+    : `镜像版本检查失败或超时，已按顺序尝试：${sourceOrder.join("、")}`;
+  return raw ? `${summary}（原始错误：${raw.slice(0, 200)}）` : summary;
+}
+
 function unavailableNotice(
   deploymentTarget: DeploymentTarget,
   source: "image" | "release",
@@ -392,7 +471,7 @@ async function checkImageUpdateNotice(): Promise<UpdateNotice> {
   try {
     data = await requestImageVersionSpeed(imageSourceConfig);
   } catch (error) {
-    return unavailableNotice(target, "image", error instanceof Error ? error.message : String(error));
+    return unavailableNotice(target, "image", describeImageVersionFailure([], sourceOrder, error));
   }
 
   const results = Array.isArray(data?.results) ? (data.results as ImageVersionSpeedResult[]) : [];
@@ -401,17 +480,9 @@ async function checkImageUpdateNotice(): Promise<UpdateNotice> {
     .map((source) => resultBySource.get(source))
     .find((result) => result?.ok && (result.version?.revision || result.version?.commit || result.version?.digest));
   if (!selected) {
-    // 失败原因要能直接指向「网络」还是「镜像」，否则用户只会看到「检查失败」。
-    // DNS 故障（NAS 的 resolv.conf 失效、53 端口被拦）在实测里最长见：
-    // updater 报 `dial tcp: lookup <host> on 127.0.0.11:53: i/o timeout`。
-    const attempted = sourceOrder.map((source) => resultBySource.get(source)).filter(Boolean);
-    const rawError = String(attempted.find((result) => result?.error)?.error || "").trim();
-    const dnsFailed = /lookup |no such host|i\/o timeout|server misbehaving|name resolution|ECONNREFUSED/i.test(rawError);
-    const summary = dnsFailed
-      ? "无法解析更新源域名（这台机器的 DNS 不可用）：请先恢复 NAS / 路由器的 DNS 解析，或在 docker-compose.yml 给 updater 加 extra_hosts 指向镜像站 IP 后重启该容器，再重试。"
-      : `镜像版本检查失败或超时，已按顺序尝试：${sourceOrder.join("、")}`;
-    const detail = rawError ? `${summary}（原始错误：${rawError.slice(0, 200)}）` : summary;
-    return unavailableNotice(target, "image", detail);
+    // 失败原因要能直接指向「连不上执行器」「执行器出不了网」还是「某个镜像站」，
+    // 否则用户只会看到「检查失败」，然后去换一个并不相关的镜像源。
+    return unavailableNotice(target, "image", describeImageVersionFailure(results, sourceOrder));
   }
 
   const remoteVersionObj = selected.version ?? {};
