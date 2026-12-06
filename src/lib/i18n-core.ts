@@ -2,9 +2,10 @@
 // languages, and translate(). No "use client" so server components can import it.
 //
 // Only zh-CN is bundled into the client. en-US / ja-JP live in ./i18n/*.ts and
-// reach the browser only when the display-language setting selects them, either
-// through the bootstrap <script src="/api/v1/i18n/catalog?lang=…"> the root
-// layout adds, or through loadCatalog() after a switch in 设置 → 显示.
+// are handed to the client as a prop of I18nProvider by the root layout (per
+// request, so SSR and hydration agree), or pulled in by loadCatalog() after the
+// language is switched in 设置 → 显示. The server registers both once at startup
+// (src/lib/server/i18n-catalogs.ts) for server-rendered copy.
 import type { DisplayLanguage } from "@/lib/client/appPreferences";
 
 const I18N_MESSAGES = {
@@ -7521,58 +7522,58 @@ const I18N_MESSAGES = {
 
 export type I18nKey = keyof typeof I18N_MESSAGES["zh-CN"];
 
-type Catalog = Record<string, string>;
+export type Catalog = Record<string, string>;
 
 /**
- * en-US / ja-JP catalogs registered at runtime. On the server this is filled by
- * src/lib/server/i18n-catalogs.ts before any render; on the client by the
- * bootstrap script above or by loadCatalog().
+ * en-US / ja-JP catalogs. On the server they are registered once per process by
+ * src/lib/server/i18n-catalogs.ts (all languages, so `translate(language, …)` is
+ * always right); on the client they are cached here the first time a language is
+ * loaded, so switching back and forth does not refetch.
  */
 const RUNTIME_CATALOGS: Record<string, Catalog> = {};
-
-declare global {
-  interface Window {
-    // Set by the root layout only for non-zh languages. Reading it at module
-    // init keeps the first client render identical to the server HTML, so a
-    // language switch never flashes Chinese and hydration never mismatches.
-    __MMH_I18N__?: Record<string, Catalog>;
-  }
-}
-
-if (typeof window !== "undefined" && window.__MMH_I18N__) {
-  for (const [language, messages] of Object.entries(window.__MMH_I18N__)) {
-    if (messages && typeof messages === "object") RUNTIME_CATALOGS[language] = messages;
-  }
-}
 
 export function registerCatalog(language: DisplayLanguage, messages: Catalog) {
   RUNTIME_CATALOGS[language] = messages;
 }
 
-export function hasCatalog(language: DisplayLanguage) {
-  return language === "zh-CN" || Boolean(RUNTIME_CATALOGS[language]);
+export function getCatalog(language: DisplayLanguage): Catalog | undefined {
+  return RUNTIME_CATALOGS[language];
 }
 
 /**
  * Pull one non-default catalog in. Each catalog is its own async chunk, so the
  * client only ever downloads the language the user picked in settings.
  */
-export async function loadCatalog(language: DisplayLanguage) {
-  if (hasCatalog(language)) return;
-  const module =
+export async function loadCatalog(language: DisplayLanguage): Promise<Catalog | undefined> {
+  if (language === "zh-CN") return undefined;
+  const cached = RUNTIME_CATALOGS[language];
+  if (cached) return cached;
+  // `module` is a reserved name for the Next.js linter; keep the local binding
+  // explicit to avoid that rule firing.
+  const loadedModule =
     language === "ja-JP"
       ? await import("@/lib/i18n/ja-JP")
       : language === "en-US"
         ? await import("@/lib/i18n/en-US")
         : null;
-  if (module) RUNTIME_CATALOGS[language] = module.default;
+  if (!loadedModule) return undefined;
+  RUNTIME_CATALOGS[language] = loadedModule.default;
+  return loadedModule.default;
 }
 
-export function translate(language: DisplayLanguage, key: string, params?: Record<string, string | number>) {
+/**
+ * Translate against an explicit catalog (the one the provider received as a
+ * prop). Missing keys — en-US / ja-JP are not complete mirrors of zh-CN — fall
+ * back to the Chinese source string, which is what the badges used to do.
+ */
+export function translateFrom(catalog: Catalog | null | undefined, key: string, params?: Record<string, string | number>) {
   const typedKey = key as I18nKey;
-  const template =
-    RUNTIME_CATALOGS[language]?.[key] ?? I18N_MESSAGES["zh-CN"][typedKey] ?? key;
+  const template = catalog?.[key] ?? I18N_MESSAGES["zh-CN"][typedKey] ?? key;
   if (!params) return template;
   if (typeof template !== "string") return template;
   return template.replace(/\{(\w+)\}/g, (match, name) => (name in params ? String(params[name]) : match));
+}
+
+export function translate(language: DisplayLanguage, key: string, params?: Record<string, string | number>) {
+  return translateFrom(RUNTIME_CATALOGS[language], key, params);
 }

@@ -1,12 +1,12 @@
 "use client";
 
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   APP_PREFS_EVENT,
   getDisplayLanguagePreference,
   type DisplayLanguage,
 } from "@/lib/client/appPreferences";
-import { hasCatalog, loadCatalog, translate } from "@/lib/i18n-core";
+import { getCatalog, loadCatalog, translateFrom, type Catalog } from "@/lib/i18n-core";
 
 type I18nValue = {
   language: DisplayLanguage;
@@ -15,28 +15,41 @@ type I18nValue = {
 
 export const I18nContext = createContext<I18nValue | null>(null);
 
-// Client provider seeded with the server-resolved display language (read from
-// the mmh_display_language cookie by the root layout). Seeding the initial
-// state means SSR HTML and the first client render agree on the language, so a
-// page refresh does not flash the default language (zh-CN) before the cookie is
-// read after mount. The provider keeps listening for preference changes so a
-// language switch updates every consumer live and keeps <html lang> in sync.
+/**
+ * Client provider seeded with the server-resolved display language and, for
+ * en-US / ja-JP, with that language's catalog as a prop.
+ *
+ * Only the zh-CN table is part of the client bundle. The other two are ~520 KB
+ * each, so the root layout ships just the one the request asks for; handing it
+ * over as a prop (instead of a client-side fetch) is what keeps the very first
+ * client render identical to the SSR HTML — no Chinese flash, no hydration
+ * mismatch. Switching the language in 设置 → 显示 lazily imports the target
+ * table and keeps it cached for the rest of the session.
+ */
 export function I18nProvider({
   initialLanguage,
+  initialCatalog,
   children,
 }: {
   initialLanguage: DisplayLanguage;
+  initialCatalog?: Catalog;
   children: ReactNode;
 }) {
   const [language, setLanguage] = useState<DisplayLanguage>(initialLanguage);
-  // Bumped when a lazily imported catalog lands, so every consumer re-renders
-  // with the new table instead of keeping the zh-CN fallback.
-  const [catalogRevision, setCatalogRevision] = useState(0);
+  // The catalog state remembers which language it belongs to, so a switch can
+  // never pair the old table with the new language for even one render.
+  const [loaded, setLoaded] = useState<{ language: DisplayLanguage; catalog?: Catalog }>({
+    language: initialLanguage,
+    catalog: initialCatalog,
+  });
 
   useEffect(() => {
     function syncLanguage() {
       const next = getDisplayLanguagePreference();
       setLanguage(next);
+      // 语言没变时绝不能重写 loaded：首屏那份是 layout 传进来的 prop，
+      // 运行期注册表里还没有它，覆盖掉会让客户端白下载一次字典 chunk。
+      setLoaded((prev) => (prev.language === next ? prev : { language: next, catalog: getCatalog(next) }));
       document.documentElement.lang = next;
     }
     syncLanguage();
@@ -44,30 +57,28 @@ export function I18nProvider({
     return () => window.removeEventListener(APP_PREFS_EVENT, syncLanguage);
   }, []);
 
-  // en-US / ja-JP are not part of the client bundle (only zh-CN is). The root
-  // layout's bootstrap script already registered the language picked at load
-  // time, so this normally runs only after a switch in 设置 → 显示.
+  // A switch that was not preloaded (e.g. another tab, or a preference synced
+  // from the server) renders with the zh-CN fallback until this resolves.
   useEffect(() => {
-    if (hasCatalog(language)) return;
+    if (language === "zh-CN" || (loaded.language === language && loaded.catalog)) return;
     let cancelled = false;
-    void loadCatalog(language).then(() => {
-      if (!cancelled) setCatalogRevision((value) => value + 1);
+    void loadCatalog(language).then((catalog) => {
+      if (!cancelled && catalog) setLoaded({ language, catalog });
     });
     return () => {
       cancelled = true;
     };
-  }, [language]);
+  }, [language, loaded]);
+
+  const activeCatalog = loaded.language === language ? loaded.catalog : undefined;
 
   const value = useMemo<I18nValue>(
     () => ({
       language,
-      t: (key: string, params?: Record<string, string | number>) => translate(language, key, params),
+      t: (key: string, params?: Record<string, string | number>) => translateFrom(activeCatalog, key, params),
     }),
-    // catalogRevision is a signal, not a used value: the table lives outside
-    // React, and without this dependency t() would keep returning Chinese.
-    [language, catalogRevision],
+    [language, activeCatalog],
   );
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
 }
-

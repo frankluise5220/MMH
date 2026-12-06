@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { Eye, EyeOff } from "lucide-react";
 
 import {
   APP_PREFS_EVENT,
@@ -13,17 +14,10 @@ import { useI18n } from "@/lib/i18n";
 /**
  * 投资账户页的「隐藏零余额账户」开关。
  *
- * 过滤在服务端完成（cookie 镜像），这里只负责改偏好并 refresh，
- * 桌面与手机共用同一份列表口径。
+ * 过滤在服务端完成（cookie 镜像），这里只负责改偏好并 refresh。
+ * 按首页的习惯做成固定栏里的图标按钮：不额外占一行，桌面页头与手机顶栏同一位。
  */
-export function InvestmentsHideZeroToggle({
-  initialChecked,
-  variant = "compact",
-}: {
-  initialChecked: boolean;
-  /** card = 手机端整行卡片，compact = 桌面页头小勾选。 */
-  variant?: "compact" | "card";
-}) {
+export function InvestmentsHideZeroToggle({ initialChecked }: { initialChecked: boolean }) {
   const { t } = useI18n();
   const router = useRouter();
   const [checked, setChecked] = useState(initialChecked);
@@ -34,37 +28,27 @@ export function InvestmentsHideZeroToggle({
     return () => window.removeEventListener(APP_PREFS_EVENT, sync);
   }, []);
 
-  const handleChange = (next: boolean) => {
+  const handleToggle = () => {
+    const next = !checked;
     setChecked(next);
     setInvestmentsHideZeroPreference(next);
     router.refresh();
   };
 
-  const checkbox = (
-    <input
-      type="checkbox"
-      checked={checked}
-      onChange={(event) => handleChange(event.target.checked)}
-      className="h-4 w-4 shrink-0 accent-indigo-600"
-    />
-  );
-
-  if (variant === "card") {
-    return (
-      <label className="flex min-h-14 items-center gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2 shadow-sm">
-        <span className="min-w-0 flex-1">
-          <span className="block text-sm font-semibold text-slate-900">{t("settings.display.hideZero")}</span>
-          <span className="mt-0.5 block text-xs text-slate-500">{t("investments.hideZeroHint")}</span>
-        </span>
-        {checkbox}
-      </label>
-    );
-  }
-
   return (
-    <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-600">
-      <span>{t("settings.display.hideZero")}</span>
-      {checkbox}
-    </label>
+    <button
+      type="button"
+      onClick={handleToggle}
+      aria-pressed={checked}
+      aria-label={t("settings.display.hideZero")}
+      title={`${t("settings.display.hideZero")} · ${t("investments.hideZeroHint")}`}
+      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-colors ${
+        checked
+          ? "border-indigo-200 bg-indigo-50 text-indigo-600"
+          : "border-slate-200 bg-white text-slate-400 hover:text-slate-600"
+      }`}
+    >
+      {checked ? <EyeOff size={16} /> : <Eye size={16} />}
+    </button>
   );
 }

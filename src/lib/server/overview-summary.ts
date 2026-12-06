@@ -112,6 +112,16 @@ export type AccountTypeTotals = {
   liquidAssets: number;
   liabilities: number;
   dailyNetWorth: number;
+  /**
+   * 资金类账户合计 = 现金 + 借记卡 + 电子钱包 + 存款（与侧边栏「资产」分组、
+   * /assets 页的 ASSET_KINDS 同一口径，不含「其他资产」）。
+   *
+   * 与 `dailyNetWorth` 的区别：后者是「日常口径的净财富」（还加了往来款应收、
+   * 减了贷款与信用卡已用），用在「总净值」的拆解上；而「资金账户」这张卡
+   * 只表示资金类账户本身（2026-12-06 用户：「资金账户卡片就是资金类账户，
+   * 不要包括往来款、贷款、投资、保险」）。
+   */
+  dailyAccountsTotal: number;
   totalNetWorth: number;
 };
 
@@ -724,6 +734,10 @@ export async function computeOverviewSummary(
   const liquidAssets = cash + bankDebit + ewallet + deposit + Math.max(0, other);
   const liabilities = loan + creditUsedTotal;
   const dailyNetWorth = liquidAssets + loanReceivable + Math.min(0, other) - liabilities;
+  // 「资金账户」卡片的数字：只把这些账户自己加起来，负数照算（现金透支就是负的），
+  // 不掺往来款、不抵贷款/信用卡、不含「其他资产」—— 那是「总净值」的算法，不是
+  // 资金账户的余额。
+  const dailyAccountsTotal = cash + bankDebit + ewallet + deposit;
   const dailyAssetDistribution = buildDistribution(dailyAccountList, language);
 
   const investBalByAccountId = await computeInvestBalances(ctx);
@@ -910,6 +924,7 @@ export async function computeOverviewSummary(
     liquidAssets,
     liabilities,
     dailyNetWorth,
+    dailyAccountsTotal,
     totalNetWorth,
   };
 

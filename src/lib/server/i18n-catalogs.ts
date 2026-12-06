@@ -10,11 +10,11 @@ import jaJP from "@/lib/i18n/ja-JP";
  * three languages (≈1.5 MB) just to show one. The server, however, renders in
  * whichever language the request asks for, so it registers en-US / ja-JP here
  * once per process. Anything imported before the first render keeps SSR copy in
- * the right language; the client gets the same tables from
- * /api/v1/i18n/catalog (see app/layout.tsx) or from loadCatalog().
+ * the right language.
  *
  * Do not import this from a client component: it would drag both tables back
- * into the browser bundle.
+ * into the browser bundle. The browser gets the active language from the
+ * I18nProvider prop (see src/app/layout.tsx) or from loadCatalog().
  */
 registerCatalog("en-US", enUS);
 registerCatalog("ja-JP", jaJP);

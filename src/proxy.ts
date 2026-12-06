@@ -24,9 +24,6 @@ const PUBLIC_PATHS = [
   "/login",
   "/api/health",
   "/api/v1/auth",
-  // 非中文（en-US / ja-JP）字典的引导脚本：登录页本身也要按语言渲染，
-  // 此时还没有会话，必须放行，否则客户端会退回中文并与服务端 HTML 不一致。
-  "/api/v1/i18n",
   "/api/v1/settings/catalog",
   "/api/v1/settings/system",
   "/_next",
