@@ -128,6 +128,19 @@ expect(
   /const requiresInstaller = [^;]*MMH_REQUIRES_INSTALLER/.test(buildScript),
   "mmh-app-latest.json must default to the file-level channel and only force the installer channel via MMH_REQUIRES_INSTALLER (the escape hatch for a shell whose own swap is broken, e.g. 0.1.79).",
 );
+// 2026-12-06：清单只声明「最低 Electron」（electronMin），不再写精确版本。
+// 精确相等会把 0.1.92 的 44.2.0 外壳挡在 0.1.93/0.1.94 的 44.3.0 payload 之外，
+// 而那份 payload 实测能在 44.2.0 外壳上启动 —— 结果就是每台旧机都被迫重装。
+// 下限只在 payload 真的需要更新运行时时抬高，并且要先用旧外壳验过。
+expect(
+  /const manifest = \{[\s\S]{0,200}electronMin: payloadMinElectron,/.test(buildScript) &&
+    !/^\s*electron: electronVersion,/m.test(buildScript),
+  "mmh-app-latest.json must declare electronMin (a runtime floor), never an exact electron pin: an exact pin forces every patch-level bump through the installer.",
+);
+expect(
+  /manifest\.electronMin/.test(appUpdater) && /manifest\.electron\b/.test(appUpdater),
+  "app-updater.cjs must honour electronMin as a floor and keep the legacy exact electron pin for old manifests.",
+);
 // 2026-10-28 实测事故：PATH 里 Git Bash 的 GNU tar 排在前面时，`tar -a -c -f x.zip`
 // 不认 zip，只吐一个未压缩的 tar 却仍叫 .zip（93.7 MB payload -> 96.8 MB，且
 // Expand-Archive 打不开）。必须用 System32 的 bsdtar，并校验 PK 头。

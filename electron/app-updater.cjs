@@ -8,10 +8,16 @@
 // node_modules + the SQLite bootstrap. Replacing that directory and relaunching
 // Electron is the entire update.
 //
-// What it deliberately does NOT cover: MMH.exe itself (Electron/Chromium). A
-// release that needs a new Electron version cannot be delivered as files, so the
-// manifest marks it `requiresInstaller` and the caller falls back to the NSIS
-// channel with an explicit "该版本必须重新安装" prompt.
+// What it deliberately does NOT cover: MMH.exe itself (Electron/Chromium). The
+// payload is only `resources\app` (the Next server), so a shell on the same Node
+// runtime can still run it after a patch/minor Electron bump. The manifest
+// therefore declares `electronMin` — a floor, not an exact pin — and only a
+// payload that genuinely needs a newer runtime (or `requiresInstaller`) sends the
+// user through the NSIS installer with the explicit "该版本必须重新安装" prompt.
+// An exact `electron` field is still honoured when a feed carries one (legacy
+// manifests or a deliberate pin), but the build never emits it: an exact match
+// is what forced 0.1.92's 44.2.0 shell to reinstall for 0.1.93/0.1.94's 44.3.0
+// payload even though that payload boots there (verified 2026-12-06).
 //
 // Invariants (do not break them):
 //   * Nothing is destroyed until a verified extraction exists on disk. Every
@@ -150,10 +156,20 @@ function evaluateManifest({ manifest, runtimeVersion, electronVersion, appId }) 
     return { mode: "unusable", reason: "appId mismatch" };
   }
   if (compareVersions(target, runtimeVersion) <= 0) return { mode: "latest" };
-  // A new Electron/Chromium cannot be delivered by replacing resources\app.
   if (manifest.requiresInstaller) return { mode: "installer", reason: "requiresInstaller" };
+  // Legacy exact pin: honoured but never emitted by the build (see the header).
   if (manifest.electron && electronVersion && manifest.electron !== electronVersion) {
     return { mode: "installer", reason: "electron " + manifest.electron + " != " + electronVersion };
+  }
+  // Runtime floor: the payload needs at least this Electron (older shells lack
+  // the Node runtime it was built against). A same-major patch/minor bump keeps
+  // the Node runtime and N-API ABI, so it stays on the file-level path.
+  if (
+    manifest.electronMin &&
+    electronVersion &&
+    compareVersions(manifest.electronMin, electronVersion) > 0
+  ) {
+    return { mode: "installer", reason: "electron " + electronVersion + " < " + manifest.electronMin };
   }
   if (!manifest.url || !manifest.sha512) {
     return { mode: "installer", reason: "manifest without url/sha512" };
