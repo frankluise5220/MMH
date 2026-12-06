@@ -1,7 +1,8 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { ChevronDown } from "lucide-react";
 
 import { formatMoneyYuan, formatPercent } from "@/lib/format";
 import { pnlClassFromRedUp } from "@/lib/client/colors";
@@ -66,12 +67,25 @@ type InvestmentRow = {
   label: string;
   hoverTitle?: string;
   productType: string;
+  institutionName: string;
   marketValue: number;
   totalCost: number;
   floatingPnL: number;
   floatingRate: number;
+  /** 保险这类没有成本/浮盈口径的账户传 false，卡片只显示市值。 */
+  showPerformance?: boolean;
   href: string;
 };
+
+type MobileGroupMode = "type" | "institution";
+
+const GROUP_MODE_STORAGE_KEY = "mmh_investments_group_mode";
+const COLLAPSED_STORAGE_KEYS: Record<MobileGroupMode, string> = {
+  type: "mmh_investments_collapsed_types",
+  institution: "mmh_investments_collapsed_institutions",
+};
+
+export type MobileInvestmentsTab = { href: string; label: string; active?: boolean };
 
 export function MobileInvestments({
   rows,
@@ -82,6 +96,7 @@ export function MobileInvestments({
   hideZero,
   hiddenCount,
   isRedUp,
+  tabs,
 }: {
   rows: InvestmentRow[];
   details: MobileInvestmentAccountDetail[];
@@ -91,12 +106,58 @@ export function MobileInvestments({
   hideZero: boolean;
   hiddenCount: number;
   isRedUp: boolean;
+  tabs?: MobileInvestmentsTab[];
 }) {
   const { t } = useI18n();
+  const tabItems: MobileInvestmentsTab[] = tabs ?? [
+    { href: "/investments", label: t("overview.investmentOverview"), active: true },
+    { href: "/regular-invest", label: t("mobileInvestments.regularInvest") },
+  ];
   const valueClass = (value: number) => pnlClassFromRedUp(value, isRedUp, "softDark");
   const [selectedAccountId, setSelectedAccountId] = useState(rows[0]?.id ?? "");
   const [selectedFundKey, setSelectedFundKey] = useState("");
   const [showTransactions, setShowTransactions] = useState(false);
+  // 账户卡片可按产品类型或机构分组；分组方式与各组的收起状态都记在本地。
+  // null = 没有本地记录，按「默认全部收起」处理。
+  const [groupMode, setGroupMode] = useState<MobileGroupMode>("type");
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<MobileGroupMode, string[] | null>>({ type: null, institution: null });
+  useEffect(() => {
+    try {
+      const storedMode = window.localStorage.getItem(GROUP_MODE_STORAGE_KEY);
+      if (storedMode === "type" || storedMode === "institution") setGroupMode(storedMode);
+      const readList = (key: string) => {
+        const parsed = JSON.parse(window.localStorage.getItem(key) ?? "null");
+        return Array.isArray(parsed) ? parsed.filter((value): value is string => typeof value === "string") : null;
+      };
+      setCollapsedGroups({
+        type: readList(COLLAPSED_STORAGE_KEYS.type),
+        institution: readList(COLLAPSED_STORAGE_KEYS.institution),
+      });
+    } catch {
+      // 读不到就保持默认全部收起，不影响页面。
+    }
+  }, []);
+  function changeGroupMode(mode: MobileGroupMode) {
+    setGroupMode(mode);
+    try {
+      window.localStorage.setItem(GROUP_MODE_STORAGE_KEY, mode);
+    } catch {
+      // 隐私模式写不进去，忽略。
+    }
+  }
+  function toggleGroup(label: string) {
+    setCollapsedGroups((prev) => {
+      // 首次操作时先把「默认全部收起」落成显式列表，再翻转这一组。
+      const list = prev[groupMode] ?? groups.map((group) => group.label);
+      const next = list.includes(label) ? list.filter((value) => value !== label) : [...list, label];
+      try {
+        window.localStorage.setItem(COLLAPSED_STORAGE_KEYS[groupMode], JSON.stringify(next));
+      } catch {
+        // 隐私模式写不进去，忽略。
+      }
+      return { ...prev, [groupMode]: next };
+    });
+  }
 
   const detailMap = useMemo(() => new Map(details.map((detail) => [detail.accountId, detail])), [details]);
   const selectedAccount = rows.find((row) => row.id === selectedAccountId) ?? rows[0] ?? null;
@@ -109,6 +170,31 @@ export function MobileInvestments({
     ];
   }, [selectedDetail]);
   const selectedFund = fundOptions.find((item) => item.key === selectedFundKey) ?? fundOptions[0];
+
+  /** 账户卡片按产品类型或机构做第二层分组，并给出每组小计。 */
+  const groups = useMemo(() => {
+    const labelOf = (row: InvestmentRow) => (groupMode === "type" ? row.productType : row.institutionName);
+    const map = new Map<string, InvestmentRow[]>();
+    for (const row of rows) {
+      const label = labelOf(row);
+      const list = map.get(label) ?? [];
+      list.push(row);
+      map.set(label, list);
+    }
+    return [...map.entries()]
+      .map(([label, groupRows]) => ({
+        label,
+        rows: groupRows
+          .slice()
+          .sort((a, b) => Math.abs(b.marketValue) - Math.abs(a.marketValue) || a.label.localeCompare(b.label, "zh-Hans-CN")),
+        marketValue: groupRows.reduce((sum, row) => sum + row.marketValue, 0),
+        floatingPnL: groupRows.reduce((sum, row) => sum + row.floatingPnL, 0),
+      }))
+      .sort((a, b) => Math.abs(b.marketValue) - Math.abs(a.marketValue) || a.label.localeCompare(b.label, "zh-Hans-CN"));
+  }, [rows, groupMode]);
+
+  // 没有本地记录时默认全部收起，只先露出各组的汇总行。
+  const collapsedList = collapsedGroups[groupMode] ?? groups.map((group) => group.label);
 
   function selectAccount(accountId: string) {
     setSelectedAccountId(accountId);
@@ -123,30 +209,39 @@ export function MobileInvestments({
 
   return (
     <div className="h-full overflow-y-auto bg-slate-100">
-      <div className="sticky top-0 z-10 flex items-center border-b border-slate-200 bg-slate-50/96 px-2 backdrop-blur">
-        <div className="grid min-w-0 flex-1 grid-cols-2">
-          <MobileTab href="/investments" label={t("overview.investmentOverview")} active />
-          <MobileTab href="/regular-invest" label={t("mobileInvestments.regularInvest")} />
+      <div className="sticky top-0 z-20 bg-slate-100 shadow-sm">
+        <div
+          className="grid border-b border-slate-200 bg-slate-50/96 px-2"
+          style={{ gridTemplateColumns: `repeat(${tabItems.length}, minmax(0, 1fr))` }}
+        >
+          {tabItems.map((item) => (
+            <MobileTab key={item.href} href={item.href} label={item.label} active={item.active} />
+          ))}
         </div>
-        <InvestmentsHideZeroToggle initialChecked={hideZero} />
+        <div className="px-3 pb-2 pt-2">
+          <section className="rounded-lg bg-indigo-600 px-4 py-4 text-white shadow-sm">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-sm font-medium text-indigo-100">{t("mobileInvestments.totalMarketValue")}</div>
+                <div className="mt-1 break-all text-[26px] font-bold text-white tabular-nums">{formatMoneyYuan(total)}</div>
+              </div>
+              <InvestmentsHideZeroToggle initialChecked={hideZero} tone="onColor" />
+            </div>
+            <div className="mt-4 grid grid-cols-2 gap-3 border-t border-white/15 pt-3">
+              <div>
+                <div className="text-[11px] text-indigo-200">{t("overview.holdingCost")}</div>
+                <div className="mt-0.5 truncate text-sm font-semibold text-white tabular-nums">{formatMoneyYuan(totalCost)}</div>
+              </div>
+              <div className="text-right">
+                <div className="text-[11px] text-indigo-200">{t("overview.floatingPnL")}</div>
+                <div className="mt-0.5 truncate text-sm font-semibold text-white tabular-nums">{formatMoneyYuan(totalFloatingPnL)}</div>
+              </div>
+            </div>
+          </section>
+        </div>
       </div>
 
-      <div className="space-y-2.5 px-3 py-2 pb-4">
-        <section className="rounded-lg bg-indigo-600 px-4 py-4 text-white shadow-sm">
-          <div className="text-sm font-medium text-indigo-100">{t("mobileInvestments.totalMarketValue")}</div>
-          <div className="mt-1 break-all text-[26px] font-bold text-white tabular-nums">{formatMoneyYuan(total)}</div>
-          <div className="mt-4 grid grid-cols-2 gap-3 border-t border-white/15 pt-3">
-            <div>
-              <div className="text-[11px] text-indigo-200">{t("overview.holdingCost")}</div>
-              <div className="mt-0.5 truncate text-sm font-semibold text-white tabular-nums">{formatMoneyYuan(totalCost)}</div>
-            </div>
-            <div className="text-right">
-              <div className="text-[11px] text-indigo-200">{t("overview.floatingPnL")}</div>
-              <div className="mt-0.5 truncate text-sm font-semibold text-white tabular-nums">{formatMoneyYuan(totalFloatingPnL)}</div>
-            </div>
-          </div>
-        </section>
-
+      <div className="space-y-2.5 px-3 pb-4 pt-2">
         {rows.length === 0 ? (
           <div className="rounded-lg border border-dashed border-slate-300 bg-white px-4 py-10 text-center text-sm text-slate-500">
             {hideZero && hiddenCount > 0
@@ -156,33 +251,80 @@ export function MobileInvestments({
         ) : (
           <>
             <section className="space-y-2">
-              <div className="px-1 text-xs font-semibold text-slate-500">{t("mobileInvestments.accountCards")}</div>
-              {rows.map((row) => {
-                const active = row.id === selectedAccount?.id;
+              <div className="flex items-center justify-between gap-2 px-1">
+                <span className="text-xs font-semibold text-slate-500">{t("mobileInvestments.accountCards")}</span>
+                <div className="flex shrink-0 rounded-md bg-slate-200/80 p-0.5 text-[11px]">
+                  {(["type", "institution"] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      aria-pressed={groupMode === mode}
+                      onClick={() => changeGroupMode(mode)}
+                      className={`rounded px-2.5 py-1 font-medium transition-colors ${groupMode === mode ? "bg-white text-indigo-700 shadow-sm" : "text-slate-500"}`}
+                    >
+                      {t(mode === "type" ? "mobileInvestments.groupByType" : "mobileInvestments.groupByInstitution")}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {groups.map((group) => {
+                const collapsed = collapsedList.includes(group.label);
                 return (
+                <div key={group.label} className="space-y-2">
                   <button
-                    key={row.id}
                     type="button"
-                    title={row.hoverTitle}
-                    onClick={() => selectAccount(row.id)}
-                    className={`w-full rounded-lg border bg-white px-3 py-3 text-left shadow-sm transition ${active ? "border-indigo-300 ring-2 ring-indigo-100" : "border-slate-200"}`}
+                    data-group={group.label}
+                    onClick={() => toggleGroup(group.label)}
+                    aria-expanded={!collapsed}
+                    className="flex w-full items-end justify-between gap-2 px-1 pt-1 text-left"
                   >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="truncate text-sm font-semibold text-slate-800">{row.label}</div>
-                        <div className="mt-1 text-[11px] text-slate-400">{row.productType}</div>
-                      </div>
-                      <div className="shrink-0 text-right">
-                        <div className="text-[11px] text-slate-400">{t("investments.marketValue")}</div>
-                        <div className="text-sm font-semibold tabular-nums text-slate-800">{formatMoneyYuan(row.marketValue)}</div>
-                      </div>
+                    <div className="flex min-w-0 items-baseline gap-1.5">
+                      <ChevronDown
+                        size={14}
+                        className={`shrink-0 self-center text-slate-400 transition-transform ${collapsed ? "-rotate-90" : ""}`}
+                      />
+                      <span className="truncate text-xs font-semibold text-slate-600">{group.label}</span>
+                      <span className="shrink-0 text-[11px] text-slate-400">{t("mobileAccounts.accountCount", { count: group.rows.length })}</span>
                     </div>
-                    <div className="mt-3 grid grid-cols-3 gap-2 border-t border-slate-100 pt-2 text-xs">
-                      <Metric label={t("mobileInvestments.cost")} value={formatMoneyYuan(row.totalCost)} />
-                      <Metric label={t("overview.floatingPnL")} value={formatMoneyYuan(row.floatingPnL)} valueClassName={valueClass(row.floatingPnL)} />
-                      <Metric label={t("invest.floatingRate")} value={formatPercent(row.floatingRate)} valueClassName={valueClass(row.floatingRate)} alignRight />
+                    <div className="shrink-0 text-right leading-tight">
+                      <div className="text-xs font-semibold tabular-nums text-slate-700">{formatMoneyYuan(group.marketValue)}</div>
+                      <div className="text-[10px] text-slate-400">
+                        {t("overview.floatingPnL")}{" "}
+                        <span className={`font-semibold tabular-nums ${valueClass(group.floatingPnL)}`}>{formatMoneyYuan(group.floatingPnL)}</span>
+                      </div>
                     </div>
                   </button>
+                  {collapsed ? null : group.rows.map((row) => {
+                    const active = row.id === selectedAccount?.id;
+                    return (
+                      <button
+                        key={row.id}
+                        type="button"
+                        title={row.hoverTitle}
+                        onClick={() => selectAccount(row.id)}
+                        className={`w-full rounded-lg border bg-white px-3 py-3 text-left shadow-sm transition ${active ? "border-indigo-300 ring-2 ring-indigo-100" : "border-slate-200"}`}
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="truncate text-sm font-semibold text-slate-800">{row.label}</div>
+                            <div className="mt-1 text-[11px] text-slate-400">{row.productType}</div>
+                          </div>
+                          <div className="shrink-0 text-right">
+                            <div className="text-[11px] text-slate-400">{t("investments.marketValue")}</div>
+                            <div className="text-sm font-semibold tabular-nums text-slate-800">{formatMoneyYuan(row.marketValue)}</div>
+                          </div>
+                        </div>
+                        {row.showPerformance === false ? null : (
+                          <div className="mt-3 grid grid-cols-3 gap-2 border-t border-slate-100 pt-2 text-xs">
+                            <Metric label={t("mobileInvestments.cost")} value={formatMoneyYuan(row.totalCost)} />
+                            <Metric label={t("overview.floatingPnL")} value={formatMoneyYuan(row.floatingPnL)} valueClassName={valueClass(row.floatingPnL)} />
+                            <Metric label={t("invest.floatingRate")} value={formatPercent(row.floatingRate)} valueClassName={valueClass(row.floatingRate)} alignRight />
+                          </div>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
                 );
               })}
             </section>
@@ -192,14 +334,16 @@ export function MobileInvestments({
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0">
                     <div className="truncate text-sm font-semibold text-slate-800">{selectedAccount.label}</div>
-                    <div className="mt-0.5 text-[11px] text-slate-400">{t("mobileInvestments.accountDetailHint")}</div>
+                    {selectedDetail ? (
+                      <div className="mt-0.5 text-[11px] text-slate-400">{t("mobileInvestments.accountDetailHint")}</div>
+                    ) : null}
                   </div>
                   <Link href={selectedAccount.href} className="shrink-0 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-600">
                     {t("mobileInvestments.fullWorkspace")}
                   </Link>
                 </div>
 
-                {!selectedDetail || fundOptions.length === 0 ? (
+                {!selectedDetail ? null : fundOptions.length === 0 ? (
                   <div className="mt-3 rounded-lg border border-dashed border-slate-200 px-3 py-6 text-center text-xs text-slate-400">
                     {t("mobileInvestments.noFundDetail")}
                   </div>

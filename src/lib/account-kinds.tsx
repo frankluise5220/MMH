@@ -52,6 +52,7 @@ const INVEST_PRODUCT_TYPE_LABEL_KEYS: Record<string, string> = {
   metal: "investment.product.metal",
   stock: "investment.product.stock",
   property: "investment.product.property",
+  deposit: "investment.product.deposit",
 };
 
 // Legacy investment-product-category labels as fallback data for callers
@@ -65,6 +66,7 @@ const INVEST_PRODUCT_TYPE_LABEL_FALLBACK: Record<string, string> = {
   metal: "贵金属",
   stock: "股票",
   property: "固定资产",
+  deposit: "定期存款",
 };
 
 export function investProductTypeLabel(p: string | null, t?: I18nT): string {

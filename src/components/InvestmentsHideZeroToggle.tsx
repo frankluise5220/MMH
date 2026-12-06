@@ -2,8 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Eye, EyeOff } from "lucide-react";
 
+import { HideZeroIconButton } from "@/components/HideZeroIconButton";
 import {
   APP_PREFS_EVENT,
   getInvestmentsHideZeroPreference,
@@ -15,9 +15,15 @@ import { useI18n } from "@/lib/i18n";
  * 投资账户页的「隐藏零余额账户」开关。
  *
  * 过滤在服务端完成（cookie 镜像），这里只负责改偏好并 refresh。
- * 按首页的习惯做成固定栏里的图标按钮：不额外占一行，桌面页头与手机顶栏同一位。
+ * 手机端放在总市值卡右上角（onColor），桌面放在页头（plain），都不额外占一行。
  */
-export function InvestmentsHideZeroToggle({ initialChecked }: { initialChecked: boolean }) {
+export function InvestmentsHideZeroToggle({
+  initialChecked,
+  tone = "plain",
+}: {
+  initialChecked: boolean;
+  tone?: "plain" | "onColor";
+}) {
   const { t } = useI18n();
   const router = useRouter();
   const [checked, setChecked] = useState(initialChecked);
@@ -36,19 +42,12 @@ export function InvestmentsHideZeroToggle({ initialChecked }: { initialChecked: 
   };
 
   return (
-    <button
-      type="button"
-      onClick={handleToggle}
-      aria-pressed={checked}
-      aria-label={t("settings.display.hideZero")}
+    <HideZeroIconButton
+      active={checked}
+      onToggle={handleToggle}
+      tone={tone}
+      label={t("settings.display.hideZero")}
       title={`${t("settings.display.hideZero")} · ${t("investments.hideZeroHint")}`}
-      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-colors ${
-        checked
-          ? "border-indigo-200 bg-indigo-50 text-indigo-600"
-          : "border-slate-200 bg-white text-slate-400 hover:text-slate-600"
-      }`}
-    >
-      {checked ? <EyeOff size={16} /> : <Eye size={16} />}
-    </button>
+    />
   );
 }

@@ -61,6 +61,7 @@ const SIDEBAR_MERGE_CONSOLIDATED_CREDIT_CARDS_KEY = "sidebar_merge_consolidated_
 const SIDEBAR_MONEY_FUND_WALLETS_AS_INVESTMENTS_KEY = "sidebar_money_fund_wallets_as_investments";
 const DETAIL_DATE_BACKGROUND_KEY = "detail_date_background";
 const INVESTMENTS_HIDE_ZERO_KEY = "mmh_investments_hide_zero";
+const ACCOUNTS_HIDE_ZERO_KEY = "mmh_accounts_hide_zero";
 const ROW_HEIGHT_MODE_KEY = "advanced_data_table_row_height_mode";
 export const ACCOUNT_LABEL_FIELDS_COOKIE = "mmh_account_label_fields";
 export const ACCOUNT_DROPDOWN_RESTRICT_TYPE_COOKIE = "mmh_account_dropdown_restrict_type";
@@ -434,6 +435,24 @@ export function setInvestmentsHideZeroPreference(value: boolean) {
     localStorage.setItem(INVESTMENTS_HIDE_ZERO_KEY, String(value));
   } catch {}
   setCookieValue(INVESTMENTS_HIDE_ZERO_KEY, value ? "1" : "0");
+  emitPreferencesChanged();
+}
+
+/** 账户页手机列表是否隐藏 0 余额账户。未设置过时保持原来的「默认隐藏」。 */
+export function getAccountsHideZeroPreference(): boolean {
+  const read = (value: string | null) => (value == null ? true : value === "true" || value === "1");
+  try {
+    return read(localStorage.getItem(ACCOUNTS_HIDE_ZERO_KEY) ?? parseCookieValue(ACCOUNTS_HIDE_ZERO_KEY));
+  } catch {
+    return read(parseCookieValue(ACCOUNTS_HIDE_ZERO_KEY));
+  }
+}
+
+export function setAccountsHideZeroPreference(value: boolean) {
+  try {
+    localStorage.setItem(ACCOUNTS_HIDE_ZERO_KEY, String(value));
+  } catch {}
+  setCookieValue(ACCOUNTS_HIDE_ZERO_KEY, value ? "1" : "0");
   emitPreferencesChanged();
 }
 

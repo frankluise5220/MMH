@@ -20,8 +20,11 @@ import { formatMoneyYuan } from "@/lib/format";
 import { pnlClassFromRedUp } from "@/lib/client/colors";
 import {
   APP_PREFS_EVENT,
+  getAccountsHideZeroPreference,
   getSidebarMergeConsolidatedCreditCardsPreference,
+  setAccountsHideZeroPreference,
 } from "@/lib/client/appPreferences";
+import { HideZeroIconButton } from "@/components/HideZeroIconButton";
 import { useI18n } from "@/lib/i18n";
 
 type TFunc = (key: string, params?: Record<string, string | number>) => string;
@@ -81,7 +84,10 @@ export function MobileAccounts({
 
   // 设置页改完开关会广播，回到这一页时立刻跟上（首屏值由服务端从 cookie 镜像传入）。
   useEffect(() => {
-    const sync = () => setMergeConsolidatedCreditCards(getSidebarMergeConsolidatedCreditCardsPreference());
+    const sync = () => {
+      setMergeConsolidatedCreditCards(getSidebarMergeConsolidatedCreditCardsPreference());
+      setHideZero(getAccountsHideZeroPreference());
+    };
     sync();
     window.addEventListener(APP_PREFS_EVENT, sync);
     return () => window.removeEventListener(APP_PREFS_EVENT, sync);
@@ -159,6 +165,12 @@ export function MobileAccounts({
     return total;
   })();
 
+  function toggleHideZero() {
+    const next = !hideZero;
+    setHideZero(next);
+    setAccountsHideZeroPreference(next);
+  }
+
   function toggleGroup(kind: string) {
     setCollapsed((current) => {
       const next = new Set(current);
@@ -171,7 +183,16 @@ export function MobileAccounts({
   return (
     <div className="h-full overflow-y-auto bg-slate-100 px-3 py-2">
       <div className="space-y-2.5 pb-4">
-        <section className="rounded-lg bg-indigo-600 px-4 py-4 text-center text-white shadow-sm">
+        <section className="relative rounded-lg bg-indigo-600 px-4 py-4 text-center text-white shadow-sm">
+          <div className="absolute right-2 top-2">
+            <HideZeroIconButton
+              active={hideZero}
+              onToggle={toggleHideZero}
+              tone="onColor"
+              label={t("settings.display.hideZero")}
+              title={`${t("settings.display.hideZero")} · ${t("mobileAccounts.hideZeroHint")}`}
+            />
+          </div>
           <div className="text-sm font-medium text-indigo-100">{activeTab === "credit" ? t("accountsPage.creditUsed") : t("mobileAccounts.fundsTotal")}</div>
           <div className="mt-1 break-all text-[26px] font-bold text-white tabular-nums">{formatMoneyYuan(activeTab === "credit" ? creditTotal : assetTotal)}</div>
           <div className="mt-3 flex items-center justify-center gap-5 text-xs text-indigo-100">
@@ -187,19 +208,6 @@ export function MobileAccounts({
           <ModuleLink href="/insurance" label={t("account.kind.insurance")} value={formatModuleCount(insuranceCount, t)} icon="insurance" />
           <ModuleLink href="/liabilities" label={t("nav.liabilities")} value={formatModuleCount(liabilityCount, t)} icon="liability" />
         </div>
-
-        <label className="flex min-h-14 items-center gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2 shadow-sm">
-          <span className="min-w-0 flex-1">
-            <span className="block text-sm font-semibold text-slate-900">{t("settings.display.hideZero")}</span>
-            <span className="mt-0.5 block text-xs text-slate-500">{t("mobileAccounts.hideZeroHint")}</span>
-          </span>
-          <input
-            type="checkbox"
-            checked={hideZero}
-            onChange={(event) => setHideZero(event.target.checked)}
-            className="h-5 w-5 accent-indigo-600"
-          />
-        </label>
 
         {visibleGroups.length > 0 ? visibleGroups.map((group) => {
           const total = group.accounts.reduce((sum, account) => sum + account.balance, 0);
