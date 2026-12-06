@@ -268,6 +268,21 @@ export default async function RootLayout({
         className="antialiased h-screen overflow-x-hidden overflow-y-hidden"
       >
         <IconSprite />
+        {displayLanguage === "zh-CN" ? null : (
+          // The client bundle only carries the zh-CN catalog. For the other two
+          // languages the table is handed over by a render-blocking script that
+          // runs before any app module, so the first client render is already
+          // translated: SSR and hydration agree, and no language flash appears.
+          // `v` is the running version, which makes the long-lived cache safe
+          // across upgrades. See src/lib/i18n-core.ts and app/api/v1/i18n/catalog.
+          <Script
+            id="i18n-catalog"
+            src={withBasePath(
+              `/api/v1/i18n/catalog?lang=${displayLanguage}&v=${encodeURIComponent(appVersion || "0")}`,
+            )}
+            strategy="beforeInteractive"
+          />
+        )}
         {gatewayPrefixScript ? (
           <Script
             id="gateway-prefix"

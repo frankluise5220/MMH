@@ -87,12 +87,15 @@ function describeBusinessImpacts(impacts: EntryBusinessDeleteImpact[] = [], t: I
 export async function deleteEntriesWithLinkedPrompt({
   entryIds,
   confirmMessage,
+  confirmTitle,
   selectedRecordLabel,
   counterpartRecordLabel,
   t,
 }: {
   entryIds: string[];
   confirmMessage: string;
+  /** 覆盖确认框标题（合并还款汇总行删除时用「删除合并还款」，而不是「删除选中记录」）。 */
+  confirmTitle?: string;
   selectedRecordLabel?: string;
   counterpartRecordLabel?: string;
   t: I18nT;
@@ -163,7 +166,7 @@ export async function deleteEntriesWithLinkedPrompt({
   }
 
   const confirmed = await showConfirmDialog({
-    title: entryIds.length > 1 ? t("entriesDelete.deleteSelectedTitle") : t("entriesDelete.deleteRecordTitle"),
+    title: confirmTitle ?? (entryIds.length > 1 ? t("entriesDelete.deleteSelectedTitle") : t("entriesDelete.deleteRecordTitle")),
     message: confirmMessage,
     confirmLabel: t("common.delete"),
     cancelLabel: t("common.cancel"),

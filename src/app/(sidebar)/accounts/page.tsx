@@ -15,6 +15,7 @@ import { formatMoney, formatMoneyYuan } from "@/lib/format";
 import { pnlClassFromRedUp } from "@/lib/client/colors";
 import { creditCardDisplayBalanceFromCurrentCycle } from "@/lib/credit/billing";
 import { loadCreditCardBillGroupBalances } from "@/lib/server/credit-card-display-balance";
+import { creditBillGroupKey as buildCreditBillGroupKey } from "@/lib/server/credit-card-institution-settings";
 import { isCreditCardMonthEndBillingDay } from "@/lib/credit/rules";
 import { getMaintainedAccountBalances } from "@/lib/server/account-balance";
 import { getHouseholdBaseCurrency } from "@/lib/server/fx-rates";
@@ -219,6 +220,9 @@ export default async function AccountsPage({ searchParams }: { searchParams: Sea
         hoverTitle: display.hoverTitle,
         kind: account.kind,
         creditBillStorageId,
+        // 合并账单组键：与侧边栏折叠用同一份口径（同机构 + 同所有人）。
+        creditBillGroupKey: account.creditBillMode === "consolidated" ? buildCreditBillGroupKey(account) : null,
+        institutionName: account.Institution?.name?.trim() || account.Institution?.shortName?.trim() || "",
         groupName: account.AccountGroup?.name?.trim() || t("batchImport.ownerUnset"),
         balance,
         creditLimit,
@@ -273,6 +277,7 @@ export default async function AccountsPage({ searchParams }: { searchParams: Sea
         }))}
         creditAccounts={creditAccounts.map((account) => ({ ...account, kind: String(account.kind) }))}
         activeTab={tab}
+        initialMergeConsolidatedCreditCards={cookieStore.get("sidebar_merge_consolidated_credit_cards")?.value === "true"}
         insuranceCount={insuranceProductCount}
         liabilityCount={moneyAccounts.filter((account) => account.kind === AccountKind.loan || account.kind === AccountKind.settlement).length}
         isRedUp={isRedUp}

@@ -132,6 +132,8 @@ async function getSidebarData() {
       // 自定义分组标签（2026-11-13）：侧边栏「按分组」视图用它切节。
       accountGroup: display.accountGroupName,
       institution: display.institutionName || undefined,
+      // 筛选用的机构全称：标签里只有简称（招行·2758），但用户会按全称打拼音（zsyh）。
+      institutionFullName: display.institutionFullName || undefined,
       institutionId: account.institutionId ?? null,
       institutionType: account.Institution?.type ?? null,
       counterpartyId: account.counterpartyId ?? null,

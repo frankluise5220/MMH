@@ -963,6 +963,16 @@ function resolveAccountGroupBucket(
   return null;
 }
 
+/**
+ * 账户下拉的隐藏检索文本：机构全称（标签里只有简称「招行·2758」，但用户会按全称
+ * 打拼音首字母 zsyh = 招商银行）。只参与搜索，不显示。
+ */
+function accountOptionSearchAliases(account: { institutionFullName?: string | null; institutionName?: string | null }) {
+  const aliases = [account.institutionFullName?.trim(), account.institutionName?.trim()]
+    .filter((value): value is string => !!value);
+  return aliases.length > 0 ? Array.from(new Set(aliases)) : undefined;
+}
+
 export function buildGroupedAccountOptions(
   accounts: AccountDisplayOption[],
   groupBy: AccountGroupByMode = "owner",
@@ -997,6 +1007,7 @@ export function buildGroupedAccountOptions(
       // 而 hoverTitle 已经按「行内可见文本才剔除」生成，直接使用即可。
       title: account.hoverTitle,
       parentId: headerId,
+      searchAliases: accountOptionSearchAliases(account),
     }));
 
   const ungroupedItems = ungrouped
@@ -1006,6 +1017,7 @@ export function buildGroupedAccountOptions(
       label: account.selectorLabel,
       subLabel: buildOptionSubLabel(account.selectorLabel, [account.subLabel]),
       title: account.hoverTitle,
+      searchAliases: accountOptionSearchAliases(account),
     }));
 
   return [...headers, ...groupedItems, ...ungroupedItems];
@@ -1016,6 +1028,7 @@ export function buildFlatAccountOptions(
     selectorLabel?: string;
     groupName?: string | null;
     institutionName?: string | null;
+    institutionFullName?: string | null;
     hoverTitle?: string | null;
     title?: string | null;
     kind?: string | null;
@@ -1044,5 +1057,6 @@ export function buildFlatAccountOptions(
     liabilityDirection: account.liabilityDirection ?? null,
     institutionId: account.institutionId ?? null,
     currency: account.currency ?? null,
+    searchAliases: accountOptionSearchAliases(account),
   }));
 }

@@ -6,6 +6,7 @@ import Link from "next/link";
 import { formatMoneyYuan, formatPercent } from "@/lib/format";
 import { pnlClassFromRedUp } from "@/lib/client/colors";
 import { useI18n } from "@/lib/i18n";
+import { InvestmentsHideZeroToggle } from "@/components/InvestmentsHideZeroToggle";
 
 type MobileInvestmentFundEntry = {
   id: string;
@@ -78,6 +79,8 @@ export function MobileInvestments({
   total,
   totalCost,
   totalFloatingPnL,
+  hideZero,
+  hiddenCount,
   isRedUp,
 }: {
   rows: InvestmentRow[];
@@ -85,6 +88,8 @@ export function MobileInvestments({
   total: number;
   totalCost: number;
   totalFloatingPnL: number;
+  hideZero: boolean;
+  hiddenCount: number;
   isRedUp: boolean;
 }) {
   const { t } = useI18n();
@@ -139,8 +144,14 @@ export function MobileInvestments({
           </div>
         </section>
 
+        <InvestmentsHideZeroToggle initialChecked={hideZero} variant="card" />
+
         {rows.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-slate-300 bg-white px-4 py-10 text-center text-sm text-slate-500">{t("invest.noAccounts")}</div>
+          <div className="rounded-lg border border-dashed border-slate-300 bg-white px-4 py-10 text-center text-sm text-slate-500">
+            {hideZero && hiddenCount > 0
+              ? t("investments.allHidden", { count: hiddenCount })
+              : t("invest.noAccounts")}
+          </div>
         ) : (
           <>
             <section className="space-y-2">

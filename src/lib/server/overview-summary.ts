@@ -9,6 +9,8 @@ import { resolveHouseholdTimeZone } from "@/lib/server/business-time-zone";
 import { prisma } from "@/lib/db/prisma";
 import { isFixedAssetAccountLike } from "@/lib/fixed-asset";
 import { translate } from "@/lib/i18n-core";
+// Registers en-US / ja-JP for the overview copy this module renders directly.
+import "@/lib/server/i18n-catalogs";
 import { loadInvestmentProfitReport } from "@/lib/server/investment-profit-report";
 import { computeInvestBalances } from "@/lib/invest-balance";
 import { computeInsuranceAccountDisplayBalances } from "@/lib/insurance/balance";

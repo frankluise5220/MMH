@@ -59,6 +59,9 @@ import {
   type RowHeightMode,
   type SidebarGroupMode,
 } from "@/lib/client/appPreferences";
+// en-US / ja-JP 字典是独立 chunk，不在首屏包里；切语言前先把它取回来，
+// 否则界面会先闪一帧中文再变成目标语言。
+import { loadCatalog } from "@/lib/i18n-core";
 import {
   DEFAULT_DETAIL_WINDOW_YEARS,
   DETAIL_WINDOW_YEAR_OPTIONS,
@@ -379,10 +382,13 @@ export default function DisplaySettingsPage() {
 
   async function saveDisplayLanguage(next: DisplayLanguage) {
     const prev = displayLanguage;
-    setDisplayLanguage(next);
-    setDisplayLanguagePreference(next);
     setSavingDisplayLanguage(true);
     try {
+      // 非中文语言是独立 chunk（首屏只带 zh-CN），先取回再切换，
+      // 否则 t() 会在字典到达前回退成中文。
+      await loadCatalog(next);
+      setDisplayLanguage(next);
+      setDisplayLanguagePreference(next);
       const res = await fetch("/api/v1/settings/app-preferences", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -1130,6 +1136,18 @@ export default function DisplaySettingsPage() {
         {/* 只留手机上真的会变的选项：侧边栏分组、隐藏零余额、固定/收支/报销入口、
             使用向导都只画在桌面侧边栏，表格行高只作用于桌面表格，手机上一律没有效果。 */}
         <MobileSettingGroup title={t("settings.display.mobile.entryGroup")}>
+          <MobileSettingRow
+            title={t("settings.display.mergeConsolidatedCreditCards")}
+            desc={t("settings.display.mergeConsolidatedCreditCardsDescMobile")}
+            hideDesc={hideSettingDescriptions}
+            inline
+          >
+            <SettingsSwitch
+              checked={sidebarMergeConsolidatedCreditCards}
+              onCheckedChange={(next) => void updateSidebarMergeConsolidatedCreditCards(next)}
+              label={t("settings.display.mergeConsolidatedCreditCards")}
+            />
+          </MobileSettingRow>
           <MobileSettingRow
             title={t("settings.display.accountDropdownRestrictType")}
             desc={t("settings.display.accountDropdownRestrictTypeDesc")}

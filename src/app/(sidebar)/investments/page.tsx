@@ -20,6 +20,7 @@ import { getRequestTimeZone } from "@/lib/server/business-time-zone";
 import { ACCOUNT_LABEL_FIELDS_COOKIE, accountLabelFieldsFromCookieValue } from "@/lib/server/account-label-fields";
 import { getServerT } from "@/lib/server/i18n";
 import { MobileInvestments, type MobileInvestmentAccountDetail } from "@/components/mobile/MobileInvestments";
+import { InvestmentsHideZeroToggle } from "@/components/InvestmentsHideZeroToggle";
 
 export const dynamic = "force-dynamic";
 
@@ -61,6 +62,8 @@ export default async function InvestmentsPage({
   const cookieStore = await cookies();
   const accountLabelFields = accountLabelFieldsFromCookieValue(cookieStore.get(ACCOUNT_LABEL_FIELDS_COOKIE)?.value);
   const isRedUp = (cookieStore.get("colorScheme")?.value ?? "red_up_green_down") === "red_up_green_down";
+  const hideZeroCookie = cookieStore.get("mmh_investments_hide_zero")?.value;
+  const hideZero = hideZeroCookie === "1" || hideZeroCookie === "true";
   const creditCardLabelMode = cookieStore.get("mmh_credit_card_label_mode")?.value === "full_name" ? "full_name" : "short_last4";
   const creditCardLabelTemplate = normalizeCreditCardLabelTemplate(
     cookieStore.get("mmh_credit_card_label_template")?.value,
@@ -125,6 +128,9 @@ export default async function InvestmentsPage({
       href: `/?accountId=${account.id}&view=${getInvestmentAccountView(account)}`,
     };
   });
+
+  const hiddenZeroRowCount = rows.filter((row) => Math.abs(row.marketValue) < 0.005).length;
+  const visibleRows = hideZero ? rows.filter((row) => Math.abs(row.marketValue) >= 0.005) : rows;
 
   const fundLikeAccountIds = accounts
     .filter((account) => FUND_LIKE_PRODUCT_TYPES.includes(account.investProductType as FundProductType))
@@ -269,7 +275,7 @@ export default async function InvestmentsPage({
   const totalFloatingRate = totalCost > 0 ? totalFloatingPnL / totalCost : 0;
 
   const grouped = new Map<string, { label: string; sort: number; rows: typeof rows }>();
-  for (const row of rows) {
+  for (const row of visibleRows) {
     const label =
       groupBy === "institution" ? row.institutionName :
       groupBy === "owner" ? row.ownerName :
@@ -308,7 +314,9 @@ export default async function InvestmentsPage({
     <>
     <div className="h-full desktop:hidden">
       <MobileInvestments
-        rows={rows}
+        rows={visibleRows}
+        hideZero={hideZero}
+        hiddenCount={hiddenZeroRowCount}
         details={mobileDetails}
         total={total}
         totalCost={totalCost}
@@ -326,19 +334,25 @@ export default async function InvestmentsPage({
             </Link>
             <div className="min-w-0">
               <h1 className="text-base font-semibold text-slate-900">{t("investments.title")}</h1>
-              <p className="mt-0.5 text-xs text-slate-500">{t("investments.summary", { count: rows.length, groupCount: groups.length })}</p>
+              <p className="mt-0.5 text-xs text-slate-500">
+                {t("investments.summary", { count: visibleRows.length, groupCount: groups.length })}
+                {hideZero && hiddenZeroRowCount > 0 ? ` · ${t("investments.hiddenCount", { count: hiddenZeroRowCount })}` : ""}
+              </p>
             </div>
           </div>
-          <div className="flex items-center rounded-lg bg-slate-100 p-0.5">
-            {GROUP_MODES.map((mode) => (
-              <Link
-                key={mode.key}
-                href={modeHref(mode.key)}
-                className={`h-7 rounded-md px-3 text-xs leading-7 transition-colors ${groupBy === mode.key ? "bg-white font-medium text-blue-700 shadow-sm" : "text-slate-600 hover:text-slate-900"}`}
-              >
-                {t(mode.labelKey)}
-              </Link>
-            ))}
+          <div className="flex flex-wrap items-center gap-3">
+            <InvestmentsHideZeroToggle initialChecked={hideZero} />
+            <div className="flex items-center rounded-lg bg-slate-100 p-0.5">
+              {GROUP_MODES.map((mode) => (
+                <Link
+                  key={mode.key}
+                  href={modeHref(mode.key)}
+                  className={`h-7 rounded-md px-3 text-xs leading-7 transition-colors ${groupBy === mode.key ? "bg-white font-medium text-blue-700 shadow-sm" : "text-slate-600 hover:text-slate-900"}`}
+                >
+                  {t(mode.labelKey)}
+                </Link>
+              ))}
+            </div>
           </div>
         </div>
 
@@ -411,7 +425,13 @@ export default async function InvestmentsPage({
               </section>
             );
           })}
-          {rows.length === 0 && <div className="rounded-lg border border-slate-200 bg-white py-8 text-center text-sm text-slate-400">{t("invest.noAccounts")}</div>}
+          {visibleRows.length === 0 && (
+            <div className="rounded-lg border border-slate-200 bg-white py-8 text-center text-sm text-slate-400">
+              {hideZero && hiddenZeroRowCount > 0
+                ? t("investments.allHidden", { count: hiddenZeroRowCount })
+                : t("invest.noAccounts")}
+            </div>
+          )}
         </div>
       </div>
     </div>

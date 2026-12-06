@@ -13,6 +13,8 @@ import { allocateBuyFailedRefunds } from "@/lib/fund/refund-link";
 import { normalizeFundUnitsDecimals } from "@/lib/fund/unit-precision";
 import { fundNavTargetDateForOffset, fundTradingCalendarForName, getFundNavDateOffsets, getFundProfileNameMap, getFundProfiles } from "@/lib/fund/fundProfile";
 import { translate } from "@/lib/i18n-core";
+// Registers en-US / ja-JP for the report copy this module renders directly.
+import "@/lib/server/i18n-catalogs";
 import type { DisplayLanguage } from "@/lib/client/appPreferences";
 import { loadFundStatisticSourceEntries, loadWealthStatisticSourceEntries } from "@/lib/server/investment-statistic-sources";
 import type { HouseholdContext } from "@/lib/server/household-scope";

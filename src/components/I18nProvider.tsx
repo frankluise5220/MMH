@@ -6,7 +6,7 @@ import {
   getDisplayLanguagePreference,
   type DisplayLanguage,
 } from "@/lib/client/appPreferences";
-import { translate } from "@/lib/i18n-core";
+import { hasCatalog, loadCatalog, translate } from "@/lib/i18n-core";
 
 type I18nValue = {
   language: DisplayLanguage;
@@ -29,6 +29,9 @@ export function I18nProvider({
   children: ReactNode;
 }) {
   const [language, setLanguage] = useState<DisplayLanguage>(initialLanguage);
+  // Bumped when a lazily imported catalog lands, so every consumer re-renders
+  // with the new table instead of keeping the zh-CN fallback.
+  const [catalogRevision, setCatalogRevision] = useState(0);
 
   useEffect(() => {
     function syncLanguage() {
@@ -41,12 +44,28 @@ export function I18nProvider({
     return () => window.removeEventListener(APP_PREFS_EVENT, syncLanguage);
   }, []);
 
+  // en-US / ja-JP are not part of the client bundle (only zh-CN is). The root
+  // layout's bootstrap script already registered the language picked at load
+  // time, so this normally runs only after a switch in 设置 → 显示.
+  useEffect(() => {
+    if (hasCatalog(language)) return;
+    let cancelled = false;
+    void loadCatalog(language).then(() => {
+      if (!cancelled) setCatalogRevision((value) => value + 1);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [language]);
+
   const value = useMemo<I18nValue>(
     () => ({
       language,
       t: (key: string, params?: Record<string, string | number>) => translate(language, key, params),
     }),
-    [language],
+    // catalogRevision is a signal, not a used value: the table lives outside
+    // React, and without this dependency t() would keep returning Chinese.
+    [language, catalogRevision],
   );
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;

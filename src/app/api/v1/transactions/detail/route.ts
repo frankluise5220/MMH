@@ -1806,6 +1806,8 @@ export async function GET(req: Request) {
   const url = new URL(req.url);
   const accountId = (url.searchParams.get("accountId") ?? "").trim();
   const entryId = (url.searchParams.get("id") ?? "").trim();
+  // 合并还款批次：按 transferGroupId 取整组各腿，供资金账户里编辑单条腿时拉起合并还款窗。
+  const repayGroupId = (url.searchParams.get("repayGroup") ?? "").trim();
   const page = Math.max(1, parseInt(url.searchParams.get("page") ?? "1", 10) || 1);
   const pageSize = Math.min(Math.max(1, parseInt(url.searchParams.get("pageSize") ?? "20", 10) || 20), DETAIL_ALL_PAGE_SIZE);
   // 表头漏斗 / 列排序下推：`filters` 是 JSON，`sort` 是 `key:asc|desc`。
@@ -1827,6 +1829,45 @@ export async function GET(req: Request) {
 
   try {
     const { hidFilter } = await getApiHouseholdScope(req);
+
+    // 合并还款整组：资金账户明细里只看到自己那条腿，编辑时要取回同一批次的全部腿，
+    // 才能按合并还款页签回填（否则会退化成普通转账 / 借入借出窗口）。
+    if (repayGroupId) {
+      const legs = await prisma.txRecord.findMany({
+        where: {
+          householdId: hidFilter.householdId,
+          transferGroupId: repayGroupId,
+          deletedAt: null,
+          type: TransactionType.transfer,
+        },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        include: {
+          account: { include: { Institution: { select: { name: true } } } },
+          toAccount: { include: { Institution: { select: { name: true } } } },
+          EntryTag: { include: { Tag: true } },
+        },
+      });
+      return NextResponse.json({
+        ok: true,
+        data: {
+          legs: legs.map((leg) => ({
+            id: leg.id,
+            date: formatDateUtc(leg.date),
+            accountId: leg.accountId,
+            accountName: accountDisplayName(leg.account, leg.accountName),
+            toAccountId: leg.toAccountId,
+            toAccountName: accountDisplayName(leg.toAccount, leg.toAccountName),
+            amount: toNumber(leg.amount),
+            principalAmount: leg.principalAmount == null ? null : toNumber(leg.principalAmount),
+            voucherAmount: leg.voucherAmount == null ? null : toNumber(leg.voucherAmount),
+            note: leg.note,
+            reconciledAt: leg.reconciledAt?.toISOString?.() ?? null,
+            reconciledBalance: leg.reconciledBalance == null ? null : toNumber(leg.reconciledBalance),
+            entryTags: mapEntryTags(leg),
+          })),
+        },
+      });
+    }
 
     // Single record lookup by ID
     if (entryId) {
