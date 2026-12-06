@@ -4,10 +4,10 @@ import Link from "next/link";
 import { useMemo } from "react";
 
 import { SettingsCatalogIcon } from "@/components/settings/SettingsCatalogIcon";
-import { SettingsSearchInput } from "@/components/settings/SettingsSearchInput";
 import { useSettingsSearch } from "@/components/settings/SettingsSearchContext";
+import { matchesSettingsFullPinyin, useSettingsPinyinMap } from "@/components/settings/useSettingsPinyin";
 import { useI18n } from "@/lib/i18n";
-import { matchesSettingsSearch, type SettingsCatalogItem } from "@/lib/settings/catalog";
+import { matchesSettingsSearch, getBasicDataSearchItems, type SettingsCatalogItem } from "@/lib/settings/catalog";
 
 type SettingsCatalogGroupView = {
   id: string;
@@ -24,21 +24,39 @@ type SettingsCatalogViewProps = {
 
 export function SettingsCatalogView({ title, groups, hideDescriptions }: SettingsCatalogViewProps) {
   const { t } = useI18n();
-  const { query, setQuery } = useSettingsSearch();
+  const { query } = useSettingsSearch();
+  const searching = query.trim().length > 0;
+  const basicDataItems = useMemo(() => getBasicDataSearchItems(t), [t]);
+
+  const pinyinTexts = useMemo(
+    () => [
+      ...groups.flatMap((group) => group.items.map((item) => item.label)),
+      ...basicDataItems.map((item) => item.label),
+    ],
+    [groups, basicDataItems],
+  );
+  const pinyinMap = useSettingsPinyinMap(pinyinTexts);
 
   const filteredGroups = useMemo(
     () =>
       groups
         .map((group) => ({
           ...group,
-          items: group.items.filter((item) =>
-            matchesSettingsSearch(query, item.label, item.description, group.label),
-          ),
+          items: group.items.flatMap((item) => {
+            const matches = (candidate: SettingsCatalogItem) =>
+              matchesSettingsSearch(query, candidate.label) ||
+              matchesSettingsFullPinyin(query, [candidate.label], pinyinMap);
+
+            if (searching && item.id === "basic-data") {
+              const leaves = basicDataItems.filter(matches);
+              return leaves.length > 0 ? leaves : matches(item) ? [item] : [];
+            }
+            return matches(item) ? [item] : [];
+          }),
         }))
         .filter((group) => group.items.length > 0),
-    [groups, query],
+    [groups, query, pinyinMap, basicDataItems, searching],
   );
-  const searching = query.trim().length > 0;
 
   return (
     <>
@@ -48,12 +66,6 @@ export function SettingsCatalogView({ title, groups, hideDescriptions }: Setting
             <div className="text-lg font-semibold">{t("mobileNav.profile")}</div>
             {hideDescriptions ? null : <div className="mt-1 text-xs leading-5 text-indigo-100">{t("settings.catalogDescription")}</div>}
           </section>
-
-          <SettingsSearchInput
-            value={query}
-            onChange={setQuery}
-            inputClassName="h-11 rounded-xl text-[15px]"
-          />
 
           {searching && filteredGroups.length === 0 ? (
             <div className="rounded-2xl bg-white px-4 py-6 text-center text-sm text-slate-500 shadow-sm ring-1 ring-slate-200">
@@ -98,11 +110,6 @@ export function SettingsCatalogView({ title, groups, hideDescriptions }: Setting
           {hideDescriptions ? null : <p className="mt-1 text-xs text-slate-500">
             {t("settings.catalogDescription")}
           </p>}
-          <SettingsSearchInput
-            value={query}
-            onChange={setQuery}
-            className="mt-3 max-w-sm"
-          />
         </div>
 
         {searching && filteredGroups.length === 0 ? (

@@ -1,4 +1,5 @@
 import rawCatalog from "../../../shared/settings/catalog.json";
+import { matchesPinyinInitials } from "../pinyin-initials";
 
 export type SettingsSurface = "web" | "android";
 
@@ -69,15 +70,22 @@ export function getSettingsItemsForSurface(surface: SettingsSurface, revealHidde
 }
 
 /**
- * Match a settings entry against a free-text query. Multiple whitespace-
- * separated tokens must all appear in at least one field (AND semantics), so
- * "备份 数据库" narrows to the database entry. Empty queries match everything.
+ * Match a settings entry against a free-text query. Only the entry name is
+ * matched: descriptions and group headings are deliberately ignored, so a
+ * word like "优先级" that only appears in a description finds nothing.
+ * Multiple whitespace-separated tokens must all appear in the label (AND
+ * semantics); each token may also match through its pinyin initials
+ * ("sjk" → 数据库). Empty queries match everything.
  */
 export function matchesSettingsSearch(query: string, ...fields: (string | undefined)[]): boolean {
   const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (tokens.length === 0) return true;
   const haystack = fields.filter((field): field is string => Boolean(field)).map((field) => field.toLowerCase());
-  return tokens.every((token) => haystack.some((field) => field.includes(token)));
+  return tokens.every(
+    (token) =>
+      haystack.some((field) => field.includes(token)) ||
+      fields.some((field) => (field ? matchesPinyinInitials(field, token) : false)),
+  );
 }
 
 /**
@@ -143,6 +151,23 @@ export function mergeBasicDataNavItems(items: SettingsCatalogItem[]): SettingsCa
     // reachable via the merged entry and its sub-tabs.
   }
   return out;
+}
+
+const BASIC_DATA_SEARCH_ORDER = ["family-members", "counterparties", "institutions", "tags"];
+
+/**
+ * The four basic-data pages collapse into one "基本资料" entry outside search.
+ * Search expands that entry again so 家庭成员 / 往来对象 / 机构 / 标签 can each
+ * be found and opened directly by their own name.
+ */
+export function getBasicDataSearchItems(t: TranslateFn): SettingsCatalogItem[] {
+  const group = settingsCatalog.groups.find((candidate) => candidate.id === "master-data");
+  const byId = new Map((group?.items ?? []).map((item) => [item.id, item]));
+  return BASIC_DATA_SEARCH_ORDER.flatMap((id) => {
+    const item = byId.get(id);
+    if (!item || !item.surfaces.includes("web") || !item.webHref) return [];
+    return [localizeSettingsItem(t, item)];
+  });
 }
 
 // ── Web localization ─────────────────────────────────────────────────────────
