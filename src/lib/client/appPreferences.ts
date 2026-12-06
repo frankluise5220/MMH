@@ -60,6 +60,7 @@ const SIDEBAR_SHOW_REIMBURSEMENTS_KEY = "sidebar_show_reimbursements";
 const SIDEBAR_MERGE_CONSOLIDATED_CREDIT_CARDS_KEY = "sidebar_merge_consolidated_credit_cards";
 const SIDEBAR_MONEY_FUND_WALLETS_AS_INVESTMENTS_KEY = "sidebar_money_fund_wallets_as_investments";
 const DETAIL_DATE_BACKGROUND_KEY = "detail_date_background";
+const INVESTMENTS_HIDE_ZERO_KEY = "mmh_investments_hide_zero";
 const ROW_HEIGHT_MODE_KEY = "advanced_data_table_row_height_mode";
 export const ACCOUNT_LABEL_FIELDS_COOKIE = "mmh_account_label_fields";
 export const ACCOUNT_DROPDOWN_RESTRICT_TYPE_COOKIE = "mmh_account_dropdown_restrict_type";
@@ -414,6 +415,25 @@ export function setSidebarMoneyFundWalletsAsInvestmentsPreference(value: boolean
     localStorage.setItem(SIDEBAR_MONEY_FUND_WALLETS_AS_INVESTMENTS_KEY, String(value));
   } catch {}
   setCookieValue(SIDEBAR_MONEY_FUND_WALLETS_AS_INVESTMENTS_KEY, String(value));
+  emitPreferencesChanged();
+}
+
+/** 投资账户页是否隐藏市值为 0 的账户（本机显示偏好，不影响侧边栏与其他页面）。 */
+export function getInvestmentsHideZeroPreference(): boolean {
+  try {
+    const value = localStorage.getItem(INVESTMENTS_HIDE_ZERO_KEY) ?? parseCookieValue(INVESTMENTS_HIDE_ZERO_KEY);
+    return value === "true" || value === "1";
+  } catch {
+    const value = parseCookieValue(INVESTMENTS_HIDE_ZERO_KEY);
+    return value === "true" || value === "1";
+  }
+}
+
+export function setInvestmentsHideZeroPreference(value: boolean) {
+  try {
+    localStorage.setItem(INVESTMENTS_HIDE_ZERO_KEY, String(value));
+  } catch {}
+  setCookieValue(INVESTMENTS_HIDE_ZERO_KEY, value ? "1" : "0");
   emitPreferencesChanged();
 }
 

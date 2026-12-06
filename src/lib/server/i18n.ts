@@ -3,6 +3,9 @@
 // shared pure core (`src/lib/i18n-core.ts`). Do not use this in client
 // components — use `useI18n()` from `@/lib/i18n` there.
 import { cookies } from "next/headers";
+// Side-effect import: registers the en-US / ja-JP catalogs for SSR. Without it
+// a non-zh request would fall back to Chinese copy (see i18n-catalogs.ts).
+import "@/lib/server/i18n-catalogs";
 import { translate } from "@/lib/i18n-core";
 import type { DisplayLanguage } from "@/lib/client/appPreferences";
 import { DEFAULT_DISPLAY_LANGUAGE } from "@/lib/preferences";

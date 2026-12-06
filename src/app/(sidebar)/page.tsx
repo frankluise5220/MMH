@@ -1302,6 +1302,9 @@ export default async function Home({
       // 自定义分组标签（2026-11-13）：首页账户下拉「按分组标签」维度靠它切节。
       accountGroupName: display.accountGroupName,
       institutionName: display.institutionName,
+      // 下拉标签用机构简称（招行·2758），但用户会按全称打拼音（zsyh = 招商银行）：
+      // 全称只进搜索别名，不显示。
+      institutionFullName: display.institutionFullName,
       institutionId: a.institutionId ?? "",
       institutionType: a.Institution?.type ?? "",
       counterpartyId: a.counterpartyId ?? "",
@@ -1328,7 +1331,10 @@ export default async function Home({
 
   // Build hierarchical SmartSelect options: grouped by AccountGroup (isHeader),
   // ungrouped accounts shown flat with institution as subLabel
-  type SSOpt = { id: string; label: string; subLabel?: string; title?: string; isHeader?: boolean; isGroup?: boolean; parentId?: string; kind?: string | null; investProductType?: string | null; liabilityDirection?: string | null; institutionId?: string | null; institutionName?: string | null; institutionType?: string | null; counterpartyId?: string | null; counterpartyName?: string | null; isSettlementAccount?: boolean | null; isConsumerLoan?: boolean | null; billingDay?: number | null; currency?: string | null; isAggregate?: boolean | null; linkedFundCode?: string | null };
+  type SSOpt = { id: string; label: string; subLabel?: string; title?: string; isHeader?: boolean; isGroup?: boolean; parentId?: string; kind?: string | null; investProductType?: string | null; liabilityDirection?: string | null; institutionId?: string | null; institutionName?: string | null; institutionType?: string | null; counterpartyId?: string | null; counterpartyName?: string | null; isSettlementAccount?: boolean | null; isConsumerLoan?: boolean | null; billingDay?: number | null; currency?: string | null; isAggregate?: boolean | null; linkedFundCode?: string | null; searchAliases?: string[] };
+  /** 只进搜索、不显示的别名：机构全称（标签里只有简称，见 SmartSelectOption.searchAliases）。 */
+  const accountSSSearchAliases = (a: { institutionFullName?: string | null; institutionName?: string | null }) =>
+    Array.from(new Set([a.institutionFullName?.trim(), a.institutionName?.trim()].filter((value): value is string => !!value)));
   const joinSSSubLabel = (parts: Array<string | null | undefined>) => {
     const result: string[] = [];
     const seen = new Set<string>();
@@ -1377,6 +1383,7 @@ export default async function Home({
           currency: a.currency ?? null,
           isAggregate: a.isAggregate === true,
           linkedFundCode: a.linkedFundCode ?? null,
+          searchAliases: accountSSSearchAliases(a),
         }));
       return [
         ...headerLabels.map(label => ({ id: `${headerPrefix}${label}`, label, isHeader: true })),
@@ -1423,6 +1430,7 @@ export default async function Home({
         currency: a.currency ?? null,
         isAggregate: a.isAggregate === true,
         linkedFundCode: a.linkedFundCode ?? null,
+        searchAliases: accountSSSearchAliases(a),
       }));
 
     // Build ungrouped account entries (no parentId)
@@ -1447,6 +1455,7 @@ export default async function Home({
       currency: a.currency ?? null,
       isAggregate: a.isAggregate === true,
       linkedFundCode: a.linkedFundCode ?? null,
+      searchAliases: accountSSSearchAliases(a),
     }));
 
     return [...groupHeaders, ...groupedItems, ...ungroupedItems];

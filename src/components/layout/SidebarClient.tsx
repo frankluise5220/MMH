@@ -38,6 +38,7 @@ import { NotificationBell } from "../NotificationBell";
 import { ClipboardBillListener } from "../ClipboardBillListener";
 import { LanguageSwitcher } from "../LanguageSwitcher";
 import { formatCurrencyMoney, isDisplayZeroMoney, roundDisplayNumber } from "@/lib/format";
+import { matchesPinyinInitials } from "@/lib/pinyin-initials";
 import { resolveAccountCurrencyDisplayValue } from "@/lib/account-currency-display";
 import { accountRenderSettings, buildAccountDisplayOption, SIDEBAR_CREDIT_CARD_LABEL_TEMPLATE } from "@/lib/account-display";
 import { FINANCE_DATA_CHANGED_EVENT, type FinanceDataChangedDetail } from "@/lib/client/refresh";
@@ -92,6 +93,8 @@ type AccountItem = {
   /** 账户自定义分组标签（2026-11-13），空 = 未分组。 */
   accountGroup?: string;
   institution?: string;
+  /** 机构全称（标签里是简称「招行」，用户会按全称打拼音 zsyh）——只给筛选匹配用。 */
+  institutionFullName?: string;
   institutionId?: string | null;
   institutionType?: string | null;
   counterpartyId?: string | null;
@@ -242,11 +245,24 @@ function fixedAssetTypeLabel(type: string, t: (key: string, params?: Record<stri
   return label && label !== key ? label : t("txForm.fixedAssetToggle");
 }
 
+/** 账户筛选参与匹配的文本字段（逐字段匹配，避免查询跨字段拼出假命中）。 */
+function accountItemFilterTexts(item: AccountItem) {
+  return [item.label, item.shortLabel, item.name, item.hoverTitle, item.groupName, item.institution, item.institutionFullName]
+    .filter((value): value is string => !!value);
+}
+
 function accountItemFilterHaystack(item: AccountItem) {
-  return [item.label, item.shortLabel, item.name, item.hoverTitle, item.groupName, item.institution]
-    .filter(Boolean)
-    .join(" ")
-    .toLowerCase();
+  return accountItemFilterTexts(item).join(" ").toLowerCase();
+}
+
+/**
+ * 左侧栏账户筛选：文字包含匹配之外，再按**拼音首字母**匹配（zsyh → 招商银行）。
+ * 与分类下拉共用 `matchesPinyinInitials`：多音字取全部读音，数字/字母按原样参与。
+ */
+function accountItemMatchesFilter(item: AccountItem, query: string) {
+  if (!query) return true;
+  if (accountItemFilterHaystack(item).includes(query)) return true;
+  return accountItemFilterTexts(item).some((text) => matchesPinyinInitials(text, query));
 }
 
 /**
@@ -471,6 +487,8 @@ function toSidebarAccountItem(a: any, t: (key: string, params?: Record<string, s
     kind: a.kind,
     groupName: display.groupName || t("batchImport.ownerUnset"),
     institution: a.Institution?.name?.trim() || display.institutionName || undefined,
+    // 机构全称只用于筛选：标签里是简称「招行」，用户却会按全称打拼音（zsyh）。
+    institutionFullName: display.institutionFullName || a.Institution?.name?.trim() || undefined,
     institutionId: a.institutionId ?? null,
     institutionType: a.Institution?.type ?? a.institutionType ?? null,
     counterpartyId: a.counterpartyId ?? null,
@@ -1179,9 +1197,9 @@ export function SidebarClient({
       return passesCommonVisibility(item);
     };
     const matchesAccountFilter = (item: AccountItem) =>
-      !accountFilterQuery || accountItemFilterHaystack(item).includes(accountFilterQuery);
+      accountItemMatchesFilter(item, accountFilterQuery);
     const childMatchesAccountFilter = (child: AccountItem) =>
-      accountItemFilterHaystack(child).includes(accountFilterQuery);
+      accountItemMatchesFilter(child, accountFilterQuery);
     const visible = items.flatMap((item) => {
       if (item.kind === FIXED_ASSET_SUMMARY_KIND && item.children?.length) {
         if (!showFixedAssets) return [];
@@ -1887,8 +1905,9 @@ export function SidebarClient({
         </div>
 
         <div className="mt-5 mb-3 flex shrink-0 items-center justify-between px-2">
+          {/* 筛选框右侧自带「关闭筛选」×，用 data-no-clear 让全局清空机制别再叠一个图标上去。 */}
           {accountFilterOpen ? (
-            <div className="flex h-6 min-w-0 flex-1 items-center gap-0.5 rounded-md border border-blue-200 bg-white pl-2 pr-1 focus-within:border-blue-400">
+            <div className="flex h-6 min-w-0 flex-1 items-center gap-0.5 rounded-md border border-blue-200 bg-white pl-2 pr-1 focus-within:border-blue-400" data-no-clear="">
               <input
                 type="text"
                 value={accountFilterText}

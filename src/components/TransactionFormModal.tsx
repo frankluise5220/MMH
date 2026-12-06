@@ -230,10 +230,11 @@ function dialogAmountToStoredAmount(type: TxType, value: string) {
   return type === "expense" ? -parsed : parsed;
 }
 
-// 实际支付 = 金额（总额）− 券包抵扣，与服务端 paidAmountAbs 口径一致。
-// 分期金额按实际支付计算，而不是按总额。
-function actualPaymentAmount(amount: string, voucherAmount: string) {
-  return Math.max(0, Math.abs(parseMoneyDraft(amount)) - Math.abs(parseMoneyDraft(voucherAmount)));
+// 金额格填的是**实付**（现金实际付出多少），券/包抵扣另计：
+// 「合计金额」= 实付 + 券包 = 这笔交易的总金额（服务端主交易仍按实付落库）。
+// 分期本金同样按实付算，不按合计。
+function totalAmountWithVoucher(amount: string, voucherAmount: string) {
+  return Math.abs(parseMoneyDraft(amount)) + Math.abs(parseMoneyDraft(voucherAmount));
 }
 
 /**
@@ -242,10 +243,10 @@ function actualPaymentAmount(amount: string, voucherAmount: string) {
  * 否则补唯一空着的分项（= 还款金额 − 其余分项）。只由用户的输入触发，
  * 清空格子时不回填，否则旧数字删不掉、没法重输。
  */
-function fillCombinedRepayRemainder(
-  rows: { accountId: string; amount: string }[],
+function fillCombinedRepayRemainder<T extends { accountId: string; amount: string }>(
+  rows: T[],
   totalDraft: string,
-): { rows: { accountId: string; amount: string }[]; amount: string | null } | null {
+): { rows: T[]; amount: string | null } | null {
   const activeIndexes = rows.flatMap((row, index) => (row.accountId ? [index] : []));
   if (activeIndexes.length === 0) return null;
   const total = totalDraft.trim() ? Math.abs(parseMoneyDraft(totalDraft)) : null;
@@ -717,7 +718,7 @@ export function TransactionFormModal({
   const [postedAt, setPostedAt] = useState(() => toDateInputValue(today));
   const [postedAtEdited, setPostedAtEdited] = useState(false);
   const [amount, setAmount] = useState("");
-  // 券 / 包（红包、优惠券）抵扣金额：amount 填消费总额，券包为其中被抵扣的部分。
+  // 券 / 包（红包、优惠券）抵扣金额：amount 填**实付**，券包另计，合计金额 = 实付 + 券包。
   const [voucherAmount, setVoucherAmount] = useState("");
   const [fxToAmount, setFxToAmount] = useState("");
   const [fxRate, setFxRate] = useState("");
@@ -735,10 +736,10 @@ export function TransactionFormModal({
   const [installmentLocked, setInstallmentLocked] = useState(false);
   const [installmentAmount, setInstallmentAmount] = useState("");
   const [installmentAmountEdited, setInstallmentAmountEdited] = useState(false);
-  // 分期金额跟随「实际支付」（金额 − 券包），用户手改过则不再覆盖。
-  const syncInstallmentFromPayment = (nextAmount: string, nextVoucher: string) => {
+  // 分期金额跟随「实付金额」（金额格本身就是实付），用户手改过则不再覆盖。
+  const syncInstallmentFromPayment = (nextAmount: string) => {
     if (installmentLocked || installmentAmountEdited) return;
-    const paid = actualPaymentAmount(nextAmount, nextVoucher);
+    const paid = Math.abs(parseMoneyDraft(nextAmount));
     setInstallmentAmount(paid > 0 ? formatAmountDraft(paid) : "");
   };
   const [installmentTotal, setInstallmentTotal] = useState("12");
@@ -864,8 +865,10 @@ export function TransactionFormModal({
    */
   const [repayObjectKey, setRepayObjectKey] = useState("");
   const [repayAccountId, setRepayAccountId] = useState("");
-  const [combinedRepayRows, setCombinedRepayRows] = useState<{ accountId: string; amount: string }[]>([
-    { accountId: "", amount: "" },
+  /** 正在编辑的合并还款批次（`transferGroupId`）；新建时为空。 */
+  const [repayGroupId, setRepayGroupId] = useState("");
+  const [combinedRepayRows, setCombinedRepayRows] = useState<{ accountId: string; amount: string; voucher: string }[]>([
+    { accountId: "", amount: "", voucher: "" },
   ]);
   /** 被还款账户的当前余额（选中后据此显示「剩余应还」并自动填入还款金额）。 */
   const [repayBalanceById, setRepayBalanceById] = useState<Map<string, number>>(new Map());
@@ -874,6 +877,11 @@ export function TransactionFormModal({
    * 否则用户把还款金额清空（想用资金账户金额倒算总额）时会被立刻写回。
    */
   const repayAutoFilledTargetRef = useRef("");
+  /**
+   * 还款金额是用户手填的：分行改动（实付 / 券包 / 增删行）不再回头改写它。
+   * 只有用户把还款金额清空，才回到「按分项合计倒算金额」的自动模式。
+   */
+  const repayTotalManualRef = useRef(false);
   /** 标签下拉选项与「就地新建」回调：收支页签与转账页签共用一套，避免两处各写一份新建逻辑。
    *  停用标签只在「新建」时从下拉里消失；编辑旧记录仍要能显示并保留它（含停用标签）。 */
   const tagSelectOptions = useMemo(
@@ -1147,9 +1155,38 @@ export function TransactionFormModal({
       }),
     [displayTransferOptions, repayAccountId],
   );
+  // 还款金额本身就是这笔还款的合计：每一行资金账户的「券包 + 实付」加起来就是它，
+  // 所以界面上既不另起「合计金额」行，也不写一个合并出来的金额。
+  const combinedRepayVoucher = combinedRepayRows
+    .reduce((sum, row) => sum + Math.abs(parseMoneyDraft(row.voucher)), 0);
+  // 校验用：真正参与落账的行（选了账户的）实付之和，应当等于「还款金额 − 券包」。
   const combinedRepayAllocated = combinedRepayRows
+    .filter((row) => row.accountId)
     .reduce((sum, row) => sum + Math.abs(parseMoneyDraft(row.amount)), 0);
-  const combinedRepayTotal = Math.abs(parseMoneyDraft(amount));
+  // 只填了数字（实付或券包）、却还没选账户的行：先提示补账户，不能报「合计对不上」。
+  const combinedRepayMissingAccountIndex = combinedRepayRows.findIndex(
+    (row) => !row.accountId && (row.amount.trim() !== "" || row.voucher.trim() !== ""),
+  );
+  const combinedRepayMismatch = amount.trim() !== ""
+    && combinedRepayMissingAccountIndex < 0
+    && combinedRepayRows.some((row) => row.accountId)
+    && Math.abs(Math.round((Math.abs(parseMoneyDraft(amount)) - combinedRepayVoucher - combinedRepayAllocated) * 100) / 100) > 0.005;
+  /** 合并还款里资金账户要凑齐的数字（净额）草稿；净额 ≤ 0 时返回空串交给补数逻辑按分项合计。 */
+  function repayNetDraft(grossDraft: string, voucherDraft: string) {
+    if (!grossDraft.trim()) return "";
+    const gross = Math.abs(parseMoneyDraft(grossDraft));
+    const net = Math.round((gross - Math.abs(parseMoneyDraft(voucherDraft))) * 100) / 100;
+    return net > 0.005 ? formatAmountDraft(net) : "";
+  }
+  /** 行内改了券包 / 实付后，还款金额 = Σ实付 + Σ券包。 */
+  function syncRepayTotalFromRows(rows: { amount: string; voucher: string }[]) {
+    const total = rows.reduce(
+      (sum, row) => sum + Math.abs(parseMoneyDraft(row.amount)) + Math.abs(parseMoneyDraft(row.voucher)),
+      0,
+    );
+    const rounded = Math.round(total * 100) / 100;
+    setAmount(rounded > 0 ? formatAmountDraft(rounded) : "");
+  }
   // 剩余应还的取数口径按账户类型不同：
   // - 贷款 / 往来款：余额本身就是负数欠款，取绝对值；
   // - 信用卡：`/api/v1/accounts/balances` 返回的是**本期账单剩余的正数**（侧边栏显示时才取负号），
@@ -1169,53 +1206,81 @@ export function TransactionFormModal({
     const remaining = remainingForRepayTarget(accountId) ?? 0;
     return remaining > 0 ? formatAmountDraft(remaining) : "";
   }
-  /** 改写还款金额（用户手填 / 换被还款账户），并按「填好总数 − 1 个数」的规则补出空着的数字。 */
+  /** 改写还款金额（用户手填 / 换被还款账户）：剩下的实付出资由资金账户补齐。 */
   function applyRepayTotal(nextTotal: string) {
     setAmount(nextTotal);
     if (!nextTotal.trim()) return;
-    const filled = fillCombinedRepayRemainder(combinedRepayRows, nextTotal);
-    if (!filled) return;
-    setCombinedRepayRows(filled.rows);
-    if (filled.amount !== null) setAmount(filled.amount);
+    const net = repayNetDraft(nextTotal, formatAmountDraft(combinedRepayVoucher));
+    if (combinedRepayRows.length === 1) {
+      const row = combinedRepayRows[0];
+      if (row.amount !== net) setCombinedRepayRows([{ ...row, amount: net }]);
+      return;
+    }
+    const filled = fillCombinedRepayRemainder(combinedRepayRows, net);
+    if (filled) setCombinedRepayRows(filled.rows);
   }
   function handleRepayObjectChange(key: string) {
     setRepayObjectKey(key);
     const group = repayTargetGroups.find((item) => item.key === key);
     const nextId = group?.accounts[0]?.id ?? "";
     setRepayAccountId(nextId);
+    repayTotalManualRef.current = false;
     applyRepayTotal(amountForRepayTarget(nextId));
   }
   function handleRepayProjectChange(accountId: string) {
     setRepayAccountId(accountId);
+    repayTotalManualRef.current = false;
     applyRepayTotal(amountForRepayTarget(accountId));
   }
-  function updateCombinedRepayRow(index: number, patch: Partial<{ accountId: string; amount: string }>) {
-    const nextRows = combinedRepayRows.map((row, rowIndex) => (rowIndex === index ? { ...row, ...patch } : row));
-    // 只有「刚填进一个数」才联动；清空格子时留空，否则用户没法把旧数字删掉重输。
-    const typed = patch.amount !== undefined
-      ? patch.amount.trim() !== ""
-      : Boolean(patch.accountId) && nextRows[index].amount.trim() !== "";
-    const filled = typed ? fillCombinedRepayRemainder(nextRows, amount) : null;
-    setCombinedRepayRows(filled ? filled.rows : nextRows);
-    if (filled?.amount != null) setAmount(filled.amount);
+  function updateCombinedRepayRow(
+    index: number,
+    patch: Partial<{ accountId: string; amount: string; voucher: string }>,
+  ) {
+    let nextRows = combinedRepayRows.map((row, rowIndex) => (rowIndex === index ? { ...row, ...patch } : row));
+    // 改这一行的券包时，保持「券包 + 实付」不变：券包多抵 10，这一行就少付 10。
+    if (patch.voucher !== undefined && nextRows[index].amount.trim()) {
+      const delta = Math.abs(parseMoneyDraft(patch.voucher))
+        - Math.abs(parseMoneyDraft(combinedRepayRows[index].voucher));
+      if (Math.abs(delta) > 0.005) {
+        const prevAmount = Math.abs(parseMoneyDraft(nextRows[index].amount));
+        const adjusted = Math.round(Math.max(0, prevAmount - delta) * 100) / 100;
+        nextRows = nextRows.map((row, rowIndex) => (
+          rowIndex === index ? { ...row, amount: adjusted > 0 ? formatAmountDraft(adjusted) : "" } : row
+        ));
+      }
+    }
+    setCombinedRepayRows(nextRows);
+    // 还款金额是用户手填的时候不回写，避免「我改过的数被分行覆盖」。
+    if (
+      !repayTotalManualRef.current
+      && (patch.amount !== undefined || patch.voucher !== undefined || patch.accountId !== undefined)
+    ) {
+      syncRepayTotalFromRows(nextRows);
+    }
   }
   function addCombinedRepayRow() {
-    setCombinedRepayRows((prev) => (prev.length >= 3 ? prev : [...prev, { accountId: "", amount: "" }]));
+    setCombinedRepayRows((prev) => (prev.length >= 3 ? prev : [...prev, { accountId: "", amount: "", voucher: "" }]));
   }
   function removeCombinedRepayRow(index: number) {
-    setCombinedRepayRows((prev) => (prev.length <= 1 ? prev : prev.filter((_, rowIndex) => rowIndex !== index)));
+    if (combinedRepayRows.length <= 1) return;
+    const nextRows = combinedRepayRows.filter((_, rowIndex) => rowIndex !== index);
+    setCombinedRepayRows(nextRows);
+    if (!repayTotalManualRef.current) syncRepayTotalFromRows(nextRows);
   }
   // 打开合并还款页签时补齐默认值：优先当前账户/上次还款目标，资金账户优先当前账户。
   useEffect(() => {
     if (!open || txType !== "combined_repay") return;
     if (!repayObjectKey) {
+      // 编辑整组时必须认「被还款账户」（detail.toAccountId）：从资金账户的某条腿打开时，
+      // 当前账户是出资方而不是还款目标，按 defaultAccountId 反查会落空、下拉显示「请选择」。
+      const preferredTargetId = repayGroupId ? toAccountId : (defaultAccountId || toAccountId);
       const preferred = repayTargetGroups.find((group) =>
-        group.accounts.some((account) => account.id === (defaultAccountId || toAccountId)));
+        group.accounts.some((account) => account.id === preferredTargetId));
       if (preferred) {
         setRepayObjectKey(preferred.key);
         setRepayAccountId(
-          preferred.accounts.some((account) => account.id === defaultAccountId)
-            ? String(defaultAccountId)
+          preferred.accounts.some((account) => account.id === preferredTargetId)
+            ? String(preferredTargetId)
             : preferred.accounts[0].id,
         );
       }
@@ -1226,7 +1291,7 @@ export function TransactionFormModal({
       if (!preferred) return prev;
       return prev.map((row, index) => (index === 0 ? { ...row, accountId: preferred.id } : row));
     });
-  }, [defaultAccountId, open, repayFundingOptions, repayObjectKey, repayTargetGroups, toAccountId, txType]);
+  }, [defaultAccountId, open, repayFundingOptions, repayGroupId, repayObjectKey, repayTargetGroups, toAccountId, txType]);
 
   // 合并还款：进入页签时取一次可还款账户的余额，用来显示「剩余应还」并自动填入金额。
   useEffect(() => {
@@ -1258,6 +1323,18 @@ export function TransactionFormModal({
     repayAutoFilledTargetRef.current = repayAccountId;
     setAmount(formatAmountDraft(repayRemaining));
   }, [amount, open, repayAccountId, repayRemaining, txType]);
+
+  // 只有一个资金账户时，界面上不单独显示它的金额：这一行付的就是「实付」（还款金额 − 券包），
+  // 所以金额列只在 2 个以上资金账户时才出现。行里仍要保留金额（提交与校验都读它），在这里同步。
+  useEffect(() => {
+    if (!open || txType !== "combined_repay") return;
+    if (combinedRepayRows.length !== 1) return;
+    const row = combinedRepayRows[0];
+    if (!row.accountId) return;
+    const netDraft = repayNetDraft(amount, formatAmountDraft(combinedRepayVoucher));
+    if (row.amount === netDraft) return;
+    setCombinedRepayRows([{ ...row, amount: netDraft }]);
+  }, [amount, combinedRepayRows, combinedRepayVoucher, open, txType]);
 
   // Stock-to-cash transfer target: securities cash account of the current stock institution + cash accounts of the same owner.
   const stockTransferToOptions = useMemo(() => {
@@ -1520,19 +1597,25 @@ export function TransactionFormModal({
   const showPostedAmount = txPostingIsForeign && fxPostingV2;
   // 信用卡消费的「分期」开关放在金额输入框前面（金额行内占一列），不单独占一行。
   const showInstallmentToggle = txType === "expense" && selectedAccountIsCreditCard;
-  // 金额行布局：固定资产开关 | 交易货币 | 券包(1/3) | 金额(1/3) | 实际支付(1/3) | [分期开关] | [外币入账金额+换算按钮]
-  // 三个金额框等宽（券包 / 金额 / 实际支付，用户 2026-11-21 定），交易货币在券包左边。
+  // 金额行布局：固定资产开关 | 交易货币 | 券包 | 实付金额 | [分期开关] | [外币入账金额+换算按钮]
+  // 券包 / 实付是两个并列的输入框；「合计金额」（实付 + 券包）是派生汇总值，单独一行显示在金额行下方
+  // （收据式的「小计 → 分隔线 → 合计」结构，2026-12-05 用户定，不再与前两者同排）。
   const expenseAmountRowClass = showInstallmentToggle
     ? showPostedAmount
-      ? "grid grid-cols-[3.5rem_5.33rem_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto_minmax(0,1fr)_auto] items-end gap-3"
-      : "grid grid-cols-[3.5rem_5.33rem_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] items-end gap-3"
+      ? "grid grid-cols-[3.5rem_5.33rem_minmax(0,1fr)_minmax(0,1fr)_auto_minmax(0,1fr)_auto] items-end gap-3"
+      : "grid grid-cols-[3.5rem_5.33rem_minmax(0,1fr)_minmax(0,1fr)_auto] items-end gap-3"
     : showPostedAmount
-      ? "grid grid-cols-[3.5rem_5.33rem_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] items-end gap-3"
-      : "grid grid-cols-[3.5rem_5.33rem_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] items-end gap-3";
+      ? "grid grid-cols-[3.5rem_5.33rem_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] items-end gap-3"
+      : "grid grid-cols-[3.5rem_5.33rem_minmax(0,1fr)_minmax(0,1fr)] items-end gap-3";
   // FT 页签（窗口顶部）：支出 / 收入 / 代付 / 转账。外汇窗没有页签；
   // 从某类账户进来时类型被锁定，只保留当前一个页签（不可切换）。
   const entryTabs = useMemo<FolderTabsCardItem[]>(() => {
     if (txType === "fx") return [];
+    // 合并还款汇总行是一整组转账，没有单条 TxRecord：编辑时只保留这一个页签，
+    // 避免被切成单条收支 / 转账（保存会指向并不存在的汇总 id）。
+    if (editEntryId && editEntryOriginalType === "combined_repay") {
+      return [{ id: "combined_repay", label: t("txForm.combinedRepay"), disabled: true }];
+    }
     if (lockedType) {
       const label =
         lockedType === "transfer" ? t("transaction.type.transfer")
@@ -1546,10 +1629,10 @@ export function TransactionFormModal({
       { id: "income", label: t("transaction.type.income") },
       { id: "advance", label: t("txForm.advance") },
       { id: "transfer", label: t("transaction.type.transfer") },
-      // 合并还款只支持新建：编辑既有转账要按单笔改金额/利息，与多笔合并不是一回事。
+      // 合并还款只在新建时出现（编辑是整组回填，见上）。
       ...(editEntryId ? [] : [{ id: "combined_repay", label: t("txForm.combinedRepay") }]),
     ];
-  }, [editEntryId, lockedType, t, txType]);
+  }, [editEntryId, editEntryOriginalType, lockedType, t, txType]);
 
   // 窗口底按钮行：在 FT 卡片**外面**（卡片按内容高度收在备注下面），由 `FolderTabsCard` 贴窗口底边。
   const entryFooter = (
@@ -1922,8 +2005,10 @@ export function TransactionFormModal({
     setSelectedTagIds([]);
     setRepayObjectKey("");
     setRepayAccountId("");
-    setCombinedRepayRows([{ accountId: "", amount: "" }]);
+    setRepayGroupId("");
+    setCombinedRepayRows([{ accountId: "", amount: "", voucher: "" }]);
     repayAutoFilledTargetRef.current = "";
+    repayTotalManualRef.current = false;
     setPendingAttachmentFiles([]);
     setRequestId(null);
     setConversionEntry(false);
@@ -1979,7 +2064,8 @@ export function TransactionFormModal({
     setLocalAmount("");
     setInstallmentAmount("");
     setInstallmentAmountEdited(false);
-    setCombinedRepayRows((prev) => prev.map((row) => ({ ...row, amount: "" })));
+    setCombinedRepayRows((prev) => prev.map((row) => ({ ...row, amount: "", voucher: "" })));
+    repayTotalManualRef.current = false;
     setPendingAttachmentFiles([]);
     setRequestId(null);
     setConversionEntry(false);
@@ -2254,6 +2340,9 @@ export function TransactionFormModal({
           rate: number;
           originalAmount: number;
         } | null;
+        /** 合并还款汇总行：本次编辑对应的一整组转账（同一 `transferGroupId`）。 */
+        repayGroupId?: string | null;
+        repayGroupRows?: Array<{ accountId: string; amount: number; voucher: number }>;
       }>).detail;
       if (!detail?.requestId || !detail.entryId) return;
       // 编辑既有记录永远不是「从某账户锁定类型」的入口：上一次新建留下的 lockedType /
@@ -2329,15 +2418,11 @@ export function TransactionFormModal({
         setAmount(originalNumericAbs !== 0 ? formatAmountDraft(originalNumericAbs) : "");
         setLocalAmount(numericAmount !== 0 ? formatAmountDraft(Math.abs(numericAmount)) : "");
       } else {
-        // 有券包时主交易 amount 是实付，界面要显示消费总额（实付 + 券包）。
+        // 金额格是实付，落库主交易 amount 也是实付，回填直接用；券包单独一格，「合计金额」由两者相加得到。
         const editVoucher = Number(detail.voucherAmount ?? 0);
         const voucher = Number.isFinite(editVoucher) && editVoucher > 0 ? editVoucher : 0;
         setVoucherAmount(voucher > 0 ? formatAmountDraft(voucher) : "");
-        setAmount(
-          dialogAmount !== 0
-            ? formatAmountDraft(dialogAmount + (["expense", "transfer", "advance"].includes(detail.type) ? voucher : 0))
-            : "",
-        );
+        setAmount(dialogAmount !== 0 ? formatAmountDraft(dialogAmount) : "");
         setLocalAmount("");
       }
       setNote(detail.note ?? "");
@@ -2357,7 +2442,42 @@ export function TransactionFormModal({
         return mergeTagOptions(prev, [...detailTags, ...missingSelectedTags]);
       });
       setSelectedTagIds(nextTagIds);
-      if (detail.type === "transfer") {
+      if (detail.type === "combined_repay") {
+        // 合并还款汇总行：按整组回填各资金来源行，还款金额 = Σ实付 + Σ券包。
+        const nextRepayRows = (detail.repayGroupRows ?? [])
+          .filter((row) => row && row.accountId)
+          .map((row) => {
+            const paid = Math.abs(Number(row.amount) || 0);
+            const voucher = Math.abs(Number(row.voucher) || 0);
+            return {
+              accountId: row.accountId,
+              amount: paid > 0 ? formatAmountDraft(paid) : "",
+              voucher: voucher > 0 ? formatAmountDraft(voucher) : "",
+            };
+          });
+        const fundingExtras = nextRepayRows
+          .map((row) => transferAccountList.find((opt) => opt.id === row.accountId)
+            ?? (transferAccountSSOptions ?? []).find((opt) => opt.id === row.accountId && !opt.isHeader && !opt.isGroup) as AccountOption | undefined)
+          .filter((option): option is AccountOption => !!option);
+        if (fundingExtras.length > 0) {
+          setLocalTransferAccountSSOpts((prev) => mergeSmartSelectOptions(prev ?? transferAccountSSOptions, fundingExtras));
+          setTransferAccountList((prev) => mergeSmartSelectOptions(prev, fundingExtras));
+        }
+        setRepayGroupId(String(detail.repayGroupId ?? ""));
+        // 对象键留空由下方 effect 按 toAccountId 反查，避免依赖机构/往来对象的拼键规则。
+        setRepayObjectKey("");
+        setRepayAccountId(detail.toAccountId ?? "");
+        setCombinedRepayRows(nextRepayRows.length > 0 ? nextRepayRows : [{ accountId: "", amount: "", voucher: "" }]);
+        setAccountId("");
+        setCategoryId("");
+        setFromAccountId("");
+        setToAccountId(detail.toAccountId ?? "");
+        setEditOriginalTransferAccounts(null);
+        setFromAccountIdEdited(false);
+        // 还款金额是既有事实：不让「剩余应还」自动填覆盖，也不因分行改动回写。
+        repayTotalManualRef.current = true;
+        repayAutoFilledTargetRef.current = detail.toAccountId ?? "";
+      } else if (detail.type === "transfer") {
         const nextToAccountId = detail.toAccountId ?? "";
         const nextFromAccountId = detail.fromAccountId && detail.fromAccountId !== nextToAccountId
           ? detail.fromAccountId
@@ -2785,10 +2905,14 @@ export function TransactionFormModal({
       return;
     }
 
-    // 合并还款：被还款账户 + 最多三行资金账户，各行金额必须为正且合计等于还款金额。
+    // 合并还款：被还款账户 + 最多三行资金账户，各行金额必须为正，且与券包相加等于还款金额。
     if (txType === "combined_repay") {
       if (!repayAccountId) {
         window.alert(t("txForm.repayAccountRequired"));
+        return;
+      }
+      if (combinedRepayMissingAccountIndex >= 0) {
+        window.alert(t("txForm.repayRowAccountRequired", { index: combinedRepayMissingAccountIndex + 1 }));
         return;
       }
       const rows = combinedRepayRows.filter((row) => row.accountId);
@@ -2802,8 +2926,9 @@ export function TransactionFormModal({
         return;
       }
       const total = Math.abs(parseMoneyDraft(amount));
+      const netTotal = Math.max(0, Math.round((total - combinedRepayVoucher) * 100) / 100);
       const allocated = rows.reduce((sum, row) => sum + Math.abs(parseMoneyDraft(row.amount)), 0);
-      if (!(total > 0) || Math.abs(Math.round((total - allocated) * 100) / 100) > 0.005) {
+      if (!(netTotal > 0) || Math.abs(Math.round((netTotal - allocated) * 100) / 100) > 0.005) {
         window.alert(t("txForm.repayRowsMismatch"));
         return;
       }
@@ -3027,9 +3152,13 @@ export function TransactionFormModal({
       formData.set("date", date);
       if (txType === "expense" || txType === "income" || txType === "transfer" || txType === "combined_repay") formData.set("postedAt", postedAt);
       formData.set("amount", String(dialogAmountToStoredAmount(txType, amount)));
-      // 券 / 包抵扣：仅支出 / 转账 / 代付页签有该字段。
+      // 券 / 包抵扣：支出 / 转账 / 代付 / 合并还款页签有该字段。
       if (txType === "expense" || txType === "transfer" || txType === "advance") {
         formData.set("voucherAmount", voucherAmount);
+      }
+      // 合并还款的券包是按资金账户分行填的，落账用各行合计。
+      if (txType === "combined_repay") {
+        formData.set("voucherAmount", String(Math.round(combinedRepayVoucher * 100) / 100));
       }
       // 默认一个备注：note 与 toNote 同值。
       // 例外——在转账的对方账户里编辑时，备注只写第二备注，第一备注由服务端保留原值。
@@ -3056,6 +3185,8 @@ export function TransactionFormModal({
           formData.set("advanceAccountId", advanceAccountId);
         } else if (txType === "combined_repay") {
           formData.set("toAccountId", repayAccountId);
+          // 编辑：汇总行 id 是伪造的，服务端按批次 id 找整组。
+          if (editEntryId && repayGroupId) formData.set("repayGroupId", repayGroupId);
           formData.set(
             "combinedRepayRows",
             JSON.stringify(
@@ -3513,7 +3644,7 @@ export function TransactionFormModal({
                     : txType === "income"
                       ? "grid grid-cols-[5.33rem_minmax(0,1fr)] items-end gap-3"
                       : txType === "advance"
-                        ? "grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] items-end gap-3"
+                        ? "grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-end gap-3"
                         : "space-y-1"}>
                     {txType === "expense" ? (
                       <div className="space-y-1">
@@ -3589,7 +3720,6 @@ export function TransactionFormModal({
                           value={voucherAmount}
                           onChange={(value) => {
                             setVoucherAmount(value);
-                            if (createInstallment) syncInstallmentFromPayment(amount, value);
                           }}
                           placeholder={t("txForm.voucherAmountPlaceholder")}
                           label={t("txForm.voucherAmount")}
@@ -3618,20 +3748,12 @@ export function TransactionFormModal({
                       </div>
                     ) : null}
                     <div className="min-w-0 space-y-1">
-                      <div className="form-label">{t("txForm.amount")}</div>
+                      <div className="form-label">{txType === "income" ? t("txForm.amount") : t("txForm.paidAmount")}</div>
                       <CalcInput ref={amountInputRef} value={amount} onChange={(value) => {
                         setAmount(value);
-                        if (createInstallment) syncInstallmentFromPayment(value, voucherAmount);
-                      }} placeholder={txType === "expense" ? t("txForm.amountPlaceholderExpense") : t("txForm.amountPlaceholderIncome")} label={t("txForm.amount")} precision={2} />
+                        if (createInstallment) syncInstallmentFromPayment(value);
+                      }} placeholder={txType === "expense" ? t("txForm.amountPlaceholderExpense") : t("txForm.amountPlaceholderIncome")} label={txType === "income" ? t("txForm.amount") : t("txForm.paidAmount")} precision={2} />
                     </div>
-                    {(txType === "expense" || txType === "advance") ? (
-                      <div className="min-w-0 space-y-1">
-                        <div className="form-label">{t("txForm.actualPayment")}</div>
-                        <div className="flex h-9 items-center justify-end rounded-[10px] border border-slate-200 bg-slate-50 px-3 text-sm font-medium text-slate-700">
-                          {formatAmountDraft(actualPaymentAmount(amount, voucherAmount))}
-                        </div>
-                      </div>
-                    ) : null}
                     {showInstallmentToggle ? (
                       <div className="space-y-1">
                         <div className="form-label">{t("txForm.installment")}</div>
@@ -3646,7 +3768,7 @@ export function TransactionFormModal({
                             if (installmentLocked) return;
                             const next = !createInstallment;
                             setCreateInstallment(next);
-                            if (next) syncInstallmentFromPayment(amount, voucherAmount);
+                            if (next) syncInstallmentFromPayment(amount);
                           }}
                           className={[
                             "flex h-9 w-12 items-center justify-center rounded-[10px] border px-2 text-xs font-medium transition",
@@ -3700,6 +3822,15 @@ export function TransactionFormModal({
                       </>
                     ) : null}
                   </div>
+
+                  {(txType === "expense" || txType === "advance") ? (
+                    <div className="flex items-baseline justify-between gap-3 border-t border-slate-200 pt-2">
+                      <span className="text-sm text-slate-500">{t("txForm.totalAmount")}</span>
+                      <span className="text-lg font-semibold tabular-nums text-slate-900">
+                        {formatAmountDraft(totalAmountWithVoucher(amount, voucherAmount))}
+                      </span>
+                    </div>
+                  ) : null}
 
                   {txType === "expense" && fixedAssetLinked ? (
                     <div className="space-y-1">
@@ -4046,7 +4177,7 @@ export function TransactionFormModal({
                     </div>
                   </div>
 
-                  {/* 中：被还款项目（同一往来对象有多笔时才出现）+ 还款金额 */}
+                  {/* 中：被还款项目（同一往来对象有多笔时才出现）+ 还款金额（就是这笔还款的合计） */}
                   <div className={repayProjectOptions.length > 0 ? "grid grid-cols-2 gap-3" : "space-y-1"}>
                     {repayProjectOptions.length > 0 ? (
                       <div className="space-y-1">
@@ -4067,65 +4198,117 @@ export function TransactionFormModal({
                       <div className="form-label">{t("txForm.repayAmount")}</div>
                       <CalcInput
                         value={amount}
-                        onChange={applyRepayTotal}
+                        onChange={(value) => {
+                          // 手填还款金额后，分行改动不再回写这个数；清空则回到自动倒算。
+                          repayTotalManualRef.current = value.trim() !== "";
+                          applyRepayTotal(value);
+                        }}
                         placeholder={t("txForm.amountExample")}
                         label={t("txForm.repayAmount")}
                         precision={2}
                       />
+                      {/* 行内实时校验：各行「券包 + 实付」必须正好等于还款金额；不一致时保存也会被拦下。 */}
+                      {combinedRepayMismatch ? (
+                        <p className="text-xs text-rose-600">{t("txForm.repayRowsMismatch")}</p>
+                      ) : null}
                     </div>
                   </div>
 
-                  {/* 下：资金账户 + 金额，可加到 3 行 */}
+                  {/* 下：资金账户，可加到 3 行。每一行都是「账户（约一半）| 券包 | 实付金额 | 加/删」。 */}
                   <div className="space-y-2">
-                    <div className="form-label">{t("txForm.fundingAccount")}</div>
+                    {/* 窄屏：账户独占一行，标签留在组头上。 */}
+                    <div className="form-label sm:hidden">{t("txForm.fundingAccount")}</div>
+                    {/* 桌面：三列表头同排，和下面每一行的列宽一一对齐（末列固定为按钮的宽度）。 */}
+                    <div className="hidden grid-cols-[minmax(0,1fr)_6.5rem_9rem_2.25rem] items-end gap-2 sm:grid">
+                      <div className="form-label">{t("txForm.fundingAccount")}</div>
+                      <div className="form-label">{t("txForm.voucherAmount")}</div>
+                      <div className="form-label whitespace-nowrap">{t("txForm.paidAmount")}</div>
+                      <span aria-hidden="true" />
+                    </div>
                     {combinedRepayRows.map((row, index) => (
-                      <div key={index} className="grid grid-cols-[minmax(0,1fr)_9rem_auto] items-end gap-2">
-                        <div className={REQUIRED_FIELD_CLASS}>
-                          <SmartSelect
-                            mode="single"
-                            value={row.accountId}
-                            onChange={(value) => updateCombinedRepayRow(index, { accountId: value })}
-                            options={repayFundingOptions}
-                            placeholder={t("txForm.selectPlaceholder")}
-                            behavior={{ hierarchy: false, search: true, clearable: false }}
-                          />
+                      <div key={index} className="space-y-2">
+                        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2 sm:grid-cols-[minmax(0,1fr)_6.5rem_9rem_auto]">
+                          <div className={REQUIRED_FIELD_CLASS}>
+                            <SmartSelect
+                              mode="single"
+                              value={row.accountId}
+                              onChange={(value) => updateCombinedRepayRow(index, { accountId: value })}
+                              options={repayFundingOptions}
+                              placeholder={t("txForm.selectPlaceholder")}
+                              behavior={{ hierarchy: false, search: true, clearable: false }}
+                            />
+                          </div>
+                          <div className="hidden sm:block">
+                            <CalcInput
+                              value={row.voucher}
+                              onChange={(value) => updateCombinedRepayRow(index, { voucher: value })}
+                              placeholder={t("txForm.voucherAmountPlaceholder")}
+                              label={t("txForm.voucherAmount")}
+                              precision={2}
+                            />
+                          </div>
+                          <div className="hidden sm:block">
+                            <CalcInput
+                              value={row.amount}
+                              onChange={(value) => updateCombinedRepayRow(index, { amount: value })}
+                              placeholder={t("txForm.amount")}
+                              label={t("txForm.paidAmount")}
+                              precision={2}
+                            />
+                          </div>
+                          {/* 首行行尾是「+」加一行，不显示删除；新增出来的行才是「−」删掉自己。 */}
+                          {index === 0 ? (
+                            <button
+                              type="button"
+                              className="secondary-button h-9 w-9 px-0 text-slate-600"
+                              onClick={addCombinedRepayRow}
+                              disabled={combinedRepayRows.length >= 3}
+                              title={t("txForm.addFundingAccount")}
+                            >
+                              <Plus className="w-4 h-4" />
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="secondary-button h-9 w-9 px-0 text-slate-600"
+                              onClick={() => removeCombinedRepayRow(index)}
+                              title={t("txForm.removeFundingAccount")}
+                            >
+                              <Minus className="w-4 h-4" />
+                            </button>
+                          )}
                         </div>
-                        <CalcInput
-                          value={row.amount}
-                          onChange={(value) => updateCombinedRepayRow(index, { amount: value })}
-                          placeholder={t("txForm.amount")}
-                          label={t("txForm.amount")}
-                          precision={2}
-                        />
-                        {/* 首行行尾是「+」加一行，不显示删除；新增出来的行才是「−」删掉自己。 */}
-                        {index === 0 ? (
-                          <button
-                            type="button"
-                            className="secondary-button h-9 w-9 px-0 text-slate-600"
-                            onClick={addCombinedRepayRow}
-                            disabled={combinedRepayRows.length >= 3}
-                            title={t("txForm.addFundingAccount")}
-                          >
-                            <Plus className="w-4 h-4" />
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            className="secondary-button h-9 w-9 px-0 text-slate-600"
-                            onClick={() => removeCombinedRepayRow(index)}
-                            title={t("txForm.removeFundingAccount")}
-                          >
-                            <Minus className="w-4 h-4" />
-                          </button>
-                        )}
+                        {/* 窄屏：账户占一整行后，券包与实付金额另起一行（桌面端不渲染）。 */}
+                        <div className="flex items-end gap-2 sm:hidden">
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="form-label">{t("txForm.voucherAmount")}</div>
+                            <CalcInput
+                              value={row.voucher}
+                              onChange={(value) => updateCombinedRepayRow(index, { voucher: value })}
+                              placeholder={t("txForm.voucherAmountPlaceholder")}
+                              label={t("txForm.voucherAmount")}
+                              precision={2}
+                            />
+                          </div>
+                          <div className="min-w-0 flex-[1.4] space-y-1">
+                            <div className="form-label whitespace-nowrap">{t("txForm.paidAmount")}</div>
+                            <CalcInput
+                              value={row.amount}
+                              onChange={(value) => updateCombinedRepayRow(index, { amount: value })}
+                              placeholder={t("txForm.amount")}
+                              label={t("txForm.paidAmount")}
+                              precision={2}
+                            />
+                          </div>
+                        </div>
+                        {/* 填了金额却没选账户：提示补选这一行的资金来源账户。 */}
+                        {index === combinedRepayMissingAccountIndex ? (
+                          <p className="text-xs text-rose-600">
+                            {t("txForm.repayRowAccountRequired", { index: index + 1 })}
+                          </p>
+                        ) : null}
                       </div>
                     ))}
-                    <div className="text-right text-xs text-slate-500">
-                      {t("txForm.repayAllocated", {
-                        sum: formatAmountDraft(combinedRepayAllocated),
-                        total: formatAmountDraft(Math.abs(combinedRepayTotal)),
-                      })}
-                    </div>
                   </div>
 
                   {/* 备注 + 附件 */}
@@ -4303,8 +4486,8 @@ export function TransactionFormModal({
                     </div>
                   </div>
 
-                  {/* Row 4: 券包(1/3) + 金额(1/3) + 实际支付(1/3) 并排（用户 2026-11-21 定） */}
-                  <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] items-end gap-3">
+                  {/* Row 4: 券包 + 实付金额并排；合计金额（实付 + 券包）是汇总值，单独一行（2026-12-05 用户定） */}
+                  <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-end gap-3">
                     <div className="space-y-1">
                       <div className="form-label">{t("txForm.voucherAmount")}</div>
                       <CalcInput
@@ -4316,15 +4499,16 @@ export function TransactionFormModal({
                       />
                     </div>
                     <div className="space-y-1">
-                      <div className="form-label">{t("txForm.amount")}</div>
-                      <CalcInput ref={amountInputRef} value={amount} onChange={setAmount} placeholder={t("txForm.amountExample")} label={t("txForm.amount")} precision={2} />
+                      <div className="form-label">{t("txForm.paidAmount")}</div>
+                      <CalcInput ref={amountInputRef} value={amount} onChange={setAmount} placeholder={t("txForm.amountExample")} label={t("txForm.paidAmount")} precision={2} />
                     </div>
-                    <div className="space-y-1">
-                      <div className="form-label">{t("txForm.actualPayment")}</div>
-                      <div className="flex h-9 items-center justify-end rounded-[10px] border border-slate-200 bg-slate-50 px-3 text-sm font-medium text-slate-700">
-                        {formatAmountDraft(Math.max(0, Math.abs(parseMoneyDraft(amount)) - Math.abs(parseMoneyDraft(voucherAmount))))}
-                      </div>
-                    </div>
+                  </div>
+
+                  <div className="flex items-baseline justify-between gap-3 border-t border-slate-200 pt-2">
+                    <span className="text-sm text-slate-500">{t("txForm.totalAmount")}</span>
+                    <span className="text-lg font-semibold tabular-nums text-slate-900">
+                      {formatAmountDraft(totalAmountWithVoucher(amount, voucherAmount))}
+                    </span>
                   </div>
 
                   {/* Row 5: note + attachment */}

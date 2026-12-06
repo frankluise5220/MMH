@@ -19,7 +19,7 @@ export type EditPayload = {
   cashEntryId?: string | null;
   businessTransactionId?: string | null;
   targetEntryId?: string;
-  type: "expense" | "income" | "advance" | "transfer" | "fx" | "investment";
+  type: "expense" | "income" | "advance" | "transfer" | "combined_repay" | "fx" | "investment";
   date: string;
   confirmDate?: string;
   postedAt?: string | null;
@@ -95,6 +95,9 @@ export type EditPayload = {
     amount?: number;
   }>;
   tagIds?: string[];
+  /** 合并还款汇总行：本次编辑对应的一整组转账（同一 `transferGroupId`）。 */
+  repayGroupId?: string | null;
+  repayGroupRows?: Array<{ accountId: string; amount: number; voucher: number }>;
   currency?: string | null;
   originalCurrency?: string | null;
   originalAmount?: number | null;
@@ -187,6 +190,9 @@ export function EntryRowActions({
   onEditRequest,
   reconciled = false,
   contextAccountId,
+  deleteEntryIds,
+  deleteConfirmTitle,
+  deleteConfirmMessage,
 }: {
   entryId: string;
   edit?: Omit<EditPayload, "entryId">;
@@ -205,6 +211,14 @@ export function EntryRowActions({
    */
   reconciled?: boolean;
   contextAccountId?: string | null;
+  /**
+   * 删除时要带上的全部流水 id。合并还款汇总行没有自己的 TxRecord：删一行等于删整组，
+   * 传这一组的各腿 id（券包收入腿由服务端按 voucherSourceEntryId 一并带走）。
+   */
+  deleteEntryIds?: string[];
+  /** 合并还款汇总行删除时的确认框标题 / 正文：要说明整组一起删、两边同时消失。 */
+  deleteConfirmTitle?: string;
+  deleteConfirmMessage?: string;
 }) {
   const [deleting, setDeleting] = useState(false);
   const { t } = useI18n();
@@ -236,18 +250,20 @@ export function EntryRowActions({
   async function onDelete() {
     if (deleting) return;
 
+    const targetEntryIds = deleteEntryIds && deleteEntryIds.length > 0 ? deleteEntryIds : [entryId];
     setDeleting(true);
     try {
       const data = await deleteEntriesWithLinkedPrompt({
-        entryIds: [entryId],
-        confirmMessage: t("entryRowActions.deleteConfirm"),
+        entryIds: targetEntryIds,
+        confirmMessage: deleteConfirmMessage ?? t("entryRowActions.deleteConfirm"),
+        confirmTitle: deleteConfirmTitle,
         t,
       });
       if (!data?.ok) {
         if (data?.code === "DELETE_CANCELLED" || data?.error === "已取消删除") return;
         throw new Error(data?.error ?? t("entryRowActions.deleteFailed"));
       }
-      const refreshEntryIds = getDeleteRefreshEntryIds(data, [entryId]);
+      const refreshEntryIds = getDeleteRefreshEntryIds(data, targetEntryIds);
       const deleteAccountIds = getDeleteRefreshAccountIds(data);
       recordRecentAccounts(deleteAccountIds);
       dispatchFinanceDataChanged({ reason: "entry-delete", accountIds: deleteAccountIds, deletedEntryIds: refreshEntryIds, entryIds: refreshEntryIds });

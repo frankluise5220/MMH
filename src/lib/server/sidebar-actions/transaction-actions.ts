@@ -62,6 +62,7 @@ import {
 } from "@/lib/investment-cash-note";
 import { linkExpenseToFixedAsset, syncLinkedFixedAssetTransactionFromCashEntry } from "@/lib/property/transactions";
 import { normalizeCurrency, resolveSameCurrencyTransfer } from "@/lib/currency";
+import { alignRepayRowsToExistingLegs } from "@/lib/repay-group-edit";
 import { resolveAdvanceTransfer } from "@/lib/advance-transfer";
 import { findRecentManualTransactionDuplicate } from "@/lib/server/transaction-dedupe";
 import { getServerT } from "@/lib/server/i18n";
@@ -263,12 +264,12 @@ function parseMoneyInput(value: FormDataEntryValue | null) {
  * 红包 / 优惠券抵扣的部分；主交易只记实付（总额 − 券包），券包另生成一条 income。
  * 非法值（负数、非数字、大于消费总额）一律按 0 处理，服务端不信任前端。
  */
-function parseVoucherAmount(rawValue: FormDataEntryValue | null, totalAmountAbs: number): number {
+function parseVoucherAmount(rawValue: FormDataEntryValue | null, maxAmountAbs?: number): number {
   const raw = typeof rawValue === "string" ? rawValue.trim() : "";
   if (!raw) return 0;
   const n = Number(raw.replace(/,/g, ""));
   if (!Number.isFinite(n) || n <= 0) return 0;
-  return Math.min(n, Math.max(0, totalAmountAbs));
+  return maxAmountAbs == null ? n : Math.min(n, Math.max(0, maxAmountAbs));
 }
 
 /**
@@ -677,12 +678,15 @@ export async function createTransaction(formData: FormData) {
   const postedAtInput = parseOptionalDateTimeInput(formData.get("postedAt"));
   const amountRaw = parseMoneyInput(formData.get("amount") ?? null);
   const amountAbs = Math.abs(amountRaw);
-  // 券 / 包抵扣：界面金额是消费总额，主交易只记实付（总额 − 券包）。
+  // 券 / 包抵扣：界面金额格填的是**实付**，主交易按实付落库，券包只用来还原「合计 = 实付 + 券包」。
+  // 合并还款例外：还款金额 = 各行实付 + 券包，所以实付部分要减掉券包。
   // 四舍五入到分，避免分期本金上限因为浮点误差把「实付金额」这类正好相等的值判成超限。
-  const voucherAmount = ["expense", "transfer", "advance"].includes(type)
-    ? parseVoucherAmount(formData.get("voucherAmount"), amountAbs)
+  const voucherAmount = ["expense", "transfer", "advance", "combined_repay"].includes(type)
+    ? parseVoucherAmount(formData.get("voucherAmount"), type === "combined_repay" ? amountAbs : undefined)
     : 0;
-  const paidAmountAbs = Math.max(0, round2(amountAbs - voucherAmount));
+  const paidAmountAbs = type === "combined_repay"
+    ? Math.max(0, round2(amountAbs - voucherAmount))
+    : round2(amountAbs);
   const note = String(formData.get("note") ?? "").trim();
   const toNote = String(formData.get("toNote") ?? "").trim();
   const counterpartyInstitutionId = String(formData.get("counterpartyInstitutionId") ?? "").trim();
@@ -757,7 +761,8 @@ export async function createTransaction(formData: FormData) {
       if (repayRows.some((row) => row.accountId === targetAccountId)) {
         return { ok: false as const, error: t("sidebar.action.combinedRepaySameAccount") };
       }
-      if (Math.abs(round2(repayRows.reduce((sum, row) => sum + row.amount, 0)) - amountAbs) > 0.005) {
+      // 资金账户付的是实付金额 = 还款金额 − 券包（券包部分由被还款账户以红包收入腿入账）。
+      if (Math.abs(round2(repayRows.reduce((sum, row) => sum + row.amount, 0)) - paidAmountAbs) > 0.005) {
         return { ok: false as const, error: t("sidebar.action.combinedRepayAmountMismatch") };
       }
 
@@ -778,8 +783,13 @@ export async function createTransaction(formData: FormData) {
         const counterpartyInstitution = counterpartyInstitutionId
           ? await tx.institution.findUnique({ where: { id: counterpartyInstitutionId } })
           : null;
+        // 券包收入腿跟着第一笔主腿走（币种 / 账单月口径一致）。
+        let voucherCurrency: string | null = null;
+        let voucherStatementMonth: string | null = null;
+        // 往来款本金要按「到达账户的总额」记：券包按各行出资比例摊进本金，最后一行吃余数。
+        let voucherAssigned = 0;
 
-        for (const row of repayRows) {
+        for (const [rowIndex, row] of repayRows.entries()) {
           const fromAcc = await tx.account.findUnique({ where: { id: row.accountId }, include: { Institution: true } });
           if (!fromAcc) throw new Error(t("sidebar.action.accountNotFound"));
           const fromKind = String(fromAcc.kind ?? "");
@@ -802,8 +812,18 @@ export async function createTransaction(formData: FormData) {
           }
           const rowCurrency = resolveSameCurrencyTransfer(fromAcc, target);
           const signedAmount = -row.amount;
-          const transferSource = liabilityMode ? liabilitySourceForMode(liabilityMode) : ORDINARY_TRANSFER_SOURCE;
           const transferStatementMonth = statementMonthForTransfer(date, fromAcc, target);
+          const voucherShare = liabilityMode && paidAmountAbs > 0
+            ? (rowIndex === repayRows.length - 1
+                ? round2(voucherAmount - voucherAssigned)
+                : round2(voucherAmount * (row.amount / paidAmountAbs)))
+            : 0;
+          voucherAssigned = round2(voucherAssigned + voucherShare);
+          if (voucherCurrency === null) {
+            voucherCurrency = rowCurrency;
+            voucherStatementMonth = transferStatementMonth;
+          }
+          const transferSource = liabilityMode ? liabilitySourceForMode(liabilityMode) : ORDINARY_TRANSFER_SOURCE;
           const transferCategory = liabilityMode
             ? await ensureSettlementTransferCategory(tx, householdId)
             : isCreditCardRepaymentTransfer({
@@ -846,7 +866,7 @@ export async function createTransaction(formData: FormData) {
               currency: rowCurrency,
               statementMonth: transferStatementMonth,
               source: transferSource,
-              principalAmount: liabilityMode ? row.amount : null,
+              principalAmount: liabilityMode ? round2(row.amount + voucherShare) : null,
               interestAmount: liabilityMode ? 0 : null,
               feeAmount: liabilityMode ? 0 : null,
               transferGroupId,
@@ -855,6 +875,27 @@ export async function createTransaction(formData: FormData) {
           });
           createdIds.push(created.id);
           await attachEntryTags({ tx, entryId: created.id, householdId, tagIds });
+        }
+
+        // 券包作为红包收入记到被还款账户（与转账 / 代付同口径）：资金账户只付还款金额减券包，
+        // 被还款账户仍按还款金额（含券包）减债。有重复腿被跳过时不补这条，避免单边入账。
+        if (voucherAmount > 0 && createdIds.length === repayRows.length) {
+          await tx.txRecord.update({
+            where: { id: createdIds[0] },
+            data: { voucherAmount: round2(voucherAmount) },
+          });
+          await createVoucherIncomeEntry(tx, {
+            householdId,
+            sourceEntryId: createdIds[0],
+            receivingAccountId: target.id,
+            receivingAccountName: target.name,
+            voucherAmount,
+            date,
+            postedAt,
+            currency: voucherCurrency,
+            statementMonth: voucherStatementMonth,
+            note: "券包抵扣",
+          });
         }
       });
 
@@ -912,7 +953,8 @@ export async function createTransaction(formData: FormData) {
         // 券包作用于普通转账，以及用户付款方向的往来（借出/还款/提前还款）；
         // 借入/收回应收款是资金流回现金账户，用户没付款，不拆实付。
         const appliedVoucher = !liabilityMode || voucherAppliesToLiabilityMode(liabilityMode) ? voucherAmount : 0;
-        const signedTransferAmount = liabilityMode === "collect_in" ? amountAbs : -Math.max(0, amountAbs - appliedVoucher);
+        // 金额格是实付：转出账户扣实付，收款账户由券包收入腿补到「实付 + 券包」。
+        const signedTransferAmount = liabilityMode === "collect_in" ? amountAbs : -amountAbs;
         const transferSource = liabilityMode ? liabilitySourceForMode(liabilityMode) : ORDINARY_TRANSFER_SOURCE;
 
         const transferStatementMonth = statementMonthForTransfer(date, fromAcc, toAcc);
@@ -956,7 +998,8 @@ export async function createTransaction(formData: FormData) {
             currency: transferCurrency,
             statementMonth: transferStatementMonth,
             source: transferSource,
-            principalAmount: liabilityMode ? amountAbs : null,
+            // 债务减少 = 实付 + 券包（券包收入腿补进来的那部分也算本金）。
+            principalAmount: liabilityMode ? round2(amountAbs + appliedVoucher) : null,
             interestAmount: liabilityMode ? 0 : null,
             feeAmount: liabilityMode ? 0 : null,
             voucherAmount: appliedVoucher > 0 ? round2(appliedVoucher) : null,
@@ -1139,8 +1182,8 @@ export async function createTransaction(formData: FormData) {
         });
         const advanceAccount = resolvedAdvance.account;
         if (advanceAccount.id === acc.id) throw new Error(t("sidebar.action.cashAccountSameAsSettlement"));
-        // 代付金额是消费总额，主交易只记实付（总额 − 券包）。
-        const paidAmountRaw = amountRaw < 0 ? -(Math.max(0, amountAbs - voucherAmount)) : Math.max(0, amountAbs - voucherAmount);
+        // 金额格是实付：主交易记实付，券包由收入腿补到代付账户（合计 = 实付 + 券包）。
+        const paidAmountRaw = amountRaw < 0 ? -paidAmountAbs : paidAmountAbs;
         const transfer = resolveAdvanceTransfer({ amount: paidAmountRaw, cashAccount: acc, advanceAccount });
         const statementMonth = statementMonthForTransfer(date, transfer.fromAccount, transfer.toAccount);
 
@@ -3608,6 +3651,12 @@ export async function updateTransactionFromDialog(formData: FormData) {
   "use server";
   const t = await getServerT();
 
+  // 合并还款没有单一 TxRecord（明细里的汇总行 id 是客户端伪造的 `repayGroup:<组 id>`），
+  // 整组编辑单独走一条路径，不进下面的单条编辑流程。
+  if (String(formData.get("type") ?? "").trim() === "combined_repay") {
+    return updateCombinedRepayGroupFromDialog(formData);
+  }
+
   const entryId = String(formData.get("entryId") ?? "").trim();
   if (!entryId) return { ok: false as const, error: t("sidebar.action.missingEntryId") };
   // 「对账」锁定守卫：已对账的记录不可修改（编辑窗只读），需先解除对账。
@@ -3621,11 +3670,11 @@ export async function updateTransactionFromDialog(formData: FormData) {
   const postedAtInput = parseOptionalDateTimeInput(formData.get("postedAt"));
   const amountRaw = parseMoneyInput(formData.get("amount") ?? null);
   const amountAbs = Math.abs(amountRaw);
-  // 券 / 包抵扣：编辑窗金额是消费总额，主交易只记实付。界面没带该字段时沿用原值，
-  // 避免把原本拆过券包的交易在编辑后错误放大成消费总额。
+  // 券 / 包抵扣：编辑窗金额格填的是**实付**，主交易按实付落库，券包单独一格。
+  // 界面没带该字段时沿用原值，避免把原本拆过券包的交易在编辑后错误放大。
   const formVoucherRaw = formData.get("voucherAmount");
   const voucherAmount = formVoucherRaw != null
-    ? parseVoucherAmount(formVoucherRaw, amountAbs)
+    ? parseVoucherAmount(formVoucherRaw)
     : 0;
   const note = String(formData.get("note") ?? "").trim();
   const toNote = String(formData.get("toNote") ?? "").trim();
@@ -3795,12 +3844,12 @@ export async function updateTransactionFromDialog(formData: FormData) {
           throw new Error(t("sidebar.action.liabilityWithInterestNoTransfer"));
         }
         // 券包作用于普通转账及用户付款方向的往来（借出/还款/提前还款）；
-        // 借入/收回应收款不拆实付。主交易记实付（总额−券包），另一边由
-        // source=voucher 的 income 分录补总额。
+        // 借入/收回应收款不拆实付。金额格是实付：转出账户扣实付，
+        // 另一边由 source=voucher 的 income 分录补到「实付 + 券包」。
         const editAppliedVoucher = !liabilityMode || voucherAppliesToLiabilityMode(liabilityMode) ? voucherAmount : 0;
         const signedTransferAmount = liabilityMode === "collect_in"
           ? amountAbs
-          : -Math.max(0, amountAbs - editAppliedVoucher);
+          : -amountAbs;
 
         const transferStatementMonth = statementMonthForTransfer(date, fromAcc, toAcc);
         const transferCategory = liabilityMode
@@ -3839,7 +3888,7 @@ export async function updateTransactionFromDialog(formData: FormData) {
               : canPreserveUnchangedSource
                 ? entry.source
                 : ORDINARY_TRANSFER_SOURCE,
-            principalAmount: liabilityMode ? amountAbs : null,
+            principalAmount: liabilityMode ? round2(amountAbs + editAppliedVoucher) : null,
             interestAmount: liabilityMode ? 0 : null,
             feeAmount: liabilityMode ? 0 : null,
             realizedProfit: null,
@@ -4098,8 +4147,8 @@ export async function updateTransactionFromDialog(formData: FormData) {
           liabilityObjectId,
           preferredAccountId: preferredAdvanceAccountId,
         });
-        // 代付金额是消费总额，主交易只记实付（总额 − 券包），另一边由券包 income 补总额。
-        const paidAmountRaw = amountRaw < 0 ? -(Math.max(0, amountAbs - voucherAmount)) : Math.max(0, amountAbs - voucherAmount);
+        // 金额格是实付：主交易记实付，券包由收入腿补到代付账户（合计 = 实付 + 券包）。
+        const paidAmountRaw = amountRaw < 0 ? -amountAbs : amountAbs;
         const transfer = resolveAdvanceTransfer({ amount: paidAmountRaw, cashAccount: acc, advanceAccount: resolvedAdvance.account });
         const statementMonth = statementMonthForTransfer(date, transfer.fromAccount, transfer.toAccount);
         touchedAccountIds.add(acc.id);
@@ -4191,11 +4240,10 @@ export async function updateTransactionFromDialog(formData: FormData) {
           ? toStatementMonth(creditBillEffectiveDate({ type, date, postedAt }) ?? date, acc.billingDay, acc.billingDayTxPeriod)
           : null;
 
-      // 支出编辑：界面金额是消费总额，主交易只记实付（总额 − 券包）。
-      // 消费分期同样按实付分期（与新建分期口径一致，2026-11-24 用户口径），
-      // 分期本金上限也是实付，否则券包金额会变成一笔不存在的欠款。
+      // 支出编辑：金额格是实付，主交易直接按实付落库（合计 = 实付 + 券包只用于展示）。
+      // 消费分期同样按实付分期，分期本金上限也是实付。
       const editAppliedVoucher = type === "expense" ? voucherAmount : 0;
-      const editPaidAbs = Math.max(0, round2(amountAbs - editAppliedVoucher));
+      const editPaidAbs = round2(amountAbs);
       // 编辑支出补设分期：沿用新建消费分期同样的守卫（仅信用卡 / 必须有账单月 /
       // 金额在 0~实付之间 / 费率类型合法），并按 sourceEntryId 唯一约束去重。
       const editWantsInstallment = type === "expense" && editCreateInstallment;
@@ -4415,6 +4463,273 @@ export async function updateTransactionFromDialog(formData: FormData) {
     if (type === "investment" && isFundShellProductType(formData)) revalidateAfterFundShellChange();
     else if (type === "investment" || touchedFixedAsset) revalidateAfterInvestChange({ skipHomePath: true });
     else revalidateAfterTxChange({ skipHomePath: true });
+    await saveEntryUndo(prisma, ctx, undo, "edit", t("sidebar.undo.editEntry"));
+    return { ok: true as const };
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : t("investForm.alert.saveFailed");
+    return { ok: false as const, error: msg };
+  }
+}
+
+/**
+ * 合并还款（同一 `transferGroupId` 的一整组转账）的编辑保存。
+ *
+ * 明细里的合并还款汇总行没有自己的 TxRecord，因此不能走单条编辑：这里按提交的
+ * 各资金来源行与组内现有腿按顺序一一对应——改账户 / 实付 / 券包、多出的行补建腿、
+ * 少掉的行软删；券包合计同步到第一条腿与 `source=voucher` 的收入腿，最后按账户
+ * 重算余额并让信用卡账单缓存失效。
+ */
+async function updateCombinedRepayGroupFromDialog(formData: FormData) {
+  const t = await getServerT();
+  const ctx = await getHouseholdScope();
+
+  // 汇总行 id 形如 `repayGroup:<transferGroupId>`；优先用表单里的批次 id。
+  const entryId = String(formData.get("entryId") ?? "").trim();
+  let groupId = String(formData.get("repayGroupId") ?? "").trim();
+  if (!groupId && entryId.startsWith("repayGroup:")) groupId = entryId.slice("repayGroup:".length);
+  if (!groupId && entryId) {
+    const probe = await prisma.txRecord.findUnique({
+      where: { id: entryId },
+      select: { transferGroupId: true },
+    });
+    groupId = String(probe?.transferGroupId ?? "");
+  }
+  if (!groupId) return { ok: false as const, error: t("sidebar.action.recordNotFound") };
+
+  const targetAccountId = String(formData.get("toAccountId") ?? "").trim();
+  if (!targetAccountId) return { ok: false as const, error: t("sidebar.action.combinedRepayTargetRequired") };
+  const dateStr = String(formData.get("date") ?? "").trim();
+  const date = dateStr && !Number.isNaN(new Date(dateStr).getTime()) ? new Date(dateStr) : new Date();
+  const postedAt = parseOptionalDateTimeInput(formData.get("postedAt")) ?? date;
+  const amountAbs = Math.abs(parseMoneyInput(formData.get("amount") ?? null));
+  // 还款金额 = 各行实付 + 券包，资金账户只付实付部分（与新建同一口径）。
+  const voucherAmount = parseVoucherAmount(formData.get("voucherAmount"), amountAbs);
+  const paidAmountAbs = Math.max(0, round2(amountAbs - voucherAmount));
+  const note = String(formData.get("note") ?? "").trim();
+  const counterpartyInstitutionId = String(formData.get("counterpartyInstitutionId") ?? "").trim();
+  let tagIds: string[] = [];
+  try {
+    const parsedTags = JSON.parse(String(formData.get("tagIds") ?? "[]"));
+    if (Array.isArray(parsedTags)) {
+      tagIds = parsedTags.filter((id): id is string => typeof id === "string" && id.length > 0);
+    }
+  } catch {
+    tagIds = [];
+  }
+
+  let repayRows: { accountId: string; amount: number }[] = [];
+  try {
+    const parsed = JSON.parse(String(formData.get("combinedRepayRows") ?? "[]"));
+    if (Array.isArray(parsed)) {
+      repayRows = parsed
+        .map((row: { accountId?: unknown; amount?: unknown }) => ({
+          accountId: String(row?.accountId ?? "").trim(),
+          amount: round2(Math.abs(Number(row?.amount) || 0)),
+        }))
+        .filter((row) => row.accountId && row.amount > 0);
+    }
+  } catch {
+    repayRows = [];
+  }
+  if (repayRows.length === 0) return { ok: false as const, error: t("sidebar.action.combinedRepayRowsRequired") };
+  if (repayRows.length > 3) return { ok: false as const, error: t("sidebar.action.combinedRepayRowLimit") };
+  if (new Set(repayRows.map((row) => row.accountId)).size !== repayRows.length) {
+    return { ok: false as const, error: t("sidebar.action.combinedRepaySameAccount") };
+  }
+  if (repayRows.some((row) => row.accountId === targetAccountId)) {
+    return { ok: false as const, error: t("sidebar.action.combinedRepaySameAccount") };
+  }
+  if (Math.abs(round2(repayRows.reduce((sum, row) => sum + row.amount, 0)) - paidAmountAbs) > 0.005) {
+    return { ok: false as const, error: t("sidebar.action.combinedRepayAmountMismatch") };
+  }
+
+  // 组内现有腿按创建顺序对齐（明细汇总行展开也是这个顺序）。
+  const legs = await prisma.txRecord.findMany({
+    where: {
+      householdId: ctx.householdId,
+      transferGroupId: groupId,
+      deletedAt: null,
+      type: TransactionType.transfer,
+    },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+  });
+  if (legs.length === 0) return { ok: false as const, error: t("sidebar.action.recordNotFound") };
+  for (const leg of legs) {
+    if (await isEntryReconciled(leg.id)) return { ok: false as const, error: t("reconcile.lockedError") };
+  }
+  const legIds = legs.map((leg) => leg.id);
+  const existingVoucherLegs = await prisma.txRecord.findMany({
+    where: {
+      householdId: ctx.householdId,
+      source: "voucher",
+      deletedAt: null,
+      voucherSourceEntryId: { in: legIds },
+    },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+  });
+  const undo = await prepareEntryUndo(prisma, ctx.householdId, [...legIds, ...existingVoucherLegs.map((leg) => leg.id)]);
+  // 组内现有腿按账户对回提交行：明细汇总行的展开顺序受当页排序影响，不能按下标硬对。
+  const { legByRow, leftovers } = alignRepayRowsToExistingLegs(repayRows, legs);
+
+  const changes: EntryBalanceChange[] = [];
+  const touchedAccountIds = new Set<string>([targetAccountId]);
+  let firstLegId = "";
+
+  try {
+    await prisma.$transaction(async (tx) => {
+      const target = await tx.account.findUnique({ where: { id: targetAccountId }, include: { Institution: true } });
+      if (!target) throw new Error(t("sidebar.action.accountNotFound"));
+      const targetIsLiability = isLoanOrSettlementAccountKind(target.kind);
+      if (target.kind !== AccountKind.bank_credit && !targetIsLiability) {
+        throw new Error(t("sidebar.action.combinedRepayTargetNotLiability"));
+      }
+      if (targetIsLiability && String(target.liabilityDirection ?? "") === "receivable") {
+        throw new Error(t("sidebar.action.combinedRepayTargetNotLiability"));
+      }
+      const counterpartyInstitution = counterpartyInstitutionId
+        ? await tx.institution.findUnique({ where: { id: counterpartyInstitutionId } })
+        : null;
+      // 券包收入腿跟着第一笔主腿走（币种 / 账单月口径一致）。
+      let voucherCurrency: string | null = null;
+      let voucherStatementMonth: string | null = null;
+      // 往来款本金 = 到达账户总额：券包按各行实付比例摊进本金，最后一行吃余数。
+      let voucherAssigned = 0;
+
+      for (const [rowIndex, row] of repayRows.entries()) {
+        const fromAcc = await tx.account.findUnique({ where: { id: row.accountId }, include: { Institution: true } });
+        if (!fromAcc) throw new Error(t("sidebar.action.accountNotFound"));
+        const fromKind = String(fromAcc.kind ?? "");
+        const fromIsCash = (fromKind === "cash" || fromKind === "bank_debit" || fromKind === "ewallet")
+          && isIncomeExpensePostingAccount(fromAcc);
+        if (!fromIsCash) throw new Error(t("sidebar.action.combinedRepayFundingNotCash"));
+        if (isSpecialCashTargetAccount(fromAcc)) {
+          throw new Error(t("sidebar.action.specialTargetTransferNotAllowed"));
+        }
+        const liabilityMode = inferTransferLiabilityMode({
+          fromAccount: fromAcc,
+          toAccount: target,
+          entryKind: null,
+          source: null,
+          note,
+        });
+        if (targetIsLiability && liabilityMode !== "repay_out") {
+          throw new Error(t("sidebar.action.combinedRepayTargetNotLiability"));
+        }
+        touchedAccountIds.add(fromAcc.id);
+
+        const rowCurrency = resolveSameCurrencyTransfer(fromAcc, target);
+        const transferStatementMonth = statementMonthForTransfer(date, fromAcc, target);
+        const voucherShare = liabilityMode && paidAmountAbs > 0
+          ? (rowIndex === repayRows.length - 1
+              ? round2(voucherAmount - voucherAssigned)
+              : round2(voucherAmount * (row.amount / paidAmountAbs)))
+          : 0;
+        voucherAssigned = round2(voucherAssigned + voucherShare);
+        const transferSource = liabilityMode ? liabilitySourceForMode(liabilityMode) : ORDINARY_TRANSFER_SOURCE;
+        const transferCategory = liabilityMode
+          ? await ensureSettlementTransferCategory(tx, ctx.householdId)
+          : isCreditCardRepaymentTransfer({
+              type: TransactionType.transfer,
+              accountKind: fromAcc.kind,
+              toAccountKind: target.kind,
+            })
+            ? await resolveCreditCardRepaymentCategory(tx, ctx.householdId)
+            : null;
+
+        const recordData = {
+          accountId: fromAcc.id,
+          accountName: fromAcc.name,
+          toAccountId: target.id,
+          toAccountName: target.name,
+          amount: -row.amount,
+          type: TransactionType.transfer,
+          date,
+          postedAt,
+          categoryId: transferCategory?.id ?? null,
+          categoryName: transferCategory?.name ?? null,
+          counterpartyInstitutionId: counterpartyInstitution?.id ?? null,
+          counterpartyInstitutionName: counterpartyInstitution?.name ?? null,
+          note: note || null,
+          toNote: note || null,
+          currency: rowCurrency,
+          statementMonth: transferStatementMonth,
+          source: transferSource,
+          principalAmount: liabilityMode ? round2(row.amount + voucherShare) : null,
+          interestAmount: liabilityMode ? 0 : null,
+          feeAmount: liabilityMode ? 0 : null,
+          voucherAmount: rowIndex === 0 && voucherAmount > 0 ? round2(voucherAmount) : null,
+          transferGroupId: groupId,
+        };
+
+        const existing = legByRow[rowIndex] ?? null;
+        if (existing) {
+          if (existing.accountId) touchedAccountIds.add(existing.accountId);
+          if (existing.toAccountId) touchedAccountIds.add(existing.toAccountId);
+          await tx.txRecord.update({ where: { id: existing.id }, data: recordData });
+          await replaceEntryTags({ tx, entryId: existing.id, householdId: ctx.householdId, tagIds });
+          changes.push({ entryId: existing.id, previous: existing });
+          if (!firstLegId) firstLegId = existing.id;
+        } else {
+          const created = await tx.txRecord.create({ data: { ...recordData, ...{ householdId: ctx.householdId } } });
+          await attachEntryTags({ tx, entryId: created.id, householdId: ctx.householdId, tagIds });
+          changes.push({ entryId: created.id });
+          if (!firstLegId) firstLegId = created.id;
+        }
+      }
+
+      // 资金来源行变少：多出来的旧腿软删（余额按 previous 反算回去）。
+      for (const extra of leftovers) {
+        if (extra.accountId) touchedAccountIds.add(extra.accountId);
+        if (extra.toAccountId) touchedAccountIds.add(extra.toAccountId);
+        await tx.txRecord.update({ where: { id: extra.id }, data: { deletedAt: new Date() } });
+        changes.push({ entryId: extra.id, previous: extra });
+      }
+
+      // 券包收入腿：复用指向新首腿的那一条，其余软删；合计为 0 则一并软删。
+      const reusableVoucherLeg = existingVoucherLegs.find((leg) => leg.voucherSourceEntryId === firstLegId) ?? null;
+      for (const leg of existingVoucherLegs) {
+        if (leg.id === reusableVoucherLeg?.id) continue;
+        await tx.txRecord.update({ where: { id: leg.id }, data: { deletedAt: new Date() } });
+        changes.push({ entryId: leg.id, previous: leg });
+      }
+      const voucherCategory = voucherAmount > 0
+        ? await ensureDefaultCategory(tx, ctx.householdId, "income", SYSTEM_VOUCHER_CATEGORY, null, true)
+        : null;
+      const voucherData = {
+        accountId: target.id,
+        accountName: target.name,
+        amount: round2(voucherAmount),
+        type: TransactionType.income,
+        date,
+        postedAt,
+        categoryId: voucherCategory?.id ?? null,
+        categoryName: SYSTEM_VOUCHER_CATEGORY,
+        currency: voucherCurrency ?? undefined,
+        statementMonth: voucherStatementMonth,
+        note: "券包抵扣",
+        source: "voucher",
+        voucherAmount: round2(voucherAmount),
+        voucherSourceEntryId: firstLegId,
+      };
+      if (reusableVoucherLeg) {
+        if (voucherAmount > 0) {
+          await tx.txRecord.update({ where: { id: reusableVoucherLeg.id }, data: voucherData });
+          changes.push({ entryId: reusableVoucherLeg.id, previous: reusableVoucherLeg });
+        } else {
+          await tx.txRecord.update({ where: { id: reusableVoucherLeg.id }, data: { deletedAt: new Date() } });
+          changes.push({ entryId: reusableVoucherLeg.id, previous: reusableVoucherLeg });
+        }
+      } else if (voucherAmount > 0) {
+        const createdVoucher = await tx.txRecord.create({ data: { ...voucherData, ...{ householdId: ctx.householdId } } });
+        changes.push({ entryId: createdVoucher.id });
+      }
+    });
+
+    if (changes.length > 0) {
+      await applyEntryChangesToAccountBalances(changes).catch(() => {});
+    }
+    await invalidateCreditCardCycleCacheForAccountIds(touchedAccountIds).catch(() => {});
+    revalidateAfterTxChange({ skipHomePath: true });
     await saveEntryUndo(prisma, ctx, undo, "edit", t("sidebar.undo.editEntry"));
     return { ok: true as const };
   } catch (e) {

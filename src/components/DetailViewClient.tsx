@@ -63,6 +63,7 @@ import { readAccountDisplaySettings } from "@/lib/client/account-display-setting
 import { cashLedgerFlowAccountId, isAllCashDetailScope } from "@/lib/all-cash-entries";
 import { signedCreditBillAmountFromCardSide } from "@/lib/credit/billing";
 import { DETAIL_FILTER_EMPTY_VALUE } from "@/lib/detail-search";
+import { buildRepayGroupEditRows } from "@/lib/repay-group-edit";
 
 const LEGACY_BASIC_DETAIL_STORAGE_KEY = "mmh_basic_detail_table_v1";
 
@@ -225,7 +226,7 @@ export type DetailEntry = {
   /** 仅折叠出来的汇总行有值：这一行代表几笔转账。 */
   groupEntryCount?: number;
   /** 折叠汇总行携带的原始子行（同一笔合并还款的每一条腿），展开时按原顺序铺开。 */
-  repayGroupLegs?: DetailEntry[];
+  repayGroupLegs?: RepayGroupLegEntry[];
   /** 展开后铺开的子行：只用来加缩进 / 弱化样式，不是真实记录的字段。 */
   repayGroupLeg?: boolean;
   dayOrder?: number | null;
@@ -335,6 +336,29 @@ export type DetailEntry = {
     tagId: string;
     Tag: { name: string; color: string } | null;
   }>;
+};
+
+/**
+ * 合并还款组内的一条腿。
+ *
+ * 被还款账户的汇总行展开时直接用明细行（DetailEntry 结构兼容）；资金账户里只有自己
+ * 那一条腿，编辑时要按 `transferGroupId` 向服务端取回整组，返回的就是这个精简形状。
+ */
+export type RepayGroupLegEntry = {
+  id: string;
+  date: string;
+  accountId: string | null;
+  accountName?: string | null;
+  toAccountId?: string | null;
+  toAccountName?: string | null;
+  amount: number;
+  bookAmount?: number | null;
+  principalAmount?: number | null;
+  voucherAmount?: number | string | null;
+  note?: string | null;
+  entryTags?: DetailEntry["entryTags"];
+  reconciledAt?: string | null;
+  reconciledBalance?: number | null;
 };
 
 const detailEntryRowKey = (entry: DetailEntry) => entry.id;
@@ -1593,6 +1617,40 @@ export function DetailViewClient({
     return { edit: baseEdit ? { ...baseEdit, reconciledReadOnly } : undefined };
   }, [accountId, accountOptionById, allowInvestmentEdit, entryProductTypeOf, flowAccountIdOf, linkedInvestmentCandidateEntries]);
   /**
+   * 合并还款汇总行的编辑载荷：汇总行没有自己的 TxRecord，编辑的是同一
+   * `transferGroupId` 的一整组转账。各行实付 / 券包由子行还原（券包优先按
+   * 「本金 − 实付」反推），合计即还款金额，弹窗按合并还款页签回填。
+   */
+  const buildRepayGroupEditPayload = useCallback((entry: {
+    transferGroupId?: string | null;
+    entryTags?: DetailEntry["entryTags"];
+    repayGroupLegs?: RepayGroupLegEntry[];
+  }): Omit<EditPayload, "entryId"> | undefined => {
+    const legs = entry.repayGroupLegs ?? [];
+    if (legs.length < 2) return undefined;
+    const { rows, total } = buildRepayGroupEditRows(legs.map((leg) => ({
+      fundingAccountId: leg.accountId,
+      paidAmount: Math.abs(toNumber(leg.bookAmount ?? leg.amount)),
+      principalAmount: leg.principalAmount == null ? null : toNumber(leg.principalAmount),
+      voucherAmount: leg.voucherAmount,
+    })));
+    if (rows.length === 0) return undefined;
+    return {
+      type: "combined_repay",
+      date: (legs[0]?.date ?? "").slice(0, 10),
+      amount: total,
+      note: legs[0]?.note ?? "",
+      toAccountId: legs[0]?.toAccountId ?? undefined,
+      toAccountName: legs[0]?.toAccountName ?? undefined,
+      voucherAmount: rows.reduce((sum, row) => sum + row.voucher, 0),
+      repayGroupId: String(entry.transferGroupId ?? ""),
+      repayGroupRows: rows,
+      tagIds: entry.entryTags?.map((tag) => tag.tagId) ?? [],
+      // 组内任意一条已对账锁定：整组只读（服务端另有硬守卫）。
+      reconciledReadOnly: legs.some((leg) => isReconciledEntry(leg)),
+    };
+  }, []);
+  /**
    * 打开编辑窗。
    *
    * 明细列表返回的是瘦身行：产品 id、分期、金属、存款来源等只在编辑回填时用的
@@ -1613,8 +1671,38 @@ export function DetailViewClient({
         console.error("Load entry detail before edit failed:", error);
       }
     }
-    const { edit, customEditEvent } = buildEntryEditRequest(source);
-    let nextEdit = edit ? { ...edit, reconciledReadOnly } : edit;
+    // 资金账户里只看到合并还款的一条腿：按 transferGroupId 取回整组，编辑仍拉起
+    // 合并还款窗（否则会退化成普通转账 / 借入借出窗口，只能改到这一条腿）。
+    let repayGroupEdit: Omit<EditPayload, "entryId"> | undefined;
+    const repayGroupId = String(source.transferGroupId ?? "").trim();
+    if (source.type === "transfer" && repayGroupId) {
+      try {
+        const groupResponse = await fetch(`/api/v1/transactions/detail?repayGroup=${encodeURIComponent(repayGroupId)}`);
+        const groupPayload = await groupResponse.json().catch(() => null);
+        const legs: RepayGroupLegEntry[] = Array.isArray(groupPayload?.data?.legs) ? groupPayload.data.legs : [];
+        if (legs.length >= 2) {
+          const mergedTags = new Map<string, DetailEntry["entryTags"][number]>();
+          for (const leg of legs) {
+            for (const tag of leg.entryTags ?? []) if (!mergedTags.has(tag.tagId)) mergedTags.set(tag.tagId, tag);
+          }
+          repayGroupEdit = buildRepayGroupEditPayload({
+            transferGroupId: repayGroupId,
+            entryTags: Array.from(mergedTags.values()),
+            repayGroupLegs: legs,
+          });
+        }
+      } catch (error) {
+        if ((error as { name?: string } | null)?.name !== "AbortError") {
+          console.error("Load repay group before edit failed:", error);
+        }
+      }
+    }
+    const { edit, customEditEvent } = repayGroupEdit
+      ? { edit: repayGroupEdit, customEditEvent: undefined }
+      : buildEntryEditRequest(source);
+    // 组内任意一条腿已对账 → 整组只读；调用方传进来的锁定状态也要并上。
+    const readOnly = reconciledReadOnly || Boolean(edit?.reconciledReadOnly);
+    let nextEdit = edit ? { ...edit, reconciledReadOnly: readOnly } : edit;
     // 点明细标签上的 X：打开编辑窗时先把这个标签从回填值里去掉，
     // 用户点保存即由既有的 replaceEntryTags 全量替换链路落库。
     if (nextEdit && removeTagId) {
@@ -1625,11 +1713,11 @@ export function DetailViewClient({
       };
     }
     const nextCustomEditEvent = customEditEvent
-      ? { ...customEditEvent, detail: { ...customEditEvent.detail, reconciledReadOnly } }
+      ? { ...customEditEvent, detail: { ...customEditEvent.detail, reconciledReadOnly: readOnly } }
       : undefined;
     if (!nextEdit && !nextCustomEditEvent) return;
     dispatchEntryEdit({ entryId: source.id, edit: nextEdit, customEditEvent: nextCustomEditEvent });
-  }, [buildEntryEditRequest]);
+  }, [buildEntryEditRequest, buildRepayGroupEditPayload]);
   const colorScheme =
     typeof document === "undefined"
       ? "red_up_green_down"
@@ -2668,6 +2756,12 @@ export function DetailViewClient({
         toggleRepayGroup(String(entry.transferGroupId ?? ""));
       }}
       onRowDoubleClick={(entry) => {
+        // 合并还款汇总行双击 = 编辑整组（弹窗按合并还款页签回填各资金来源）。
+        if (isRepayGroupSummaryEntry(entry)) {
+          const repayEdit = buildRepayGroupEditPayload(entry);
+          if (repayEdit) dispatchEntryEdit({ entryId: entry.id, edit: repayEdit });
+          return;
+        }
         if (entry.readOnly) return;
         void openEntryEditor(entry, isReconciledEntry(entry));
       }}
@@ -2692,6 +2786,26 @@ export function DetailViewClient({
       rowDropTargetAtEnd={rowDropTargetAtEnd}
       onRowReorder={(source, target, _sourceIndex, _targetIndex, position) => reorderEntryByDrag(source, target, position)}
       rowActions={(entry) => {
+        // 合并还款汇总行：删一行 = 删整组（各腿 id 一起提交，券包收入腿由服务端按
+        // voucherSourceEntryId 带走）；编辑走合并还款弹窗、按 transferGroupId 整组回填。
+        if (isRepayGroupSummaryEntry(entry)) {
+          const repayLegs = entry.repayGroupLegs ?? [];
+          const repayHasVoucher = repayLegs.some((leg) => Number(leg.voucherAmount ?? 0) !== 0);
+          return (
+            <EntryRowActions
+              entryId={entry.id}
+              edit={buildRepayGroupEditPayload(entry)}
+              deleteEntryIds={repayLegs.map((leg) => leg.id)}
+              deleteConfirmTitle={t("entryRowActions.deleteRepayGroupTitle")}
+              deleteConfirmMessage={t(
+                repayHasVoucher
+                  ? "entryRowActions.deleteRepayGroupConfirmVoucher"
+                  : "entryRowActions.deleteRepayGroupConfirm",
+                { count: repayLegs.length },
+              )}
+            />
+          );
+        }
         // 合成行没有任何可执行操作（编辑 / 删除 / 对账锁定 / 业务关联都指向 TxRecord）。
         if (entry.readOnly) return null;
         const { edit, customEditEvent } = buildEntryEditRequest(entry);

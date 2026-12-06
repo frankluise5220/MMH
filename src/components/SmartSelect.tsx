@@ -69,6 +69,11 @@ export type SmartSelectOption = {
   liabilityDirection?: string | null;
   institutionId?: string | null;
   currency?: string | null;
+  /**
+   * 只参与搜索、不显示的额外文本。账户选项用它带上**机构全称**：
+   * 标签里是简称「招行·2758」，但用户会按全称打 zsyh（招商银行）。
+   */
+  searchAliases?: string[];
 };
 
 type SmartSelectCycleAction = {
@@ -234,14 +239,16 @@ function stripIndent(label: string) {
 }
 
 function optionSearchText(option: SmartSelectOption) {
-  return `${stripIndent(option.label)} ${option.subLabel ?? ""} ${option.title ?? ""}`.toLowerCase();
+  return `${stripIndent(option.label)} ${option.subLabel ?? ""} ${option.title ?? ""} ${(option.searchAliases ?? []).join(" ")}`.toLowerCase();
 }
 
 /** 文本包含匹配之外再加拼音首字母匹配：银行分期 → yh / yhf / yhfq。
- *  拼音只看主标签：subLabel/title 常是类型说明（如「支出」），按拼音入索引会把整类都筛出来。 */
+ *  拼音只看主标签与隐藏别名：subLabel/title 常是类型说明（如「支出」），按拼音入索引会把整类都筛出来。 */
 function optionMatchesQuery(option: SmartSelectOption, query: string) {
   const text = optionSearchText(option);
-  return text.includes(query) || matchesPinyinInitials(stripIndent(option.label), query);
+  if (text.includes(query)) return true;
+  if (matchesPinyinInitials(stripIndent(option.label), query)) return true;
+  return (option.searchAliases ?? []).some((alias) => matchesPinyinInitials(alias, query));
 }
 
 type HighlightRange = { start: number; end: number };

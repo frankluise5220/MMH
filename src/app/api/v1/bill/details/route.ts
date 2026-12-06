@@ -74,6 +74,8 @@ function mapDetailEntry(
     postedAt: toDateOnlyLocalOrNull(entry.postedAt),
     createdAt: toIsoOrNull(entry.createdAt),
     entryOrigin: entry.entryOrigin ?? null,
+    // 合并还款批次：客户端切账单月时也要能折叠成一行汇总（与首屏 RSC 同口径）。
+    transferGroupId: entry.transferGroupId ?? null,
     dayOrder: entry.dayOrder ?? 0,
     amount: toNumber(
       entry.type === TransactionType.transfer && billAccountIdSet.has(entry.toAccountId ?? "")

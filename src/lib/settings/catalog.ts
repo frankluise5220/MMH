@@ -69,6 +69,18 @@ export function getSettingsItemsForSurface(surface: SettingsSurface, revealHidde
 }
 
 /**
+ * Match a settings entry against a free-text query. Multiple whitespace-
+ * separated tokens must all appear in at least one field (AND semantics), so
+ * "备份 数据库" narrows to the database entry. Empty queries match everything.
+ */
+export function matchesSettingsSearch(query: string, ...fields: (string | undefined)[]): boolean {
+  const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return true;
+  const haystack = fields.filter((field): field is string => Boolean(field)).map((field) => field.toLowerCase());
+  return tokens.every((token) => haystack.some((field) => field.includes(token)));
+}
+
+/**
  * Strip items that are hidden and not explicitly revealed, keeping every
  * surface. Used by API paths that return the whole catalog without a surface
  * filter, so a hidden entry can never leak to a client through them.

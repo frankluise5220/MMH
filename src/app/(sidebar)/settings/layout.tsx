@@ -2,12 +2,20 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ChevronRight, Loader2, Settings } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { useIsMobileDevice } from "@/components/DeviceKindProvider";
 import { SettingsCatalogIcon } from "@/components/settings/SettingsCatalogIcon";
-import { getSettingsItemsForSurface, isBasicDataSettingsPath, localizeSettingsItem, mergeBasicDataNavItems, type SettingsCatalogItem } from "@/lib/settings/catalog";
+import { SettingsSearchContext } from "@/components/settings/SettingsSearchContext";
+import {
+  getSettingsItemsForSurface,
+  isBasicDataSettingsPath,
+  localizeSettingsItem,
+  matchesSettingsSearch,
+  mergeBasicDataNavItems,
+  type SettingsCatalogItem,
+} from "@/lib/settings/catalog";
 
 const staticNavItems = mergeBasicDataNavItems(getSettingsItemsForSurface("web")).filter((item) => item.webHref);
 
@@ -15,6 +23,7 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
   const pathname = usePathname();
   const [pendingHref, setPendingHref] = useState<string | null>(null);
   const [navItems, setNavItems] = useState<SettingsCatalogItem[]>(staticNavItems);
+  const [navQuery, setNavQuery] = useState("");
   const { t } = useI18n();
   // 设置目录用「设备」决定形态：手机走「我的」目录页 + 子页返回条，
   // 桌面设备保留左侧导航（窗口窄也保留，不再退化成移动版）。
@@ -43,10 +52,22 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
 
   useEffect(() => {
     setPendingHref(null);
+    setNavQuery("");
   }, [pathname]);
 
+  const localizedNavItems = useMemo(() => navItems.map((item) => localizeSettingsItem(t, item)), [navItems, t]);
+  const filteredNavItems = useMemo(
+    () =>
+      localizedNavItems.filter((item) =>
+        matchesSettingsSearch(navQuery, item.label, item.description, item.id),
+      ),
+    [localizedNavItems, navQuery],
+  );
+  const searchValue = useMemo(() => ({ query: navQuery, setQuery: setNavQuery }), [navQuery]);
+
   return (
-    <div className="flex-1 flex min-h-0 min-w-0">
+    <SettingsSearchContext.Provider value={searchValue}>
+      <div className="flex-1 flex min-h-0 min-w-0">
       {/* Left navigation：桌面形态专属，手机端用「我的」目录页代替 */}
       {isMobileDevice ? null : (
       <nav className="hidden w-44 shrink-0 flex-col border-r border-slate-200 bg-white md:flex">
@@ -55,9 +76,8 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
           <span className="font-semibold text-sm text-slate-800">{t("nav.settings")}</span>
         </div>
         <div className="flex-1 overflow-y-auto py-2 px-2 space-y-0.5">
-          {navItems.map((item) => {
+          {filteredNavItems.map((item) => {
             const href = item.webHref ?? "/settings";
-            const localized = localizeSettingsItem(t, item);
             const pending = pendingHref === href && pathname !== href;
             const active =
               pathname === href ||
@@ -78,7 +98,7 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
                 }`}
               >
                 <SettingsCatalogIcon icon={item.icon} className={`w-4 h-4 shrink-0 ${active ? "text-blue-500" : "text-slate-400"}`} />
-                <span className="truncate">{localized.label}</span>
+                <span className="truncate">{item.label}</span>
                 {pending ? (
                   <Loader2 className="ml-auto h-3.5 w-3.5 animate-spin text-blue-400" />
                 ) : active ? (
@@ -87,6 +107,9 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
               </Link>
             );
           })}
+          {filteredNavItems.length === 0 ? (
+            <div className="px-3 py-6 text-center text-xs text-slate-400">{t("settings.searchNoResults")}</div>
+          ) : null}
         </div>
       </nav>
       )}
@@ -99,6 +122,7 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
           {children}
         </div>
       </div>
-    </div>
+      </div>
+    </SettingsSearchContext.Provider>
   );
 }

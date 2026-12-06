@@ -1,4 +1,8 @@
 import "@/lib/net/prefer-ipv4";
+// Non-default (en-US / ja-JP) message catalogs are registered once per server
+// process, before any request is served. Background tasks also render copy
+// (installment notes, deposit interest) and must not fall back to Chinese.
+import "@/lib/server/i18n-catalogs";
 import { runDueSystemTasks } from "@/lib/server/system-tasks";
 import { runAutoBackupTick, runWindowsStartupAutoBackupIfStale } from "@/lib/server/auto-backup";
 import { reportLedgerInventoryHeartbeat } from "@/lib/server/ledger-inventory";
