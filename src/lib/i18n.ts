@@ -31,11 +31,16 @@ export function useI18n() {
 
   const language = context ? context.language : fallbackLanguage;
 
-  return useMemo(
+  // 无 Provider 时（独立使用）才走模块级 translate。有 Provider 就必须用它给的 t：
+  // en-US / ja-JP 字典不在客户端包里，translate() 读的是运行期注册表，
+  // 对这两种语言会静默退回中文（服务端 SSR 会与客户端不一致）。
+  const fallback = useMemo(
     () => ({
       language,
       t: (key: string, params?: Record<string, string | number>) => translate(language, key, params),
     }),
     [language],
   );
+
+  return context ?? fallback;
 }

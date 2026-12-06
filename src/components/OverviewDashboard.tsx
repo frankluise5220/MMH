@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import {
   BarChart3,
   Building2,
@@ -10,7 +11,6 @@ import {
   Wallet,
 } from "lucide-react";
 
-import { MonthlyCashFlowChart } from "@/components/MonthlyCashFlowChart";
 import type { MonthlyCashFlowItem } from "@/components/MonthlyCashFlowChart";
 import { formatCurrencyMoney, formatMoney, formatMoneyYuan, formatPercent } from "@/lib/format";
 import { pnlClassFromRedUp } from "@/lib/client/colors";
@@ -18,6 +18,14 @@ import { InsuranceOverviewCard, type InsuranceOverview } from "@/components/Insu
 import { getInvestmentAccountView } from "@/lib/account-kind-utils";
 import { MobileOverviewDashboard } from "@/components/mobile/MobileOverviewDashboard";
 import { useI18n } from "@/lib/i18n";
+
+// 概览是手机打开应用的第一屏，而 recharts 一个库就有 ~350 KB（gzip ~105 KB）。
+// 图表在服务端只会渲出一个空容器（ResponsiveContainer 依赖浏览器测宽），
+// 所以按需加载并关掉 SSR：首屏不再等它；占位高度与图表一致，不会跳动。
+const MonthlyCashFlowChart = dynamic(
+  () => import("@/components/MonthlyCashFlowChart").then((m) => m.MonthlyCashFlowChart),
+  { ssr: false, loading: () => <div style={{ height: 220 }} aria-hidden /> },
+);
 
 type AssetDistItem = {
   kind: string;
@@ -94,6 +102,8 @@ export type AccountTypeTotals = {
   liquidAssets: number;
   liabilities: number;
   dailyNetWorth: number;
+  /** 资金类账户合计（现金+借记卡+电子钱包+存款+其他），不含往来款/贷款/投资/保险。 */
+  dailyAccountsTotal: number;
   totalNetWorth: number;
 };
 
@@ -166,6 +176,7 @@ const ZERO_TOTALS: AccountTypeTotals = {
   liquidAssets: 0,
   liabilities: 0,
   dailyNetWorth: 0,
+  dailyAccountsTotal: 0,
   totalNetWorth: 0,
 };
 

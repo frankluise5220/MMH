@@ -1,4 +1,7 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+/* Inter 已改为自带文件（src/app/fonts + layout.tsx 的 next/font/local）。
+   原先这里是 @import fonts.googleapis.com：那是首屏唯一的第三方阻塞资源，
+   国内手机上经常连不上，整张样式表都要等它超时才生效。现在字体跟着
+   /_next/static 一起发，视觉不变、不再看外网脸色。 */
 @import "tailwindcss" source(none);
 @source "../**/*.{js,ts,jsx,tsx,mdx}";
 
@@ -126,10 +129,11 @@ html {
   --color-surface-white: var(--surface-white);
   --color-surface-muted: var(--surface-muted);
   
-  /* Typography */
-  --font-heading: 'Inter', sans-serif;
-  --font-body: 'Inter', sans-serif;
-  --font-ui: 'Inter', sans-serif;
+  /* Typography：Inter 的 family 由 layout.tsx 的 next/font/local 注入到
+     `--font-inter`（自带 woff2、带 latin 子集），未命中字形仍回落到系统 sans。 */
+  --font-heading: var(--font-inter), sans-serif;
+  --font-body: var(--font-inter), sans-serif;
+  --font-ui: var(--font-inter), sans-serif;
   
   /* Radii */
   --radius-card: 8px;

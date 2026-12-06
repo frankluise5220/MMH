@@ -1,4 +1,6 @@
 import { redirect } from "next/navigation";
+// 名字不能叫 dynamic：本文件底部导出了路由段配置 `export const dynamic`。
+import nextDynamic from "next/dynamic";
 import { prisma } from "@/lib/db/prisma";
 import { getRequestTimeZone } from "@/lib/server/business-time-zone";
 import { connection } from "next/server";
@@ -11,29 +13,42 @@ import { TransactionFormModal } from "@/components/TransactionFormModal";
 import { MobileTransactionForm } from "@/components/mobile/MobileTransactionForm";
 import { InvestmentFormModal } from "@/components/InvestmentFormModal";
 import { StockTransactionFormModal } from "@/components/StockTransactionFormModal";
-import { StockHoldingsPanel } from "@/components/StockHoldingsPanel";
 import { PropertyFormModal } from "@/components/PropertyFormModal";
-import { PropertyShell } from "@/components/PropertyShell";
 import { WealthFormModal } from "@/components/WealthFormModal";
 import { BondFormModal } from "@/components/BondFormModal";
 import { DepositFormModal } from "@/components/DepositFormModal";
 import { InsuranceFormModal } from "@/components/InsuranceFormModal";
 import { InsuranceEntryEditBridge } from "@/components/InsuranceEntryEditBridge";
-import { LiabilityShell } from "@/components/LiabilityShell";
 import { LiabilityTransactionModal } from "@/components/LiabilityTransactionModal";
-import { FundShell } from "@/components/FundShell";
-import { BondShell, type BondShellEntry } from "@/components/BondShell";
-import { DepositShell } from "@/components/DepositShell";
-import { InsuranceShell } from "@/components/InsuranceShell";
 import { RegularInvestForm } from "@/components/RegularInvestForm";
 import { DashboardOverview } from "@/components/DashboardOverview";
 import { UnifiedEntryLauncher } from "@/components/UnifiedEntryLauncher";
 import { MoneyFundHeaderButton } from "@/components/accounts/MoneyFundHeaderButton";
 import type { DetailEntry } from "@/components/DetailViewClient";
 import { BasicDetailPanel } from "@/components/BasicDetailPanel";
-import { CreditBillSummaryTable } from "@/components/CreditBillSummaryTable";
-import { CreditBillDetailPanel } from "@/components/CreditBillDetailPanel";
 import { ResizableVerticalSplit } from "@/components/ResizableVerticalSplit";
+import type { BondShellEntry } from "@/components/BondShell";
+
+/**
+ * 视图壳子按需加载。它们各自只服务一个 view（投资/债券/存款/保险/固定资产/
+ * 往来款/股票/账单），却在根路由里被静态 import，于是手机第一次打开「全部收支
+ * 记录」也要把基金走势（recharts）和七个壳子的代码全下载下来。改成
+ * `next/dynamic` 后：首屏只带当前视图用得到的那一个，切到别的视图时再按需取。
+ * 默认 ssr 仍为 true，服务端照旧渲染出完整 HTML，没有「先空后填」。
+ */
+const FundShell = nextDynamic(() => import("@/components/FundShell").then((m) => m.FundShell));
+const StockHoldingsPanel = nextDynamic(() => import("@/components/StockHoldingsPanel").then((m) => m.StockHoldingsPanel));
+const PropertyShell = nextDynamic(() => import("@/components/PropertyShell").then((m) => m.PropertyShell));
+const LiabilityShell = nextDynamic(() => import("@/components/LiabilityShell").then((m) => m.LiabilityShell));
+const BondShell = nextDynamic(() => import("@/components/BondShell").then((m) => m.BondShell));
+const DepositShell = nextDynamic(() => import("@/components/DepositShell").then((m) => m.DepositShell));
+const InsuranceShell = nextDynamic(() => import("@/components/InsuranceShell").then((m) => m.InsuranceShell));
+const CreditBillSummaryTable = nextDynamic(() =>
+  import("@/components/CreditBillSummaryTable").then((m) => m.CreditBillSummaryTable),
+);
+const CreditBillDetailPanel = nextDynamic(() =>
+  import("@/components/CreditBillDetailPanel").then((m) => m.CreditBillDetailPanel),
+);
 
 
 import { calculateWealthCashDividendProfit, recalcWealthPositions } from "@/lib/wealth-position";

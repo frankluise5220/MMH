@@ -13,7 +13,10 @@ import { ModalLayer } from "@/components/ModalLayer";
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { translate, useI18n } from "@/lib/i18n";
+import { useI18n } from "@/lib/i18n";
+// 货币名要同时给出中文与英文（建议/新建货币时两种名字并排显示），
+// 与界面语言无关；客户端不再带整份 en-US 字典，所以这里用小常量表。
+import CURRENCY_NAMES from "@/lib/i18n/currency-names";
 import {
   SETTINGS_DATA_CHANGED_EVENT,
   notifySettingsDataChanged,
@@ -308,11 +311,8 @@ const EMPTY_REQUEST: RequestState = {
 };
 
 function catalogCurrencyName(language: "zh-CN" | "en-US", code: string) {
-  const labelKey = `entityForm.currency.${code.toLowerCase()}`;
-  const label = translate(language, labelKey);
-  if (!label || label === labelKey) return "";
-  const suffix = ` ${code}`;
-  return label.endsWith(suffix) ? label.slice(0, -suffix.length) : label;
+  const table = language === "en-US" ? CURRENCY_NAMES.en : CURRENCY_NAMES.zh;
+  return table[code.toLowerCase() as keyof typeof table] ?? "";
 }
 
 function catalogCurrencyNames(code: string) {

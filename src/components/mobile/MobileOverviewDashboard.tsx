@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import { useState } from "react";
 import {
   BarChart3,
@@ -11,11 +12,16 @@ import {
   Wallet,
 } from "lucide-react";
 
-import { MonthlyCashFlowChart } from "@/components/MonthlyCashFlowChart";
 import type { OverviewDashboardProps } from "@/components/OverviewDashboard";
 import { formatMoneyYuan, formatPercent } from "@/lib/format";
 import { pnlClassFromRedUp } from "@/lib/client/colors";
 import { useI18n } from "@/lib/i18n";
+
+// 同 OverviewDashboard：手机首屏不背 recharts，图表在客户端按需加载。
+const MonthlyCashFlowChart = dynamic(
+  () => import("@/components/MonthlyCashFlowChart").then((m) => m.MonthlyCashFlowChart),
+  { ssr: false, loading: () => <div style={{ height: 180 }} aria-hidden /> },
+);
 
 function daysUntil(dateText: string | null | undefined) {
   if (!dateText) return null;
@@ -48,6 +54,7 @@ const ZERO_TOTALS = {
   liquidAssets: 0,
   liabilities: 0,
   dailyNetWorth: 0,
+  dailyAccountsTotal: 0,
   totalNetWorth: 0,
 };
 
@@ -168,7 +175,7 @@ export function MobileOverviewDashboard({
 
         <section className="grid grid-cols-2 gap-2">
           <Link href="/accounts" className="rounded-2xl bg-white p-3 shadow-sm ring-1 ring-slate-200 active:bg-slate-50">
-            <MiniTile icon={Wallet} label={t("overview.dailyAccounts")} value={amount(totals.dailyNetWorth)} tone="blue" valueClass={valueClass(totals.dailyNetWorth)} />
+            <MiniTile icon={Wallet} label={t("overview.dailyAccounts")} value={amount(totals.dailyAccountsTotal)} tone="blue" valueClass={valueClass(totals.dailyAccountsTotal)} />
             <div className="mt-3 grid grid-cols-2 gap-2 border-t border-slate-100 pt-3">
               <TinyMetric label={t("overview.cash")} value={amount(totals.cash)} valueClass={valueClass(totals.cash)} />
               <TinyMetric label={t("overview.deposit")} value={amount(totals.deposit)} valueClass={valueClass(totals.deposit)} align="right" />
