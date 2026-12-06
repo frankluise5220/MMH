@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/db/prisma";
 import { AccountKind } from "@prisma/client";
 import { formatMoney } from "@/lib/format";
+import { kindLabel } from "@/lib/account-kinds";
 import { pnlClassFromRedUp } from "@/lib/client/colors";
 import { getMaintainedAccountBalances } from "@/lib/server/account-balance";
 import { getHouseholdScope } from "@/lib/server/household-scope";
@@ -12,7 +13,7 @@ import { withBasePath } from "@/lib/base-path";
 
 export const dynamic = "force-dynamic";
 
-const ASSET_KINDS = [AccountKind.cash, AccountKind.bank_debit, AccountKind.ewallet];
+const ASSET_KINDS = [AccountKind.cash, AccountKind.bank_debit, AccountKind.ewallet, AccountKind.deposit];
 
 export default async function AssetsPage() {
   const ctx = await getHouseholdScope();
@@ -23,7 +24,16 @@ export default async function AssetsPage() {
   const pnlCls = (n: number) => pnlClassFromRedUp(n, isRedUp);
 
   const accounts = await prisma.account.findMany({
-    where: { isActive: true, isPlaceholder: { not: true }, kind: { in: ASSET_KINDS }, ...hidFilter },
+    where: {
+      isActive: true,
+      isPlaceholder: { not: true },
+      ...hidFilter,
+      // 定期存款有两种存量形态：kind=deposit，和历史迁移留下的 kind=investment + productType=deposit。
+      OR: [
+        { kind: { in: ASSET_KINDS } },
+        { kind: AccountKind.investment, investProductType: "deposit" },
+      ],
+    },
     include: { AccountGroup: true, Institution: true },
     orderBy: [{ name: "asc" }],
   });
@@ -71,14 +81,16 @@ export default async function AssetsPage() {
               // A raw anchor keeps the full page load this page has always done,
               // but has to carry the gateway prefix itself (next/link would, an
               // <a> does not).
-              href={withBasePath(`/?accountId=${a.id}&view=detail`)}
+              href={withBasePath(`/?accountId=${a.id}&view=${a.kind === AccountKind.deposit || a.investProductType === "deposit" ? "deposit" : "detail"}`)}
               className="block page-card px-6 py-4 transition-all"
             >
               <div className="flex justify-between items-center">
                 <div>
                   <div className="font-semibold text-foreground">{prefix}{a.name}</div>
                   <div className="text-xs text-slate-400 mt-0.5">
-                    {a.kind === AccountKind.cash ? t("account.kind.cash") : a.kind === AccountKind.bank_debit ? t("account.kind.bank_debit") : t("account.kind.ewallet")}
+                    {a.kind === AccountKind.investment || a.investProductType === "deposit"
+                      ? t("account.kind.deposit")
+                      : kindLabel(a.kind, t)}
                   </div>
                 </div>
                 <div className={`text-lg font-bold tabular-nums ${pnlCls(bal)}`}>{formatMoney(bal)}</div>
