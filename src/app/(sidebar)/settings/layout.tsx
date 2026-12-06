@@ -7,8 +7,11 @@ import { ChevronRight, Loader2, Settings } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { useIsMobileDevice } from "@/components/DeviceKindProvider";
 import { SettingsCatalogIcon } from "@/components/settings/SettingsCatalogIcon";
+import { SettingsQuickSearch } from "@/components/settings/SettingsQuickSearch";
 import { SettingsSearchContext } from "@/components/settings/SettingsSearchContext";
+import { matchesSettingsFullPinyin, useSettingsPinyinMap } from "@/components/settings/useSettingsPinyin";
 import {
+  getBasicDataSearchItems,
   getSettingsItemsForSurface,
   isBasicDataSettingsPath,
   localizeSettingsItem,
@@ -56,14 +59,37 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
   }, [pathname]);
 
   const localizedNavItems = useMemo(() => navItems.map((item) => localizeSettingsItem(t, item)), [navItems, t]);
-  const filteredNavItems = useMemo(
-    () =>
-      localizedNavItems.filter((item) =>
-        matchesSettingsSearch(navQuery, item.label, item.description, item.id),
-      ),
-    [localizedNavItems, navQuery],
+  const basicDataItems = useMemo(() => getBasicDataSearchItems(t), [t]);
+  const pinyinTexts = useMemo(
+    () => [
+      ...localizedNavItems.map((item) => item.label),
+      ...basicDataItems.map((item) => item.label),
+    ],
+    [localizedNavItems, basicDataItems],
   );
+  const pinyinMap = useSettingsPinyinMap(pinyinTexts);
+  const filteredNavItems = useMemo(() => {
+    const searching = navQuery.trim().length > 0;
+    const matches = (item: SettingsCatalogItem) =>
+      matchesSettingsSearch(navQuery, item.label) ||
+      matchesSettingsFullPinyin(navQuery, [item.label], pinyinMap);
+
+    return localizedNavItems.flatMap((item) => {
+      if (searching && item.id === "basic-data") {
+        const leaves = basicDataItems.filter(matches);
+        return leaves.length > 0 ? leaves : matches(item) ? [item] : [];
+      }
+      return matches(item) ? [item] : [];
+    });
+  }, [localizedNavItems, basicDataItems, navQuery, pinyinMap]);
   const searchValue = useMemo(() => ({ query: navQuery, setQuery: setNavQuery }), [navQuery]);
+  const searchItems = useMemo(
+    () => [
+      ...localizedNavItems.filter((item) => item.id !== "basic-data"),
+      ...basicDataItems,
+    ],
+    [localizedNavItems, basicDataItems],
+  );
 
   return (
     <SettingsSearchContext.Provider value={searchValue}>
@@ -115,11 +141,16 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
       )}
 
       {/* Right content */}
-      <div className="flex-1 min-w-0 overflow-auto bg-slate-50">
-        {/* h-full：让账户管理等 fillHeight 表格页拿到确定视口高度（内部滚动+虚拟化）；
-            其余页面内容自然撑高时 overflow-auto 兜底滚动。 */}
-        <div className={`flex h-full min-h-0 flex-col ${isMobileDevice ? "p-3" : "p-4"}`}>
-          {children}
+      <div className="flex-1 min-w-0 flex flex-col bg-slate-50">
+        <div className={`shrink-0 border-b border-slate-200 bg-white ${isMobileDevice ? "px-3 py-2" : "px-4 py-2.5"}`}>
+          <SettingsQuickSearch items={searchItems} />
+        </div>
+        <div className="flex-1 min-h-0 overflow-auto">
+          {/* h-full：让账户管理等 fillHeight 表格页拿到确定视口高度（内部滚动+虚拟化）；
+              其余页面内容自然撑高时 overflow-auto 兜底滚动。 */}
+          <div className={`flex h-full min-h-0 flex-col ${isMobileDevice ? "p-3" : "p-4"}`}>
+            {children}
+          </div>
         </div>
       </div>
       </div>
