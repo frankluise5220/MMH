@@ -911,19 +911,22 @@ step("pack file-level update (resources/app zip + manifest)");
   }
   const zipSize = fs.statSync(zipPath).size;
   const sha512 = crypto.createHash("sha512").update(fs.readFileSync(zipPath)).digest("hex");
-  const electronVersion = JSON.parse(
-    fs.readFileSync(path.join(root, "node_modules", "electron", "package.json"), "utf8"),
-  ).version;
-  // false = replacing resources\app is enough. True when the Electron/Chromium
-  // runtime itself changes, and also via MMH_REQUIRES_INSTALLER for the one
-  // release that has to drag 0.1.79 off its own broken swap: the swap code runs
-  // from the *installed* asar, so no payload can ever fix it — 0.1.79 must be
-  // moved by the NSIS installer (see electron/main.cjs stopServerForUpdate).
+  // 清单只声明「最低 Electron」，不写精确版本（见 electron/app-updater.cjs 顶部）。
+  // 精确相等会让 0.1.92 的 44.2.0 外壳把 0.1.93/0.1.94 的 44.3.0 payload 判成
+  // 「必须重装」，而实测那份 payload 在 44.2.0 外壳上能正常启动（health 200）。
+  // 只有确实需要更新运行时（新 Node API 等）时才抬高这个下限，并且先在旧外壳上验过。
+  const payloadMinElectron = String(process.env.MMH_MIN_ELECTRON || "44.2.0").trim() || "44.2.0";
+  // false = replacing resources\app is enough (the normal case, including a
+  // patch/minor Electron bump: the shell stays put and only the server payload
+  // moves). True only via MMH_REQUIRES_INSTALLER: the escape hatch for a shell
+  // whose own swap is broken (0.1.79 — that code runs from the *installed* asar,
+  // so no payload can ever fix it) or for a payload that really needs a newer
+  // runtime (see electron/main.cjs stopServerForUpdate).
   const requiresInstaller = /^(1|true|yes)$/i.test(String(process.env.MMH_REQUIRES_INSTALLER || ""));
   const manifest = {
     appId: "com.mmh.desktop",
     version,
-    electron: electronVersion,
+    electronMin: payloadMinElectron,
     requiresInstaller,
     url: UPDATE_FEED.url + zipName,
     size: zipSize,
