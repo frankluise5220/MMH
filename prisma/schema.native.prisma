@@ -763,7 +763,8 @@ model WealthTransaction {
   @@map("wealth_transactions")
 }
 
-/// 债券（城投债 / 国债）产品主数据。债券不是基金，也不是普通理财：
+/// 债券（国债、城投债等）产品主数据。债券是大类，国债 / 城投债是其中并列的子类；
+/// 债券不是基金，也不是普通理财：
 /// 有自己的条款字段（票面利率、到期日、付息方式、计息基础、首次付息日），
 /// 不复用 WealthProduct / fund* 字段。
 model BondProduct {

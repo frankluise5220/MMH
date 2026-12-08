@@ -128,7 +128,7 @@ export function getInvestmentCategoryName(entry: {
   }
 
   if (productType === "wealth" || productType === "bond") {
-    // 城投债 = 理财下的 bond 产品类型，分类文案独立成组（利息/核销口径对债更准确）
+    // 债券 = 理财下的 bond 产品类型，分类文案独立成组（利息/核销口径对债更准确）
     const isBond = productType === "bond";
     if (subtype === "write_off") return isBond ? SYSTEM_BOND_WRITE_OFF_CATEGORY : SYSTEM_WEALTH_WRITE_OFF_CATEGORY;
     if (subtype === "redeem" || subtype === "switch_out") return isBond ? SYSTEM_BOND_REDEEM_CATEGORY : SYSTEM_WEALTH_REDEEM_CATEGORY;

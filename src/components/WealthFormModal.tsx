@@ -357,7 +357,7 @@ export function WealthFormModal({
       annualRate,
       termDays,
       note: "",
-      // 债券直达模式下新建产品默认城投债类型，免去再手动切换；
+      // 债券直达模式下新建产品默认债券类型，免去再手动切换；
       // 投顾窗口新建的产品直接落 advisor 家族（不进理财池）。
       productType: advisorMode ? "advisor" : "standard",
       maturityDate: "",
