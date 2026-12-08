@@ -2641,7 +2641,8 @@ export function FundShell(props: Props) {
   });
 
   goFundPageRef.current = fundPager.goPage;
-  const paged = fundPager.slice(filteredByColumns);
+  // 移动端不提供翻页：整份列表交给卡片流滚动，否则只能看到第一页。
+  const paged = isMobileDevice ? filteredByColumns : fundPager.slice(filteredByColumns);
 
 
 
@@ -4200,13 +4201,15 @@ export function FundShell(props: Props) {
 
             </div>
 
-            <div className="flex items-center gap-1">
+            {isMobileDevice ? null : (
+              <div className="flex items-center gap-1">
 
-              <span className="text-slate-300">|</span>
+                <span className="text-slate-300">|</span>
 
-              <DetailTablePaginationControls pager={fundPager} />
+                <DetailTablePaginationControls pager={fundPager} />
 
-            </div>
+              </div>
+            )}
           </div>
 
         </div>

@@ -5,6 +5,7 @@ import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from "lucide-r
 import { useI18n } from "@/lib/i18n";
 import { DateStepper } from "@/components/DateStepper";
 import { useHint } from "@/components/HintLayer";
+import { useIsMobileDevice } from "@/components/DeviceKindProvider";
 import type { DetailPagination } from "@/lib/client/use-detail-pagination";
 
 /**
@@ -79,6 +80,7 @@ export function DetailTablePaginationControls({
     restoreFit: onAutoFit,
   } = pager;
   const { t } = useI18n();
+  const isMobileDevice = useIsMobileDevice();
   const [pageInput, setPageInput] = useState(() => String(safePage));
   const [locateDate, setLocateDate] = useState("");
   // 四个箭头都是纯图元，能力说明统一走提示层；「全部显示」时说明为什么点不动。
@@ -106,6 +108,9 @@ export function DetailTablePaginationControls({
   useEffect(() => () => {
     if (locateTimerRef.current != null) window.clearTimeout(locateTimerRef.current);
   }, []);
+
+  // 手机端不出现翻页：列表整份渲染、靠滚动浏览（2026-12-08 用户裁定）。
+  if (isMobileDevice) return null;
 
   const handleLocateDateChange = (nextValue: string) => {
     if (nextValue === locateDate) return;
