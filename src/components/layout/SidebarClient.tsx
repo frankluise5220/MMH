@@ -24,7 +24,6 @@ import {
   LogOut,
   MessageSquare,
   ReceiptText,
-  Package,
   X,
 } from "lucide-react";
 import { MmhLogo } from "@/components/MmhLogo";
@@ -1782,9 +1781,6 @@ export function SidebarClient({
           <Link href="/investments" className={collapsedNavCls(isRootInvestmentView || pathname.startsWith("/investments") || pathname.startsWith("/invest") || pathname.startsWith("/funds"))} {...hintProps("sidebar:collapsed-investments", t("nav.investments"))}>
             <BarChart3 size={18} />
           </Link>
-          <Link href="/other" className={collapsedNavCls(pathname.startsWith("/other"))} {...hintProps("sidebar:collapsed-other", t("investments.otherTitle"))}>
-            <Package size={18} />
-          </Link>
           <Link href="/liabilities" className={collapsedNavCls(pathname.startsWith("/liabilities"))} {...hintProps("sidebar:collapsed-liabilities", t("nav.liabilities"))}>
             <Landmark size={18} />
           </Link>
@@ -1888,10 +1884,6 @@ export function SidebarClient({
             <Link href="/reports" className={navItemCls("/reports")}>
               <Table2 size={18} />
               <span className="font-medium">{t("nav.reports")}</span>
-            </Link>
-            <Link href="/other" className={navItemCls("/other")}>
-              <Package size={18} />
-              <span className="font-medium">{t("investments.otherTitle")}</span>
             </Link>
             {reimbursementEntryVisible ? (
               <Link href="/reimbursements" className={navItemCls("/reimbursements")}>
