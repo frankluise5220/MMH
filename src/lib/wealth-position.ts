@@ -58,7 +58,7 @@ function isCashInAction(action: FundSubtype | string | null | undefined) {
   return action === FundSubtype.redeem || action === FundSubtype.switch_out || action === FundSubtype.dividend_cash;
 }
 
-/** 坏账核销：本金直接损失，无现金流动（城投债收不回的部分）。 */
+/** 坏账核销：本金直接损失，无现金流动（债券收不回的部分）。 */
 function isWriteOffAction(action: FundSubtype | string | null | undefined) {
   return action === FundSubtype.write_off;
 }

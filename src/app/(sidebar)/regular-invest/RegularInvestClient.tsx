@@ -190,7 +190,7 @@ type RegularInvestPlanView = {
   /** 贷款计划：逐期还款表预览（服务端推演）；非贷款计划为 null。 */
   repaymentSchedule?: LoanRepaymentScheduleView | null;
   /**
-   * 系统计划（存款到期/取息、城投债到期/付息）的关联真源快照。linked=true 表示
+   * 系统计划（存款到期/取息、债券到期/付息）的关联真源快照。linked=true 表示
    * 真源仍在（存单/债单），删除会一并删除它；linked=false 表示真源已失效，
    * 删除只是清理残留的计划行。
    */
@@ -1447,7 +1447,7 @@ export function RegularInvestClient({
   }
 
   /**
-   * 删除系统计划行（存款到期/取息、城投债到期/付息）。
+   * 删除系统计划行（存款到期/取息、债券到期/付息）。
    * - keepSource=true「仅删除计划任务，保留业务记录」：只删计划行、不动真源。
    *   存款计划按 2026-09-30 用户裁定不会被开机/自动执行自愈补回；只有重新编辑并保存
    *   存款交易时才重新生成。债券仍按债券自愈口径处理。
@@ -1640,7 +1640,7 @@ export function RegularInvestClient({
       void handleLoanPlanDelete(plan);
       return;
     }
-    // 其余系统计划（存款到期/取息、城投债到期/付息）同样支持两种删除方式。
+    // 其余系统计划（存款到期/取息、债券到期/付息）同样支持两种删除方式。
     if (plan && plan.isSystemTask) {
       void handleSystemPlanDelete(plan);
       return;
@@ -1815,7 +1815,7 @@ export function RegularInvestClient({
     if (selectedAccountIds.length > 0
       && !(plan.accountId && selectedAccountIds.includes(plan.accountId))
       && !(plan.cashAccountId && selectedAccountIds.includes(plan.cashAccountId))) return false;
-    // 两组页签互斥：系统计划 = 存款到期/生息/取息、城投债到期/生息/付息、账单制贷款（bill 角色）。
+    // 两组页签互斥：系统计划 = 存款到期/生息/取息、债券到期/生息/付息、账单制贷款（bill 角色）。
     if (sourceTab === "system" ? !isSystemScheduledPlan(plan) : isSystemScheduledPlan(plan)) return false;
     return true;
   });

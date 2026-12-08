@@ -14,6 +14,7 @@ import { kindLabel } from "@/lib/account-kinds";
 import { getInsuranceDetailCategoryName, getInsuranceDetailNote } from "@/lib/insurance/detail-display";
 import { getInvestmentCategoryName } from "@/lib/investment-category";
 import { systemCategoryLabel } from "@/lib/system-category-labels";
+import { repoCategoryLabel } from "@/lib/bond-entry-display";
 
 export type TranslateFn = (key: string, params?: Record<string, string | number>) => string;
 
@@ -176,6 +177,9 @@ function entryTagNames(entry: DetailExportEntryLike) {
 
 function exportCategoryNameOf<T extends DetailExportEntryLike>(entry: T, ctx: DetailExportRowContext<T>) {
   const { t } = ctx;
+  // 逆回购行按逆回购自己的分类显示，不能沿用落库时的「城投债…」分类名。
+  const repoLabel = repoCategoryLabel(entry, t);
+  if (repoLabel) return repoLabel;
   if (ctx.isCreditCardRepayment(entry)) return t("transaction.category.creditCardRepayment");
   if (entry.categoryId) {
     return ctx.categoryExportLabels.get(entry.categoryId)

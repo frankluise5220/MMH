@@ -76,7 +76,7 @@ async function hasMoreDuePlans(householdId: string, now: Date) {
     householdId,
     status: RegularInvestStatus.active,
     nextRunDate: { lte: now },
-    // 城投债提醒行永不过期执行（never auto-executed），不计入"还有待执行"。
+    // 债券提醒行永不过期执行（never auto-executed），不计入"还有待执行"。
     NOT: { fundCode: { in: [BOND_MATURITY_PLAN_FUND_CODE, BOND_ACCRUAL_PLAN_FUND_CODE, BOND_PAYOUT_PLAN_FUND_CODE] } },
   };
   const count = await prisma.regularInvestPlan.count({ where });
@@ -101,7 +101,7 @@ async function executeAutoExecuteRound(householdId: string, now: Date): Promise<
 
     for (const p of allPlans) {
       const task = decodeScheduledTaskMemo(p.memo);
-      // 城投债「到期」计划行仍是"提醒"而非"任务"：本金到账时间/金额不确定、且可能有核销，
+      // 债券「到期」计划行仍是"提醒"而非"任务"：本金到账时间/金额不确定、且可能有核销，
       // 必须手工确认，绝不能自动落账 —— 直接从执行集里剔除（保持 active 供展示）。
       // 「付息」计划行则**照存款口径自动落账**（每个应付息日生成 生息+取息 一对记录），
       // 所以不能在这里 continue，交给下面 generalPlans 轮次里的 bond_interest_payout 分支。
@@ -807,7 +807,7 @@ export async function POST() {
     // 存款计划任务不在自动执行入口自愈：用户手动删除的计划必须保持删除状态。
     // 只有新建/编辑存款交易、或续存生成新存单时，业务写入路径才会显式同步计划。
 
-    // 城投债计划行自愈：bond 债单的到期/付息提醒行随债单条款刷新（只补齐/刷新，不执行）。
+    // 债券计划行自愈：bond 债单的到期/付息提醒行随债单条款刷新（只补齐/刷新，不执行）。
     await ensureBondPlansForHousehold({ householdId }).catch(() => {});
 
     const aggregated = {

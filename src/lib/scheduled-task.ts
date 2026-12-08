@@ -85,9 +85,9 @@ const SCHEDULED_TASK_TYPE_LABEL: Record<ScheduledTaskType, string> = {
   deposit_maturity: "存款本金取出",
   deposit_interest_accrual: "存款利息生成",
   deposit_interest_payout: "存款利息取出",
-  bond_maturity: "城投债本金取出",
-  bond_interest_accrual: "城投债利息生成",
-  bond_interest_payout: "城投债利息取出",
+  bond_maturity: "债券本金取出",
+  bond_interest_accrual: "债券利息生成",
+  bond_interest_payout: "债券利息取出",
 };
 
 export function normalizeScheduledTaskType(value: unknown): ScheduledTaskType {

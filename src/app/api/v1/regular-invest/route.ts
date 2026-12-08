@@ -773,7 +773,7 @@ export async function PUT(req: NextRequest) {
         : isOrdinaryTask
           ? suppliedFundName ?? nextCategoryName ?? existing.targetName ?? existing.fundName ?? scheduledTaskTypeLabel(nextTaskType)
           : isLotSystemPlan
-            // 存款/债券系统计划保留存单名，不回退成「存款取息 / 城投债付息」通用标签。
+            // 存款/债券系统计划保留存单名，不回退成「存款取息 / 债券付息」通用标签。
             ? suppliedFundName ?? existing.targetName ?? existing.fundName ?? scheduledTaskTypeLabel(nextTaskType)
             : fundDisplayName ?? scheduledTaskTypeLabel(nextTaskType);
     updateData.insuranceProductName = isInsuranceTask ? nextInsuranceProductName ?? updateData.targetName : null;
@@ -1240,7 +1240,7 @@ async function handleDepositPlanDelete(
 }
 
 /**
- * 城投债到期/付息计划删除。
+ * 债券到期/付息计划删除。
  *
  * 两种删除方式（用户 2026-09-17 五版选择）：
  * - `keepSource=1`「仅删除计划任务，保留业务记录」：只删计划行，完全不碰债单。
@@ -1284,12 +1284,12 @@ async function handleBondPlanDelete(
         needSourceCascade: true,
         sourceKind: "bond",
         sourceName: product!.name,
-        error: "该计划任务仍关联着这笔城投债，删除会同时删除债单及其理财明细（已生成的记录不会删）",
+        error: "该计划任务仍关联着这笔债券，删除会同时删除债单及其理财明细（已生成的记录不会删）",
       }, { status: 409 });
     }
 
     if (bondHeld && product) {
-      // 城投债的资金侧明细通过 transactions.wealthTransactionId 关联（SET NULL），
+      // 债券的资金侧明细通过 transactions.wealthTransactionId 关联（SET NULL），
       // TxRecord 视图未暴露该列，需走原生查询；先软删资金记录，再物理删债单。
       const cashSideRows = await prisma.$queryRaw<Array<{ id: string }>>`
         SELECT t.id FROM transactions t
@@ -1300,7 +1300,7 @@ async function handleBondPlanDelete(
       if (cashSideIds.length > 0) {
         const { softDeleteEntriesByIds } = await import("@/lib/server/entry-delete");
         const ctx = await getHouseholdScope();
-        await softDeleteEntriesByIds(ctx, cashSideIds, "删除城投债计划任务", { linkedAction: "deleteBusiness" });
+        await softDeleteEntriesByIds(ctx, cashSideIds, "删除债券计划任务", { linkedAction: "deleteBusiness" });
       }
       await prisma.$transaction(async (tx) => {
         await tx.wealthTransaction.deleteMany({ where: { householdId, wealthProductId: product.id } });

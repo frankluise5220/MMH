@@ -89,6 +89,7 @@ import {
 } from "@/lib/server/business-transaction-entries";
 import { getInsuranceDetailCategoryName, getInsuranceDetailNote } from "@/lib/insurance/detail-display";
 import { systemCategoryLabel } from "@/lib/system-category-labels";
+import { repoCategoryLabel } from "@/lib/bond-entry-display";
 import { compareCategoryOrder, sortCategorySources } from "@/components/categorySmartSelect";
 import { computeInsuranceAccountDisplayBalances } from "@/lib/insurance/balance";
 import { insuranceCashValueDelta } from "@/lib/insurance/transaction";
@@ -1014,6 +1015,9 @@ export default async function Home({
     }
     if (column === "category") {
       if (isCreditCardRepaymentForDisplay(e)) return t("transaction.category.creditCardRepayment");
+      // 逆回购行按逆回购自己的分类显示，不能沿用落库时的「城投债…」分类名。
+      const repoLabel = repoCategoryLabel(e, t);
+      if (repoLabel) return repoLabel;
       const categoryLabel = systemCategoryLabel(e.categoryName, t);
       if (categoryLabel) return categoryLabel;
       if (e.type === TransactionType.income && e.source === "advance") {

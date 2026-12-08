@@ -58,6 +58,7 @@ import {
 import { parseImportAccountId } from "@/lib/account-import-match";
 import { accountNumberTail, formatAccountTableLabel, formatAccountTableTitle } from "@/lib/account-display";
 import { systemCategoryLabel } from "@/lib/system-category-labels";
+import { repoCategoryLabel } from "@/lib/bond-entry-display";
 import { APP_PREFS_EVENT, getDateDisplayFormatPreference, getDetailDateBackgroundPreference, getTimeZonePreference, type DateDisplayFormat } from "@/lib/client/appPreferences";
 import { readAccountDisplaySettings } from "@/lib/client/account-display-settings";
 import { cashLedgerFlowAccountId, isAllCashDetailScope } from "@/lib/all-cash-entries";
@@ -721,6 +722,17 @@ function investmentCategoryLabel(
   entryFundProductType: string | null | undefined,
   t: (key: string) => string,
 ): string {
+  // 逆回购行按逆回购自己的分类显示，不能沿用落库时的「城投债…」分类名。
+  const repoLabel = repoCategoryLabel(
+    {
+      bondInstrumentKind: entry.bondInstrumentKind,
+      fundProductType: entryFundProductType ?? entry.fundProductType,
+      fundSubtype: entry.fundSubtype,
+      note: entry.note,
+    },
+    t,
+  );
+  if (repoLabel) return repoLabel;
   if (isLicensedInsuranceEntry(entry)) return getInsuranceDetailCategoryName(entry);
   // 买入退款资金腿：`source` 才是权威标记。历史行可能把买入分类（基金买入 / 理财买入）
   // 存到了这条流水上，不能让它盖掉「买入退回」。

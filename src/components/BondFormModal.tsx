@@ -305,7 +305,7 @@ export function BondFormModal({
   const bondProductOptions: SmartSelectOption[] = useMemo(
     () =>
       bondProducts
-        // 产品按模式过滤：债券直达模式只列城投债产品；普通理财模式不列债券产品（两类互不混排）。
+        // 产品按模式过滤：债券直达模式只列债券产品；普通理财模式不列债券产品（两类互不混排）。
         .filter((product) => product.productType === "bond")
         .map((product) => ({
           id: product.id,
@@ -401,7 +401,7 @@ export function BondFormModal({
       annualRate,
       termDays,
       note: "",
-      // 债券直达模式下新建产品默认城投债类型，免去再手动切换。
+      // 债券直达模式下新建产品默认债券类型，免去再手动切换。
       productType: "bond",
       maturityDate: "",
       payoutFrequency: "maturity",
