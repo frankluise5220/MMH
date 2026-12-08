@@ -1572,7 +1572,7 @@ export function StockHoldingsPanel({
           </span>
         ) : null}
       </div>
-      <div className="flex min-w-0 max-w-full items-center gap-1 overflow-x-auto whitespace-nowrap pb-0.5 text-xs [&>*]:shrink-0">
+      <div className="flex min-w-0 max-w-full items-center gap-1 overflow-x-auto whitespace-nowrap pb-0.5 text-xs md:overflow-visible [&>*]:shrink-0">
         {/* 逆回购页签**不放**卡片内记账按钮（2026-11-12 用户：「逆回购卡片不要显示『记一笔』」）：
             记账入口统一收敛到右上角胶囊菜单「股票 › 逆回购」，卡片只负责展示存单，
             同一动作不再有两个入口。 */}
