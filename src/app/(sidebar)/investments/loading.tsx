@@ -1,4 +1,10 @@
-export default function InvestmentsLoading() {
+import { getDeviceKind } from "@/lib/server/device-kind";
+import { MobileRouteSkeleton } from "@/components/mobile/MobileRouteSkeleton";
+
+/** 移动端走卡片骨架（与 MobileInvestments 的实际布局一致），桌面保留表格骨架。 */
+export default async function InvestmentsLoading() {
+  const deviceKind = await getDeviceKind();
+  if (deviceKind === "mobile") return <MobileRouteSkeleton variant="investments" />;
   return (
     <div className="flex-1 min-h-0 overflow-auto bg-transparent p-4 md:p-5">
       <div className="mx-auto flex max-w-5xl flex-col gap-4">

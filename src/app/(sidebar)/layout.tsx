@@ -6,6 +6,7 @@ import { FirstUseGuide } from "@/components/FirstUseGuide";
 import { StatementMailAutoImportHost } from "@/components/StatementMailAutoImportHost";
 import { MobileNavigation } from "@/components/layout/MobileNavigation";
 import { MobilePullToRefresh } from "@/components/layout/MobilePullToRefresh";
+import { MobileRouteSkeleton } from "@/components/mobile/MobileRouteSkeleton";
 import { ViewSwitchOverlay } from "@/components/ViewSwitchOverlay";
 import { getCurrentUser } from "@/lib/server/auth";
 import { getDeviceKind } from "@/lib/server/device-kind";
@@ -69,7 +70,15 @@ export default async function SidebarLayout({
             : "relative flex h-dvh min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-hidden bg-background"
         }
       >
-        <FirstUseGuide>{children}</FirstUseGuide>
+        {/* `{children}` 必须自己套一层 Suspense：本 layout 是 force-dynamic 且 await 了
+            cookies()/getDeviceKind()/getCurrentUser()，按 Next 文档「Navigation blocks until
+            the layout finishes rendering」—— 没有这层边界时 (sidebar)/loading.tsx 的骨架
+            根本不会显示，跨路径导航会一直停在旧页面（见 loading.md 的 Good to know）。
+            fallback 只在移动端给卡片骨架：桌面端侧边栏/AIPanel 已各自有 Suspense，
+            再叠一层整页骨架反而会盖住已经渲染好的外壳。 */}
+        <Suspense fallback={isMobileDevice ? <MobileRouteSkeleton variant="overview" /> : null}>
+          <FirstUseGuide>{children}</FirstUseGuide>
+        </Suspense>
         {/* 切账户 / 切视图是「同路由只换 query」的软导航，没有 loading.tsx 兜底：
             旧页面会一直挂到新数据回来。盖一层内容区遮罩，别让旧视图的加载文案
             被当成新视图的数字。 */}
