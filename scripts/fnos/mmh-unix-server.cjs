@@ -7,8 +7,10 @@
 // X-Trim-Username).
 //
 // In parallel it listens on a local TCP port (MMH_LOCAL_TCP_PORT, default 7777)
-// on MMH_LOCAL_TCP_HOST (default 0.0.0.0) so the app stays directly reachable
-// without the gateway, preserving the legacy LAN-access behavior.
+// on MMH_LOCAL_TCP_HOST (default 127.0.0.1). fnOS app-center review (v0.1.94
+// rejection) requires that a unified-gateway app must not expose a TCP port on
+// all interfaces: loopback-only by default, MMH_LOCAL_TCP_HOST=0.0.0.0 restores
+// legacy LAN access for users who explicitly opt in.
 //
 // This entrypoint is used only by the fnOS native package. Docker and Synology
 // deployments keep launching .next/standalone/server.js directly.
@@ -364,7 +366,7 @@ async function main() {
   await listen(gatewayServer, { path: gatewaySocketPath }, `socket ${gatewaySocketPath}`);
 
   const localTcpPort = Number.parseInt(process.env.MMH_LOCAL_TCP_PORT || "0", 10);
-  const localTcpHost = process.env.MMH_LOCAL_TCP_HOST || "0.0.0.0";
+  const localTcpHost = process.env.MMH_LOCAL_TCP_HOST || "127.0.0.1";
   if (Number.isInteger(localTcpPort) && localTcpPort > 0) {
     const localServer = createHttpServer(true);
     try {

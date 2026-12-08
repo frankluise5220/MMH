@@ -2071,7 +2071,11 @@ ${externalNodeStartup}
     # port never frees 7777: the gateway would still listen on it and collide
     # with whatever the host already runs there.
     export MMH_LOCAL_TCP_PORT="\${MMH_LOCAL_TCP_PORT:-\${PORT:-${fnosDefaultPort}}}"
-    export MMH_LOCAL_TCP_HOST="\${MMH_LOCAL_TCP_HOST:-0.0.0.0}"
+    # fnOS app-center review (v0.1.94 rejection): a unified-gateway app must not
+    # bind a TCP port on all interfaces. Default the compatibility port to
+    # loopback only; MMH_LOCAL_TCP_HOST=0.0.0.0 is the explicit opt-in for
+    # legacy direct LAN access.
+    export MMH_LOCAL_TCP_HOST="\${MMH_LOCAL_TCP_HOST:-127.0.0.1}"
     # The fnOS build bakes Next's basePath to /app/mmh; the launcher reads this
     # to inject the prefix on the local TCP compatibility port (LAN/Android
     # clients hit "/" without it) while leaving the gateway socket untouched.
