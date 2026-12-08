@@ -50,6 +50,8 @@ export type PositionDisplayRow = {
   securityId?: string | null;
   wealthProductId?: string | null;
   propertyAssetId?: string | null;
+  /** 贵金属按「品种 + 单位」区分持仓；展示层用它把交易归到具体持仓上。 */
+  metalUnitId?: string | null;
   assetType?: string | null;
   attributes?: unknown | null;
   propertyType?: string | null;
@@ -951,6 +953,7 @@ export const computePositionDisplay = cache(
         const floatingPnL = marketValue - cost;
         return {
           fundCode: holding.metalTypeId,
+          metalUnitId: holding.metalUnitId,
           // 名字只认 PreciousMetalType / PreciousMetalUnit；持仓行同名是历史快照。
           name: `${holding.PreciousMetalType?.name ?? holding.metalTypeName} · ${holding.PreciousMetalUnit?.name ?? holding.metalUnitName}`,
           holdingDate: "",

@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import Link from "next/link";
-import { ArrowDownLeft, ArrowLeft, ArrowLeftRight, ArrowUpRight, MoreHorizontal, Pencil, ReceiptText, Trash2, TrendingUp } from "lucide-react";
+import { ArrowDownLeft, ArrowLeft, ArrowLeftRight, ArrowUpRight, ChevronUp, MoreHorizontal, Pencil, ReceiptText, Trash2, TrendingUp } from "lucide-react";
 import { formatMoneyYuan } from "@/lib/format";
 import { showConfirmDialog } from "@/lib/client/confirm-dialog";
 import { dispatchFinanceDataChanged } from "@/lib/client/refresh";
@@ -270,6 +270,18 @@ export function MobileTransactions({ entries, accountSummary }: { entries: Mobil
                         {entry.type === "transfer" ? <DetailLine label={t("txForm.transferTo")} value={entry.toAccountName || t("mobileTransactions.unrecorded")} /> : null}
                         <DetailLine label={t("detail.column.category")} value={entry.categoryName || t("txForm.uncategorized")} />
                         {entry.note ? <DetailLine label={t("detail.column.remark")} value={entry.note} /> : null}
+                        {/* 展开的明细自带收起行：手不用回到行首再点一次 */}
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setExpandedId(null);
+                          }}
+                          className="mt-1.5 flex min-h-11 w-full items-center justify-center gap-1 rounded-md border-t border-slate-200 pt-1.5 text-[11px] font-medium text-slate-500 active:text-slate-700"
+                        >
+                          {t("mobileInvestments.collapse")}
+                          <ChevronUp size={13} />
+                        </button>
                       </div>
                     ) : null}
                     {menuId === entry.id ? (

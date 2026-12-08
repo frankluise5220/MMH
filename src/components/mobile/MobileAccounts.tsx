@@ -213,11 +213,13 @@ export function MobileAccounts({
           const total = group.accounts.reduce((sum, account) => sum + account.balance, 0);
           const isCollapsed = collapsed.has(group.kind);
           return (
-            <section key={group.kind} className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
+            <section key={group.kind} className="rounded-lg border border-slate-200 bg-white shadow-sm">
               <button
                 type="button"
+                data-account-group={group.kind}
                 onClick={() => toggleGroup(group.kind)}
-                className="flex min-h-16 w-full items-center gap-3 bg-slate-50 px-3 py-2 text-left"
+                aria-expanded={!isCollapsed}
+                className="sticky top-0 z-10 flex min-h-16 w-full items-center gap-3 rounded-t-lg bg-slate-50 px-3 py-2 text-left"
               >
                 <AccountKindIcon kind={group.kind} />
                 <span className="min-w-0 flex-1">
@@ -228,7 +230,7 @@ export function MobileAccounts({
                 <ChevronDown size={19} className={`shrink-0 text-slate-400 transition-transform ${isCollapsed ? "-rotate-90" : ""}`} />
               </button>
               {!isCollapsed ? (
-                <div className="divide-y divide-slate-100">
+                <div className="divide-y divide-slate-100 overflow-hidden rounded-b-lg">
                   {group.accounts.map((account) => {
                     return (
                       <Link
