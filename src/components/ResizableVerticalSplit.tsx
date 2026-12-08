@@ -1,6 +1,6 @@
 "use client";
 
-import { Children, useEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { useI18n } from "@/lib/i18n";
 
 const DEFAULT_UPPER_HEIGHT = 440;
@@ -47,7 +47,14 @@ export function ResizableVerticalSplit({
   const [upperHeight, setUpperHeight] = useState(defaultUpperHeight);
   const [minimumUpperHeight, setMinimumUpperHeight] = useState(minPaneHeight);
   const [isMobileStacked, setIsMobileStacked] = useState(false);
-  const sections = Children.toArray(children);
+  // 上下格按「调用方传的第 1 / 最后 1 个子元素」定位，不能用 Children.toArray：
+  // 它会把 fragment 摊平，而 next/dynamic 的组件会被 Next 在旁边塞一个渲染为空
+  // 的 PreloadChunks 兄弟——2 个子元素摊平成 4 个 section 后位置全部错位
+  // （2026-12-07：信用卡账单视图上格空白、账单表掉到分栏外、明细高度 0 即此因）。
+  // 只剔掉布尔 / 空值（`{cond && <X/>}` 这类写法），fragment 保持整格。
+  const sections = (Array.isArray(children) ? children : [children]).filter(
+    (child) => child !== null && child !== undefined && child !== false && child !== true,
+  );
   const upper = sections[0] ?? null;
   const lower = sections.length > 1 ? sections[sections.length - 1] : null;
   const floatingChildren = sections.length > 2 ? sections.slice(1, -1) : [];
