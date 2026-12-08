@@ -2297,6 +2297,9 @@ model TxRecord {
   // 在余额折叠里作为锚点（等价于「余额校准」）：它之前的流水变化不再影响它及之后的行。
   reconciledAt                        DateTime?
   reconciledBalance                   Decimal?
+  // 「合并还款」批次：一次还款用多个资金账户时，各笔转账写同一个 id，
+  // 被还款账户明细据此折叠成一行（只影响展示，账务仍逐笔）。
+  transferGroupId                     String?
   Attachment                          Attachment[]
   EntryTag                            EntryTag[]
   account                             Account                              @relation("transactions_accountIdToAccount", fields: [accountId], references: [id])
@@ -2338,6 +2341,7 @@ model TxRecord {
   @@index([toAccountId, fundProductType])
   @@index([toAccountId, date, dayOrder])
   @@index([type])
+  @@index([transferGroupId])
   @@map("transactions")
 }
 
