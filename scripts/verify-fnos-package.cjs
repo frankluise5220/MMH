@@ -618,6 +618,14 @@ expect(
   buildScript.includes('MMH_LOCAL_TCP_PORT="\\${MMH_LOCAL_TCP_PORT:-\\${PORT:-') && !/MMH_LOCAL_TCP_PORT:-7777/.test(buildScript),
   "fnOS cmd/main must default MMH_LOCAL_TCP_PORT to PORT: a hardcoded port keeps the gateway listening on it no matter which service port the user picks, so moving the port would never actually free the old one.",
 );
+expect(
+  buildScript.includes('MMH_LOCAL_TCP_HOST="\\${MMH_LOCAL_TCP_HOST:-127.0.0.1}"') && !/MMH_LOCAL_TCP_HOST:-0\.0\.0\.0/.test(buildScript),
+  "fnOS cmd/main must default MMH_LOCAL_TCP_HOST to 127.0.0.1: the fnOS app-center review (v0.1.94 rejection) forbids a unified-gateway app from binding a TCP port on all interfaces; direct LAN access requires an explicit MMH_LOCAL_TCP_HOST=0.0.0.0 opt-in.",
+);
+expect(
+  fs.readFileSync(path.join(root, "scripts", "fnos", "mmh-unix-server.cjs"), "utf8").includes('process.env.MMH_LOCAL_TCP_HOST || "127.0.0.1"'),
+  "fnOS launcher (mmh-unix-server.cjs) must fall back to 127.0.0.1 for the local TCP compatibility port when MMH_LOCAL_TCP_HOST is unset.",
+);
 expect(/checkport=true/.test(buildScript), "fnOS manifest must enable service-port checking.");
 expect(/gatewayPrefix:\s*"\/app\/mmh"/.test(buildScript) && /gatewaySocket:\s*"app\.sock"/.test(buildScript) && /type:\s*"url"/.test(buildScript), "fnOS entry must register the unified-gateway URL /app/mmh on the app.sock socket.");
 expect(/url:\s*"\/app\/mmh"/.test(buildScript), "fnOS entry must open the unified-gateway root path /app/mmh.");
@@ -912,6 +920,7 @@ if (process.env.FNOS_VERIFY_BUILT_FPK === "1") {
   expect(uiConfig[".url"]["mmh.Application"]?.gatewayPrefix === "/app/mmh" && uiConfig[".url"]["mmh.Application"]?.gatewaySocket === "app.sock" && uiConfig[".url"]["mmh.Application"]?.url === "/app/mmh", "Built fnOS app/ui/config must register the unified-gateway entry /app/mmh on app.sock.");
   expect((/HOSTNAME=0\.0\.0\.0/.test(mainScript) && /server\.js/.test(mainScript)) || /mmh-unix-server\.cjs/.test(mainScript), "Built fnOS cmd/main must launch the Next server or the unified-gateway socket entrypoint.");
   expect(/MMH_GATEWAY_SOCKET_PATH/.test(mainScript) && /MMH_LOCAL_TCP_PORT/.test(mainScript) && /mmh-unix-server\.cjs/.test(mainScript) && !/runuser -u mmh/.test(mainScript) && !/su mmh/.test(mainScript), "Built fnOS cmd/main must launch the unified-gateway socket entrypoint with a local TCP port and no root downgrade.");
+  expect(/MMH_LOCAL_TCP_HOST:-127\.0\.0\.1/.test(mainScript) && !/MMH_LOCAL_TCP_HOST:-0\.0\.0\.0/.test(mainScript), "Built fnOS cmd/main must default MMH_LOCAL_TCP_HOST to 127.0.0.1 (fnOS app-center review: no TCP listener on all interfaces beside the unified gateway).");
   expect(tarHasEntry(builtFpk, "cmd/upgrade_init"), "Built fnOS .fpk must include cmd/upgrade_init to back up app data before upgrades.");
   expect(tarHasEntry(builtFpk, "cmd/upgrade_callback"), "Built fnOS .fpk must include cmd/upgrade_callback for overlay upgrades.");
   expect(tarHasEntry(builtFpk, "cmd/uninstall_init"), "Built fnOS .fpk must include cmd/uninstall_init to back up app data before uninstall/reinstall flows.");

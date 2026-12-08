@@ -153,7 +153,7 @@ async function main() {
   }
 
   const localPort = Number.parseInt(process.env.MMH_LOCAL_TCP_PORT || "0", 10);
-  const localHost = process.env.MMH_LOCAL_TCP_HOST || "0.0.0.0";
+  const localHost = process.env.MMH_LOCAL_TCP_HOST || "127.0.0.1";
   if (Number.isInteger(localPort) && localPort > 0) {
     const localServer = http.createServer(requestHandler);
     try {
