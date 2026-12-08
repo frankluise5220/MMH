@@ -1,13 +1,15 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { ChevronDown } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { ChevronDown, ChevronRight, ChevronUp, Loader2 } from "lucide-react";
 
 import { formatMoneyYuan, formatPercent } from "@/lib/format";
 import { pnlClassFromRedUp } from "@/lib/client/colors";
 import { useI18n } from "@/lib/i18n";
 import { InvestmentsHideZeroToggle } from "@/components/InvestmentsHideZeroToggle";
+import { MobileInvestmentsTabs, type MobileInvestmentsTabKey } from "@/components/mobile/MobileInvestmentsTabs";
 
 type MobileInvestmentFundEntry = {
   id: string;
@@ -31,6 +33,7 @@ type MobileInvestmentFundPosition = {
   fundCode: string;
   fundName: string;
   units: number;
+  hasUnits?: boolean;
   avgCost: number;
   cost: number;
   pendingCost: number;
@@ -39,6 +42,15 @@ type MobileInvestmentFundPosition = {
   floatingPnL: number;
   floatingRate: number;
   historicalProfit: number;
+  annualRate?: number | null;
+  /** 非基金账户用来把交易流水归到具体产品上的标识。 */
+  wealthProductId?: string | null;
+  propertyAssetId?: string | null;
+  metalUnitId?: string | null;
+  securityId?: string | null;
+  stockCode?: string | null;
+  market?: string | null;
+  productKey?: string;
   entries: MobileInvestmentFundEntry[];
   chart: MobileInvestmentFundChartPoint[];
 };
@@ -52,6 +64,7 @@ type MobileInvestmentClearedPosition = {
   returnRate: number;
   firstDate: string;
   clearedDate: string;
+  securityId?: string | null;
   entries: MobileInvestmentFundEntry[];
   chart: MobileInvestmentFundChartPoint[];
 };
@@ -62,11 +75,181 @@ export type MobileInvestmentAccountDetail = {
   cleared: MobileInvestmentClearedPosition[];
 };
 
+function payloadNumber(value: unknown) {
+  const n = Number(value ?? 0);
+  return Number.isFinite(n) ? n : 0;
+}
+
+/**
+ * 非基金账户点卡时用 `/api/v1/fund/shell-data?entryScope=account` 取数据：
+ * 持仓来自 `computePositionDisplay`，交易来自与桌面明细同一套 loader。
+ * 这里按产品把交易归堆，供卡片下方展开查看「份额 / 成本 / 交易明细」。
+ */
+function mapAccountDetailPayload(accountId: string, payload: any): MobileInvestmentAccountDetail {
+  const positions: any[] = Array.isArray(payload?.positions) ? payload.positions : [];
+  const cleared: any[] = Array.isArray(payload?.clearedPositions) ? payload.clearedPositions : [];
+  const rawEntries: any[] = Array.isArray(payload?.allEntries) ? payload.allEntries : [];
+
+  /**
+   * 每种产品的「同一件东西」在持仓行与交易行里字段名不同（理财用 wealthProductId、
+   * 债券用 bondProductId、房产用 propertyAssetId、贵金属要连单位一起），归堆前先
+   * 统一成同一个键；缺 id 的老数据退回名称，至少不会把交易全丢掉。
+   */
+  const metalKey = (type: unknown, unit: unknown) =>
+    type && unit ? `${String(type)}::${String(unit)}` : null;
+  const positionKey = (position: any) =>
+    metalKey(position?.metalTypeId ?? position?.fundCode, position?.metalUnitId)
+      ?? position?.wealthProductId
+      ?? position?.bondProductId
+      ?? position?.propertyAssetId
+      ?? position?.securityId
+      ?? position?.name
+      ?? "";
+  const entryKey = (entry: any) =>
+    metalKey(entry?.metalTypeId ?? entry?.fundCode, entry?.metalUnitId)
+      ?? entry?.wealthProductId
+      ?? entry?.bondProductId
+      ?? entry?.propertyAssetId
+      ?? entry?.securityId
+      ?? entry?.fundName
+      ?? "";
+
+  const entriesByKey = new Map<string, MobileInvestmentFundEntry[]>();
+  for (const entry of rawEntries) {
+    const key = String(entryKey(entry));
+    if (!key) continue;
+    const list = entriesByKey.get(key) ?? [];
+    list.push({
+      id: String(entry.id ?? ""),
+      // 各 loader 的 date 有的已是 YYYY-MM-DD，有的还是 Date 序列化后的 ISO 串。
+      date: String(entry.date ?? "").slice(0, 10),
+      subtype: String(entry.fundSubtype ?? entry.action ?? ""),
+      source: String(entry.source ?? ""),
+      amount: payloadNumber(entry.amount),
+      nav: entry.fundNav == null ? null : payloadNumber(entry.fundNav),
+      units: entry.fundUnits == null ? null : payloadNumber(entry.fundUnits),
+      fee: payloadNumber(entry.fundFee),
+      realizedProfit: entry.realizedProfit == null ? null : payloadNumber(entry.realizedProfit),
+    });
+    entriesByKey.set(key, list);
+  }
+  const entriesOf = (key: string) =>
+    [...(entriesByKey.get(key) ?? [])].sort((a, b) => b.date.localeCompare(a.date));
+
+  return {
+    accountId,
+    holdings: positions.map((position) => {
+      const key = String(positionKey(position));
+      return {
+        fundCode: String(position?.fundCode ?? ""),
+        fundName: String(position?.name ?? ""),
+        units: payloadNumber(position?.units),
+        hasUnits: position?.hasUnits === true,
+        avgCost: payloadNumber(position?.avgCost),
+        cost: payloadNumber(position?.cost),
+        pendingCost: payloadNumber(position?.pendingCost),
+        nav: position?.nav == null ? null : payloadNumber(position.nav),
+        marketValue: payloadNumber(position?.marketValue),
+        floatingPnL: payloadNumber(position?.floatingPnL),
+        floatingRate: payloadNumber(position?.floatingPnLRate),
+        historicalProfit: payloadNumber(position?.historicalProfit),
+        annualRate: position?.annualRate == null ? null : payloadNumber(position.annualRate),
+        wealthProductId: position?.wealthProductId ?? null,
+        propertyAssetId: position?.propertyAssetId ?? null,
+        metalUnitId: position?.metalUnitId ?? null,
+        securityId: position?.securityId ?? null,
+        stockCode: position?.stockCode ?? null,
+        market: position?.market ?? null,
+        productKey: key,
+        entries: entriesOf(key),
+        chart: [],
+      };
+    }),
+    cleared: cleared.map((position) => {
+      const key = String(positionKey(position));
+      return {
+        fundCode: String(position?.fundCode ?? ""),
+        fundName: String(position?.name ?? ""),
+        buyAmount: payloadNumber(position?.totalBuyAmount),
+        redeemAmount: payloadNumber(position?.totalRedeemAmount),
+        historicalProfit: payloadNumber(position?.historicalProfit),
+        returnRate: payloadNumber(position?.returnRate),
+        firstDate: String(position?.firstBuyDate ?? ""),
+        clearedDate: String(position?.clearedDate ?? ""),
+        securityId: position?.securityId ?? null,
+        entries: entriesOf(key),
+        chart: [],
+      };
+    }),
+  };
+}
+
+/**
+ * 股票账户的流水不在 shell-data 里（那张表是基金/理财/债券/贵金属/房产的），
+ * 单独读一次股票交易接口，再按证券归到持仓行上。
+ */
+async function attachStockEntries(
+  accountId: string,
+  detail: MobileInvestmentAccountDetail,
+): Promise<MobileInvestmentAccountDetail> {
+  let rows: any[] = [];
+  try {
+    const response = await fetch(
+      `/api/v1/stocks/transactions?accountId=${encodeURIComponent(accountId)}&limit=500`,
+      { cache: "no-store" },
+    );
+    const payload = await response.json().catch(() => null);
+    rows = Array.isArray(payload?.data?.transactions) ? payload.data.transactions : [];
+  } catch {
+    rows = [];
+  }
+  if (rows.length === 0) return detail;
+
+  const byKey = new Map<string, MobileInvestmentFundEntry[]>();
+  const addEntry = (key: string, entry: MobileInvestmentFundEntry) => {
+    const list = byKey.get(key) ?? [];
+    list.push(entry);
+    byKey.set(key, list);
+  };
+  for (const row of rows) {
+    const cash = Math.abs(payloadNumber(row.netAmount ?? row.grossAmount));
+    const inflow = row.action === "sell" || row.action === "dividend" || row.action === "tax_refund";
+    const entry: MobileInvestmentFundEntry = {
+      id: String(row.id ?? ""),
+      date: String(row.tradeDate ?? ""),
+      subtype: String(row.action ?? ""),
+      source: String(row.source ?? ""),
+      amount: inflow ? cash : -cash,
+      nav: row.price == null ? null : payloadNumber(row.price),
+      units: row.quantity == null ? null : payloadNumber(row.quantity),
+      fee: payloadNumber(row.fee),
+      realizedProfit: row.realizedProfit == null ? null : payloadNumber(row.realizedProfit),
+    };
+    // 同一笔交易同时挂到 securityId 与「市场:代码」两个键上，老数据缺 securityId 也能对上。
+    if (row.securityId) addEntry(String(row.securityId), entry);
+    if (row.market && row.stockCode) addEntry(`${row.market}:${row.stockCode}`, entry);
+  }
+  const entriesOf = (position: { securityId?: string | null; fundCode: string }) => {
+    const list = (position.securityId ? byKey.get(String(position.securityId)) : undefined)
+      ?? byKey.get(position.fundCode)
+      ?? [];
+    return [...list].sort((a, b) => b.date.localeCompare(a.date));
+  };
+
+  return {
+    ...detail,
+    holdings: detail.holdings.map((position) => ({ ...position, entries: entriesOf(position) })),
+    cleared: detail.cleared.map((position) => ({ ...position, entries: entriesOf(position) })),
+  };
+}
+
 type InvestmentRow = {
   id: string;
   label: string;
   hoverTitle?: string;
   productType: string;
+  /** 产品类型（fund / wealth / bond / stock / metal / property…），决定展开后拉哪套流水。 */
+  investProductType?: string | null;
   institutionName: string;
   marketValue: number;
   totalCost: number;
@@ -74,6 +257,11 @@ type InvestmentRow = {
   floatingRate: number;
   /** 保险这类没有成本/浮盈口径的账户传 false，卡片只显示市值。 */
   showPerformance?: boolean;
+  /**
+   * 点卡片后在列表里就地展开持仓。基金/货基走首屏带下来的明细，其余投资账户
+   * 按需拉一次账户级数据；保险这类没有持仓列表的账户传 false，点卡进各自视图。
+   */
+  expandable?: boolean;
   href: string;
 };
 
@@ -85,8 +273,6 @@ const COLLAPSED_STORAGE_KEYS: Record<MobileGroupMode, string> = {
   institution: "mmh_investments_collapsed_institutions",
 };
 
-export type MobileInvestmentsTab = { href: string; label: string; active?: boolean };
-
 export function MobileInvestments({
   rows,
   details,
@@ -96,7 +282,7 @@ export function MobileInvestments({
   hideZero,
   hiddenCount,
   isRedUp,
-  tabs,
+  activeTab = "overview",
 }: {
   rows: InvestmentRow[];
   details: MobileInvestmentAccountDetail[];
@@ -106,17 +292,11 @@ export function MobileInvestments({
   hideZero: boolean;
   hiddenCount: number;
   isRedUp: boolean;
-  tabs?: MobileInvestmentsTab[];
+  activeTab?: MobileInvestmentsTabKey;
 }) {
   const { t } = useI18n();
-  const tabItems: MobileInvestmentsTab[] = tabs ?? [
-    { href: "/investments", label: t("overview.investmentOverview"), active: true },
-    { href: "/regular-invest", label: t("mobileInvestments.regularInvest") },
-  ];
   const valueClass = (value: number) => pnlClassFromRedUp(value, isRedUp, "softDark");
-  const [selectedAccountId, setSelectedAccountId] = useState(rows[0]?.id ?? "");
-  const [selectedFundKey, setSelectedFundKey] = useState("");
-  const [showTransactions, setShowTransactions] = useState(false);
+  const [selectedAccountId, setSelectedAccountId] = useState("");
   // 账户卡片可按产品类型或机构分组；分组方式与各组的收起状态都记在本地。
   // null = 没有本地记录，按「默认全部收起」处理。
   const [groupMode, setGroupMode] = useState<MobileGroupMode>("type");
@@ -160,16 +340,65 @@ export function MobileInvestments({
   }
 
   const detailMap = useMemo(() => new Map(details.map((detail) => [detail.accountId, detail])), [details]);
+  const router = useRouter();
+  /**
+   * 基金 / 货基账户的持仓首屏就带下来了；理财、债券、股票、贵金属、固定资产
+   * 这些账户没有 `details`，点卡时按需拉一次账户级持仓 + 流水再就地展开，
+   * 不再把人踢到另一个视图。
+   */
+  const isFundAccount = (accountId: string) => detailMap.has(accountId);
+  const [extraDetails, setExtraDetails] = useState<Record<string, MobileInvestmentAccountDetail | "loading">>({});
+  const extraRequestsRef = useRef(new Set<string>());
+  async function ensurePositions(row: InvestmentRow) {
+    const accountId = row.id;
+    if (detailMap.has(accountId)) return;
+    if (extraRequestsRef.current.has(accountId)) return;
+    const cached = extraDetails[accountId];
+    if (cached && cached !== "loading") return;
+    extraRequestsRef.current.add(accountId);
+    setExtraDetails((prev) => ({ ...prev, [accountId]: "loading" }));
+    try {
+      const response = await fetch(
+        `/api/v1/fund/shell-data?accountId=${encodeURIComponent(accountId)}&entryScope=account`,
+        { cache: "no-store" },
+      );
+      const payload = await response.json().catch(() => null);
+      if (!response.ok || !payload?.ok) throw new Error("POSITIONS_FETCH_FAILED");
+      const detail = mapAccountDetailPayload(accountId, payload);
+      const withEntries = row.investProductType === "stock"
+        ? await attachStockEntries(accountId, detail)
+        : detail;
+      setExtraDetails((prev) => ({ ...prev, [accountId]: withEntries }));
+    } catch {
+      // 拉不到持仓就退回原来的跳转，至少让用户看得到数据。
+      setExtraDetails((prev) => {
+        const next = { ...prev };
+        delete next[accountId];
+        return next;
+      });
+      router.push(row.href);
+    } finally {
+      extraRequestsRef.current.delete(accountId);
+    }
+  }
   const selectedAccount = rows.find((row) => row.id === selectedAccountId) ?? rows[0] ?? null;
   const selectedDetail = selectedAccount ? detailMap.get(selectedAccount.id) : undefined;
-  const fundOptions = useMemo(() => {
-    if (!selectedDetail) return [];
-    return [
-      ...selectedDetail.holdings.map((fund) => ({ key: `holding:${fund.fundCode}`, kind: "holding" as const, fund })),
-      ...selectedDetail.cleared.map((fund) => ({ key: `cleared:${fund.fundCode}`, kind: "cleared" as const, fund })),
-    ];
-  }, [selectedDetail]);
-  const selectedFund = fundOptions.find((item) => item.key === selectedFundKey) ?? fundOptions[0];
+  const selectedExtra = selectedAccount ? extraDetails[selectedAccount.id] : undefined;
+  const resolvedDetail = selectedDetail ?? (selectedExtra && selectedExtra !== "loading" ? selectedExtra : undefined);
+  /**
+   * 非基金账户的持仓行点开后就地展开「份额/成本/净值 + 交易明细」，
+   * 展开的是哪一只记在这里；换账户时自动收回去，避免带着上一只的展开态。
+   */
+  const [expandedPositionKey, setExpandedPositionKey] = useState("");
+  useEffect(() => {
+    setExpandedPositionKey("");
+  }, [selectedAccountId]);
+  function togglePosition(key: string) {
+    setExpandedPositionKey((prev) => (prev === key ? "" : key));
+  }
+  /** 基金详情页路由：点基金行整行进新页面，不再在列表下方内联展开。 */
+  const fundDetailHref = (accountId: string, fundCode: string) =>
+    `/investments/fund/${encodeURIComponent(accountId)}/${encodeURIComponent(fundCode)}`;
 
   /** 账户卡片按产品类型或机构做第二层分组，并给出每组小计。 */
   const groups = useMemo(() => {
@@ -196,28 +425,116 @@ export function MobileInvestments({
   // 没有本地记录时默认全部收起，只先露出各组的汇总行。
   const collapsedList = collapsedGroups[groupMode] ?? groups.map((group) => group.label);
 
-  function selectAccount(accountId: string) {
-    setSelectedAccountId(accountId);
-    setSelectedFundKey("");
-    setShowTransactions(false);
+  function selectAccount(row: InvestmentRow) {
+    // 保险这类没有持仓列表的账户仍进各自视图。
+    if (row.expandable === false) {
+      router.push(row.href);
+      return;
+    }
+    // 再点一次同一张卡收起详情，保证每次点击都有可见反馈（与分组头的手风琴一致）。
+    const expanding = selectedAccountId !== row.id;
+    setSelectedAccountId(expanding ? row.id : "");
+    if (expanding) void ensurePositions(row);
   }
 
-  function selectFund(key: string) {
-    setSelectedFundKey(key);
-    setShowTransactions(false);
+  // 选中账户后把详情滚到吸顶头部下方，避免详情落在折叠线以下看起来「没反应」。
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const stickyHeaderRef = useRef<HTMLDivElement | null>(null);
+  const accountDetailRef = useRef<HTMLElement | null>(null);
+  // 吸顶头部（页签 + 汇总卡）的高度，持仓列表里的「收起」条据此吸附在它下面。
+  const [stickyOffset, setStickyOffset] = useState(0);
+  useEffect(() => {
+    const header = stickyHeaderRef.current;
+    if (!header) return;
+    const update = () => setStickyOffset(Math.ceil(header.getBoundingClientRect().height));
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(header);
+    return () => observer.disconnect();
+  }, []);
+  /** 收起详情并把卡片滚回吸顶头部下方 —— 手指不用一路往回滑。 */
+  function collapseDetail() {
+    const container = scrollContainerRef.current;
+    const card = selectedAccountId
+      ? document.querySelector<HTMLElement>(`[data-account-card="${selectedAccountId}"]`)
+      : null;
+    const headerHeight = stickyHeaderRef.current?.getBoundingClientRect().height ?? 0;
+    const cardTop = card && container
+      ? card.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - headerHeight - 8
+      : null;
+    setSelectedAccountId("");
+    if (container && cardTop !== null) {
+      container.scrollTo({ top: Math.max(0, cardTop), behavior: "smooth" });
+    }
+  }
+  useEffect(() => {
+    if (!selectedAccountId) return;
+    const container = scrollContainerRef.current;
+    const panel = accountDetailRef.current;
+    if (!container || !panel) return;
+    const headerHeight = stickyHeaderRef.current?.getBoundingClientRect().height ?? 0;
+    const top = panel.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - headerHeight - 8;
+    container.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
+  }, [selectedAccountId]);
+
+  /** 账户详情紧贴所选卡片展开：点哪张卡，持仓/清仓列表就出现在它下面。 */
+  function renderAccountDetail() {
+    if (!selectedAccount) return null;
+    const loading = selectedExtra === "loading" && !selectedDetail;
+    // 基金/货基的持仓行点进基金详情页；其余账户没有详情页，就地展开交易与份额。
+    const isFundRow = isFundAccount(selectedAccount.id);
+    const detailHrefOf = (fundCode: string) =>
+      isFundRow ? fundDetailHref(selectedAccount.id, fundCode) : null;
+    const listProps = {
+      valueClass,
+      hrefOf: (fund: MobileInvestmentFundPosition | MobileInvestmentClearedPosition) => detailHrefOf(fund.fundCode),
+      expandable: !isFundRow,
+      investProductType: selectedAccount.investProductType,
+      expandedKey: expandedPositionKey,
+      onToggle: togglePosition,
+    };
+    return (
+      <section ref={accountDetailRef} className="rounded-lg border border-indigo-200 bg-white p-3 shadow-sm">
+        {/*
+         * 列表多长都要能看到、点到「收起」：这条吸顶在账户汇总卡下方，
+         * 滚动持仓时不会跑出屏幕，也不必滑回顶部再点一次账户卡。
+         */}
+        <button
+          type="button"
+          onClick={collapseDetail}
+          aria-label={t("mobileInvestments.collapse")}
+          className="sticky z-10 -mx-3 mb-2 flex min-h-11 w-[calc(100%+1.5rem)] items-center justify-between gap-2 rounded-lg border-b border-slate-100 bg-white px-3 text-left shadow-sm active:bg-slate-50"
+          style={{ top: stickyOffset }}
+        >
+          <span className="truncate text-xs font-semibold text-slate-600">{selectedAccount.label}</span>
+          <span className="flex shrink-0 items-center gap-0.5 text-[11px] font-semibold text-indigo-600">
+            {t("mobileInvestments.collapse")}
+            <ChevronUp size={14} />
+          </span>
+        </button>
+        {loading ? (
+          <div className="flex items-center justify-center gap-2 rounded-lg border border-dashed border-slate-200 px-3 py-6 text-xs text-slate-400">
+            <Loader2 size={14} className="animate-spin" />
+            {t("common.loading")}
+          </div>
+        ) : !resolvedDetail || (resolvedDetail.holdings.length === 0 && resolvedDetail.cleared.length === 0) ? (
+          <div className="rounded-lg border border-dashed border-slate-200 px-3 py-6 text-center text-xs text-slate-400">
+            {isFundRow ? t("mobileInvestments.noFundDetail") : t("mobileInvestments.noPositions")}
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <FundList title={t("mobileInvestments.holdings")} funds={resolvedDetail.holdings} prefix="holding" {...listProps} />
+            <FundList title={t("mobileInvestments.cleared")} funds={resolvedDetail.cleared} prefix="cleared" cleared {...listProps} />
+          </div>
+        )}
+      </section>
+    );
   }
 
   return (
-    <div className="h-full overflow-y-auto bg-slate-100">
-      <div className="sticky top-0 z-20 bg-slate-100 shadow-sm">
-        <div
-          className="grid border-b border-slate-200 bg-slate-50/96 px-2"
-          style={{ gridTemplateColumns: `repeat(${tabItems.length}, minmax(0, 1fr))` }}
-        >
-          {tabItems.map((item) => (
-            <MobileTab key={item.href} href={item.href} label={item.label} active={item.active} />
-          ))}
-        </div>
+    <div ref={scrollContainerRef} className="h-full overflow-y-auto bg-slate-100">
+      <div ref={stickyHeaderRef} className="sticky top-0 z-20 bg-slate-100 shadow-sm">
+        <MobileInvestmentsTabs active={activeTab} />
         <div className="px-3 pb-2 pt-2">
           <section className="rounded-lg bg-indigo-600 px-4 py-4 text-white shadow-sm">
             <div className="flex items-start justify-between gap-3">
@@ -276,7 +593,7 @@ export function MobileInvestments({
                     data-group={group.label}
                     onClick={() => toggleGroup(group.label)}
                     aria-expanded={!collapsed}
-                    className="flex w-full items-end justify-between gap-2 px-1 pt-1 text-left"
+                    className="flex min-h-11 w-full items-end justify-between gap-2 px-1 pt-1 text-left"
                   >
                     <div className="flex min-w-0 items-baseline gap-1.5">
                       <ChevronDown
@@ -295,13 +612,14 @@ export function MobileInvestments({
                     </div>
                   </button>
                   {collapsed ? null : group.rows.map((row) => {
-                    const active = row.id === selectedAccount?.id;
+                    const active = row.id === selectedAccountId;
                     return (
+                      <Fragment key={row.id}>
                       <button
-                        key={row.id}
                         type="button"
+                        data-account-card={row.id}
                         title={row.hoverTitle}
-                        onClick={() => selectAccount(row.id)}
+                        onClick={() => selectAccount(row)}
                         className={`w-full rounded-lg border bg-white px-3 py-3 text-left shadow-sm transition ${active ? "border-indigo-300 ring-2 ring-indigo-100" : "border-slate-200"}`}
                       >
                         <div className="flex items-start justify-between gap-3">
@@ -309,9 +627,13 @@ export function MobileInvestments({
                             <div className="truncate text-sm font-semibold text-slate-800">{row.label}</div>
                             <div className="mt-1 text-[11px] text-slate-400">{row.productType}</div>
                           </div>
-                          <div className="shrink-0 text-right">
-                            <div className="text-[11px] text-slate-400">{t("investments.marketValue")}</div>
-                            <div className="text-sm font-semibold tabular-nums text-slate-800">{formatMoneyYuan(row.marketValue)}</div>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <div className="text-right">
+                              <div className="text-[11px] text-slate-400">{t("investments.marketValue")}</div>
+                              <div className="text-sm font-semibold tabular-nums text-slate-800">{formatMoneyYuan(row.marketValue)}</div>
+                            </div>
+                            {/* 没有持仓列表的账户点卡片是跳转，用箭头区分「就地展开」 */}
+                            {row.expandable === false ? <ChevronRight size={14} className="shrink-0 text-slate-300" /> : null}
                           </div>
                         </div>
                         {row.showPerformance === false ? null : (
@@ -322,74 +644,18 @@ export function MobileInvestments({
                           </div>
                         )}
                       </button>
+                      {active ? renderAccountDetail() : null}
+                      </Fragment>
                     );
                   })}
                 </div>
                 );
               })}
             </section>
-
-            {selectedAccount ? (
-              <section className="rounded-lg border border-slate-200 bg-white p-3 shadow-sm">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="truncate text-sm font-semibold text-slate-800">{selectedAccount.label}</div>
-                    {selectedDetail ? (
-                      <div className="mt-0.5 text-[11px] text-slate-400">{t("mobileInvestments.accountDetailHint")}</div>
-                    ) : null}
-                  </div>
-                  <Link href={selectedAccount.href} className="shrink-0 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-600">
-                    {t("mobileInvestments.fullWorkspace")}
-                  </Link>
-                </div>
-
-                {!selectedDetail ? null : fundOptions.length === 0 ? (
-                  <div className="mt-3 rounded-lg border border-dashed border-slate-200 px-3 py-6 text-center text-xs text-slate-400">
-                    {t("mobileInvestments.noFundDetail")}
-                  </div>
-                ) : (
-                  <div className="mt-3 space-y-3">
-                    <FundList
-                      title={t("mobileInvestments.holdings")}
-                      funds={selectedDetail.holdings}
-                      activeKey={selectedFund?.key ?? ""}
-                      prefix="holding"
-                      valueClass={valueClass}
-                      onSelect={selectFund}
-                    />
-                    <FundList
-                      title={t("mobileInvestments.cleared")}
-                      funds={selectedDetail.cleared}
-                      activeKey={selectedFund?.key ?? ""}
-                      prefix="cleared"
-                      valueClass={valueClass}
-                      onSelect={selectFund}
-                      cleared
-                    />
-                    {selectedFund ? (
-                      <FundDetailPanel
-                        item={selectedFund}
-                        showTransactions={showTransactions}
-                        valueClass={valueClass}
-                        onToggleTransactions={() => setShowTransactions((value) => !value)}
-                      />
-                    ) : null}
-                  </div>
-                )}
-              </section>
-            ) : null}
           </>
         )}
       </div>
     </div>
-  );
-}
-
-function MobileTab({ href, label, active = false }: { href: string; label: string; active?: boolean }) {
-  return (
-    <Link href={href} className={`flex h-11 items-center justify-center border-b-2 text-xs font-semibold ${active ? "border-indigo-600 text-indigo-700" : "border-transparent text-slate-500"}`}>
-      {label}
-    </Link>
   );
 }
 
@@ -405,19 +671,26 @@ function Metric({ label, value, valueClassName = "text-slate-700", alignRight = 
 function FundList({
   title,
   funds,
-  activeKey,
   prefix,
   valueClass,
-  onSelect,
+  hrefOf,
   cleared = false,
+  expandable = false,
+  investProductType,
+  expandedKey,
+  onToggle,
 }: {
   title: string;
   funds: Array<MobileInvestmentFundPosition | MobileInvestmentClearedPosition>;
-  activeKey: string;
   prefix: "holding" | "cleared";
   valueClass: (value: number) => string;
-  onSelect: (key: string) => void;
+  hrefOf: (fund: MobileInvestmentFundPosition | MobileInvestmentClearedPosition) => string | null;
   cleared?: boolean;
+  /** 没有独立详情页的账户：点行就地展开份额/成本与交易明细。 */
+  expandable?: boolean;
+  investProductType?: string | null;
+  expandedKey?: string;
+  onToggle?: (key: string) => void;
 }) {
   const { t } = useI18n();
   if (funds.length === 0) return null;
@@ -425,31 +698,73 @@ function FundList({
     <div className="space-y-1.5">
       <div className="text-xs font-semibold text-slate-500">{title}</div>
       <div className="space-y-1.5">
-        {funds.map((fund) => {
-          const key = `${prefix}:${fund.fundCode}`;
-          const active = key === activeKey;
+        {funds.map((fund, index) => {
+          // 清仓行同一只产品可能有多轮，key 必须带下标，否则展开态会串行。
+          const key = `${prefix}:${index}:${fund.fundCode}`;
+          const href = hrefOf(fund);
+          const expanded = expandable && expandedKey === key;
           const profit = cleared ? (fund as MobileInvestmentClearedPosition).historicalProfit : (fund as MobileInvestmentFundPosition).floatingPnL;
           const value = cleared ? (fund as MobileInvestmentClearedPosition).redeemAmount : (fund as MobileInvestmentFundPosition).marketValue;
-          return (
-            <button
-              key={key}
-              type="button"
-              onClick={() => onSelect(key)}
-              className={`w-full rounded-lg border px-3 py-2 text-left transition ${active ? "border-indigo-300 bg-indigo-50/50" : "border-slate-100 bg-slate-50"}`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="truncate text-xs font-semibold text-slate-700">{fund.fundName || fund.fundCode}</div>
-                  <div className="mt-0.5 text-[11px] tabular-nums text-slate-400">{fund.fundCode}</div>
-                </div>
-                <div className="shrink-0 text-right">
+          const subtitle = rowSubtitle(t, fund, cleared, !expandable);
+          const rowClass = "block w-full rounded-lg border border-slate-100 bg-slate-50 px-3 py-2 text-left transition active:bg-slate-100";
+          const body = (
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="truncate text-xs font-semibold text-slate-700">{fund.fundName || fund.fundCode}</div>
+                {subtitle ? (
+                  <div className="mt-0.5 truncate text-[11px] tabular-nums text-slate-400">{subtitle}</div>
+                ) : null}
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <div className="text-right">
                   <div className="text-xs font-semibold tabular-nums text-slate-700">{formatMoneyYuan(value)}</div>
                   <div className={`mt-0.5 text-[11px] font-semibold tabular-nums ${valueClass(profit)}`}>
                     {cleared ? t("mobileInvestments.historicalProfitShort") : t("overview.floatingPnL")} {formatMoneyYuan(profit)}
                   </div>
                 </div>
+                {href ? (
+                  <ChevronRight size={16} className="shrink-0 text-slate-400" />
+                ) : expandable ? (
+                  <ChevronDown size={16} className={`shrink-0 text-slate-400 transition-transform ${expanded ? "rotate-180" : ""}`} />
+                ) : null}
               </div>
-            </button>
+            </div>
+          );
+          // 基金/货基行整行进详情页（净值曲线 + 交易明细）；其余账户就地展开。
+          if (href) {
+            return (
+              <Link key={key} href={href} className={rowClass}>
+                {body}
+              </Link>
+            );
+          }
+          if (expandable) {
+            return (
+              <div key={key} className="rounded-lg border border-slate-100 bg-slate-50">
+                <button
+                  type="button"
+                  aria-expanded={expanded}
+                  data-position-row={key}
+                  onClick={() => onToggle?.(key)}
+                  className="block w-full rounded-lg px-3 py-2 text-left transition active:bg-slate-100"
+                >
+                  {body}
+                </button>
+                {expanded ? (
+                  <PositionDetail
+                    fund={fund}
+                    cleared={cleared}
+                    valueClass={valueClass}
+                    investProductType={investProductType}
+                  />
+                ) : null}
+              </div>
+            );
+          }
+          return (
+            <div key={key} className={rowClass}>
+              {body}
+            </div>
           );
         })}
       </div>
@@ -457,112 +772,56 @@ function FundList({
   );
 }
 
-function FundDetailPanel({
-  item,
-  showTransactions,
-  valueClass,
-  onToggleTransactions,
-}: {
-  item: { key: string; kind: "holding" | "cleared"; fund: MobileInvestmentFundPosition | MobileInvestmentClearedPosition };
-  showTransactions: boolean;
-  valueClass: (value: number) => string;
-  onToggleTransactions: () => void;
-}) {
-  const { t } = useI18n();
-  const fund = item.fund;
-  const isCleared = item.kind === "cleared";
-  const entries = fund.entries;
-  const chart = fund.chart;
-  const profit = isCleared ? (fund as MobileInvestmentClearedPosition).historicalProfit : (fund as MobileInvestmentFundPosition).floatingPnL;
-
-  return (
-    <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-      <div className="border-b border-slate-100 px-3 py-2">
-        <div className="truncate text-sm font-semibold text-slate-800">{fund.fundName || fund.fundCode}</div>
-        <div className="mt-0.5 text-[11px] tabular-nums text-slate-400">{fund.fundCode}</div>
-      </div>
-      <div className="p-3">
-        <SimpleLineChart points={chart} />
-        <div className="mt-3 grid grid-cols-2 gap-3 text-xs">
-          {isCleared ? (
-            <>
-              <Metric label={t("mobileInvestments.buyAmount")} value={formatMoneyYuan((fund as MobileInvestmentClearedPosition).buyAmount)} />
-              <Metric label={t("mobileInvestments.redeemAmount")} value={formatMoneyYuan((fund as MobileInvestmentClearedPosition).redeemAmount)} alignRight />
-              <Metric label={t("mobileInvestments.historicalProfit")} value={formatMoneyYuan(profit)} valueClassName={valueClass(profit)} />
-              <Metric label={t("invest.floatingRate")} value={formatPercent((fund as MobileInvestmentClearedPosition).returnRate)} valueClassName={valueClass((fund as MobileInvestmentClearedPosition).returnRate)} alignRight />
-            </>
-          ) : (
-            <>
-              <Metric label={t("investments.marketValue")} value={formatMoneyYuan((fund as MobileInvestmentFundPosition).marketValue)} />
-              <Metric label={t("mobileInvestments.cost")} value={formatMoneyYuan((fund as MobileInvestmentFundPosition).cost)} alignRight />
-              <Metric label={t("overview.floatingPnL")} value={formatMoneyYuan(profit)} valueClassName={valueClass(profit)} />
-              <Metric label={t("invest.floatingRate")} value={formatPercent((fund as MobileInvestmentFundPosition).floatingRate)} valueClassName={valueClass((fund as MobileInvestmentFundPosition).floatingRate)} alignRight />
-            </>
-          )}
-        </div>
-        <button type="button" onClick={onToggleTransactions} className="mt-3 flex w-full items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-600">
-          <span>{t("mobileInvestments.transactions")}</span>
-          <span>{showTransactions ? t("mobileInvestments.collapse") : t("mobileInvestments.expand")}</span>
-        </button>
-        {showTransactions ? (
-          <div className="mt-2 divide-y divide-slate-100 overflow-hidden rounded-lg border border-slate-100">
-            {entries.length === 0 ? (
-              <div className="px-3 py-4 text-center text-xs text-slate-400">{t("mobileInvestments.noTransactions")}</div>
-            ) : entries.map((entry) => (
-              <div key={entry.id} className="grid grid-cols-[72px_minmax(0,1fr)_88px] gap-2 px-3 py-2 text-xs">
-                <div className="tabular-nums text-slate-400">{entry.date}</div>
-                <div className="min-w-0">
-                  <div className="truncate font-medium text-slate-600">{subtypeText(t, entry.subtype, entry.source)}</div>
-                  <div className="mt-0.5 truncate tabular-nums text-[11px] text-slate-400">
-                    {entry.nav != null ? t("mobileInvestments.navWithValue", { value: entry.nav.toFixed(4) }) : ""}
-                    {entry.units != null ? ` · ${t("mobileInvestments.unitsWithValue", { value: entry.units.toFixed(2) })}` : ""}
-                  </div>
-                </div>
-                <div className={`text-right font-semibold tabular-nums ${valueClass(entry.amount)}`}>{formatMoneyYuan(entry.amount)}</div>
-              </div>
-            ))}
-          </div>
-        ) : null}
-      </div>
-    </div>
-  );
-}
-
-function SimpleLineChart({ points }: { points: MobileInvestmentFundChartPoint[] }) {
-  const { t } = useI18n();
-  const data = points.filter((point) => Number.isFinite(point.nav));
-  if (data.length < 2) {
-    return <div className="flex h-36 items-center justify-center rounded-lg bg-slate-50 text-xs text-slate-400">{t("mobileInvestments.noChartData")}</div>;
+/**
+ * 持仓行第二行只放「看得懂」的东西：基金显示代码，清仓显示清仓日，
+ * 其余账户显示年化 —— 不再把内部 id 直接摊在名字下面。
+ */
+function rowSubtitle(
+  t: (key: string, params?: Record<string, string | number>) => string,
+  fund: MobileInvestmentFundPosition | MobileInvestmentClearedPosition,
+  cleared: boolean,
+  isFundRow: boolean,
+) {
+  if (cleared) return (fund as MobileInvestmentClearedPosition).clearedDate || "";
+  if (isFundRow) return fund.fundCode;
+  const holding = fund as MobileInvestmentFundPosition;
+  if (holding.annualRate != null && Number.isFinite(holding.annualRate)) {
+    return t("wealthForm.annualRateShort", { rate: holding.annualRate.toFixed(2) });
   }
-  const width = 320;
-  const height = 140;
-  const padding = 12;
-  const values = data.map((point) => point.nav);
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const span = max - min || 1;
-  const path = data.map((point, index) => {
-    const x = padding + (index / Math.max(1, data.length - 1)) * (width - padding * 2);
-    const y = padding + ((max - point.nav) / span) * (height - padding * 2);
-    return `${index === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
-  }).join(" ");
-  const first = data[0]!;
-  const latest = data[data.length - 1]!;
-  return (
-    <div className="rounded-lg bg-slate-50 p-2">
-      <svg viewBox={`0 0 ${width} ${height}`} className="h-36 w-full" role="img" aria-label={t("mobileInvestments.chart")}> 
-        <path d={`M${padding},${height - padding}H${width - padding}`} stroke="#e2e8f0" strokeWidth="1" />
-        <path d={path} fill="none" stroke="#4f46e5" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" />
-      </svg>
-      <div className="flex justify-between text-[11px] tabular-nums text-slate-400">
-        <span>{first.date} · {first.nav.toFixed(4)}</span>
-        <span>{latest.date} · {latest.nav.toFixed(4)}</span>
-      </div>
-    </div>
-  );
+  return "";
 }
 
-function subtypeText(t: (key: string) => string, subtype: string, source: string) {
+/** 交易类型：基金/理财/债券/贵金属走 fund 子类型，股票与固定资产各有一套动作。 */
+function entryLabel(
+  t: (key: string, params?: Record<string, string | number>) => string,
+  subtype: string,
+  source: string,
+  investProductType?: string | null,
+) {
+  if (investProductType === "stock") {
+    switch (subtype) {
+      case "buy": return t("stockPanel.action.buy");
+      case "sell": return t("stockPanel.action.sell");
+      case "dividend": return t("stockPanel.action.dividend");
+      case "bonus_share": return t("stockPanel.action.bonus_share");
+      case "split_share": return t("stockPanel.action.split_share");
+      case "merge_share": return t("stockPanel.action.merge_share");
+      case "fee_adjustment": return t("stockPanel.action.fee_adjustment");
+      case "tax_adjustment": return t("stockPanel.action.tax_adjustment");
+      case "tax_refund": return t("stockPanel.action.tax_refund");
+      default: return t("fundShell.subtype.unknown");
+    }
+  }
+  if (investProductType === "property") {
+    switch (subtype) {
+      case "purchase": return t("propertyForm.action.purchase");
+      case "improvement": return t("propertyForm.action.improvement");
+      case "sale": return t("propertyForm.action.sale");
+      case "disposal": return t("propertyForm.action.disposal");
+      case "expense": return t("propertyForm.action.expense");
+      default: return t("fundShell.subtype.unknown");
+    }
+  }
   if (subtype === "buy_failed" && source === "regular_invest_refund") return t("fundShell.subtype.buyRefund");
   if (subtype === "buy_failed") return t("fundShell.subtype.buyFailed");
   if (source === "money_fund_income") return t("fund.subtype.moneyIncome");
@@ -574,5 +833,123 @@ function subtypeText(t: (key: string) => string, subtype: string, source: string
   if (subtype === "dividend_reinvest") return t("fundShell.subtype.dividendReinvest");
   if (subtype === "switch_in") return t("fund.subtype.switch");
   if (subtype === "switch_out") return t("fund.subtype.switch_out");
+  if (subtype === "write_off") return t("fund.subtype.write_off");
   return t("fundShell.subtype.unknown");
+}
+
+/**
+ * 就地展开的持仓明细：上半是这只产品的份额/成本/净值等口径，下半是它的交易流水。
+ * 数据在账户展开时一次性取回，这里只做展示，不再发请求。
+ */
+function PositionDetail({
+  fund,
+  cleared,
+  valueClass,
+  investProductType,
+}: {
+  fund: MobileInvestmentFundPosition | MobileInvestmentClearedPosition;
+  cleared: boolean;
+  valueClass: (value: number) => string;
+  investProductType?: string | null;
+}) {
+  const { t } = useI18n();
+  const isStock = investProductType === "stock";
+  const holding = cleared ? null : (fund as MobileInvestmentFundPosition);
+  const closed = cleared ? (fund as MobileInvestmentClearedPosition) : null;
+  const metrics: Array<{ label: string; value: string; className?: string }> = [];
+  if (holding) {
+    if (holding.units > 0) {
+      metrics.push({
+        label: isStock ? t("stockTx.quantity") : t("mobileFundDetail.units"),
+        value: holding.units.toFixed(2),
+      });
+    }
+    metrics.push({ label: t("mobileInvestments.cost"), value: formatMoneyYuan(holding.cost) });
+    if (holding.units > 0 && holding.avgCost > 0) {
+      metrics.push({ label: t("mobileFundDetail.avgCost"), value: holding.avgCost.toFixed(4) });
+    }
+    if (holding.nav != null) {
+      metrics.push({
+        label: isStock ? t("stockPanel.colPrice") : t("mobileFundDetail.latestNav"),
+        value: holding.nav.toFixed(4),
+      });
+    }
+    if (holding.annualRate != null && Number.isFinite(holding.annualRate)) {
+      metrics.push({ label: t("wealthForm.annualRate"), value: `${holding.annualRate.toFixed(2)}%` });
+    }
+    if (holding.historicalProfit !== 0) {
+      metrics.push({
+        label: t("mobileInvestments.historicalProfit"),
+        value: formatMoneyYuan(holding.historicalProfit),
+        className: valueClass(holding.historicalProfit),
+      });
+    }
+  } else if (closed) {
+    metrics.push({ label: t("mobileInvestments.buyAmount"), value: formatMoneyYuan(closed.buyAmount) });
+    metrics.push({ label: t("mobileInvestments.redeemAmount"), value: formatMoneyYuan(closed.redeemAmount) });
+    metrics.push({
+      label: t("mobileInvestments.historicalProfit"),
+      value: formatMoneyYuan(closed.historicalProfit),
+      className: valueClass(closed.historicalProfit),
+    });
+  }
+
+  return (
+    <div data-position-detail className="border-t border-slate-200 bg-white px-3 py-2">
+      {metrics.length > 0 ? (
+        <div className="grid grid-cols-2 gap-x-3 gap-y-1">
+          {metrics.map((metric) => (
+            <div key={metric.label} className="flex min-w-0 items-baseline justify-between gap-1">
+              <span className="shrink-0 text-[11px] text-slate-400">{metric.label}</span>
+              <span className={`truncate text-[11px] font-semibold tabular-nums ${metric.className ?? "text-slate-700"}`}>
+                {metric.value}
+              </span>
+            </div>
+          ))}
+        </div>
+      ) : null}
+      <div className={metrics.length > 0 ? "mt-2 border-t border-slate-100 pt-2" : ""}>
+        <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
+          <span>{t("mobileInvestments.transactions")}</span>
+          <span className="font-normal text-slate-400">{fund.entries.length}</span>
+        </div>
+        {fund.entries.length === 0 ? (
+          <div className="py-3 text-center text-[11px] text-slate-400">{t("mobileInvestments.noTransactions")}</div>
+        ) : (
+          <div className="mt-1 divide-y divide-slate-100">
+            {fund.entries.map((entry) => {
+              const detail: string[] = [];
+              if (entry.units != null) {
+                detail.push(isStock
+                  ? `${t("stockTx.quantity")} ${entry.units.toFixed(2)}`
+                  : t("mobileInvestments.unitsWithValue", { value: entry.units.toFixed(2) }));
+              }
+              if (entry.nav != null) {
+                detail.push(isStock
+                  ? `${t("stockPanel.colPrice")} ${entry.nav.toFixed(2)}`
+                  : t("mobileInvestments.navWithValue", { value: entry.nav.toFixed(4) }));
+              }
+              if (entry.fee) detail.push(`${t("stockPanel.colFee")} ${formatMoneyYuan(entry.fee)}`);
+              return (
+                <div key={entry.id} className="grid grid-cols-[68px_minmax(0,1fr)_auto] items-center gap-2 py-1.5 text-[11px]">
+                  <div className="whitespace-nowrap tabular-nums text-slate-400">{entry.date}</div>
+                  <div className="min-w-0">
+                    <div className="truncate font-medium text-slate-700">
+                      {entryLabel(t, entry.subtype, entry.source, investProductType)}
+                    </div>
+                    {detail.length > 0 ? (
+                      <div className="truncate text-[10px] tabular-nums text-slate-400">{detail.join(" · ")}</div>
+                    ) : null}
+                  </div>
+                  <div className={`text-right font-semibold tabular-nums ${valueClass(entry.amount)}`}>
+                    {formatMoneyYuan(entry.amount)}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
 }

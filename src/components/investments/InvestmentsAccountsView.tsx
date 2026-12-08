@@ -16,8 +16,8 @@ import type { InvestBalanceDetail } from "@/lib/invest-balance";
 import { loadInvestBalances } from "@/lib/server/cached-data";
 import { computeInsuranceAccountDisplayBalances } from "@/lib/insurance/balance";
 import { getHouseholdBaseCurrency } from "@/lib/server/fx-rates";
-import { getHouseholdScope } from "@/lib/server/household-scope";
-import { getRequestTimeZone } from "@/lib/server/business-time-zone";
+import { getCachedHouseholdScope } from "@/lib/server/household-scope";
+import { resolveHouseholdTimeZone } from "@/lib/server/business-time-zone";
 import { ACCOUNT_LABEL_FIELDS_COOKIE, accountLabelFieldsFromCookieValue } from "@/lib/server/account-label-fields";
 import { getServerT } from "@/lib/server/i18n";
 import { MobileInvestments, type MobileInvestmentAccountDetail } from "@/components/mobile/MobileInvestments";
@@ -69,15 +69,25 @@ export async function InvestmentsAccountsView({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
   scope: InvestmentsAccountsScope;
 }) {
-  const params = await searchParams;
-  const t = await getServerT();
+  // 首屏这几样彼此没有数据依赖，全是「读请求上下文」：searchParams / 显示语言 / 账簿作用域 /
+  // cookie / 本位币。串行 await 时每一步都要等上一步的往返结束才发下一步，手机弱网下被逐段
+  // 放大；一次 Promise.all 并发发出，总耗时取决于最慢的那一个而不是五个之和。
+  // 本位币依赖 ctx.householdId，所以链在 ctx 后面（同一批内完成，不额外多一个串行往返）。
+  // 必须用 getCachedHouseholdScope：裸 getHouseholdScope 没有 cache() 包装，同请求内并发调两次
+  // 会让作用域查询（getCurrentUser + prisma.household）跑两遍。
+  const [params, t, ctx, cookieStore, baseCurrency] = await Promise.all([
+    searchParams,
+    getServerT(),
+    getCachedHouseholdScope(),
+    cookies(),
+    getCachedHouseholdScope().then((scope) => getHouseholdBaseCurrency(scope.householdId)),
+  ]);
+  const { hidFilter } = ctx;
+  // 时区不用 getRequestTimeZone()：它内部调的是「裸」的 getHouseholdScope()，并发时作用域查询
+  // 会再跑一遍。这里直接用已有的 ctx 解析时区，少一次查库。
+  const timeZone = await resolveHouseholdTimeZone(ctx.householdId);
   const groupByParam = typeof params.groupBy === "string" ? params.groupBy : "group";
   const groupBy = GROUP_MODES.some((mode) => mode.key === groupByParam) ? (groupByParam as GroupMode) : "group";
-  const ctx = await getHouseholdScope();
-  const { hidFilter } = ctx;
-  // hover 补币种需要本位币（本位币不显示，外币显示 ISO 代码）。
-  const baseCurrency = await getHouseholdBaseCurrency(ctx.householdId);
-  const cookieStore = await cookies();
   const accountLabelFields = accountLabelFieldsFromCookieValue(cookieStore.get(ACCOUNT_LABEL_FIELDS_COOKIE)?.value);
   const isRedUp = (cookieStore.get("colorScheme")?.value ?? "red_up_green_down") === "red_up_green_down";
   const hideZeroCookie = cookieStore.get("mmh_investments_hide_zero")?.value;
@@ -166,11 +176,14 @@ export async function InvestmentsAccountsView({
       institutionName,
       ownerName,
       productType,
+      investProductType: account.investProductType,
       marketValue,
       totalCost,
       floatingPnL,
       floatingRate: totalCost > 0 ? floatingPnL / totalCost : 0,
       showPerformance: true,
+      // 所有投资账户都可以在移动端卡片下方就地展开持仓（非基金账户按需取数）。
+      expandable: true,
       href: `/?accountId=${account.id}&view=${getInvestmentAccountView(account)}`,
     };
   });
@@ -196,11 +209,14 @@ export async function InvestmentsAccountsView({
       institutionName: display.institutionFullName || t("investments.noInstitution"),
       ownerName: account.User?.name?.trim() || t("investments.unspecified"),
       productType: t("account.kind.insurance"),
+      investProductType: account.investProductType,
       marketValue: insuranceDisplayBalances.get(account.id) ?? 0,
       totalCost: 0,
       floatingPnL: 0,
       floatingRate: 0,
       showPerformance: false,
+      // 保险没有持仓列表，点卡片仍然进保险视图。
+      expandable: false,
       href: `/?accountId=${account.id}&view=insurance`,
     };
   });
@@ -215,7 +231,8 @@ export async function InvestmentsAccountsView({
     .map((account) => account.id);
   const chartStartDate = startDateForMobileChart();
   // 「确认日是否在未来」按账簿业务时区判断，容器 TZ 只是兜底。
-  const businessTodayKey = todayDateBusinessYmd(await getRequestTimeZone());
+  // 时区已在首屏解析过（见上方 timeZone），这里直接复用，不再 await。
+  const businessTodayKey = todayDateBusinessYmd(timeZone);
 
   const [fundHoldings, fundTransactions, futureConfirmedBuys, futureConfirmedRedeems] = await Promise.all([
     fundLikeAccountIds.length > 0 ? prisma.fundHolding.findMany({
@@ -400,18 +417,7 @@ export async function InvestmentsAccountsView({
         totalCost={totalCost}
         totalFloatingPnL={totalFloatingPnL}
         isRedUp={isRedUp}
-        tabs={
-          scope === "other"
-            ? [
-                { href: "/investments", label: t("overview.investmentOverview") },
-                { href: "/other", label: t("investments.otherTitle"), active: true },
-              ]
-            : [
-                { href: "/investments", label: t("overview.investmentOverview"), active: true },
-                { href: "/other", label: t("investments.otherTitle") },
-                { href: "/regular-invest", label: t("mobileInvestments.regularInvest") },
-              ]
-        }
+        activeTab={scope === "other" ? "other" : "overview"}
       />
     </div>
     <div className="hidden h-full desktop:block">

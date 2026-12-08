@@ -17,7 +17,8 @@ type TFunc = (key: string, params?: Record<string, string | number>) => string;
 function navItems(t: TFunc) {
   return [
     { href: "/overview", label: t("mobileNav.overview"), icon: Home },
-    { href: "/accounts", label: t("nav.accounts"), icon: Landmark },
+    // 底部这格进的是「资金」页（账户/钱包/负债都在里面），与桌面侧边栏的「账户」分开叫。
+    { href: "/accounts", label: t("mobileNav.accounts"), icon: Landmark },
     { href: "/investments", label: t("nav.investments"), icon: TrendingUp },
     { href: "/settings", label: t("mobileNav.profile"), icon: Settings },
   ] as const;
