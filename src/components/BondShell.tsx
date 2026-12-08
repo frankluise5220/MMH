@@ -339,14 +339,6 @@ export function BondShell({
     },
   ], [t]);
 
-  /** 手机端卡片只铺当前页，翻页仍复用 `entryPager`。 */
-  const mobilePageEntries = useMemo(() => {
-    if (entryPager.all) return visibleEntries;
-    const size = entryPager.rows > 0 ? entryPager.rows : visibleEntries.length || 1;
-    const start = Math.max(0, (entryPager.safePage - 1) * size);
-    return visibleEntries.slice(start, start + size);
-  }, [entryPager.all, entryPager.rows, entryPager.safePage, visibleEntries]);
-
   const toggleEntrySelection = (key: string, next: boolean) => {
     setSelectedEntryIds((prev) => {
       const result = new Set(prev);
@@ -445,13 +437,12 @@ export function BondShell({
                     : formatText("bondShell.allEntryCountHint", { count: visibleEntries.length })}
                 </span>
               </div>
-              <DetailTablePaginationControls pager={entryPager} />
             </div>
             <MobileRecordCards
               layout="flow"
               className="bg-white"
               columns={entryColumns}
-              rows={mobilePageEntries}
+              rows={visibleEntries}
               rowKey={(entry) => entry.id}
               titleKey="date"
               headlineKey="amount"

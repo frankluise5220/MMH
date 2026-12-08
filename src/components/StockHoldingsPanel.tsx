@@ -1497,14 +1497,6 @@ export function StockHoldingsPanel({
   ];
   const activePositionTab = repoOpen ? "repo" : showCleared ? "cleared" : "holding";
 
-  /** 手机端明细卡片只铺当前页，翻页仍复用 `detailPager`。 */
-  const mobileTransactions = useMemo(() => {
-    if (detailPager.all) return transactions;
-    const size = detailPager.rows > 0 ? detailPager.rows : transactions.length || 1;
-    const start = Math.max(0, (detailPager.safePage - 1) * size);
-    return transactions.slice(start, start + size);
-  }, [detailPager.all, detailPager.rows, detailPager.safePage, transactions]);
-
   const toggleTransactionSelection = (key: string, next: boolean) => {
     setSelectedIds((prev) => {
       const result = new Set(prev);
@@ -1708,7 +1700,6 @@ export function StockHoldingsPanel({
                   <span className="min-w-0 truncate text-[11px] text-slate-500">{selectedPosition.name}</span>
                   <span className="shrink-0 text-[11px] text-slate-400">{t("stockPanel.entryCount", { count: transactions.length })}</span>
                 </div>
-                <DetailTablePaginationControls pager={detailPager} />
               </div>
               {transactionsLoading ? (
                 <div className="flex min-h-[120px] items-center justify-center px-3 py-6 text-xs text-slate-500">{t("stockPanel.detailLoading")}</div>
@@ -1719,7 +1710,7 @@ export function StockHoldingsPanel({
                   layout="flow"
                   className="bg-white"
                   columns={transactionColumns}
-                  rows={mobileTransactions}
+                  rows={transactions}
                   rowKey={(tx) => tx.id}
                   titleKey="tradeDate"
                   headlineKey="cash"

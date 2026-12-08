@@ -307,13 +307,6 @@ function FixedAssetTransactionTable({
     return Array.from(types);
   }, [selectedEntries]);
   const isMobileDevice = useIsMobileDevice();
-  // 手机卡片不走表格内置分页，这里按同一个 pager 切当前页。
-  const mobilePageEntries = useMemo(() => {
-    if (transactionPager.all) return selectedEntries;
-    const size = transactionPager.rows > 0 ? transactionPager.rows : selectedEntries.length || 1;
-    const start = Math.max(0, (transactionPager.safePage - 1) * size);
-    return selectedEntries.slice(start, start + size);
-  }, [selectedEntries, transactionPager.all, transactionPager.rows, transactionPager.safePage]);
   const toggleEntrySelection = (key: string, next: boolean) => {
     const nextKeys = new Set(selectedIds);
     if (next) nextKeys.add(key);
@@ -351,7 +344,7 @@ function FixedAssetTransactionTable({
       <MobileRecordCards
         layout="flow"
         columns={transactionColumns}
-        rows={mobilePageEntries}
+        rows={selectedEntries}
         rowKey={(entry) => entry.id}
         titleKey="date"
         headlineKey="amount"
@@ -378,7 +371,6 @@ function FixedAssetTransactionTable({
                 />
                 <BasicDetailBatchDeleteButton />
               </div>
-              <DetailTablePaginationControls pager={transactionPager} />
             </div>
           </div>
         )}
