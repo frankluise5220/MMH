@@ -8,6 +8,7 @@ import {
   latestFundNavTargetDateForOffset,
 } from "@/lib/fund/fundProfile";
 import { AccountKind, FundProductType } from "@prisma/client";
+import { logger } from "@/lib/logger";
 
 const NAV_HEADERS = {
   "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
@@ -720,6 +721,8 @@ export async function refreshHeldFundLatestNavs(options: {
   let latestNavAvailable = 0;
   let failed = 0;
   const fundCodes = new Set<string>();
+  // 每只基金的耗时：外网单次 ~4s，失败会重试到超时，只有逐只计时才能看出是谁把整轮拖到分钟级。
+  const timings: string[] = [];
 
   for (let offset = 0; offset < holdings.length; offset += HOLDING_NAV_REFRESH_CONCURRENCY) {
     const batch = holdings.slice(offset, offset + HOLDING_NAV_REFRESH_CONCURRENCY);
@@ -729,17 +732,25 @@ export async function refreshHeldFundLatestNavs(options: {
       fundCodes.add(fundCode);
       // 兜底：即使查询条件被改动，也不给货基写净值缓存。
       if (holding.Account?.investProductType === FundProductType.money) return;
+      const startedAt = Date.now();
       try {
         // 只刷净值。基金名不在这里维护：名字只由 FundProfile 持有，
         // 且只允许在基金资料页写入。
         const latestNav = await refreshLatestFundNav(fundCode, holding.accountId);
+        timings.push(`${fundCode} ${Date.now() - startedAt}ms${latestNav ? "" : "(无数据)"}`);
         if (!latestNav) return;
         latestNavAvailable++;
       } catch {
+        timings.push(`${fundCode} ${Date.now() - startedAt}ms(失败)`);
         failed++;
       }
     }));
   }
+
+  logger.info(
+    `[fund/nav] 刷新持仓净值 检查 ${holdings.length} 只 成功 ${latestNavAvailable} 失败 ${failed}${timings.length > 0 ? ` | ${timings.join(", ")}` : ""}`,
+    "fund/nav",
+  );
 
   return {
     checked: holdings.length,
