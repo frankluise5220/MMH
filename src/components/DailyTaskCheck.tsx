@@ -79,6 +79,17 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object";
 }
 
+/**
+ * 失败重试的等待时间：5s → 10s → 20s…（上限 60s）再加最多 30% 的抖动。
+ *
+ * 固定 5s 重试在服务端正在换连接池 / 数据库重启时，只会让所有标签页在同一时刻一起
+ * 再打一遍；退避 + 抖动把重试摊开，也不至于让用户等太久。
+ */
+function retryDelayMs(attempt: number) {
+  const base = Math.min(60_000, 5_000 * 2 ** Math.max(0, attempt - 1));
+  return base + Math.floor(Math.random() * base * 0.3);
+}
+
 function getEntryIds(result: unknown): string[] | undefined {
   if (!isObject(result) || !Array.isArray(result.entryIds)) return undefined;
   return result.entryIds.filter((id): id is string => typeof id === "string");
@@ -117,6 +128,14 @@ export function DailyTaskCheck() {
         });
         const planData = await planRes.json().catch(() => null);
         assertOkResponse(planRes, planData, "scheduled task auto-execution");
+        // 服务端已有别的标签页/设备在跑同一轮时返回 busy：这一轮的计划执行交给它，
+        // 这里不要再排一次队，也不要把 busy 当失败重试。后面的净值/行情/收益结转
+        // 同样跳过——它们和那轮执行抢的是同一个连接池。
+        if (isObject(planData) && planData.busy === true) {
+          console.info("[DailyTaskCheck] scheduled task execution already running, skipping this round");
+          startupCheckCompleted = true;
+          return;
+        }
         // 留回执：写了几条照实记下，来源一并带上（开机检查 / 强制刷新 / 手动执行）。
         // 0 条会在发布端被判为"没结果"直接丢掉（见 isReportableExecution）——没有数字
         // 可看，就不该占通知位；只因净值缺口 / 暂停申购没执行的计划由到期提醒报出来。
@@ -201,7 +220,7 @@ export function DailyTaskCheck() {
         console.warn("[DailyTaskCheck] startup check failed", error);
         startupCheckStarted = false;
         if (!cancelled && startupCheckAttempts < MAX_STARTUP_CHECK_ATTEMPTS) {
-          retryTimer = window.setTimeout(() => void run(), 5000);
+          retryTimer = window.setTimeout(() => void run(), retryDelayMs(startupCheckAttempts));
         }
       } finally {
         running.current = false;
