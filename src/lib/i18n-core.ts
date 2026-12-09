@@ -6257,6 +6257,7 @@ const I18N_MESSAGES = {
     "settings.systemUpdate.dockerUpdaterManualHint": "或者只手动更新一次（网页更新不可用时）：",
     "settings.systemUpdate.dockerUpdaterImageSourceHint": "若 pull 提示找不到镜像或 404，请把 .env 里的 MMH_APP_IMAGE / MMH_UPDATER_IMAGE 换成可用镜像源，例如 ghcr.nju.edu.cn/frankluise5220/mmh:latest。",
     "settings.systemUpdate.cannotCheckRemote": "暂时无法确认远端版本，请点击上方刷新。",
+    "settings.systemUpdate.checkingRemote": "正在确认远端版本…",
     "settings.systemUpdate.willPullImage": "将拉取应用镜像并重启服务",
     "settings.systemUpdate.willUpdateTo": "将更新到 {version}",
     "settings.systemUpdate.update": "更新",

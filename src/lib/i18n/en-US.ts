@@ -6193,6 +6193,7 @@ const MESSAGES = {
     "settings.systemUpdate.dockerUpdaterManualHint": "Or update manually just once (when web update is unavailable):",
     "settings.systemUpdate.dockerUpdaterImageSourceHint": "If the pull reports a missing image or 404, point MMH_APP_IMAGE / MMH_UPDATER_IMAGE in .env to a working registry mirror, for example ghcr.nju.edu.cn/frankluise5220/mmh:latest.",
     "settings.systemUpdate.cannotCheckRemote": "Cannot confirm the remote version right now; click Refresh above.",
+    "settings.systemUpdate.checkingRemote": "Checking the remote version…",
     "settings.systemUpdate.willPullImage": "Will pull the app image and restart the service",
     "settings.systemUpdate.willUpdateTo": "Will update to {version}",
     "settings.systemUpdate.update": "Update",

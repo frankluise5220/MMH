@@ -6211,6 +6211,7 @@ const MESSAGES = {
     "settings.systemUpdate.dockerUpdaterManualHint": "または 1 回だけ手動で更新する場合（Web 更新が使えないとき）：",
     "settings.systemUpdate.dockerUpdaterImageSourceHint": "pull でイメージが見つからない／404 になる場合は、.env の MMH_APP_IMAGE / MMH_UPDATER_IMAGE を使えるミラーに変更してください（例：ghcr.nju.edu.cn/frankluise5220/mmh:latest）。",
     "settings.systemUpdate.cannotCheckRemote": "現在リモートバージョンを確認できません。上の更新をクリックしてください。",
+    "settings.systemUpdate.checkingRemote": "リモートバージョンを確認中…",
     "settings.systemUpdate.willPullImage": "アプリイメージを取得してサービスを再起動します",
     "settings.systemUpdate.willUpdateTo": "{version} に更新します",
     "settings.systemUpdate.update": "更新",
