@@ -385,7 +385,8 @@ export async function POST(req: NextRequest) {
       const arrivalDate = utcDate(arrivalDateStr);
       const foundNav = await getFundNavFromCacheOnly(plan.fundCode, confirmDate);
       const sgzt = foundNav?.sgzt ?? "";
-      let feeRateRaw = await getFundFeeRateByDate(plan.accountId, plan.fundCode, runDate, "buy");
+      // 费率历史按确认日生效；runDate 只是扣款日。
+      let feeRateRaw = await getFundFeeRateByDate(plan.accountId, plan.fundCode, confirmDate, "buy");
       if (feeRateRaw === 0) {
         feeRateRaw = await getFundFeeRate(plan.accountId, plan.fundCode, "buy");
       }
