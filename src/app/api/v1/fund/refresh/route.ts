@@ -13,6 +13,7 @@ import { ensureFundTransactionCashFlowLinks } from "@/lib/fund/transactions";
 import { logger } from "@/lib/logger";
 import { getHouseholdScope } from "@/lib/server/household-scope";
 import { invalidateInvestmentReportCache } from "@/lib/server/investment-report-cache";
+import { createPhaseTimer } from "@/lib/server/phase-timer";
 
 /**
  * POST /api/v1/fund/refresh
@@ -47,6 +48,9 @@ function refundAmountOf(row: {
 }
 
 export async function POST(req: NextRequest) {
+  // 阶段耗时：刷新净值 = 逐笔补确认净值（每笔一次外网查询，~4s）→ 重算全账户持仓 → 刷新全部持仓最新净值。
+  // 客户端只是一个无进度的请求，日志是唯一能看出慢在哪一段的依据。
+  const timer = createPhaseTimer();
   try {
     const { householdId } = await getHouseholdScope();
     const body = await req.json();
@@ -57,6 +61,7 @@ export async function POST(req: NextRequest) {
     let entryFailed = 0;
     let entryNavFilled = 0;
     let entryDeferred = 0;
+    let entryNavFetched = 0;
     const syncedEntryIds: string[] = [];
 
     const account = await prisma.account.findFirst({
@@ -68,6 +73,7 @@ export async function POST(req: NextRequest) {
     }
 
     const fundUnitsDecimals = await getAccountFundUnitsDecimals(accountId);
+    timer.mark("setup");
 
     // Query unconfirmed fund transactions directly from FundTransaction.
     const unconfirmedEntries = await prisma.fundTransaction.findMany({
@@ -87,6 +93,7 @@ export async function POST(req: NextRequest) {
       include: { cashFlows: true },
       orderBy: { createdAt: "asc" },
     });
+    timer.mark(`scan(${unconfirmedEntries.length})`);
 
     const todayDate = todayDateBusinessYmd(await getRequestTimeZone());
 
@@ -113,6 +120,7 @@ export async function POST(req: NextRequest) {
           account.tradingCalendar ?? "cn_fund",
         );
         if (!navData && isRecentConfirmation) {
+          entryNavFetched++;
           navData = await getFundNav(entry.fundCode, utcDate(confirmDate), accountId);
         }
 
@@ -181,13 +189,17 @@ export async function POST(req: NextRequest) {
         entryFailed++;
       }
     }
+    timer.mark(`entries(${unconfirmedEntries.length})`);
 
     if (entryFilled > 0) {
       await ensureFundTransactionCashFlowLinks(prisma, syncedEntryIds);
       await recalcFundPositions(accountId).catch(logger.catchLog("操作失败", "route.ts"));
     }
+    timer.mark("recalc");
 
     const heldNavResult = await refreshHeldFundLatestNavs({ accountId });
+    timer.mark(`holdings(${heldNavResult.checked})`);
+    logger.info(`[fund/refresh] done 补填 ${entryFilled} 笔(外网 ${entryNavFetched} 次) 刷新持仓净值 ${heldNavResult.latestNavAvailable}/${heldNavResult.checked} | ${timer.summary()}`, "fund/refresh");
     // 这里既可能写 FundTransaction（补确认净值/份额），也可能刷新最新净值；
     // 两条都会改变投资收益，清掉进程内报表缓存，别让概览停在旧收益上。
     if (entryFilled > 0 || heldNavResult.latestNavAvailable) invalidateInvestmentReportCache();
@@ -206,6 +218,7 @@ export async function POST(req: NextRequest) {
       message: `补填确认净值 ${entryFilled} 笔${entryFailed > 0 ? `，${entryFailed} 笔失败` : ""}`,
     });
   } catch (e) {
+    logger.error(`[fund/refresh] 失败，已跑到 ${timer.detail() || "无阶段"} | ${timer.summary()}`, "fund/refresh", e);
     return NextResponse.json(
       { ok: false, code: "REFRESH_FAILED", error: e instanceof Error ? e.message : "刷新失败" },
       { status: 500 }
