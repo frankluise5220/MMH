@@ -28,6 +28,7 @@ import { executeDepositPlan, isDepositPlanTask } from "@/lib/server/deposit-plan
 import { resolveCategorySnapshot } from "@/lib/default-categories";
 import { ENTRY_ORIGIN_SCHEDULED_TASK } from "@/lib/transaction-semantics";
 import { acquireScheduledTaskPlanLock } from "@/lib/server/scheduled-task-lock";
+import { createPhaseTimer } from "@/lib/server/phase-timer";
 
 function utcDate(dateStr: string): Date {
   const [y, m, d] = dateStr.split("-").map(Number);
@@ -69,6 +70,9 @@ const BATCH_EXECUTE_TRANSACTION_OPTIONS = {
  * 4. Generate only the missing records
  */
 export async function POST(req: NextRequest) {
+  // 阶段耗时：这个接口串行做完「查计划 → 逐日探净值 → 回源翻页 → 写期次 → 重算持仓 → 重算余额」，
+  // 前端在响应回来前只显示 0/1，日志是唯一能看出卡在哪一步的依据。
+  const timer = createPhaseTimer();
   try {
     const { householdId } = await getHouseholdScope();
 
@@ -122,8 +126,11 @@ export async function POST(req: NextRequest) {
     }
 
     const scheduledTask = decodeScheduledTaskMemo(plan.memo);
+    logger.info(`[batch-execute] start plan=${planId} fund=${plan.fundCode} task=${scheduledTask.type ?? "fund"}`, "batch-execute");
     if (isDepositPlanTask(scheduledTask.type)) {
       const result = await executeDepositPlan({ householdId, plan, task: scheduledTask, now });
+      timer.mark("deposit");
+      logger.info(`[batch-execute] done 存款计划 生成 ${result.pairs} 条 | ${timer.summary()}`, "batch-execute");
       return NextResponse.json({
         ok: true,
         message: result.message,
@@ -138,6 +145,8 @@ export async function POST(req: NextRequest) {
         task: scheduledTask,
         now,
       });
+      timer.mark("nonFund");
+      logger.info(`[batch-execute] done 非基金计划 生成 ${result.generatedCount} 条 | ${timer.summary()}`, "batch-execute");
       return NextResponse.json({
         ok: true,
         message: result.message,
@@ -156,6 +165,7 @@ export async function POST(req: NextRequest) {
     const cashAcc = plan.cashAccountId
       ? await prisma.account.findUnique({ where: { id: plan.cashAccountId }, select: { id: true, name: true, currency: true } })
       : null;
+    timer.mark("setup");
 
     const amountNum = parseFloat(String(plan.amount));
     if (!Number.isFinite(amountNum) || amountNum <= 0) {
@@ -234,12 +244,15 @@ export async function POST(req: NextRequest) {
     }
 
     if (datesToExecute.length === 0) {
+      timer.mark("dates");
+      logger.info(`[batch-execute] done 无到期期次 | ${timer.summary()}`, "batch-execute");
       return NextResponse.json({
         ok: true,
         message: "所有到期的交易明细已存在，无需重复生成",
         executedCount: 0,
       });
     }
+    timer.mark("dates");
 
     // Cap the number of records generated this run (do not exceed the total run limit).
     // 起点改由「下个执行日」决定后，用户把游标拨到很久以前时到期期次可能上千条，
@@ -274,6 +287,7 @@ export async function POST(req: NextRequest) {
       if (await getFundNavFromCacheOnly(plan.fundCode, utcDate(confirmDateStr))) continue;
       unverifiedConfirmDates.push(confirmDateStr);
     }
+    timer.mark("navProbe");
     let navCoverageVerified = true;
     if (unverifiedConfirmDates.length > 0) {
       const from = unverifiedConfirmDates[0]!;
@@ -289,6 +303,7 @@ export async function POST(req: NextRequest) {
         logger.warn(`[nav-coverage] 回源净值失败 ${plan.fundCode} ${from}~${to}: ${error instanceof Error ? error.message : String(error)}`, "batch-execute");
       }
     }
+    timer.mark("navFetch");
 
     // 该基金已公布到的最新净值日：区分「净值还没公布」与「该日确实没有净值」（见 isConfirmedNavGap）
     const latestNavDateRow = await prisma.fundNavCache.findFirst({
@@ -308,7 +323,7 @@ export async function POST(req: NextRequest) {
         confirmDateStr,
       });
     }
-
+    timer.mark("navMap");
     const filtered: Date[] = [];
     const arr = datesToProcess;
     let skippedPaused = 0;
@@ -342,10 +357,12 @@ export async function POST(req: NextRequest) {
     }
     skippedCount = skippedPaused + skippedGap;
     datesToProcess = filtered;
+    timer.mark("filter");
 
     const newRecordsCount = datesToProcess.length;
 
     if (newRecordsCount === 0) {
+      logger.info(`[batch-execute] done ${plan.fundCode} 到期 ${datesToExecute.length} 期全部被跳过 | ${timer.summary()}`, "batch-execute");
       return NextResponse.json({
         ok: true,
         message: `所有到期的交易明细已处理${skippedCount > 0 ? `（跳过 ${skippedCount} 个无净值间隙日期）` : ""}`,
@@ -423,6 +440,7 @@ export async function POST(req: NextRequest) {
         note,
       });
     }
+    timer.mark("prep");
 
     let actualCreatedCount = 0;
     let skippedDuplicateAtCommit = 0;
@@ -571,11 +589,13 @@ export async function POST(req: NextRequest) {
       });
       actualCreatedCount = actualRunsToCreate.length;
     }, BATCH_EXECUTE_TRANSACTION_OPTIONS);
+    timer.mark("commit");
 
     if (actualCreatedCount === 0) {
       const updatedPlan = await prisma.regularInvestPlan.findUnique({
         where: { id: planId },
       });
+      logger.info(`[batch-execute] done ${plan.fundCode} 0 条（并发去重 ${skippedDuplicateAtCommit}） | ${timer.summary()}`, "batch-execute");
       return NextResponse.json({
         ok: true,
         message: "所有到期的交易明细已存在，无需重复生成",
@@ -594,12 +614,14 @@ export async function POST(req: NextRequest) {
     }
 
     await recalcFundPositions(fundAcc.id, [plan.fundCode]).catch(logger.catchLog("操作失败", "route.ts"));
+    timer.mark("recalc");
     // 补记是一次性写入多期流水，必须同步刷新涉及账户的缓存余额：
     // 只重算持仓时 Account.balance 会停在补记前的值，侧边栏/页头余额与明细首行
     // 差出这几期的金额，只能等每日后台维护（每账户每天至多一次）慢慢追平。
     // 与 execute/route.ts（单期执行）、auto-execute/route.ts 保持同一处理。
     if (cashAcc?.id) await recalcAndSaveAccountBalance(cashAcc.id).catch(logger.catchLog("操作失败", "route.ts"));
     await recalcAndSaveAccountBalance(fundAcc.id).catch(logger.catchLog("操作失败", "route.ts"));
+    timer.mark("balances");
 
     // Query the updated statistics after the run
     const updatedEntries = await prisma.fundTransaction.findMany({
@@ -623,6 +645,8 @@ export async function POST(req: NextRequest) {
     const updatedPlan = await prisma.regularInvestPlan.findUnique({
       where: { id: planId },
     });
+    timer.mark("stats");
+    logger.info(`[batch-execute] done ${plan.fundCode} 到期 ${datesToExecute.length} 期 生成 ${actualCreatedCount} 条 跳过 ${skippedCount + skippedDuplicateAtCommit} | ${timer.summary()}`, "batch-execute");
 
     return NextResponse.json({
       ok: true,
@@ -646,6 +670,7 @@ export async function POST(req: NextRequest) {
       },
     });
   } catch (e) {
+    logger.error(`[batch-execute] 失败，已跑到 ${timer.detail() || "无阶段"} | ${timer.summary()}`, "batch-execute", e);
     return NextResponse.json({ ok: false, code: "EXECUTE_FAILED", error: e instanceof Error ? e.message : "执行失败" }, { status: 500 });
   }
 }
