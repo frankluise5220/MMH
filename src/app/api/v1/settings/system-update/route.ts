@@ -27,6 +27,7 @@ import {
   getUpdaterConfig,
   inferRunningImageSource,
   isDockerEnvironment,
+  loadUpdateNotice,
   parseReleaseVersion,
   readLocalPackageJson,
   requestImageVersionSpeed,
@@ -694,6 +695,28 @@ export async function GET(req: NextRequest) {
     };
 
     let versionInfo = localOnlyVersionInfo;
+    // 通知栏已经查过一次远端版本（30 分钟缓存，和这里共用同一份 service），
+    // 进设置页时直接复用它的结论。用户在页面上点「刷新」才走下面的 check=1，
+    // 免得每开一次设置页就把镜像源测速 / GitHub 查询完整重跑一遍。
+    if (!checkRemote && deploymentTarget !== "windows") {
+      try {
+        const notice = await loadUpdateNotice();
+        if (notice.canCheck) {
+          versionInfo = {
+            ...versionInfo,
+            remoteVersion: notice.remoteVersion || versionInfo.remoteVersion,
+            remoteCommit: notice.remoteCommit || versionInfo.remoteCommit,
+            needsUpdate: notice.available,
+            canCheckUpdate: true,
+            fetchError: undefined,
+          };
+        } else if (notice.fetchError) {
+          versionInfo = { ...versionInfo, fetchError: notice.fetchError };
+        }
+      } catch {
+        // 通知栏判定失败不能挡住设置页读取本地版本与镜像源配置。
+      }
+    }
     if (checkRemote && dockerEnvironment) {
       const imageFallback = updaterEnabled
         ? await getImageVersionFallback(localOnlyVersionInfo, imageSourceConfig)

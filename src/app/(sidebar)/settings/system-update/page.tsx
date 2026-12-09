@@ -457,6 +457,12 @@ export default function SystemUpdatePage() {
     autoRemoteCheckRef.current = true;
     void (async () => {
       const local = await loadVersionInfo();
+      // 服务端已经把通知栏缓存的远端结论带回来了（canCheckUpdate=true），
+      // 就不再重复跑一次 check=1；只有缓存没查到时才补一次完整检查。
+      const hasRemoteVersion = Boolean(cleanVersionPart(local?.remoteVersion) || (
+        local?.remoteCommit && local.remoteCommit !== "unknown"
+      ));
+      if (local?.ok && local.canCheckUpdate !== false && hasRemoteVersion) return;
       if (local?.ok && (local.isDocker || local.isFnos || local.isSynology)) {
         await loadVersionInfo({ checkRemote: true });
       }
@@ -685,7 +691,9 @@ export default function SystemUpdatePage() {
               // 更新成功就得把通知栏那份「有新版本」的缓存作废，否则重新加载后
               // 还是旧结论，提示一直挂着。
               if (event.ok) clearCachedUpdateNotice();
-              if (event.ok) loadVersionInfo();
+              // 服务端那份通知判定有 30 分钟缓存，刚更新完必须强制重查，
+              // 否则设置页又会显示更新前的「可更新」。
+              if (event.ok) void loadVersionInfo({ checkRemote: true });
             } else if (event.step) {
               setSteps((prev) =>
                 prev.map((s) =>
@@ -938,7 +946,9 @@ sudo docker compose -p mmh up -d app updater`}</pre>
         </div>
       ) : !canCheckUpdate ? (
         <div className="rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-700">
-          {t("settings.systemUpdate.cannotCheckRemote")}
+          {loadingVersion
+            ? t("settings.systemUpdate.checkingRemote")
+            : t("settings.systemUpdate.cannotCheckRemote")}
         </div>
       ) : null}
     </div>
