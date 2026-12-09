@@ -1233,8 +1233,11 @@ export default async function Home({
     // `account.balance`，明细口径会把它算成 0（2026-10-18）。
     const value = account.isAggregate
       ? toNumber(account.balance)
+      // 投资账户没有「余额」这回事（2026-12-09 用户口径）：资金账户才有余额，
+      // 投资账户一律是市值。`Account.balance` 对投资账户没有意义，绝不能兜底，
+      // 否则一个历史残值会以「市值」的面目出现在表头（曾出现 ¥15,283,349.26）。
       : isPureInvestmentAccount(account)
-      ? investBalByAccountId.get(account.id)?.marketValue ?? toNumber(account.balance)
+      ? investBalByAccountId.get(account.id)?.marketValue ?? 0
       : account.kind === AccountKind.insurance
         ? insuranceDisplayBalanceByAccountId.get(account.id) ?? 0
         : isLoanOrSettlementAccountKind(account.kind)
@@ -2105,7 +2108,8 @@ export default async function Home({
 
   const selectedAccountRawBalanceValue = selectedAccount
     ? (isPureInvestmentAccount(selectedAccount)
-      ? investBalByAccountId.get(selectedAccount.id)?.marketValue ?? toNumber(selectedAccount.balance)
+      // 同上：投资账户只认市值，不读 `Account.balance`（它不是投资账户的概念）。
+      ? investBalByAccountId.get(selectedAccount.id)?.marketValue ?? 0
       : selectedAccount.kind === AccountKind.bank_credit
         ? creditBillBalanceValue
       : isLoanOrSettlementAccountKind(selectedAccount.kind)
@@ -3158,7 +3162,12 @@ export default async function Home({
     ? liabilityDisplaySummaryValue
     : view === "investproperty" && investpropertyFilteredData
       ? investpropertyFilteredData.totalMarketValue
-      : selectedAccountDisplayValue;
+      // 股票视图的表头金额必须取表格自己那份持仓汇总（与「市值」列合计同源），
+      // 不能走 investBalances / Account.balance 的派生值：两者口径一分叉，
+      // 表头就和表里市值对不上（2026-12-09 用户报障）。
+      : view === "investstock" && investstockData
+        ? investstockData.totalMarketValue
+        : selectedAccountDisplayValue;
   const showDerivedViewHeaderAmount =
     !!currentInvestData ||
     (view === "investbond" && !!investbondData) ||
