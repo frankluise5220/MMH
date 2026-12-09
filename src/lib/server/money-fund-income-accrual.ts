@@ -207,14 +207,16 @@ async function accrueOneFund(params: {
     rebuild = false,
     maxBatches = MAX_BATCHES_PER_RUN,
   } = params;
-  const yesterday = addDays(utcMidnight(today), -1);
-  const yesterdayKey = ymd(yesterday);
+  // 上限取账簿业务时区的「今天」：东财当日万份收益一般当晚披露，可取就结当天；
+  // 未披露的日子由 ensureMoneyFundYieldRange 的缺口检测跳过，游标不推进、下次再补。
+  // 旧实现取 UTC 今天减一天，北京时间 00:00–08:00 会退到前天（date-utils 记载的坑）。
+  const todayKey = formatDateInTimeZone(today, timeZone);
 
   const rebuildFromKey = normalizeDayKey(params.rebuildFrom);
   const rebuildToRaw = normalizeDayKey(params.rebuildTo);
-  const rebuildToKey = rebuildToRaw && rebuildToRaw > yesterdayKey ? yesterdayKey : rebuildToRaw;
-  // 用户要求的终点（最多到昨天）。单次窗口再按 maxBatches 收缩。
-  const requestedEndKey = rebuildToKey ?? yesterdayKey;
+  const rebuildToKey = rebuildToRaw && rebuildToRaw > todayKey ? todayKey : rebuildToRaw;
+  // 用户要求的终点（最多到业务时区今天）。单次窗口再按 maxBatches 收缩。
+  const requestedEndKey = rebuildToKey ?? todayKey;
 
   // 强制重算：先清掉已有结转，游标随之归零，下面重新逐日重放。只删
   // source=money_fund_income 的记录——用户自己的买入 / 赎回一条不动。
@@ -316,7 +318,7 @@ async function accrueOneFund(params: {
     const floor = !rebuild && firstRecordedKey ? dayFromKey(firstRecordedKey) : null;
     cursorStart = floor && floor > naturalStart ? floor : naturalStart;
   }
-  if (cursorStart > yesterday) return { ...EMPTY_OUTCOME, removed };
+  if (cursorStart > dayFromKey(todayKey)) return { ...EMPTY_OUTCOME, removed };
 
   // 按日重放份额：不能用「当前份额」顶替历史份额，否则补历史时会把后期才有的份额
   // 算到早期，收益一路偏高。moves 已排序，指针单调右移即可。
@@ -607,7 +609,7 @@ export async function accrueMoneyFundIncome(params: {
  * 2026-11-26 用户裁定：超过一年的货基，点重算时先弹提示（重算一次只算一年），
  * 由用户决定「逐年重算」还是「关掉提示、直接按当前份额手工记一笔买入」。
  * 预览不写任何数据；起点口径与 `accrueOneFund` 完全一致（确认日晚于买入日取确认日，
- * 否则买入日次日），终点是「昨天」。
+ * 否则买入日次日），终点是账簿业务时区的「今天」。
  */
 export type MoneyFundRebuildPreview = {
   fundCode: string;
@@ -625,10 +627,10 @@ export async function previewMoneyFundRebuildWindow(params: {
   fundAccountId: string;
   fundCode: string;
   today?: Date;
+  timeZone?: string;
 }): Promise<MoneyFundRebuildPreview> {
   const today = params.today ?? new Date();
-  const yesterday = addDays(utcMidnight(today), -1);
-  const endKey = ymd(yesterday);
+  const endKey = formatDateInTimeZone(today, params.timeZone);
   const base = { fundCode: params.fundCode, endDate: endKey, totalDays: 0, batches: 0 };
 
   const firstEntry = await prisma.fundTransaction.findFirst({
@@ -642,7 +644,7 @@ export async function previewMoneyFundRebuildWindow(params: {
     ? utcMidnight(firstEntry.confirmDate)
     : addDays(utcMidnight(firstEntry.applyDate), 1);
   const startKey = ymd(naturalStart);
-  if (naturalStart > yesterday) return { ...base, startDate: startKey };
+  if (naturalStart > dayFromKey(endKey)) return { ...base, startDate: startKey };
 
   const totalDays = daysBetweenKeys(startKey, endKey) + 1;
   return {

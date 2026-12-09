@@ -1,6 +1,6 @@
 import { AccountKind, FundProductType, Prisma, TransactionType } from "@prisma/client";
 
-import { addDaysUtc, formatDateInTimeZone } from "@/lib/date-utils";
+import { formatDateInTimeZone } from "@/lib/date-utils";
 import { prisma } from "@/lib/db/prisma";
 import { resolveFundName } from "@/lib/fund/fundProfile";
 import { ensureMoneyFundYieldRange, shiftYmd } from "@/lib/fund/moneyFundYield";
@@ -114,10 +114,6 @@ type SegmentPlan = LinkedFundSegment & {
   yields: Map<string, number>;
 };
 
-function utcMidnight(date: Date): Date {
-  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
-}
-
 function round2(value: number): number {
   return Math.round(value * 100) / 100;
 }
@@ -220,14 +216,16 @@ async function accrueOneWallet(params: {
   rebuild: boolean;
   /** 账簿业务时区：把段的建立/编辑时刻折成日历日，算自动结转水位。 */
   timeZone: string;
-  /** 从这一天（含）起重算：删掉该日及以后的收益行，再从这天补到终点（默认昨天）。 */
+  /** 从这一天（含）起重算：删掉该日及以后的收益行，再从这天补到终点（默认今天）。 */
   rebuildFrom?: string | null;
-  /** 重算终点（含）；默认补到昨天，因为当天的万份收益还没公布。 */
+  /** 重算终点（含）；默认补到业务时区的今天，当天万份收益未披露时自动跳过、下次再补。 */
   rebuildTo?: string | null;
 }): Promise<WalletMoneyFundAccrualResult> {
   const { householdId, wallet, today, rebuild, timeZone } = params;
-  const yesterday = addDaysUtc(utcMidnight(today), -1);
-  const yesterdayKey = utcDayKey(yesterday);
+  // 上限取账簿业务时区的「今天」：东财当日万份收益一般当晚 19 点披露，可取就结当天；
+  // 未披露的日子取不到万份收益，自动跳过且游标不推进，下一轮任务拿到数据后补上。
+  // 旧实现取 UTC 今天减一天，北京时间 00:00–08:00 会退到前天（date-utils 记载的坑）。
+  const todayKey = formatDateInTimeZone(today, timeZone);
 
   const segments = await loadWalletSegments(wallet, timeZone);
   if (segments.length === 0) {
@@ -239,12 +237,11 @@ async function accrueOneWallet(params: {
   const rebuildFromRaw = normalizeDayKey(params.rebuildFrom);
   const rebuildFromKey = rebuildFromRaw && rebuildFromRaw < walletStartKey ? walletStartKey : rebuildFromRaw;
 
-  // 重算终点（用户选的「到某天」）：只在「从某天重算」时生效，晚于昨天一律夹到昨天
-  // ——当天的万份收益还没公布。
+  // 重算终点（用户选的「到某天」）：只在「从某天重算」时生效，晚于业务时区今天的一律夹到今天。
   const rebuildToRaw = rebuildFromKey ? normalizeDayKey(params.rebuildTo) : null;
-  const rebuildToKey = rebuildToRaw && rebuildToRaw > yesterdayKey ? yesterdayKey : rebuildToRaw;
-  /** 本轮的计息上限：没选终点就是昨天。 */
-  const accrualEndKey = rebuildToKey && rebuildToKey < yesterdayKey ? rebuildToKey : yesterdayKey;
+  const rebuildToKey = rebuildToRaw && rebuildToRaw > todayKey ? todayKey : rebuildToRaw;
+  /** 本轮的计息上限：没选终点就是今天；当天收益未披露时跳过那天，下次再补。 */
+  const accrualEndKey = rebuildToKey && rebuildToKey < todayKey ? rebuildToKey : todayKey;
   /**
    * 一次只重算一年（2026-11-26 用户裁定）：从某天重算时，本次真正重放的区间是
    * `[rebuildFrom, from+365天]`，**删除区间也必须只覆盖这一段**。若照旧按用户选的
@@ -509,7 +506,8 @@ async function accrueOneWallet(params: {
  * 到昨天的收益一次补齐——那等于用户没要求的重算。历史收益只在用户点弹窗「重算」时生成。
  *
  * `rebuildFrom` / `rebuildTo`：重算区间 `[from, to]`（含两端）——先删掉这段收益行，
- * 再按当前余额与万份收益重放。`to` 默认昨天（当天收益还没公布），晚于昨天会被夹回昨天。
+ * 再按当前余额与万份收益重放。`to` 默认账簿业务时区的今天，晚于今天会被夹回今天；
+ * 当天万份收益还没披露时那天会被跳过，下一轮任务取到数据后自动补上。
  * 改了历史流水、或万份收益数据修正之后用它把某一段重放（`rebuild` 是整段重来）。
  *
  * **一次只重算一年**（2026-11-26 用户裁定）：带 `rebuildFrom` 时本次只删/只放

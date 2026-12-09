@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { getHouseholdScope } from "@/lib/server/household-scope";
+import { getHouseholdTimeZone } from "@/lib/server/household-preferences";
 import { accrueMoneyFundIncome, previewMoneyFundRebuildWindow } from "@/lib/server/money-fund-income-accrual";
 import { accrueWalletMoneyFundIncome } from "@/lib/server/wallet-money-fund-income";
 import { revalidateAfterInvestChange } from "@/lib/server/revalidate";
@@ -16,7 +17,7 @@ import { logger } from "@/lib/logger";
 export async function GET(request: Request) {
   try {
     // 只为拿登录 / 账本作用域（未登录会抛），预览本身只按账户 + 基金代码查。
-    await getHouseholdScope();
+    const { householdId } = await getHouseholdScope();
     const url = new URL(request.url);
     const accountId = (url.searchParams.get("accountId") ?? "").trim();
     const fundCode = (url.searchParams.get("fundCode") ?? "").trim();
@@ -26,7 +27,8 @@ export async function GET(request: Request) {
         { status: 400 },
       );
     }
-    const preview = await previewMoneyFundRebuildWindow({ fundAccountId: accountId, fundCode });
+    const timeZone = await getHouseholdTimeZone(householdId);
+    const preview = await previewMoneyFundRebuildWindow({ fundAccountId: accountId, fundCode, timeZone });
     return NextResponse.json({ ok: true, data: preview });
   } catch (error) {
     logger.error("Money fund rebuild preview failed", "money-fund-income", error);
@@ -58,7 +60,8 @@ export async function GET(request: Request) {
  *     逐日重放（一次一年）。改过买入日期之后用它把历史补齐。
  *   - `{ accountId, fromDate: "YYYY-MM-DD", toDate?: "YYYY-MM-DD" }`：重算一段时间
  *     （两种模式都支持）——先删掉区间 `[fromDate, min(toDate, fromDate+一年)]` 的收益行，
- *     再重放这一年。`toDate` 省略 = 补到昨天；晚于昨天会被夹回昨天。
+ *     再重放这一年。`toDate` 省略 = 补到业务时区今天；晚于今天会被夹回今天，
+ *     当天万份收益未披露时跳过、下一轮自动补。
  *     返回的 `toDate` 是实际算到的最后一天、`truncated` 表示还没算完，用户再点一次
  *     把 `fromDate` 换成 `toDate + 1` 即可续算。
  */
