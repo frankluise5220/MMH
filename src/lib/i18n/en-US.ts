@@ -4042,6 +4042,7 @@ const MESSAGES = {
     "fundShell.allRecords.wealth": "All Transactions",
     "fundShell.amount.wealth": "Inflow/Outflow Amount",
     "fundShell.batch.amountPlaceholder": "e.g. 100, *2, +10, -5, /2",
+    "fundShell.batch.skippedFeeUnsupported": "{count} record(s) do not support batch fee-rate changes and were skipped",
     "fundShell.batch.refetchNavConfirm": "Changed the NAV date of {count} record(s). Fetch the NAV for the new date and recompute units now?",
     "fundShell.batch.refetchNavDone": "Fetched the NAV for the new date and recomputed units for {count} record(s)",
     "fundShell.batch.refetchNavPartial": "Fetched {ok}, no NAV available for {failed}",

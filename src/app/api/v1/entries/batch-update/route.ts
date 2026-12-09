@@ -366,6 +366,8 @@ export async function POST(req: NextRequest) {
     let updatedCount = 0;
     // 「流出/流入账户」替换时，该行没有这一侧账户（余额校准）会被跳过，最后回传给前端提示。
     let skippedNoFlowSide = 0;
+    // 批量选中行里混入分红/理财等非费用行时跳过这些行，不让一条不支持的行把整批改成失败。
+    let skippedFeeUnsupported = 0;
     const changed: Array<{ id: string; date: string; oldValue: string; newValue: string; field: string }> = [];
     const touchedRecordIds = new Set<string>();
     const balanceAccountIds = new Set<string>();
@@ -389,6 +391,7 @@ export async function POST(req: NextRequest) {
       if (!existing) continue;
 
       const data: Record<string, unknown> = {};
+      let feeUpdateApplied = false;
       // tagId = 替换语义（整体覆盖，空串=清空）；appendTagId = 追加语义（保留现有标签再并上新标签）。
       // appendTagId 传空串视为未请求，不触发标签改动。
       const appendTagId = item.appendTagId === undefined ? "" : String(item.appendTagId).trim();
@@ -996,7 +999,7 @@ export async function POST(req: NextRequest) {
           && currentSubtype !== "dividend_reinvest"
         );
         if (!feeSupported) {
-          return NextResponse.json({ ok: false, code: "FUND_FEE_NOT_SUPPORTED", error: "Selected record does not support fund fee updates" }, { status: 400 });
+          skippedFeeUnsupported += 1;
         }
 
         const cashReceiptLike = currentSubtype === "redeem" || currentSubtype === "switch_out";
@@ -1011,7 +1014,7 @@ export async function POST(req: NextRequest) {
 
         let requestedFee: number | null | undefined;
         let requestedFeeRate: number | null = null;
-        if (hasFeeUpdate && item.feeRate !== undefined) {
+        if (hasFeeUpdate && feeSupported && item.feeRate !== undefined) {
           const raw = typeof item.feeRate === "number" ? String(item.feeRate) : String(item.feeRate ?? "").trim();
           const baseRate = await getFundFeeRateByDate(fundAccountId, currentFundCode, feeEffectiveDate, feeType);
           const parsed = raw ? parseAmountUpdate(raw, Math.max(0, baseRate)) : 0;
@@ -1019,10 +1022,11 @@ export async function POST(req: NextRequest) {
           requestedFeeRate = parsed;
           await setFundFeeRateByDate(fundAccountId, currentFundCode, parsed, feeEffectiveDate, feeType);
           feeRateTouchedIds.add(id);
+          feeUpdateApplied = true;
           changed.push({ id, date: ymd(existing.date), oldValue: String(baseRate), newValue: String(parsed), field: "feeRate" });
         }
 
-        if (hasFeeUpdate && item.fundFee !== undefined) {
+        if (hasFeeUpdate && feeSupported && item.fundFee !== undefined) {
           const raw = typeof item.fundFee === "number" ? String(item.fundFee) : String(item.fundFee ?? "").trim();
           if (!raw) {
             requestedFee = null;
@@ -1033,6 +1037,7 @@ export async function POST(req: NextRequest) {
             requestedFee = parsed;
           }
           fundFeeTouchedIds.add(id);
+          feeUpdateApplied = true;
           changed.push({ id, date: ymd(existing.date), oldValue: String(Number(linkedFundTransaction?.fee ?? existing.fundFee ?? 0)), newValue: requestedFee == null ? "" : String(requestedFee), field: "fundFee" });
         }
 
@@ -1124,7 +1129,7 @@ export async function POST(req: NextRequest) {
       }
 
       const hasRecordDataUpdate = Object.keys(data).length > 0;
-      if (!hasRecordDataUpdate && !tagUpdateRequested && item.fundFee === undefined && item.feeRate === undefined) continue;
+      if (!hasRecordDataUpdate && !tagUpdateRequested && !feeUpdateApplied) continue;
 
       const result = hasRecordDataUpdate
         ? await prisma.txRecord.updateMany({
@@ -1172,7 +1177,7 @@ export async function POST(req: NextRequest) {
 
     updatedCount += directFundAmountUpdatedIds.size;
 
-    if (updatedCount === 0) {
+    if (updatedCount === 0 && skippedFeeUnsupported === 0) {
       return NextResponse.json(
         { ok: false, code: "RECORDS_NOT_FOUND", error: `未找到匹配的记录 (IDs: ${ids.slice(0, 3).join(", ")}${ids.length > 3 ? "..." : ""})` },
         { status: 404 }
@@ -1373,6 +1378,7 @@ export async function POST(req: NextRequest) {
       changed,
       notFoundIds: notFoundIds.length > 0 ? notFoundIds : undefined,
       skippedNoFlowSide: skippedNoFlowSide > 0 ? skippedNoFlowSide : undefined,
+      skippedFeeUnsupported: skippedFeeUnsupported > 0 ? skippedFeeUnsupported : undefined,
     });
   } catch (e) {
     const msg = e instanceof Error ? e.message : "更新失败";

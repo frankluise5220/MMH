@@ -2804,7 +2804,10 @@ export function FundShell(props: Props) {
 
     dispatchFinanceDataChanged({ reason: "fund-batch-update" });
 
-    const message = t("stockPanel.updatedCount", { count: data.updatedCount ?? 0 });
+    const message = [
+      t("stockPanel.updatedCount", { count: data.updatedCount ?? 0 }),
+      data.skippedFeeUnsupported ? t("fundShell.batch.skippedFeeUnsupported", { count: data.skippedFeeUnsupported }) : "",
+    ].filter(Boolean).join(" ");
 
     // 净值日期换了，净值 / 份额还是旧口径：这里问一次是否按新日期重新取净值并重算份额。
     if (field !== "fundConfirmDate" || !fillNavAction) return message;
