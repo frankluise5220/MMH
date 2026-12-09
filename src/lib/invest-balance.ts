@@ -471,12 +471,6 @@ export const computeInvestBalances = cache(
   });
   const allStockHoldings = await loadStockHoldingsForInvestSummary(stockAccountIds);
   const allPropertyAssets = await loadPropertyAssetsForInvestSummary(propertyAccountIds);
-  const stockCashBalanceByAccountId = stockAccountIds.length > 0
-    ? await getMaintainedAccountBalances(
-        stockAccountIds.map((id) => ({ id, kind: AccountKind.investment, investProductType: "stock" })),
-        ctx.hidFilter,
-      )
-    : new Map<string, number>();
 
   const productTypeByAccountId = new Map(accounts.map((account) => [account.id, account.investProductType]));
   const holdingsByAccountId = new Map<string, typeof allHoldings>();
@@ -643,12 +637,17 @@ export const computeInvestBalances = cache(
   }
 
   for (const acctId of stockAccountIds) {
-    const holdings = allStockHoldings.filter((holding) => holding.accountId === acctId);
-    const cashBalance = stockCashBalanceByAccountId.get(acctId) ?? 0;
-    const holdingMarketValue = holdings.reduce((sum, holding) => sum + toNumber(holding.marketValue), 0);
-    const holdingCost = holdings.reduce((sum, holding) => sum + toNumber(holding.cost), 0);
-    const marketValue = holdingMarketValue + cashBalance;
-    const totalCost = holdingCost + cashBalance;
+    // 股票账户只代表持仓：市值 / 成本都按未清仓的 StockHolding 汇总，
+    // 与股票视图表格里的「市值 / 成本」列同源同口径（2026-12-09 用户报障：
+    // 表头 ¥15,283,349.26、表里市值合计 ¥118,109.52）。
+    // 不能再叠加 Account.balance：那是账户流水折叠出来的历史残值，
+    // 证券现金另有同券商的「证券资金账户」独立记账，叠进来既不等于持仓市值、
+    // 也会和资金账户重复计入净资产。
+    const holdings = allStockHoldings.filter(
+      (holding) => holding.accountId === acctId && toNumber(holding.quantity) > 0.000001,
+    );
+    const marketValue = holdings.reduce((sum, holding) => sum + toNumber(holding.marketValue), 0);
+    const totalCost = holdings.reduce((sum, holding) => sum + toNumber(holding.cost), 0);
     result.set(acctId, { marketValue, totalCost, floatingPnL: marketValue - totalCost });
   }
 

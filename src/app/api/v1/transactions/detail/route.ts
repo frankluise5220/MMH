@@ -279,9 +279,11 @@ async function resolveAccountDisplayBalance(
 ) {
   if (isPureInvestmentAccount(account)) {
     const householdId = hidFilter.householdId;
-    if (!householdId) return toNumber(account.balance);
+    // 投资账户只有市值，没有余额（2026-12-09 用户口径）：`Account.balance`
+    // 对投资账户没有意义，不能当兜底值返回给表头 / 侧边栏。
+    if (!householdId) return 0;
     const balances = await computeInvestBalances({ hidFilter: { householdId }, householdId, user: null });
-    return balances.get(account.id)?.marketValue ?? toNumber(account.balance);
+    return balances.get(account.id)?.marketValue ?? 0;
   }
 
   if (account.kind === AccountKind.insurance) {
