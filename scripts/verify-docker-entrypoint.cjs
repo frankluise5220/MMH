@@ -134,7 +134,7 @@ for (const [name, compose] of [
   expect(/mem_limit:\s*\$\{MMH_APP_MEMORY_LIMIT:-1536m\}/.test(compose), `${name} must cap mmh-app memory by default.`);
   expect(/MMH_APP_MEMORY_LIMIT:\s*\$\{MMH_APP_MEMORY_LIMIT:-1536m\}/.test(compose), `${name} must pass the app memory limit into the health diagnostics.`);
   expect(/MMH_NODE_MAX_OLD_SPACE_MB:\s*\$\{MMH_NODE_MAX_OLD_SPACE_MB:-auto\}/.test(compose), `${name} must expose the auto Node old-space limit.`);
-  expect(/PG_POOL_MAX:\s*\$\{PG_POOL_MAX:-4\}/.test(compose), `${name} must expose a NAS-friendly PostgreSQL pool size.`);
+  expect(/PG_POOL_MAX:\s*\$\{PG_POOL_MAX:-16\}/.test(compose), `${name} must expose a NAS-friendly PostgreSQL pool size.`);
   expect(
     /healthcheck:/.test(compose) &&
       /\/api\/health/.test(compose) &&
@@ -162,7 +162,7 @@ expect(
 );
 expect(/MMH_APP_MEMORY_LIMIT="1536m"/.test(nasEnvExample), "NAS env.example must expose the Docker app memory limit.");
 expect(/MMH_NODE_MAX_OLD_SPACE_MB="auto"/.test(nasEnvExample), "NAS env.example must expose the auto Node old-space limit.");
-expect(/PG_POOL_MAX="4"/.test(nasEnvExample), "NAS env.example must expose the PostgreSQL pool size.");
+expect(/PG_POOL_MAX="16"/.test(nasEnvExample), "NAS env.example must expose the PostgreSQL pool size.");
 expect(
   /process\.memoryUsage/.test(healthRoute) &&
     /getHeapStatistics/.test(healthRoute) &&
@@ -170,6 +170,7 @@ expect(
     /freemem/.test(healthRoute) &&
     /constrainedMemory/.test(healthRoute) &&
     /getConfiguredPgPoolMax/.test(healthRoute) &&
+    /dbPool:\s*getPrismaPoolStats\(\)/.test(healthRoute) &&
     /runtime:\s*runtimeDiagnostics\(\)/.test(healthRoute) &&
     /status:\s*db === "ok" \? 200 : 503/.test(healthRoute),
   "/api/health must report runtime memory diagnostics without failing readiness solely on memory pressure.",
@@ -186,6 +187,11 @@ expect(
     /Number\.isInteger\(configured\) && configured > 0/.test(prismaDb) &&
     /max:\s*getConfiguredPgPoolMax\(\)/.test(prismaDb),
   "Prisma PostgreSQL pool size must use a validated NAS-friendly default when PG_POOL_MAX is absent or invalid.",
+);
+expect(
+  /function defaultPgPoolMax\(\)\s*\{\s*return 16;/.test(prismaDb) &&
+    /PG_MAX_LIFETIME_SECONDS \?\? 60/.test(prismaDb),
+  "Prisma PostgreSQL pool must default to 16 connections and recycle connections after 60s so stale sockets cannot squat the pool.",
 );
 
 expect(

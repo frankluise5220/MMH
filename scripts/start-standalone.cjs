@@ -147,7 +147,7 @@ function startStandaloneServer() {
     NODE_ENV: "production",
     PORT: process.env.PORT || "7777",
     HOSTNAME: process.env.HOSTNAME || "0.0.0.0",
-    PG_POOL_MAX: process.env.PG_POOL_MAX || "4",
+    PG_POOL_MAX: process.env.PG_POOL_MAX || "16",
   });
 
   const child = spawn(process.execPath, ["server.js"], {

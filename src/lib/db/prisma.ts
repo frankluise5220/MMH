@@ -14,14 +14,42 @@ const globalForPrisma = globalThis as unknown as {
  * 4 个连接瞬间被占满，同期的页面请求全部排在队尾并撞 `connectionTimeoutMillis`
  * （2026-11-20 生产现象：每 6 小时自动备份时全站 500 约 5 分钟）。
  * 提到 8 让备份与页面各有一半可用的连接，配合 backup.ts 里的大表串行化。
+ *
+ * 2026-12-09 再从 8 提到 16：开机自检会并行发起 auto-execute（Phase5 重算持仓
+ * 约 50s）、refresh-pending、行情刷新、逆回购回款、货基收益结转，8 条连接被这批
+ * 长事务占满后，页面首屏查询全部排到 `connectionTimeoutMillis` 才失败，表现为
+ * 整站卡死。16 条仍远低于 `max_connections=100`（还要给 psql/备份留余量）。
  */
 function defaultPgPoolMax() {
-  return 8;
+  return 16;
 }
 
 export function getConfiguredPgPoolMax() {
   const configured = Number(process.env.PG_POOL_MAX);
   return Number.isInteger(configured) && configured > 0 ? configured : defaultPgPoolMax();
+}
+
+/**
+ * 当前连接池占用（只读，给 /api/health 用）。
+ *
+ * `waiting` 是最关键的信号：它持续 > 0 意味着查询已经在排队等连接，页面开始变慢；
+ * 等满 `connectionTimeoutMillis` 就会整批报 `timeout exceeded when trying to connect`。
+ * SQLite 部署没有 pg 池，返回 null，健康接口按「不适用」处理。
+ */
+export function getPrismaPoolStats(): {
+  max: number;
+  total: number;
+  idle: number;
+  waiting: number;
+} | null {
+  const pool = globalForPrisma.prismaPool;
+  if (!pool) return null;
+  return {
+    max: getConfiguredPgPoolMax(),
+    total: pool.totalCount,
+    idle: pool.idleCount,
+    waiting: pool.waitingCount,
+  };
 }
 
 /**
@@ -114,9 +142,13 @@ function createClient(): PrismaClient {
      * 内 pg 直连只需 77ms，PG 侧也看不到任何来自应用的连接）。
      *
      * keepAlive 只能发现「对端已关闭」的连接；连接被中间设备静默丢弃时它探测不到，
-     * 所以必须再加一道「到期强制回收」：连接活过 5 分钟就在归还空闲时销毁重建。
+     * 所以必须再加一道「到期强制回收」：连接活过 1 分钟就在归还空闲时销毁重建。
+     *
+     * 从 5 分钟收紧到 1 分钟：生产上出现过「连接还在池里、实际已经不通」的状态，
+     * 期间所有查询都要白等到 `connectionTimeoutMillis` 才失败；1 分钟的窗口把这种
+     * 僵死状态限制在一分钟内，重建连接的开销（局域网握手）可以忽略。
      */
-    maxLifetimeSeconds: Number(process.env.PG_MAX_LIFETIME_SECONDS ?? 300),
+    maxLifetimeSeconds: Number(process.env.PG_MAX_LIFETIME_SECONDS ?? 60),
   });
   // 空闲连接被服务端/中间设备掐断时 pg 会在这里抛错；没有监听器会变成
   // unhandled 'error' 事件直接带走进程，日志里也看不到原因。

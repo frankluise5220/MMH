@@ -6,7 +6,7 @@
  * reports whether the process is up, whether the database answers a trivial
  * query, and lightweight runtime pressure signals for diagnostics.
  *
- * GET  200 { ok, status, version, time, db, uptimeSeconds, runtime } when ready
+ * GET  200 { ok, status, version, time, db, dbPool, uptimeSeconds, runtime } when ready
  * GET  503 { ok: false, status: "degraded", ... }                    when the DB probe fails
  */
 import { existsSync, readFileSync } from "node:fs";
@@ -14,7 +14,7 @@ import { freemem, totalmem } from "node:os";
 import path from "node:path";
 import { getHeapStatistics } from "node:v8";
 import { NextResponse } from "next/server";
-import { getConfiguredPgPoolMax, prisma } from "@/lib/db/prisma";
+import { getConfiguredPgPoolMax, getPrismaPoolStats, prisma } from "@/lib/db/prisma";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -214,6 +214,8 @@ export async function GET() {
     time: new Date().toISOString(),
     uptimeSeconds: Math.floor(process.uptime()),
     db,
+    // 连接池实时占用：waiting > 0 就是「页面开始排队」的现场证据。SQLite 部署为 null。
+    dbPool: getPrismaPoolStats(),
     runtime: runtimeDiagnostics(),
   };
   return NextResponse.json(body, {
