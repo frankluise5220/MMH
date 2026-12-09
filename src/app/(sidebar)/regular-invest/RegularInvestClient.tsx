@@ -5,6 +5,7 @@ import { ModalLayer } from "@/components/ModalLayer";
 import { FOLDER_TAB_STRIP, FolderTabRuler, folderTabClass, folderTabNeighbors } from "@/app/login/FolderTabs";
 
 import {
+  useCallback,
   useEffect,
   useMemo,
   useState,
@@ -12,6 +13,7 @@ import {
 } from "react";
 import { ChevronRight, Pause, Pencil, Play, RefreshCw, Square, Trash2, X } from "lucide-react";
 import { AdvancedDataTable, ROW_ACTION_BUTTON_BOX_CLASS, type AdvancedDataTableColumn, type AdvancedDataTableSortState } from "@/components/AdvancedDataTable";
+import { ResizableVerticalSplit } from "@/components/ResizableVerticalSplit";
 import { DateStepper } from "@/components/DateStepper";
 import {
   MultiSelectFilterDropdown,
@@ -91,6 +93,16 @@ function isSystemScheduledPlan(plan: RegularInvestPlanView): boolean {
   if (typeof plan.isSystemTask === "boolean") return plan.isSystemTask;
   // 旧回包兜底：贷款按角色判定，存款/债券三动作整类归系统。
   if (taskType === "loan_repayment") return plan.taskLoanPlanRole === "bill";
+  return taskType === "deposit_maturity"
+    || taskType === "deposit_interest_accrual"
+    || taskType === "deposit_interest_payout"
+    || taskType === "bond_maturity"
+    || taskType === "bond_interest_accrual"
+    || taskType === "bond_interest_payout";
+}
+
+/** 存款/债券三动作系统计划：仍允许手动改金额/执行日，其余只读系统计划（如房贷账单）不行。 */
+function isLotSystemPlanTaskType(taskType: ScheduledTaskType): boolean {
   return taskType === "deposit_maturity"
     || taskType === "deposit_interest_accrual"
     || taskType === "deposit_interest_payout"
@@ -375,7 +387,7 @@ const REGULAR_INVEST_COLUMN_WIDTHS: Record<RegularInvestColumnKey, number> = {
   cashAccount: 180,
   amount: 104,
   interval: 126,
-  status: 104,
+  status: 168,
   executedCount: 140,
 };
 
@@ -391,7 +403,7 @@ const REGULAR_INVEST_COLUMN_MIN_WIDTHS: Record<RegularInvestColumnKey, number> =
   cashAccount: 132,
   amount: 86,
   interval: 92,
-  status: 82,
+  status: 132,
   executedCount: 120,
 };
 const REGULAR_INVEST_MAIN_TABLE_MIN_WIDTH = REGULAR_INVEST_COLUMNS.reduce(
@@ -923,6 +935,8 @@ export function RegularInvestClient({
   const [deleteConfirm, setDeleteConfirm] = useState<{ planId: string; planName: string } | null>(null);
   const [editingRecord, setEditingRecord] = useState<any>(null);
   const [showEnded, setShowEnded] = useState(false);
+  // 工具栏「待执行 N」徽标的快捷筛选：点一下只看待执行计划，再点恢复。
+  const [onlyOverdue, setOnlyOverdue] = useState(false);
   const [selectedTypes, setSelectedTypes] = useState<string[]>([]);
   // 计划任务来源 FT 页签：user=用户计划任务（默认）/ system=系统计划任务。
   const [sourceTab, setSourceTab] = useState<PlanSourceTab>("user");
@@ -1189,6 +1203,27 @@ export function RegularInvestClient({
       window.alert(data.error || t("settings.fundApi.actionFailed"));
     }
   }
+
+  /** 「重新开始」：把该计划的下次执行日改为今天（服务端按业务时区落 date-only）。 */
+  const handleRestart = useCallback(async (planId: string) => {
+    const res = await fetch("/api/v1/regular-invest", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: planId, action: "restart" }),
+    });
+    const data = await res.json();
+    if (!data.ok) {
+      window.alert(data.error || t("settings.fundApi.actionFailed"));
+      return;
+    }
+    const updated = data.plan ?? {};
+    setPlans((prev) => prev.map((plan) => plan.id === planId
+      ? { ...plan, status: updated.status ?? plan.status, nextRunDate: updated.nextRunDate ?? plan.nextRunDate }
+      : plan));
+    setSelectedPlan((prev) => prev && prev.id === planId
+      ? { ...prev, status: updated.status ?? prev.status, nextRunDate: updated.nextRunDate ?? prev.nextRunDate }
+      : prev);
+  }, [t]);
 
   async function handleBatchExecute(planId: string) {
     const plan = plans.find((item) => item.id === planId);
@@ -1809,7 +1844,7 @@ export function RegularInvestClient({
     }));
   }, [accountFilterOptions, t]);
 
-  const filteredPlans = plans.filter((plan) => {
+  const baseFilteredPlans = plans.filter((plan) => {
     if (!showEnded && (plan.status === "stopped" || plan.status === "completed")) return false;
     if (selectedTypes.length > 0 && !selectedTypes.includes(getPlanDisplayTaskType(plan))) return false;
     if (selectedAccountIds.length > 0
@@ -1821,16 +1856,36 @@ export function RegularInvestClient({
   });
   const todayStart = new Date();
   todayStart.setHours(0, 0, 0, 0);
-  const overduePlans = filteredPlans.filter(
-    (plan) => plan.status === "active" && plan.nextRunDate && new Date(plan.nextRunDate).getTime() <= todayStart.getTime(),
-  );
+  const isOverduePlan = (plan: RegularInvestPlanView) =>
+    plan.status === "active" && !!plan.nextRunDate && new Date(plan.nextRunDate).getTime() <= todayStart.getTime();
+  // 徽标计数按当前（类型/账户/页签/隐藏已结束）筛选口径算；点徽标后作为最后一道快捷筛选收窄列表。
+  const overduePlans = baseFilteredPlans.filter(isOverduePlan);
+  const filteredPlans = onlyOverdue ? overduePlans : baseFilteredPlans;
   const sortedPlans = sortPlansByDefault(filteredPlans, t);
   const groupedPlans = groupPlans(sortedPlans, groupBy, t);
+
+  // 当前口径下已无待执行计划（例如切了页签/筛选）时自动撤销快捷筛选，
+  // 否则徽标消失、列表却空着，用户无从恢复。
+  useEffect(() => {
+    if (onlyOverdue && overduePlans.length === 0) setOnlyOverdue(false);
+  }, [onlyOverdue, overduePlans.length]);
 
   const toggleGroupCollapsed = (collapseKey: string) => {
     setCollapsedGroupKeys((prev) => prev.includes(collapseKey)
       ? prev.filter((key) => key !== collapseKey)
       : [...prev, collapseKey]);
+  };
+
+  /** 点「待执行 N」徽标过滤/恢复列表；被详情面板选中但不在结果里的计划顺手收起。 */
+  const toggleOverdueFilter = () => {
+    const next = !onlyOverdue;
+    setOnlyOverdue(next);
+    if (next && selectedPlan && !isOverduePlan(selectedPlan)) {
+      setSelectedPlan(null);
+      setPlanRecords([]);
+      setSelectedRecordIds(new Set());
+      setDetailTab("records");
+    }
   };
 
   const tableRows: RegularInvestDisplayRow[] = groupedPlans.flatMap((group, index) => {
@@ -2054,6 +2109,16 @@ export function RegularInvestClient({
                     {t("regularInvest.client.status.balanceBlocked")}
                   </span>
                 ) : null}
+                {row.plan.balanceBlocked && (!row.plan.isSystemTask || isLotSystemPlanTaskType(getPlanTaskType(row.plan))) ? (
+                  <button
+                    type="button"
+                    onClick={() => handleRestart(row.plan.id)}
+                    title={t("regularInvest.client.status.restartHint")}
+                    className="shrink-0 rounded px-1 py-0.5 text-[10px] font-medium text-indigo-600 hover:bg-indigo-50"
+                  >
+                    {t("regularInvest.client.status.restart")}
+                  </button>
+                ) : null}
               </span>
             );
           }
@@ -2065,19 +2130,13 @@ export function RegularInvestClient({
         },
       }))
     );
-  }, [t]);
+  }, [t, handleRestart]);
 
   function renderPlanActions(plan: RegularInvestPlanView) {
     // 存款/债券三动作系统计划（deposit_* / bond_*）都放开编辑（周期/金额/下一执行日），
     // 编辑后写 manualOverride 使手动值永久生效；房贷账单仍只读。
     const planTaskType = getPlanTaskType(plan);
-    const isLotSystemPlan =
-      planTaskType === "deposit_maturity" ||
-      planTaskType === "deposit_interest_accrual" ||
-      planTaskType === "deposit_interest_payout" ||
-      planTaskType === "bond_maturity" ||
-      planTaskType === "bond_interest_accrual" ||
-      planTaskType === "bond_interest_payout";
+    const isLotSystemPlan = isLotSystemPlanTaskType(planTaskType);
     if (plan.isSystemTask && !isLotSystemPlan) {
       return (
         <>
@@ -2225,7 +2284,15 @@ export function RegularInvestClient({
               （2026-10-25 用户要求「标签高度写死」；此前条是 `bottom-0` 铺满容器，靠卡片盖住
               往下的部分，容器比卡片高时就会露出灰底假页签）。容器这里**不给 `pt-10`**：
               流内页签条自己顶出卡片位置（见 FolderTabs 文件头第 1、2 条）。 */}
-          <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+          {/* 列表与执行记录用可拖拽分隔条分成上下两格（与基金持仓/交易明细同款）：
+              选中某条计划 → 下格出现该计划的执行记录；未选中 → 上格独占整块。 */}
+          <ResizableVerticalSplit
+            storageKey="mmh:regular-invest:split-height"
+            hasLowerPane={sourceTab !== "installment" && !!selectedPlan}
+            defaultUpperHeight={360}
+            stackOnMobile
+          >
+          <div className="relative flex h-full min-h-0 flex-col overflow-hidden">
             {/* 页签组的 stretch 变体本身带 `flex-1 basis-0`，条撑满 left-0 right-0 后两个页签会各占半屏，
                 所以逐个追加 `flex-none!` 把宽度收回到「文字 + px-4」（Tailwind v4 的 important 是后缀）。
                 宽度下限由 `FolderTabRuler` 的四字探针托住。条上现在**只有页签**：
@@ -2315,9 +2382,19 @@ export function RegularInvestClient({
                           {t("regularInvest.client.toolbarSummary", { total: filteredPlans.length, active: filteredPlans.filter((plan) => plan.status === "active").length })}
                         </span>
                         {overduePlans.length > 0 ? (
-                          <span className="whitespace-nowrap rounded-full bg-orange-50 px-2 py-0.5 text-xs font-medium text-orange-600">
+                          <button
+                            type="button"
+                            onClick={toggleOverdueFilter}
+                            aria-pressed={onlyOverdue}
+                            title={t("regularInvest.client.overdueFilterHint")}
+                            className={`cursor-pointer whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium transition-colors ${
+                              onlyOverdue
+                                ? "bg-orange-500 text-white hover:bg-orange-600"
+                                : "bg-orange-50 text-orange-600 hover:bg-orange-100"
+                            }`}
+                          >
                             {t("regularInvest.client.overdue", { count: overduePlans.length })}
-                          </span>
+                          </button>
                         ) : null}
                         {sourceTab === "system" ? (
                           <span className="whitespace-nowrap rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-500">
@@ -2345,7 +2422,7 @@ export function RegularInvestClient({
                   )}
                 </div>
               </div>
-            <div className={`${selectedPlan ? "min-h-[240px] flex-1 border-b border-slate-200 bg-[#fbfaf7]" : "min-h-0 flex-1 bg-[#fbfaf7]"}`}>
+            <div className="min-h-0 flex-1 bg-[#fbfaf7]">
               {sourceTab === "installment" ? (
                 // 只读：没有行点击、没有操作列 —— 分期的撤销与修改必须回到账单视图/原消费，
                 // 否则会出现"在这里删掉一期，分期计划却还活着"的两头不一致。
@@ -2389,9 +2466,11 @@ export function RegularInvestClient({
                 />
               )}
             </div>
+            </div>
+            </div>
 
             {sourceTab !== "installment" && selectedPlan && (
-              <div className="flex h-80 shrink-0 flex-col bg-slate-50">
+              <div className="panel-surface flex h-full min-h-0 flex-col overflow-hidden">
                 <div className="flex h-10 shrink-0 items-center justify-between border-b border-slate-100 bg-white px-4">
                   <div className="flex min-w-0 items-center gap-3">
                     <div className="truncate text-xs font-semibold text-slate-700">
@@ -2511,8 +2590,7 @@ export function RegularInvestClient({
                 </div>
               </div>
             )}
-            </div>
-          </div>
+          </ResizableVerticalSplit>
         </div>
       </div>
 

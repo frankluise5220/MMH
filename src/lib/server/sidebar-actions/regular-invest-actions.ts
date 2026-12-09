@@ -210,6 +210,16 @@ async function createRegularInvest(formData: FormData) {
 
   try {
     await prisma.$transaction(async (tx) => {
+      // 计划行费率镜像右侧费率面板；表单默认 0 不算用户显式清零。
+      const configuredRateRow = isFundTask && accountId && fundCode
+        ? await tx.fundFeeRate.findFirst({
+            where: { accountId, fundCode, feeType: "buy" },
+            orderBy: { effectiveDate: "desc" },
+          })
+        : null;
+      const configuredRate = configuredRateRow?.rate ? Number(configuredRateRow.rate) : 0;
+      const planFeeRate = feeRate != null && Number.isFinite(feeRate) && feeRate > 0 ? feeRate : configuredRate;
+
       await tx.regularInvestPlan.create({
         data: {
           accountId,
@@ -233,7 +243,7 @@ async function createRegularInvest(formData: FormData) {
           endDate: endDate && Number.isFinite(endDate.getTime()) ? endDate : null,
           totalRuns: totalRuns && Number.isFinite(totalRuns) && totalRuns > 0 ? totalRuns : null,
           status: RegularInvestStatus.active,
-          feeRate: isFundTask && feeRate != null && Number.isFinite(feeRate) ? feeRate : isFundTask ? null : 0,
+          feeRate: isFundTask ? planFeeRate : 0,
           memo: encodeScheduledTaskMemo({
             type: taskType,
             title: fundName,
@@ -258,11 +268,13 @@ async function createRegularInvest(formData: FormData) {
       });
 
       // Keep the canonical confirm-days and fee-rate stores in sync (matching the API route)
-      const newRate = feeRate != null && Number.isFinite(feeRate) ? feeRate : 0;
+      const newRate = feeRate != null && Number.isFinite(feeRate) ? feeRate : null;
       if (isFundTask && accountId && fundCode) {
-        // 只在表单显式给出时写入；设置页锁定过的行自动跳过。
+        // 只在表单显式给出正费率时写入；表单默认显示的 0 不能覆盖右侧费率面板的配置。
         await setFundDateRuleAutoInTx(tx, accountId, fundCode, { days: confirmDays, arrivalDays });
-        await setFundFeeRateByDateInTx(tx, accountId, fundCode, newRate, startDate, "buy");
+        if (newRate != null && newRate > 0) {
+          await setFundFeeRateByDateInTx(tx, accountId, fundCode, newRate, startDate, "buy");
+        }
       }
     });
 
@@ -700,6 +712,20 @@ async function updateRegularInvest(formData: FormData) {
     if (isFundTask && accountId && fundCode) {
       // 设置页锁定过的行只读：这里静默跳过即可（表单已按锁定态置灰）。
       await setFundDateRuleAuto(accountId, fundCode, { days: nextConfirmDays, arrivalDays: nextArrivalDays }).catch(() => {});
+      const parsedFeeRate = feeRateRaw ? parseFloat(feeRateRaw) : NaN;
+      if (!(Number.isFinite(parsedFeeRate) && parsedFeeRate > 0)) {
+        const configured = await prisma.fundFeeRate.findFirst({
+          where: { accountId, fundCode, feeType: "buy" },
+          orderBy: { effectiveDate: "desc" },
+        });
+        const configuredRate = configured?.rate ? Number(configured.rate) : 0;
+        if (configuredRate > 0) {
+          await prisma.regularInvestPlan.update({
+            where: { id: planId },
+            data: { feeRate: configuredRate },
+          });
+        }
+      }
     }
 
     // Client-side handles page refresh

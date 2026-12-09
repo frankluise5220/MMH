@@ -4,7 +4,7 @@ import { IntervalUnit, RegularInvestStatus } from "@prisma/client";
 import { recalcFundPositions } from "@/lib/fund/recalcPosition";
 import { recalcAndSaveAccountBalance } from "@/lib/server/account-balance";
 import { getFundDateContext, normalizeNonNegativeDays, setFundDateRuleAuto, setFundDateRuleAutoInTx, withFundDateRules } from "@/lib/fund/confirmDays";
-import { setFundFeeRate, setFundFeeRateInTx } from "@/lib/fund/feeRate";
+import { getFundFeeRate, setFundFeeRate, setFundFeeRateInTx } from "@/lib/fund/feeRate";
 import { getFundProfileNameMap, normalizeFundDisplayName, resolveFundName } from "@/lib/fund/fundProfile";
 import { getHouseholdScope } from "@/lib/server/household-scope";
 import { decodeScheduledTaskMemo, encodeScheduledTaskMemo, getLoanScheduledPlanRole, isSystemManagedScheduledTask, normalizeScheduledTaskType, scheduledTaskTypeLabel } from "@/lib/scheduled-task";
@@ -13,6 +13,7 @@ import { ACTIVE_LIABILITY_EPSILON } from "@/lib/server/liability-view-data";
 import { calcInitialScheduledRunDate as calcInitialRunDate, calcResumedScheduledRunDate as calcResumedRunDate, skipWeekend } from "@/lib/scheduled-task-date";
 import { deriveRegularInvestNextRunDate } from "@/lib/server/regular-invest-plan";
 import { allowsZeroAnnualRateRepaymentMethod, normalizeLoanRepaymentMethod } from "@/lib/loan-repayment";
+import { businessTodayUtcStart } from "@/lib/date-utils";
 
 /**
  * /api/v1/regular-invest
@@ -332,8 +333,21 @@ export async function POST(req: NextRequest) {
 
     const safeConfirmDays = confirmDays != null ? normalizeNonNegativeDays(confirmDays, 0) : null;
     const safeArrivalDays = arrivalDays != null ? normalizeNonNegativeDays(arrivalDays, 2) : null;
+    const requestedFeeRate = feeRate != null ? Number(feeRate) : NaN;
 
     const createdPlan = await prisma.$transaction(async (tx) => {
+      // 计划行里的费率要跟右侧费率面板保持一致；表单默认显示的 0 只是「沿用配置」。
+      const configuredRateRow = isFundTask && effectiveAccountId && fundCode
+        ? await tx.fundFeeRate.findFirst({
+            where: { accountId: effectiveAccountId, fundCode, feeType: "buy" },
+            orderBy: { effectiveDate: "desc" },
+          })
+        : null;
+      const configuredRate = configuredRateRow?.rate ? Number(configuredRateRow.rate) : 0;
+      const planFeeRate = Number.isFinite(requestedFeeRate) && requestedFeeRate > 0
+        ? requestedFeeRate
+        : configuredRate;
+
       const plan = await tx.regularInvestPlan.create({
         data: {
           householdId,
@@ -359,7 +373,7 @@ export async function POST(req: NextRequest) {
           executedRuns: 0,
           nextRunDate: initialRunDate,
           status: RegularInvestStatus.active,
-          feeRate: feeRate != null ? parseFloat(feeRate) : null,
+          feeRate: isFundTask ? planFeeRate : null,
           memo: encodeScheduledTaskMemo({
             type: scheduledTaskType,
             title: taskTitle,
@@ -387,10 +401,10 @@ export async function POST(req: NextRequest) {
         await setFundDateRuleAutoInTx(tx, effectiveAccountId, fundCode, { days: safeConfirmDays, arrivalDays: safeArrivalDays });
       }
 
-      // Update the fee rate table
-      const newRate = feeRate != null ? parseFloat(feeRate) : 0;
-      if (isFundTask && effectiveAccountId && fundCode) {
-        await setFundFeeRateInTx(tx, effectiveAccountId, fundCode, newRate);
+      // 只有显式给出正费率时才同步全局费率表。表单里的 0/空值通常只是「沿用右侧配置」
+      // 的默认显示，若在这里写成 0，会把用户在基金费率面板设置好的申购费用覆盖掉。
+      if (isFundTask && effectiveAccountId && fundCode && Number.isFinite(requestedFeeRate) && requestedFeeRate > 0) {
+        await setFundFeeRateInTx(tx, effectiveAccountId, fundCode, requestedFeeRate);
       }
 
       // Do not pre-generate transaction entries; wait for the "batch generate" button
@@ -570,6 +584,16 @@ export async function PUT(req: NextRequest) {
       });
       // Client-side handles page refresh
       return NextResponse.json({ ok: true, plan, message: "计划任务已终止" });
+    }
+
+    // 「重新开始」：把下次执行日拉回业务时区的今天。用于因余额不足/落后多期而
+    // 卡住的失败计划——从今天起重新进入待执行队列，不回补错过的历史周期。
+    if (action === "restart") {
+      const plan = await prisma.regularInvestPlan.update({
+        where: { id },
+        data: { nextRunDate: businessTodayUtcStart() },
+      });
+      return NextResponse.json({ ok: true, plan, message: "计划任务已重新开始" });
     }
 
     // Regular update
@@ -806,7 +830,8 @@ export async function PUT(req: NextRequest) {
     }
     if (endDate != null) updateData.endDate = parsedEndDate;
     if (totalRuns != null) updateData.totalRuns = totalRuns ? parseInt(totalRuns) : null;
-    if (feeRate != null) updateData.feeRate = parseFloat(feeRate);
+    const parsedFeeRate = feeRate != null ? Number(feeRate) : NaN;
+    if (Number.isFinite(parsedFeeRate)) updateData.feeRate = parsedFeeRate;
     if (cashAccountId != null) {
       updateData.cashAccountId = cashAccountId || null;
       // Update the cash account name
@@ -881,7 +906,7 @@ export async function PUT(req: NextRequest) {
       return NextResponse.json({ ok: true, plan });
     }
 
-    const plan = await prisma.regularInvestPlan.update({
+    let plan = await prisma.regularInvestPlan.update({
       where: { id },
       // 存款/债券系统计划被手动编辑后置 manualOverride：自愈（ensureDepositPlansForLot /
       // ensureBondPlansForLot）不再用存单条款覆盖用户改过的金额/周期/下次执行日。
@@ -896,8 +921,19 @@ export async function PUT(req: NextRequest) {
     if (isFundTask && effectiveAccountId && effectiveRuleFundCode) {
       await setFundDateRuleAuto(effectiveAccountId, effectiveRuleFundCode, { days: confirmDays, arrivalDays });
     }
-    if (isFundTask && feeRate != null && effectiveAccountId && effectiveRuleFundCode) {
-      await setFundFeeRate(effectiveAccountId, effectiveRuleFundCode, parseFloat(feeRate));
+    // 右侧费率面板是全局费率的真源；计划表单里的 0/空值不应把它清掉。
+    if (isFundTask && Number.isFinite(parsedFeeRate) && parsedFeeRate > 0 && effectiveAccountId && effectiveRuleFundCode) {
+      await setFundFeeRate(effectiveAccountId, effectiveRuleFundCode, parsedFeeRate);
+    }
+    // 右侧费率面板是全局费率的真源；计划行也应显示同一个值，而不是表单默认的 0。
+    if (isFundTask && !(Number.isFinite(parsedFeeRate) && parsedFeeRate > 0) && effectiveAccountId && effectiveRuleFundCode) {
+      const configuredRate = await getFundFeeRate(effectiveAccountId, effectiveRuleFundCode, "buy");
+      if (configuredRate > 0) {
+        plan = await prisma.regularInvestPlan.update({
+          where: { id },
+          data: { feeRate: configuredRate },
+        });
+      }
     }
 
     // 计划表不再保存 T+N：返回前按确认库补成当前规则值。

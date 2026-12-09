@@ -7,7 +7,7 @@ import { getFundProfileNameMap, normalizeFundDisplayName, resolveFundName } from
 import { createFundTransactionWithCashFlows } from "@/lib/fund/transactions";
 import { recalcAndSaveAccountBalance } from "@/lib/server/account-balance";
 import { fundArrivalDate, fundConfirmDate, getFundDateContext } from "@/lib/fund/confirmDays";
-import { getFundFeeRateByDate } from "@/lib/fund/feeRate";
+import { getFundFeeRate, getFundFeeRateByDate } from "@/lib/fund/feeRate";
 import { formatDateUtc, businessDayStartUtc, todayDateBusinessYmd } from "@/lib/date-utils";
 import { logger } from "@/lib/logger";
 import { getHouseholdScope } from "@/lib/server/household-scope";
@@ -30,6 +30,7 @@ import { autoAccrueBondPeriodicInterestForLot } from "@/lib/server/bond-auto-int
 import { resolveCategorySnapshot } from "@/lib/default-categories";
 import { ENTRY_ORIGIN_SCHEDULED_TASK } from "@/lib/transaction-semantics";
 import { acquireScheduledTaskPlanLock } from "@/lib/server/scheduled-task-lock";
+import { runExclusive } from "@/lib/server/interest-accrual";
 import {
   resolveScheduledTaskBalanceBlocks,
   scheduledTaskBalanceBlockReason,
@@ -459,15 +460,22 @@ async function executeAutoExecuteRound(householdId: string, now: Date): Promise<
     });
     const latestNavDateByFund = buildLatestNavDateMap(latestNavDateRows);
 
-    const feeRateKeys = [...new Set(execs.map(e => `${e.plan.accountId}:${e.plan.fundCode}`))];
+    // 费率按每一期的确认日取，不能用「今天」覆盖补录的历史执行；按
+    // account:fund:confirmDate 去重，避免历史多期重复查库。
+    const feeRateKey = (e: (typeof execs)[number]) => `${e.plan.accountId}:${e.plan.fundCode}:${e.confirmDateStr}`;
+    const feeRateKeys = [...new Set(execs.map(feeRateKey))];
     const feeRateMap = new Map<string, number>();
     for (const key of feeRateKeys) {
-      const [acctId, code] = key.split(":");
-      const rate = await getFundFeeRateByDate(acctId, code, new Date(), "buy");
+      const [acctId, code, confirmDateStr] = key.split(":");
+      const confirmDate = new Date(`${confirmDateStr}T00:00:00.000Z`);
+      let rate = await getFundFeeRateByDate(acctId, code, confirmDate, "buy");
+      if (rate === 0) {
+        rate = await getFundFeeRate(acctId, code, "buy");
+      }
       feeRateMap.set(key, rate / 100);
     }
     for (const e of execs) {
-      const fr = feeRateMap.get(`${e.plan.accountId}:${e.plan.fundCode}`) ?? 0;
+      const fr = feeRateMap.get(feeRateKey(e)) ?? 0;
       e.feeRate = fr;
       e.feeAmount = fr > 0 ? e.amountNum * fr : 0;
     }
@@ -804,78 +812,120 @@ export async function POST() {
     const now = new Date();
     const maxRounds = Math.max(1, Number(process.env.MMH_AUTO_EXECUTE_MAX_ROUNDS ?? 12) || 12);
 
-    // 存款计划任务不在自动执行入口自愈：用户手动删除的计划必须保持删除状态。
-    // 只有新建/编辑存款交易、或续存生成新存单时，业务写入路径才会显式同步计划。
+    // 同一账簿同时只跑一轮：开机自检在多标签页/多设备上会并发进来，每个请求都完整
+    // 跑一遍执行与 Phase5 重算持仓，几条 50–60s 的事务同时占着连接池，别的接口就
+    // 只能排队到超时。后到的请求直接返回 busy（ok:true、计数全 0），客户端当成功处理。
+    return await runExclusive<NextResponse>(
+      `regular-invest-auto-execute:${householdId}`,
+      () => executeAutoExecuteRequest({ householdId, now, maxRounds }),
+      () => {
+        logger.info("auto-execute 已有执行中的轮次，跳过本次请求", "auto-execute");
+        return NextResponse.json({
+          ok: true,
+          busy: true,
+          message: "定时任务正在执行，本次请求已跳过",
+          executedCount: 0,
+          skippedCount: 0,
+          completedCount: 0,
+          skippedPaused: 0,
+          skippedGap: 0,
+          navFilled: 0,
+          blockedCount: 0,
+          blockedPlanIds: [],
+          rounds: 0,
+          details: [],
+        });
+      },
+    );
+  } catch (e) {
+    return NextResponse.json({ ok: false, code: "AUTO_EXECUTE_FAILED", error: e instanceof Error ? e.message : "执行失败" }, { status: 500 });
+  }
+}
 
-    // 债券计划行自愈：bond 债单的到期/付息提醒行随债单条款刷新（只补齐/刷新，不执行）。
-    await ensureBondPlansForHousehold({ householdId }).catch(() => {});
+async function executeAutoExecuteRequest(params: { householdId: string; now: Date; maxRounds: number }) {
+  const { householdId, now, maxRounds } = params;
 
-    const aggregated = {
+  // 存款计划任务不在自动执行入口自愈：用户手动删除的计划必须保持删除状态。
+  // 只有新建/编辑存款交易、或续存生成新存单时，业务写入路径才会显式同步计划。
+
+  // 债券计划行自愈：bond 债单的到期/付息提醒行随债单条款刷新（只补齐/刷新，不执行）。
+  await ensureBondPlansForHousehold({ householdId }).catch(() => {});
+
+  // 没有任何到期计划时整轮直接结束：下面的轮次虽然会在 Phase1 空跑返回，但
+  // 每次调用仍要扫一遍计划表并读时区，开机自检高频触发时没必要付这份开销。
+  if (!(await hasMoreDuePlans(householdId, now))) {
+    return NextResponse.json({
+      ok: true,
+      busy: false,
+      message: "没有到期的计划任务",
       executedCount: 0,
       skippedCount: 0,
       completedCount: 0,
       skippedPaused: 0,
       skippedGap: 0,
       navFilled: 0,
-      details: [] as AutoExecuteRoundDetail[],
-    };
-    const blockedPlanIds = new Set<string>();
-
-    let rounds = 0;
-    let moreDue = true;
-    while (rounds < maxRounds && moreDue) {
-      rounds += 1;
-      const result = await executeAutoExecuteRound(householdId, now);
-      if (!result.ok) {
-        return NextResponse.json({ ok: false, code: "AUTO_EXECUTE_FAILED", error: result.error ?? "执行失败" }, { status: 500 });
-      }
-      aggregated.executedCount += result.executedCount;
-      aggregated.skippedCount += result.skippedCount;
-      aggregated.completedCount += result.completedCount;
-      aggregated.skippedPaused += result.skippedPaused;
-      aggregated.skippedGap += result.skippedGap;
-      aggregated.navFilled += result.navFilled;
-      aggregated.details.push(...result.details);
-      for (const planId of result.blockedPlanIds) blockedPlanIds.add(planId);
-      moreDue = result.hasMoreDue;
-      // A blocked plan never advances its cursor, while `hasMoreDue` only asks "is any
-      // active plan still due?" — so it stays true and would spin the catch-up rounds up
-      // to maxRounds. When a round booked nothing and balance blocks are the only reason
-      // it had work left, there is no catch-up space left: stop. The next automatic run
-      // picks the plan up as soon as the balance is topped up.
-      if (
-        result.blockedPlanIds.length > 0 &&
-        result.executedCount === 0 &&
-        result.completedCount === 0
-      ) {
-        moreDue = false;
-      }
-    }
-
-    const gapText = aggregated.skippedGap > 0
-      ? `${aggregated.skippedPaused > 0 ? "，" : "（无净值 "}${aggregated.skippedGap}`
-      : "";
-    const pauseText = aggregated.skippedPaused > 0 ? `（暂停申购 ${aggregated.skippedPaused}` : "";
-    const closeParen = aggregated.skippedPaused + aggregated.skippedGap > 0 ? "）" : "";
-
-    // The blocked count is reported as data only: the human-readable "N tasks failed on
-    // an insufficient balance" line is rendered by the clients from `blockedCount` through
-    // their own i18n copy (this response must not add new user-facing Chinese text).
-    return NextResponse.json({
-      ok: true,
-      message: `执行完成：共 ${rounds} 轮，生成 ${aggregated.executedCount} 条记录，${aggregated.skippedCount} 条计划已跳过${pauseText}${gapText}${closeParen}，${aggregated.completedCount} 条已完成`,
-      executedCount: aggregated.executedCount,
-      skippedCount: aggregated.skippedCount,
-      completedCount: aggregated.completedCount,
-      skippedPaused: aggregated.skippedPaused,
-      skippedGap: aggregated.skippedGap,
-      navFilled: aggregated.navFilled,
-      blockedCount: blockedPlanIds.size,
-      blockedPlanIds: [...blockedPlanIds],
-      rounds,
-      details: aggregated.details,
+      blockedCount: 0,
+      blockedPlanIds: [],
+      rounds: 0,
+      details: [],
     });
-  } catch (e) {
-    return NextResponse.json({ ok: false, code: "AUTO_EXECUTE_FAILED", error: e instanceof Error ? e.message : "执行失败" }, { status: 500 });
   }
+
+  const aggregated = {
+    executedCount: 0,
+    skippedCount: 0,
+    completedCount: 0,
+    skippedPaused: 0,
+    skippedGap: 0,
+    navFilled: 0,
+    details: [] as AutoExecuteRoundDetail[],
+  };
+  const blockedPlanIds = new Set<string>();
+
+  let rounds = 0;
+  let moreDue = true;
+  while (rounds < maxRounds && moreDue) {
+    rounds += 1;
+    const result = await executeAutoExecuteRound(householdId, now);
+    if (!result.ok) {
+      return NextResponse.json({ ok: false, code: "AUTO_EXECUTE_FAILED", error: result.error ?? "执行失败" }, { status: 500 });
+    }
+    aggregated.executedCount += result.executedCount;
+    aggregated.skippedCount += result.skippedCount;
+    aggregated.completedCount += result.completedCount;
+    aggregated.skippedPaused += result.skippedPaused;
+    aggregated.skippedGap += result.skippedGap;
+    aggregated.navFilled += result.navFilled;
+    aggregated.details.push(...result.details);
+    for (const planId of result.blockedPlanIds) blockedPlanIds.add(planId);
+    // `hasMoreDue` 只说明「还有到期的计划行」，并不代表再跑一轮会有进展。余额不足、
+    // 净值当日未公布这类原因在同一个请求里不会自行恢复，接下来几轮只会把净值接口
+    // （约 10s）和重算持仓（约 50s）再走一遍。一轮下来没有落账、没有完成、也没补到
+    // 净值，就停下；下一次自动执行再把它们捡起来。
+    moreDue = result.hasMoreDue && (result.executedCount > 0 || result.completedCount > 0 || result.navFilled > 0);
+  }
+
+  const gapText = aggregated.skippedGap > 0
+    ? `${aggregated.skippedPaused > 0 ? "，" : "（无净值 "}${aggregated.skippedGap}`
+    : "";
+  const pauseText = aggregated.skippedPaused > 0 ? `（暂停申购 ${aggregated.skippedPaused}` : "";
+  const closeParen = aggregated.skippedPaused + aggregated.skippedGap > 0 ? "）" : "";
+
+  // The blocked count is reported as data only: the human-readable "N tasks failed on
+  // an insufficient balance" line is rendered by the clients from `blockedCount` through
+  // their own i18n copy (this response must not add new user-facing Chinese text).
+  return NextResponse.json({
+    ok: true,
+    message: `执行完成：共 ${rounds} 轮，生成 ${aggregated.executedCount} 条记录，${aggregated.skippedCount} 条计划已跳过${pauseText}${gapText}${closeParen}，${aggregated.completedCount} 条已完成`,
+    executedCount: aggregated.executedCount,
+    skippedCount: aggregated.skippedCount,
+    completedCount: aggregated.completedCount,
+    skippedPaused: aggregated.skippedPaused,
+    skippedGap: aggregated.skippedGap,
+    navFilled: aggregated.navFilled,
+    blockedCount: blockedPlanIds.size,
+    blockedPlanIds: [...blockedPlanIds],
+    rounds,
+    details: aggregated.details,
+  });
 }
