@@ -70,7 +70,7 @@ type EntryBusinessLinkSummaryRow = {
   } | null;
   InsuranceTransaction?: { id: string; deletedAt?: Date | null } | null;
   WealthTransaction?: { id: string; deletedAt?: Date | null } | null;
-  BondTransaction?: { id: string; deletedAt?: Date | null } | null;
+  BondTransaction?: { id: string; deletedAt?: Date | null; instrumentKind?: string | null } | null;
   DepositTransaction?: { id: string; deletedAt?: Date | null } | null;
   PreciousMetalTransaction?: { id: string; deletedAt?: Date | null } | null;
   StockTransaction?: {
@@ -150,7 +150,7 @@ export const entryBusinessLinkSummaryInclude = {
       },
       InsuranceTransaction: { select: { id: true, deletedAt: true } },
       WealthTransaction: { select: { id: true, deletedAt: true } },
-      BondTransaction: { select: { id: true, deletedAt: true } },
+      BondTransaction: { select: { id: true, deletedAt: true, instrumentKind: true } },
       DepositTransaction: { select: { id: true, deletedAt: true } },
       PreciousMetalTransaction: { select: { id: true, deletedAt: true } },
       StockTransaction: { select: STOCK_TRANSACTION_SUMMARY_SELECT },
@@ -186,7 +186,7 @@ export const entryBusinessLinkSummaryInclude = {
       },
       InsuranceTransaction: { select: { id: true, deletedAt: true } },
       WealthTransaction: { select: { id: true, deletedAt: true } },
-      BondTransaction: { select: { id: true, deletedAt: true } },
+      BondTransaction: { select: { id: true, deletedAt: true, instrumentKind: true } },
       DepositTransaction: { select: { id: true, deletedAt: true } },
       PreciousMetalTransaction: { select: { id: true, deletedAt: true } },
       StockTransaction: { select: STOCK_TRANSACTION_SUMMARY_SELECT },
@@ -410,10 +410,12 @@ export async function upsertEntryBusinessCashFlowLink(
   return linkId;
 }
 
-export function entryBusinessTypeLabel(type: EntryBusinessType | string) {
+export function entryBusinessTypeLabel(type: EntryBusinessType | string, instrumentKind?: string | null) {
   if (type === "insurance") return "保险交易";
   if (type === "wealth") return "理财交易";
-  if (type === "bond") return "债券交易";
+  // 逆回购在账务上复用债券表，但用户视角它长在股票（证券）账户里，
+  // 关联/删除提示不能写「债券交易」（同 bond-entry-display 的口径）。
+  if (type === "bond") return instrumentKind === "repo" ? "逆回购" : "债券交易";
   if (type === "deposit") return "存款交易";
   if (type === "metal") return "贵金属交易";
   if (type === "stock") return "股票交易";
@@ -427,7 +429,30 @@ export function buildEntryBusinessLinkSummary(entry: {
   EntryBusinessLinkBusiness?: EntryBusinessLinkSummaryRow[] | null;
 }) {
   const uniqueRows = new Map<string, EntryBusinessLinkSummaryRow>();
-  for (const row of [...(entry.EntryBusinessLinkCash ?? []), ...(entry.EntryBusinessLinkBusiness ?? [])]) {
+  const allRows = [...(entry.EntryBusinessLinkCash ?? []), ...(entry.EntryBusinessLinkBusiness ?? [])];
+  // 与删除影响面同一口径：已有真实 business 关联的资金腿，忽略补写的 legacy_combined_record，
+  // 否则同一笔会同时报「债券交易」和「逆回购」两条、关联计数也翻倍。
+  const realBusinessCashIds = new Set(
+    allRows
+      .filter(
+        (row) =>
+          row.linkType !== "legacy_combined_record" &&
+          Boolean(
+            row.fundTransactionId ||
+              row.insuranceTransactionId ||
+              row.wealthTransactionId ||
+              row.bondTransactionId ||
+              row.depositTransactionId ||
+              row.preciousMetalTransactionId ||
+              row.stockTransactionId ||
+              row.propertyTransactionId ||
+              row.businessEntryId,
+          ),
+      )
+      .map((row) => row.cashEntryId ?? ""),
+  );
+  for (const row of allRows) {
+    if (row.cashEntryId && realBusinessCashIds.has(row.cashEntryId) && row.linkType === "legacy_combined_record") continue;
     if (row.cashEntryId && (!row.CashEntry || row.CashEntry.deletedAt)) continue;
     if (row.businessEntryId && (!row.BusinessEntry || row.BusinessEntry.deletedAt)) continue;
     if (row.fundTransactionId && (!row.FundTransaction || row.FundTransaction.deletedAt)) continue;
@@ -452,7 +477,13 @@ export function buildEntryBusinessLinkSummary(entry: {
     const key = `${row.cashEntryId ?? ""}:${targetId}:${row.linkType ?? ""}`;
     uniqueRows.set(key, row);
   }
-  const labels = Array.from(new Set(Array.from(uniqueRows.values()).map((row) => entryBusinessTypeLabel(row.businessType))));
+  const labels = Array.from(
+    new Set(
+      Array.from(uniqueRows.values()).map((row) =>
+        entryBusinessTypeLabel(row.businessType, row.BondTransaction?.instrumentKind),
+      ),
+    ),
+  );
   const fundAccountLink = Array.from(uniqueRows.values()).find((row) => row.FundTransaction?.fundAccountId);
   return {
     businessLinkCount: uniqueRows.size,
@@ -518,7 +549,7 @@ export async function listEntryBusinessDeleteImpacts(
     FundTransaction: { select: { id: true, deletedAt: true, source: true } },
     InsuranceTransaction: { select: { id: true, deletedAt: true } },
     WealthTransaction: { select: { id: true, deletedAt: true } },
-    BondTransaction: { select: { id: true, deletedAt: true } },
+    BondTransaction: { select: { id: true, deletedAt: true, instrumentKind: true } },
     DepositTransaction: { select: { id: true, deletedAt: true } },
     PreciousMetalTransaction: { select: { id: true, deletedAt: true } },
     StockTransaction: { select: { id: true, deletedAt: true } },
@@ -557,10 +588,20 @@ export async function listEntryBusinessDeleteImpacts(
     }
   }
 
+  // 分段落账的业务单本身已有真实 business 关联；补写的 legacy_combined_record 只指向
+  // TxRecord 自己，拿不到业务细分（逆回购的 instrumentKind），留着会盖掉真实标签，
+  // 也会让「只删资金腿」把分段记录误判成遗留合并行。按资金腿去重：有真实关联时忽略遗留行。
+  const legsWithRealBusiness = new Set(
+    rows
+      .filter((row) => row.linkType !== "legacy_combined_record" && businessTargetIdOf(row))
+      .map((row) => row.cashEntryId ?? ""),
+  );
+
   const unique = new Map<string, EntryBusinessDeleteImpact>();
   for (const row of rows) {
     if (row.cashEntryId && !row.CashEntry) continue;
     if (!row.cashEntryId) continue;
+    if (row.linkType === "legacy_combined_record" && legsWithRealBusiness.has(row.cashEntryId)) continue;
     if (row.businessEntryId && (!row.BusinessEntry || row.BusinessEntry.deletedAt)) continue;
     if (row.fundTransactionId && (!row.FundTransaction || row.FundTransaction.deletedAt)) continue;
     if (row.FundTransaction && isFundUnitsReconcileEntry(row.FundTransaction)) continue;
@@ -603,7 +644,7 @@ export async function listEntryBusinessDeleteImpacts(
           : "cash";
     const counterpartEntryId = businessSideSelected ? row.cashEntryId : businessEntryId;
     const key = `${row.cashEntryId ?? ""}:${businessEntryId ?? ""}:${row.businessType}`;
-    const businessLabel = entryBusinessTypeLabel(row.businessType);
+    const businessLabel = entryBusinessTypeLabel(row.businessType, row.BondTransaction?.instrumentKind);
     const counterpartLabel = selectedSide === "business" ? "资金交易" : businessLabel;
     unique.set(key, {
       linkId: row.id,
@@ -673,7 +714,7 @@ export async function listEntryBusinessDeleteImpacts(
       const businessEntryId = businessTargetIdOf(row);
       if (!businessEntryId) continue;
       coveredCashIds.add(cashEntryId);
-      const businessLabel = entryBusinessTypeLabel(row.businessType);
+      const businessLabel = entryBusinessTypeLabel(row.businessType, row.BondTransaction?.instrumentKind);
       unique.set(`${cashEntryId}:${businessEntryId}:${row.businessType}`, {
         linkId: row.id,
         selectedEntryId: cashEntryId,

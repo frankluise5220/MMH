@@ -64,6 +64,7 @@ function productTypeFromBusinessLabels(labels: readonly string[] | null | undefi
     if (text.includes("存款交易")) return "deposit";
     if (text.includes("投顾交易")) return "advisor";
     if (text.includes("理财交易")) return "wealth";
+    if (text.includes("逆回购")) return "bond";
     if (text.includes("债券交易")) return "bond";
     if (text.includes("贵金属交易")) return "metal";
     if (text.includes("保险交易")) return "insurance";

@@ -471,7 +471,8 @@ async function softDeleteIndependentBusinessRecordsByIds(
     }
   }
   // 逆回购存单被删：它的回款/利息/核销子行一并软删，避免留下孤儿行。
-  // 子行自己的现金分录通过 removedEntryIds 在下面统一软删。
+  // 子行自己的现金分录通过 removedEntryIds 交回 softDeleteEntriesByIds 统一软删
+  // （那一层才持有余额增量表）。
   if (repoSoldLotIds.length > 0) {
     const childRows = await prisma.bondTransaction.findMany({
       where: {
@@ -968,6 +969,32 @@ export async function softDeleteEntriesByIds(
     deletedEntryIds.push(...independentDelete.deletedEntryIds);
     removedEntryIds.push(...independentDelete.removedEntryIds);
     if (independentDelete.touchedInvestment) touchedInvestment = true;
+
+    // 级联出来的子行资金分录：独立业务删除只软删业务行，把子行的 cashEntryId 记进
+    // removedEntryIds，但子行的 TxRecord 不在请求 id 里，没人删它，会留下不挂业务的
+    // 孤儿流水继续计入余额（逆回购：删借出后回款行还在，资金账户虚增本金+利息）。
+    // 这里把这些 TxRecord 一并软删并记入余额增量，撤销快照仍按请求范围保存。
+    for (const cascadeEntryId of independentDelete.removedEntryIds) {
+      if (balanceChangesByEntryId.has(cascadeEntryId)) continue;
+      const record = await prisma.txRecord.findUnique({ where: { id: cascadeEntryId } });
+      if (!record || record.deletedAt) continue;
+      // 对账锁定的行不跟随父级删除，与主流程同一口径。
+      if (record.reconciledAt) continue;
+      if (!isAdmin(ctx.user) && record.householdId && record.householdId !== ctx.householdId) continue;
+      balanceChangesByEntryId.set(record.id, { entryId: record.id, previous: record });
+      await prisma.txRecord.update({ where: { id: record.id }, data: { deletedAt: new Date() } });
+      deletedCount++;
+      deletedEntryIds.push(record.id);
+      touchedInvestment = true;
+      collectInvestmentRecalcTargets(record, {
+        accountsToRecalcBalance,
+        fundAccountsToRecalc,
+        metalAccountsToRecalc,
+        stockAccountsToRecalc,
+        wealthAccountsToRecalc,
+        propertyAssetIdsToRecalc,
+      });
+    }
   }
 
   if (reimbursementSettlements.length > 0 && deletedCount > 0) {
