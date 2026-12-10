@@ -1756,13 +1756,37 @@ export function FundShell(props: Props) {
     return fmtDate(entry?.date);
   }, [d.allEntries, refundLinkAllocation]);
 
+  /**
+   * 清仓视图的明细只到清仓日为止：同一只基金清仓后重新建仓的新一轮流水
+   * 属于持仓周期，不能混进清仓记录里。多次清仓取最近一次作为上界。
+   */
+  const clearedCycleEndByAsset = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const position of d.clearedPositions ?? []) {
+      const key = positionAssetKey(position);
+      const end = fmtDate(position?.clearedDate);
+      if (!key || !end) continue;
+      const prev = map.get(key);
+      if (!prev || end > prev) map.set(key, end);
+    }
+    return map;
+  }, [d.clearedPositions, positionAssetKey]);
+
   const filtered = useMemo(() => {
     const source = showAllRecords
       ? d.allEntries ?? []
       : fundCode
         ? d.allEntries.filter((e: any) => entryAssetKey(e) === fundCode)
         : isWealthAccount ? d.allEntries ?? [] : [];
-    return source
+    const inCycle = showCleared
+      ? source.filter((e: any) => {
+          const end = fundCode
+            ? clearedCycleEndByAsset.get(fundCode)
+            : clearedCycleEndByAsset.get(entryAssetKey(e));
+          return Boolean(end) && fundApplyDateOf(e) <= end!;
+        })
+      : source;
+    return [...inCycle]
       .sort((a: any, b: any) => {
         const byApplyDate = fundApplyDateOf(b).localeCompare(fundApplyDateOf(a));
         if (byApplyDate !== 0) return byApplyDate;
@@ -1770,7 +1794,7 @@ export function FundShell(props: Props) {
         if (byCreatedAt !== 0) return byCreatedAt;
         return String(b.id ?? "").localeCompare(String(a.id ?? ""));
       });
-  }, [d.allEntries, entryAssetKey, fundApplyDateOf, fundCode, isWealthAccount, showAllRecords]);
+  }, [clearedCycleEndByAsset, d.allEntries, entryAssetKey, fundApplyDateOf, fundCode, isWealthAccount, showAllRecords, showCleared]);
   const filteredAssetKeysById = useMemo(() => {
     const keysById = new Map<string, string | string[]>();
     for (const entry of filtered as any[]) {
