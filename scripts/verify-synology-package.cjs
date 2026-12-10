@@ -700,13 +700,6 @@ function verifyBuiltSpk() {
     expect(parsedInfo.checksum === hashFileMd5(path.join(tmpDir, "package.tgz")), "Built INFO checksum must match package.tgz.");
     expect(Number(parsedInfo.extractsize) > 0, "Built INFO must contain a positive extractsize value.");
     expect(parsedInfo.adminport === undefined && parsedInfo.adminurl === undefined, "Built INFO must not reserve a fixed DSM web port before installation.");
-    if (verifyVariant === "external-node") {
-      expect(parsedInfo.install_dep_packages === "Node.js_v22", "Built external-node INFO must declare install_dep_packages=\"Node.js_v22\".");
-      expect(!tarHas(packageEntries, "app/bin/node"), "Built external-node package.tgz must not contain app/bin/node; the runtime comes from Package Center's Node.js_v22.");
-    } else {
-      expect(parsedInfo.install_dep_packages === undefined, "Built bundled INFO must not declare a Node.js dependency; the runtime is inside the package.");
-      expect(tarHas(packageEntries, "app/bin/node"), `Built bundled package.tgz must contain app/bin/node for Linux ${verifyTarget.nodeArch}.`);
-    }
     const icon72 = path.join(tmpDir, "PACKAGE_ICON.PNG");
     const icon256 = path.join(tmpDir, "PACKAGE_ICON_256.PNG");
     const icon72Size = readPngDimensions(icon72);
@@ -732,6 +725,13 @@ function verifyBuiltSpk() {
       expect(!/BUNDLED_NODE_BIN/.test(startScript.stdout || ""), "Built external-node start-stop-status must not fall back to a bundled runtime.");
     }
     const packageEntries = tarList(packageTgzPath, { gzip: true });
+    if (verifyVariant === "external-node") {
+      expect(parsedInfo.install_dep_packages === "Node.js_v22", "Built external-node INFO must declare install_dep_packages=\"Node.js_v22\".");
+      expect(!tarHas(packageEntries, "app/bin/node"), "Built external-node package.tgz must not contain app/bin/node; the runtime comes from Package Center's Node.js_v22.");
+    } else {
+      expect(parsedInfo.install_dep_packages === undefined, "Built bundled INFO must not declare a Node.js dependency; the runtime is inside the package.");
+      expect(tarHas(packageEntries, "app/bin/node"), `Built bundled package.tgz must contain app/bin/node for Linux ${verifyTarget.nodeArch}.`);
+    }
     const shippedSourceMaps = packageEntries.filter((entry) => entry.endsWith(".map"));
     expect(
       shippedSourceMaps.length === 0,
