@@ -49,7 +49,7 @@ type StockPositionQuantityState = {
   quantity: number;
 };
 
-function summarizeStockPositionQuantity(rows: StockTransactionReplayRow[]) {
+function summarizeStockPositionQuantity(rows: StockTransactionReplayRow[], includeZero = false) {
   const positions = new Map<string, StockPositionQuantityState>();
   for (const row of rows) {
     if (!row.securityId) continue;
@@ -72,11 +72,13 @@ function summarizeStockPositionQuantity(rows: StockTransactionReplayRow[]) {
     positions.set(row.securityId, current);
   }
   return Array.from(positions.values())
-    .filter((item) => item.quantity > 0)
+    // 分红（登记日后清仓仍会分）与股息税补扣要能选到已清仓的那只：includeZero 放开 0 股，
+    // 卖出/股本变动仍只要当日正持仓。
+    .filter((item) => includeZero || item.quantity > 0)
     .sort((left, right) => left.market.localeCompare(right.market) || left.stockCode.localeCompare(right.stockCode));
 }
 
-export async function computeStockHoldingsAsOfDate(accountId: string, asOfDate: Date, securityIds?: string[]) {
+export async function computeStockHoldingsAsOfDate(accountId: string, asOfDate: Date, securityIds?: string[], includeZero = false) {
   const securityFilter = securityIds && securityIds.length > 0
     ? { securityId: { in: Array.from(new Set(securityIds.filter(Boolean))) } }
     : {};
@@ -92,7 +94,7 @@ export async function computeStockHoldingsAsOfDate(accountId: string, asOfDate: 
     select: { securityId: true, market: true, stockCode: true, stockName: true, action: true, quantity: true },
     orderBy: [{ tradeDate: "asc" }, { createdAt: "asc" }, { id: "asc" }],
   });
-  return summarizeStockPositionQuantity(rows);
+  return summarizeStockPositionQuantity(rows, includeZero);
 }
 
 type StockPosition = {

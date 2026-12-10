@@ -2009,6 +2009,28 @@ export function InvestmentFormModal({
     return map;
   }, [activeAllEntries, applyDate, currentEditEntry, fundUnitsDecimals, isFundHoldingAsOfMode, mode, selectedHoldingAccountId, subtype]);
 
+  /**
+   * 分红/分红再投：登记日之后清仓的基金仍会分红，申请日回放份额已是 0，
+   * 但分红权益还在。这里按「申请日或之前曾有过正向买入」算出代码集合，
+   * 供分红下拉放行已清仓基金；赎回仍只认当日正份额。
+   */
+  const dividendEverHeldCodes = useMemo(() => {
+    if (!isFundHoldingAsOfMode || !activeAllEntries) return null;
+    const codes = new Set<string>();
+    for (const entry of activeAllEntries) {
+      const sub = entry.fundSubtype;
+      if (sub !== "buy" && sub !== "dividend_reinvest") continue;
+      const code = entry.fundCode?.trim();
+      if (!code) continue;
+      if (selectedHoldingAccountId && entry.accountId !== selectedHoldingAccountId && entry.toAccountId !== selectedHoldingAccountId) continue;
+      const availableDate = entry.fundArrivalDate ?? entry.fundConfirmDate ?? entry.date;
+      if (!applyDate || (availableDate && availableDate > applyDate)) continue;
+      if (roundFundUnits(entry.fundUnits ?? 0, fundUnitsDecimals) <= 0) continue;
+      codes.add(code);
+    }
+    return codes;
+  }, [activeAllEntries, applyDate, fundUnitsDecimals, isFundHoldingAsOfMode, selectedHoldingAccountId]);
+
   const isFundRedeemAsOfMode =
     isRedeemLike(subtype) &&
     (productType === "fund" || productType === "money");
@@ -2073,7 +2095,7 @@ export function InvestmentFormModal({
     }
     const optionCodes = new Set(
       Array.from(redeemAvailableUnitsByFund.entries())
-        .filter(([, units]) => units > 0.0001)
+        .filter(([code, units]) => units > 0.0001 || (dividendEverHeldCodes?.has(code) ?? false))
         .map(([code]) => code),
     );
     if (mode === "edit" && fundCode.trim()) optionCodes.add(fundCode.trim());
@@ -2081,27 +2103,32 @@ export function InvestmentFormModal({
       .map((code) => {
         const availableUnits = redeemAvailableUnitsByFund.get(code) ?? 0;
         const currentUnits = holdingUnitsByFund.get(code) ?? 0;
+        const clearedDividend = availableUnits <= 0.0001 && (dividendEverHeldCodes?.has(code) ?? false);
         return {
           code,
           availableUnits,
           currentUnits,
-          visible: availableUnits > 0.0001 || code === fundCode.trim(),
+          clearedDividend,
+          visible: availableUnits > 0.0001 || clearedDividend || code === fundCode.trim(),
         };
       })
       .filter((item) => item.visible)
-      .map(({ code, availableUnits, currentUnits }) => {
+      .map(({ code, availableUnits, currentUnits, clearedDividend }) => {
         const displayAvailable = Math.max(0, availableUnits);
         const currentText = currentUnits > displayAvailable + 0.0001
           ? t("investForm.redeemOption.currentUnits", { units: formatFundUnitsValue(currentUnits, fundUnitsDecimals) })
           : "";
+        const subLabel = clearedDividend
+          ? `${code} · ${t("investForm.redeemOption.cleared")}`
+          : `${code} · ${t("investForm.redeemOption.dateRemaining", { units: formatFundUnitsValue(displayAvailable, fundUnitsDecimals) })}${isFundRedeemAsOfMode ? currentText : ""}`;
         return {
           id: code,
           label: names.get(code)?.trim() || code,
-          subLabel: `${code} · ${t("investForm.redeemOption.dateRemaining", { units: formatFundUnitsValue(displayAvailable, fundUnitsDecimals) })}${isFundRedeemAsOfMode ? currentText : ""}`,
+          subLabel,
         };
       })
       .sort((left, right) => left.label.localeCompare(right.label, language));
-  }, [activeAllEntries, activeHoldings, fundCode, fundName, fundUnitsDecimals, holdingUnitsByFund, isFundHoldingAsOfMode, isFundRedeemAsOfMode, language, mode, redeemAvailableUnitsByFund, t]);
+  }, [activeAllEntries, activeHoldings, dividendEverHeldCodes, fundCode, fundName, fundUnitsDecimals, holdingUnitsByFund, isFundHoldingAsOfMode, isFundRedeemAsOfMode, language, mode, redeemAvailableUnitsByFund, t]);
 
   function selectHoldingFund(code: string) {
     const nextCode = code.trim();

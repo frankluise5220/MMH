@@ -82,6 +82,23 @@ export function holdingUnitsAt(holding: HoldingUnitsLike, date: string) {
   );
 }
 
+/**
+ * 申请日（含）之前是否「曾经持有过」该产品：任一条正向买入流水的日期不晚于申请日。
+ * 分红登记日之后清仓的产品在申请日余额已是 0，但分红权益仍在，不能用「当日余额 > 0」判断。
+ * 只用于放行分红候选；赎回/核销仍按当日余额，避免赎回一笔已清仓的 0 余额产品。
+ * 买入/赎回完整回放过的品种（理财/净值型）用本金或份额流水都能判定；没有正向流水的
+ * 品种（如已了结存单，principal 已归零）返回 false，维持原口径。
+ */
+export function heldBeforeDate(
+  holding: HoldingAmountLike & HoldingUnitsLike,
+  date: string,
+) {
+  const before = (movement: Movement) => !date || movement.date <= date;
+  if ((holding.movements ?? []).some((movement) => before(movement) && movement.delta > 0)) return true;
+  if ((holding.unitMovements ?? []).some((movement) => before(movement) && movement.delta > 0)) return true;
+  return false;
+}
+
 /** 赎回入账账户：任意借记卡，或同机构的电子钱包 / 资金账户。
  *  2026-11-03 放开：基金机构的资金账户（kind="cash"）也是合法回款地——
  *  投顾/基金平台赎回款先回到平台资金账户，再由用户自行转出到卡。 */

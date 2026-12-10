@@ -19,6 +19,7 @@ import { formatAmountDraft } from "@/lib/format";
 import { parseNumber } from "@/lib/investment-config";
 import { isCashAccountAllowedForInvestAccount } from "@/lib/cash-invest-account-rules";
 import {
+  heldBeforeDate,
   holdingAmountAt,
   holdingUnitsAt,
   inferRedeemPrincipalAmount,
@@ -357,10 +358,13 @@ export function useHoldingEntryForm(options: UseHoldingEntryFormOptions) {
       effectiveHoldingOptions.filter((holding) => {
         if (toAccountId && holding.wealthAccountId !== toAccountId) return false;
         if (!isHoldingAction) return true;
+        // 分红（现金分红/收息）：登记日之后清仓的产品仍会分红，申请日余额已是 0，
+        // 改用「申请日或之前曾持有过」放行；赎回/核销仍必须当日有余额，避免赎回已清仓的 0 余额产品。
+        if (isDividend) return heldBeforeDate(holding, holdingFilterDate);
         if (holding.hasUnits) return holdingUnitsAt(holding, holdingFilterDate) > 0.000001;
         return holdingAmountAt(holding, holdingFilterDate) > 0.0001;
       }),
-    [effectiveHoldingOptions, holdingFilterDate, isHoldingAction, toAccountId],
+    [effectiveHoldingOptions, holdingFilterDate, isDividend, isHoldingAction, toAccountId],
   );
   const holdingSelectOptions: SmartSelectOption[] = useMemo(
     () =>
