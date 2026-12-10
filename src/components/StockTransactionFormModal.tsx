@@ -686,7 +686,8 @@ export function StockTransactionFormModal({
   /**
    * 持仓下拉（卖出 / 分红 / 股本变动 / 股息税共用）：当前持仓一组、已清仓一组。
    * 分组、parentId、默认收起都在 buildStockHoldingSelectOptions 里统一处理，
-   * 各页签只是数据源不同（股息税按 includeZero=1 拉全量，其余按交易日回放）。
+   * 各页签只是数据源不同：股息税 includeZero=1 拉全量；分红按交易日回放但带 includeZero
+   * （登记日后清仓的仍在分红名单）；卖出/股本变动按交易日回放、只认正持仓。
    */
   const holdingSelectOptions = useMemo<SmartSelectOption[]>(() => {
     // 编辑历史行时那只股票可能已经不在持仓表里（换过账户、或资料被清理），补进列表避免下拉显示空白。
@@ -710,8 +711,9 @@ export function StockTransactionFormModal({
 
   /**
    * 切页签 / 改交易日后要按新口径重新对齐「当前这只股票」：持仓列表可能换了一份
-   * （股息税 includeZero=1，卖出/分红按交易日回放），数量也要跟着重算。
-   * 记下来源：改日期时如果这一天已经没有这只股票的持仓，要把它清掉；切页签则保留代码。
+   * （股息税 includeZero=1；分红按交易日回放但带 includeZero；卖出/股本变动只含正持仓），
+   * 数量也要跟着重算。记下来源：改日期时如果这一天已经没有这只股票的持仓，要把它清掉；
+   * 切页签则保留代码。分红带 includeZero 后已清仓股票仍在列表里，不会被误清。
    */
   const pendingHoldingResyncRef = useRef<"tab" | "date" | null>(null);
   /** 用户自己填过数量：切页签重算时不要拿持仓量覆盖它（换股票 / 重新打开时复位）。 */
@@ -796,6 +798,9 @@ export function StockTransactionFormModal({
   // 股息税必须挂在一只有持仓的股票上（清仓后的补扣挂已清仓的那只），所以它和卖出/分红/股本变动
   // 一样走「持仓下拉」，而不是手输代码。
   const needsHoldingPicker = isHoldingSelectionAction || isAdjustAction;
+  // 只有分红（登记日之后清仓仍会分红）与股息税补扣要能选到已清仓的股票；卖出/股本变动
+  // 必须只给当日正持仓，否则「可卖数量」会拿到 0、甚至能卖出已清仓的股票。
+  const includeClosedCandidates = isDividendAction || isAdjustAction;
   const isTaxRefundAction = adjustAction === "tax_refund";
   // 退税是资金回流，字段名要说「退还金额」，不能让用户以为又要扣一笔。
   const adjustAmountLabel = t(isTaxRefundAction ? "stockTx.refundAmount" : "stockTx.adjustAmount");
@@ -1510,18 +1515,24 @@ export function StockTransactionFormModal({
   }, [action, editingId, needsHoldingPicker, open, stockAccountId, tradeDate]);
 
   useEffect(() => {
-    // 股息税不看交易日：清仓后的补扣必须能选到那只已清仓的股票，所以取全量持仓（includeZero=1）；
-    // 卖出/分红/股本变动仍按交易日回放，只认当日还在手上的持仓。
+    // 股息税不看交易日：清仓后的补扣要能选到那只已清仓的股票，取全量持仓（includeZero=1）；
+    // 分红仍按交易日回放（避免选到那天之后才买入的股票），但登记日后清仓的也还在分红名单里，
+    // 所以额外带 includeZero=1；卖出/股本变动只认当日正持仓，不能放开。
     if (!open || !needsHoldingPicker || !stockAccountId || (!isAdjustAction && !tradeDate)) {
       setSellHoldingsLoading(false);
       return;
     }
     const controller = new AbortController();
-    const params = isAdjustAction
-      ? new URLSearchParams({ accountId: stockAccountId, includeZero: "1" })
-      : new URLSearchParams({ accountId: stockAccountId, tradeDate });
+    const params = new URLSearchParams({ accountId: stockAccountId });
+    if (isAdjustAction) {
+      params.set("includeZero", "1");
+    } else {
+      params.set("tradeDate", tradeDate);
+      if (isDividendAction) params.set("includeZero", "1");
+    }
+    // 三种口径各自的缓存：卖出 `date|交易日`、分红 `all|交易日`、股息税 `all|`，互不串味。
     const cacheKey = stockHoldingsCacheKey(stockAccountId, {
-      includeZero: isAdjustAction,
+      includeZero: includeClosedCandidates,
       tradeDate: isAdjustAction ? undefined : tradeDate,
     });
     // 上次同样的账户/口径/交易日拉过就先用它把下拉填上：不转圈、立刻能选。
@@ -1556,7 +1567,7 @@ export function StockTransactionFormModal({
         if (!controller.signal.aborted) setSellHoldingsLoading(false);
       });
     return () => controller.abort();
-  }, [holdingsRefreshTick, isAdjustAction, needsHoldingPicker, open, stockAccountId, tradeDate, t]);
+  }, [holdingsRefreshTick, isAdjustAction, isDividendAction, includeClosedCandidates, needsHoldingPicker, open, stockAccountId, tradeDate, t]);
 
   /**
    * 打开时的默认持仓：
@@ -1616,7 +1627,7 @@ export function StockTransactionFormModal({
     // 切页签那一帧 sellHoldings 仍是旧值，这里提前收工会把选中值丢掉。
     if (sellHoldingsLoading) return;
     const expectedKey = stockHoldingsCacheKey(stockAccountId, {
-      includeZero: isAdjustAction,
+      includeZero: includeClosedCandidates,
       tradeDate: isAdjustAction ? undefined : tradeDate,
     });
     // 列表可能还是上一个交易日的（改日期后请求还没回来），按缓存键认人，别拿旧日期算数量。
@@ -1651,7 +1662,7 @@ export function StockTransactionFormModal({
       setQuantity(action === "sell" && holding ? formatStockQuantity(holding.quantity, language) : "");
     }
     setAmountTotalOverride(null);
-  }, [action, editingId, isAdjustAction, language, needsHoldingPicker, open, selectedSecurityId, sellHoldings, sellHoldingsError, sellHoldingsKey, sellHoldingsLoading, stockAccountId, stockCode, tradeDate]);
+  }, [action, editingId, isAdjustAction, includeClosedCandidates, language, needsHoldingPicker, open, selectedSecurityId, sellHoldings, sellHoldingsError, sellHoldingsKey, sellHoldingsLoading, stockAccountId, stockCode, tradeDate]);
 
   const loadFeeEstimate = useCallback(async (refresh = false) => {
     const normalizedCode = normalizeStockCode(stockCode);

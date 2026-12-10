@@ -35,8 +35,9 @@ async function assertStockAccount(accountId: string, householdId: string) {
  *
  * Query:
  * - accountId: string
- * - includeZero?: "1"
- * - tradeDate?: YYYY-MM-DD; returns positive holdings as of that trade date
+ * - includeZero?: "1"; with tradeDate, also returns holdings cleared by that date (for dividends);
+ *   without tradeDate, returns every holding row including cleared ones (for dividend tax)
+ * - tradeDate?: YYYY-MM-DD; returns holdings as of that trade date
  *
  * Response:
  * - { ok: true, data: { holdings, totalMarketValue, totalCost, floatingPnL } }
@@ -57,7 +58,7 @@ export async function GET(req: NextRequest) {
     }
 
     if (asOfDate) {
-      const rows = await computeStockHoldingsAsOfDate(accountId, asOfDate);
+      const rows = await computeStockHoldingsAsOfDate(accountId, asOfDate, undefined, includeZero);
       const securityNames = await getStockSecurityNameMap(rows.map((item) => item.securityId));
       const holdings = rows.map((item) => ({
         id: item.securityId,
