@@ -43,6 +43,28 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # 变体策略（2026-12-10 用户裁定）：补丁号能被 10 整除的版本发内置 Node 的
+      # 完整包（bundled），其余版本发 external-node，INFO 里声明
+      # install_dep_packages="Node.js_v22"，由套件中心做依赖检查。
+      # 群晖机型是否在套件中心提供 Node.js_v22 由 Synology 决定，不是每台都有，
+      # 所以整十版本是兜底；没有 Node 的用户要么自己装 Node.js_v22，要么装整十版本。
+      # 规则必须与 scripts/build-synology-package.cjs / verify-synology-package.cjs 一致。
+      - name: Resolve Synology package variant
+        shell: bash
+        env:
+          SYNOLOGY_PACKAGE_VERSION: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.package_version || github.event.release.tag_name || '' }}
+        run: |
+          set -euo pipefail
+          VERSION="${SYNOLOGY_PACKAGE_VERSION#v}"
+          if [ -z "$VERSION" ]; then VERSION="$(node -p "require('./package.json').version")"; fi
+          PATCH="${VERSION##*.}"
+          case "$PATCH" in
+            ''|*[!0-9]*) echo "Cannot read the patch number from version '$VERSION'." >&2; exit 1 ;;
+          esac
+          if [ $((10#$PATCH % 10)) -eq 0 ]; then VARIANT=bundled; else VARIANT=external-node; fi
+          echo "SYNOLOGY_PACKAGE_VARIANT=$VARIANT" >> "$GITHUB_ENV"
+          echo "Synology package variant: $VARIANT (version $VERSION)" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Verify Synology package sources
         env:
           SYNOLOGY_TARGET_ARCH: ${{ matrix.target_arch }}

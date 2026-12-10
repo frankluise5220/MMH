@@ -16,6 +16,12 @@ const outDir = path.join(root, "release-artifacts", "synology");
 const stageDir = path.join(outDir, target.stageDirName);
 const packageRoot = path.join(stageDir, "package");
 const stageOnly = process.argv.includes("--stage-only");
+// 包变体（2026-12-10 用户裁定）：补丁号能被 10 整除的版本发内置 Node 的完整包，
+// 其余版本发 external-node（不内置 Node，声明套件中心依赖 Node.js_v22）。群里
+// 的套件中心是否提供 Node.js_v22 由 Synology 决定，所以完整包是所有机型的兜底；
+// 装 external-node 的用户若没有 Node，要么自己装 Node.js_v22，要么改用整十版本。
+const packageVariant = resolvePackageVariant();
+const externalNode = packageVariant === "external-node";
 const nodeTarball = process.env.SYNOLOGY_NODE_TARBALL || process.env.SYNOPKG_NODE_TARBALL || process.env.FNOS_NODE_TARBALL || "";
 const reusePackageTgz = process.env.SYNOLOGY_REUSE_PACKAGE_TGZ || "";
 const packageReleaseNotes = typeof pkg.mmhReleaseNotes === "string" ? pkg.mmhReleaseNotes.trim() : "";
@@ -74,6 +80,20 @@ function normalizeVersion(value) {
     throw new Error(`SYNOLOGY_PACKAGE_VERSION must use 0.1.x format, got ${normalized || "(empty)"}.`);
   }
   return normalized;
+}
+
+/**
+ * 变体选择：显式 SYNOLOGY_PACKAGE_VARIANT 优先（本地验证用），否则按版本号推导。
+ * 规则与 .github/workflows/synology-release.yml、verify-synology-package.cjs 必须一致。
+ */
+function resolvePackageVariant() {
+  const raw = String(process.env.SYNOLOGY_PACKAGE_VARIANT || "").trim().toLowerCase();
+  if (raw === "bundled" || raw === "external-node") return raw;
+  if (raw) {
+    throw new Error(`SYNOLOGY_PACKAGE_VARIANT must be bundled or external-node, got ${raw}.`);
+  }
+  const patch = Number(version.split(".")[2]);
+  return patch % 10 === 0 ? "bundled" : "external-node";
 }
 
 function normalizeTarget(value) {
@@ -469,6 +489,9 @@ function runSynologyAppBuild() {
 function writeInfoFile(options = {}) {
   const checksumLine = options.checksum ? `checksum="${options.checksum}"\n` : "";
   const extractSizeLine = options.extractSizeKb ? `extractsize="${options.extractSizeKb}"\n` : "";
+  // external-node 不内置 Node，交给套件中心做依赖检查；bundled 自带运行时，
+  // 不能声明依赖，否则没有 Node.js_v22 的机型会被无谓地挡住。
+  const dependencyLine = externalNode ? 'install_dep_packages="Node.js_v22"\n' : "";
   write(path.join(stageDir, "INFO"), `package="${appName}"
 version="${version}"
 displayname="MMH 记账"
@@ -479,7 +502,7 @@ dsmappname="${dsmAppName}"
 dsmuidir="${dsmUiDir}"
 arch="${target.infoArch}"
 os_min_ver="${dsmMinVersion}"
-${checksumLine}${extractSizeLine}thirdparty="yes"
+${dependencyLine}${checksumLine}${extractSizeLine}thirdparty="yes"
 startable="yes"
 ctl_stop="yes"
 silent_install="no"
@@ -987,13 +1010,55 @@ exit 0
 }
 
 function writeStartStopStatus() {
+  // bundled 变体默认用包内运行时；external-node 不落 bin/node，必须找到外部 Node 22+。
+  const nodeBinaryDefaults = externalNode
+    ? `NODE_BIN=""`
+    : `BUNDLED_NODE_BIN="$APP_DIR/app/bin/node"
+NODE_BIN="$BUNDLED_NODE_BIN"`;
+  const selectNodeBinShell = externalNode
+    ? `# external-node 变体不内置 Node：只接受外部 Node 22+（MMH_NODE_BIN 可覆盖），
+# 找不到就返回空，由 start_app 给出明确失败提示，绝不悄悄改用包内运行时。
+select_node_bin() {
+  preferred="$(resolve_external_node 2>/dev/null || true)"
+  if [ -n "$preferred" ]; then
+    major="$(node_major_version "$preferred" || true)"
+    if [ -n "$major" ] && [ "$major" -ge 22 ] 2>/dev/null; then
+      printf '%s' "$preferred"
+      return 0
+    fi
+  fi
+  return 1
+}`
+    : `# Prefer the Node.js the user installed (major >= 22); fall back to the bundled
+# runtime when there is none, or when the installed one is too old for the
+# better-sqlite3 prebuild. An explicit MMH_NODE_BIN still wins.
+select_node_bin() {
+  preferred="$(resolve_external_node 2>/dev/null || true)"
+  if [ -n "$preferred" ] && [ "$preferred" != "$BUNDLED_NODE_BIN" ]; then
+    major="$(node_major_version "$preferred" || true)"
+    if [ -n "$major" ] && [ "$major" -ge 22 ] 2>/dev/null; then
+      printf '%s' "$preferred"
+      return 0
+    fi
+  fi
+  if [ -x "$BUNDLED_NODE_BIN" ]; then
+    printf '%s' "$BUNDLED_NODE_BIN"
+    return 0
+  fi
+  printf '%s' "$preferred"
+}`;
+  const noNodeMessage = externalNode
+    ? `fail_start "No Node.js 22+ runtime found. Install \\"Node.js v22\\" from Package Center (this package declares install_dep_packages, so DSM asks for it), or install a full package (patch versions ending in 0 ship Node bundled). MMH_NODE_BIN in mmh.env can point at any Node 22+ binary."`
+    : `fail_start "No usable Node.js runtime (need 22 or newer): $NODE_BIN"`;
+  const nodeExecFailure = externalNode
+    ? `fail_start "Node runtime failed to execute: $NODE_BIN (install Node.js v22 from Package Center or set MMH_NODE_BIN)."`
+    : `fail_start "Bundled Node runtime failed to execute."`;
   write(path.join(stageDir, "scripts", "start-stop-status"), `#!/bin/sh
 
 PACKAGE="mmh"
 APP_DIR="\${SYNOPKG_PKGDEST:-/var/packages/$PACKAGE/target}"
 SERVER_DIR="$APP_DIR/app/server"
-BUNDLED_NODE_BIN="$APP_DIR/app/bin/node"
-NODE_BIN="$BUNDLED_NODE_BIN"
+${nodeBinaryDefaults}
 VAR_DIR="\${SYNOPKG_PKGVAR:-/var/packages/$PACKAGE/var}"
 LEGACY_VAR_DIR="$APP_DIR/var"
 DATA_DIR="$VAR_DIR/data"
@@ -1062,24 +1127,7 @@ resolve_external_node() {
   return 1
 }
 
-# Prefer the Node.js the user installed (major >= 22); fall back to the bundled
-# runtime when there is none, or when the installed one is too old for the
-# better-sqlite3 prebuild. An explicit MMH_NODE_BIN still wins.
-select_node_bin() {
-  preferred="$(resolve_external_node 2>/dev/null || true)"
-  if [ -n "$preferred" ] && [ "$preferred" != "$BUNDLED_NODE_BIN" ]; then
-    major="$(node_major_version "$preferred" || true)"
-    if [ -n "$major" ] && [ "$major" -ge 22 ] 2>/dev/null; then
-      printf '%s' "$preferred"
-      return 0
-    fi
-  fi
-  if [ -x "$BUNDLED_NODE_BIN" ]; then
-    printf '%s' "$BUNDLED_NODE_BIN"
-    return 0
-  fi
-  printf '%s' "$preferred"
-}
+${selectNodeBinShell}
 
 generate_system_password() {
   generated=""
@@ -1487,7 +1535,7 @@ start_app() {
   apply_node_memory_limit
   append_log "MMH start requested: app=$APP_DIR var=$VAR_DIR data=$DATA_DIR user=$(id -u 2>/dev/null || echo unknown):$(id -g 2>/dev/null || echo unknown) port=\${PORT:-7777}"
   if [ ! -x "$NODE_BIN" ]; then
-    fail_start "No usable Node.js runtime (need 22 or newer): $NODE_BIN"
+    ${noNodeMessage}
   fi
   if [ ! -f "$SERVER_DIR/server.js" ]; then
     fail_start "Next standalone server is missing: $SERVER_DIR/server.js"
@@ -1505,7 +1553,7 @@ start_app() {
     if command -v ldd >/dev/null 2>&1; then
       ldd "$NODE_BIN" >>"$LOG_FILE" 2>&1 || true
     fi
-    fail_start "Bundled Node runtime failed to execute."
+    ${nodeExecFailure}
   fi
   append_log "Initializing SQLite database at $DATA_DIR/mmh.db"
   if ! (cd "$SERVER_DIR" && "$NODE_BIN" "$SERVER_DIR/scripts/init-sqlite.cjs") >>"$LOG_FILE" 2>&1; then
@@ -2262,6 +2310,7 @@ function assertNoDeveloperData(serverRoot) {
 }
 
 function preparePackageRoot() {
+  console.log(`Synology package variant: ${packageVariant}${externalNode ? " (no bundled Node, requires Node.js_v22)" : " (bundled Node)"}`);
   fs.rmSync(stageDir, { recursive: true, force: true });
   mkdirp(packageRoot);
   if (reusePackageTgz) {
@@ -2283,7 +2332,10 @@ function preparePackageRoot() {
     copyDir(synologyStandalone, path.join(packageRoot, "app", "server"));
     copyDir(path.join(root, ".next", "static"), path.join(packageRoot, "app", "server", ".next", "static"));
     copyDir(path.join(root, "public"), path.join(packageRoot, "app", "server", "public"));
-    copyFile(path.join(fnosStage, "app", "bin", "node"), path.join(packageRoot, "app", "bin", "node"));
+    // external-node 不把运行时写进包；运行期由套件中心的 Node.js_v22 提供。
+    if (!externalNode) {
+      copyFile(path.join(fnosStage, "app", "bin", "node"), path.join(packageRoot, "app", "bin", "node"));
+    }
     const fnosServer = path.join(fnosStage, "app", "server");
     for (const helper of [
       "scripts/init-sqlite.cjs",
@@ -2310,7 +2362,9 @@ function preparePackageRoot() {
   requirePath(path.join(packageRoot, "app", "server", "package.json"), "Synology package payload must contain the runtime package.json (app/server).");
   applyRuntimeReleaseNotes(path.join(packageRoot, "app", "server", "package.json"));
   requirePath(path.join(packageRoot, "app", "server", "server.js"), "Synology package payload must contain the standalone server.");
-  requirePath(path.join(packageRoot, "app", "bin", "node"), `Synology package payload must contain the Linux ${target.nodeArch} Node runtime.`);
+  if (!externalNode) {
+    requirePath(path.join(packageRoot, "app", "bin", "node"), `Synology package payload must contain the Linux ${target.nodeArch} Node runtime.`);
+  }
   const stagedNativeInitSql = path.join(packageRoot, "app", "server", "prisma", "native-init.sql");
   if (!fs.existsSync(stagedNativeInitSql)) {
     const fallbackCandidates = [
@@ -2366,7 +2420,9 @@ function buildSpk() {
     stdio: "inherit",
   });
   if (verifyNative.status !== 0) {
-    console.error("better-sqlite3 could not be loaded by the bundled Node runtime.");
+    console.error(externalNode
+      ? "better-sqlite3 could not be loaded by the Node runtime used at build time; external-node packages run on Node.js_v22, so the prebuild must load on Node 22+."
+      : "better-sqlite3 could not be loaded by the bundled Node runtime.");
     process.exit(verifyNative.status || 1);
   }
   fs.rmSync(nodeTarballRoot, { recursive: true, force: true });

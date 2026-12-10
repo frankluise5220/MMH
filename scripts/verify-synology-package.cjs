@@ -13,6 +13,17 @@ const rawVersion = process.env.SYNOLOGY_PACKAGE_VERSION || process.env.SYNOPKG_P
 const verifyVersion = normalizeVersion(rawVersion);
 const verifyTarget = normalizeTarget(process.env.SYNOLOGY_TARGET_ARCH || process.env.SYNOPKG_TARGET_ARCH || "x86_64");
 const expectedDsmMinVersion = "7.0-40000";
+// 与 build-synology-package.cjs / synology-release.yml 同一套规则：补丁号 % 10 === 0
+// 发内置 Node 的完整包（bundled），其余发 external-node（依赖套件中心 Node.js_v22）。
+const verifyVariant = resolveVerifyVariant();
+
+function resolveVerifyVariant() {
+  const raw = String(process.env.SYNOLOGY_PACKAGE_VARIANT || "").trim().toLowerCase();
+  if (raw === "bundled" || raw === "external-node") return raw;
+  if (raw) fail(`SYNOLOGY_PACKAGE_VARIANT must be bundled or external-node, got ${raw}.`);
+  const patch = Number(verifyVersion.split(".")[2]);
+  return patch % 10 === 0 ? "bundled" : "external-node";
+}
 
 function normalizeVersion(value) {
   const normalized = String(value || "")
@@ -215,6 +226,15 @@ function verifySourceFiles() {
   const infoWriter = packageScript.slice(packageScript.indexOf("function writeInfoFile("), packageScript.indexOf("function writeInstallWizard()"));
   expect(!/adminport=/.test(infoWriter) && !/adminurl=/.test(infoWriter), "Synology source INFO must not reserve a fixed DSM web port before the install wizard runs.");
   expect(
+    /const packageVariant = resolvePackageVariant\(\)/.test(packageScript) &&
+      /patch % 10 === 0 \? "bundled" : "external-node"/.test(packageScript),
+    "Synology build must derive the package variant from the version: patch % 10 === 0 ships bundled Node, every other patch ships external-node (2026-12-10 decision).",
+  );
+  expect(
+    /install_dep_packages="Node\.js_v22"/.test(infoWriter) && /dependencyLine/.test(infoWriter),
+    "Synology external-node INFO must declare install_dep_packages=\"Node.js_v22\" so Package Center checks the dependency instead of silently shipping no runtime.",
+  );
+  expect(
     /build-fnos-package\.cjs/.test(packageScript) &&
       /20260922_add_account_balance_recomputed_at/.test(fnosBuildScript) &&
       /addColumnIfMissing\(db, "Account", "balanceRecomputedAt", "DATETIME"\)/.test(fnosBuildScript),
@@ -408,6 +428,10 @@ function verifySourceFiles() {
   expect(sqliteInitIndex !== -1 && pidCheckIndex !== -1 && sqliteInitIndex < pidCheckIndex, "Synology start script must run SQLite init before returning for an already-running process.");
   expect(/release-artifacts\/synology\/\*\.spk/.test(releaseWorkflow), "Synology release workflow must upload SPK assets.");
   expect(/target_arch/.test(releaseWorkflow) && /arm64/.test(releaseWorkflow), "Synology release workflow must build x86_64 and arm64 packages.");
+  expect(
+    /SYNOLOGY_PACKAGE_VARIANT/.test(releaseWorkflow) && /external-node/.test(releaseWorkflow) && /bundled/.test(releaseWorkflow),
+    "Synology release workflow must resolve the package variant from the version (bundled on patch % 10 === 0, external-node otherwise) and pass it to build + verify.",
+  );
 }
 
 function verifyStagedSource() {
@@ -430,6 +454,17 @@ function verifyStagedSource() {
   expect(/dsmappname="com\.synocommunity\.packages\.mmh"/.test(info), "Staged INFO must declare the stable DSM application name.");
   expect(/^dsmuidir="ui"$/m.test(info), "Staged INFO must declare dsmuidir so DSM links the UI folder and shows the open button plus icon.");
   expect(!/^adminport=/m.test(info) && !/^adminurl=/m.test(info), "Staged INFO must not reserve a fixed DSM web port before installation.");
+  if (verifyVariant === "external-node") {
+    expect(/^install_dep_packages="Node\.js_v22"$/m.test(info), "Staged external-node INFO must declare install_dep_packages=\"Node.js_v22\".");
+    expect(!/BUNDLED_NODE_BIN/.test(startScript), "Staged external-node start-stop-status must not keep a bundled-runtime fallback; without Node.js_v22 it has to fail loudly.");
+    expect(
+      /Node\.js v22/.test(startScript) && /full package/.test(startScript) && /MMH_NODE_BIN/.test(startScript),
+      "Staged external-node start-stop-status must tell the user to install Node.js v22 (or a full package / set MMH_NODE_BIN) when no runtime is found.",
+    );
+  } else {
+    expect(!/^install_dep_packages=/m.test(info), "Staged bundled INFO must not declare a Node.js dependency: the runtime is shipped inside the package.");
+    expect(/BUNDLED_NODE_BIN="\$APP_DIR\/app\/bin\/node"/.test(startScript), "Staged bundled start-stop-status must keep the bundled runtime as the fallback.");
+  }
   verifyPrivilegeConfig(privilege, "Staged");
   expect(installWizard[0]?.items?.[0]?.subitems?.[0]?.key === "wizard_port", "Staged DSM install wizard must expose the service port field.");
   expect(upgradeWizard[0]?.items?.[0]?.subitems?.[0]?.key === "wizard_port", "Staged DSM upgrade wizard must expose the service port field so the port stays editable after installation.");
@@ -559,7 +594,11 @@ function verifyStagedSource() {
       `Staged package must bake an empty basePath because DSM serves MMH from the origin root; found "${stagedNextConfig.basePath ?? ""}".`,
     );
   }
-  expect(fs.existsSync(path.join(stageDir, "package", "app", "bin", "node")), `Staged package must contain a Linux ${verifyTarget.nodeArch} Node runtime.`);
+  if (verifyVariant === "external-node") {
+    expect(!fs.existsSync(path.join(stageDir, "package", "app", "bin", "node")), "Staged external-node package must not contain app/bin/node.");
+  } else {
+    expect(fs.existsSync(path.join(stageDir, "package", "app", "bin", "node")), `Staged package must contain a Linux ${verifyTarget.nodeArch} Node runtime.`);
+  }
 }
 
 function verifyBuiltSpk() {
@@ -661,6 +700,13 @@ function verifyBuiltSpk() {
     expect(parsedInfo.checksum === hashFileMd5(path.join(tmpDir, "package.tgz")), "Built INFO checksum must match package.tgz.");
     expect(Number(parsedInfo.extractsize) > 0, "Built INFO must contain a positive extractsize value.");
     expect(parsedInfo.adminport === undefined && parsedInfo.adminurl === undefined, "Built INFO must not reserve a fixed DSM web port before installation.");
+    if (verifyVariant === "external-node") {
+      expect(parsedInfo.install_dep_packages === "Node.js_v22", "Built external-node INFO must declare install_dep_packages=\"Node.js_v22\".");
+      expect(!tarHas(packageEntries, "app/bin/node"), "Built external-node package.tgz must not contain app/bin/node; the runtime comes from Package Center's Node.js_v22.");
+    } else {
+      expect(parsedInfo.install_dep_packages === undefined, "Built bundled INFO must not declare a Node.js dependency; the runtime is inside the package.");
+      expect(tarHas(packageEntries, "app/bin/node"), `Built bundled package.tgz must contain app/bin/node for Linux ${verifyTarget.nodeArch}.`);
+    }
     const icon72 = path.join(tmpDir, "PACKAGE_ICON.PNG");
     const icon256 = path.join(tmpDir, "PACKAGE_ICON_256.PNG");
     const icon72Size = readPngDimensions(icon72);
@@ -682,6 +728,9 @@ function verifyBuiltSpk() {
       "Built start-stop-status must apply the Node old-space guardrail.",
     );
     expect(!/^VAR_DIR="\$APP_DIR\/var"/m.test(startScript.stdout || ""), "Built start-stop-status must not write runtime data under SYNOPKG_PKGDEST/target.");
+    if (verifyVariant === "external-node") {
+      expect(!/BUNDLED_NODE_BIN/.test(startScript.stdout || ""), "Built external-node start-stop-status must not fall back to a bundled runtime.");
+    }
     const packageEntries = tarList(packageTgzPath, { gzip: true });
     const shippedSourceMaps = packageEntries.filter((entry) => entry.endsWith(".map"));
     expect(
@@ -689,7 +738,6 @@ function verifyBuiltSpk() {
       `Built SPK must not ship source maps (${shippedSourceMaps.length} found, e.g. ${shippedSourceMaps.slice(0, 3).join(", ")}); pdfjs-dist / pdf-parse alone add ~6.4 MB compressed.`,
     );
     for (const required of [
-      "app/bin/node",
       "app/server/server.js",
       "app/server/scripts/init-sqlite.cjs",
       "app/server/prisma/schema.native.prisma",
