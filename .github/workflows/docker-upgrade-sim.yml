@@ -84,11 +84,14 @@ jobs:
             # 0.1.89 的镜像长到 135 层，超过 overlay2 的 128 层上限，任何机器都拉不
             # 下来（failed to register layer: max depth exceeded）。拿它当基线会让
             # 这个 gate 因为「基线自己不可用」而变红，掩盖真正的升级问题。
+            # 0.1.95 的 Release 一直是 draft、没有正式发布，因此 GHCR 上从来没有
+            # 0.1.95 标签（只有 sha-*）。按 tag 解析会把 0.1.95 当基线，于是
+            # 2026-12-10 的 gate 因 pull 失败而红——同样属于「基线自己不可用」。
             prev="$(
               {
                 git ls-remote --tags --refs origin 'refs/tags/v*' | sed 's#.*refs/tags/v##'
                 printf '%s\n' "${image_tag}"
-              } | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | grep -vx '0\.1\.89' | sort -V -u \
+              } | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | grep -vx -e '0\.1\.89' -e '0\.1\.95' | sort -V -u \
                 | grep -B1 -x "${image_tag}" | head -n1
             )"
             # Only a base strictly above the floor is worth adding: GHCR has no
