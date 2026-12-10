@@ -575,6 +575,8 @@ export function StockTransactionFormModal({
   const [sellHoldings, setSellHoldings] = useState<SellStockHolding[]>([]);
   const [sellHoldingsLoading, setSellHoldingsLoading] = useState(false);
   const [sellHoldingsError, setSellHoldingsError] = useState("");
+  /** 当前 sellHoldings 属于哪个「账户 + 口径 + 交易日」：改日期后要等这一份落地才重新对齐。 */
+  const [sellHoldingsKey, setSellHoldingsKey] = useState("");
   /** 记账成功后自增：让持仓下拉重拉一次（缓存已作废），「保存并再记一笔」不会拿着旧数量。 */
   const [holdingsRefreshTick, setHoldingsRefreshTick] = useState(0);
   const [tradeDate, setTradeDate] = useState(today);
@@ -707,10 +709,11 @@ export function StockTransactionFormModal({
   const selectedSellHolding = sellHoldings.find((holding) => holding.securityId === selectedSecurityId) ?? null;
 
   /**
-   * 切页签后要按新页签的口径重新对齐「当前这只股票」：持仓列表可能换了一份
+   * 切页签 / 改交易日后要按新口径重新对齐「当前这只股票」：持仓列表可能换了一份
    * （股息税 includeZero=1，卖出/分红按交易日回放），数量也要跟着重算。
+   * 记下来源：改日期时如果这一天已经没有这只股票的持仓，要把它清掉；切页签则保留代码。
    */
-  const pendingHoldingResyncRef = useRef(false);
+  const pendingHoldingResyncRef = useRef<"tab" | "date" | null>(null);
   /** 用户自己填过数量：切页签重算时不要拿持仓量覆盖它（换股票 / 重新打开时复位）。 */
   const quantityEditedRef = useRef(false);
 
@@ -740,7 +743,7 @@ export function StockTransactionFormModal({
       setSelectedSecurityId("");
       return;
     }
-    pendingHoldingResyncRef.current = true;
+    pendingHoldingResyncRef.current = "tab";
   }
 
   function handleTradeDateChange(value: string) {
@@ -748,11 +751,14 @@ export function StockTransactionFormModal({
     // 费率按交易日取规则，手改过的费用与合计一并回到自动。
     setFeeTotalOverride(null);
     setAmountTotalOverride(null);
+    // 卖出/分红/股本变动的可选持仓按交易日回放：这里只把这一笔的数量清掉，
+    // 已选的股票保留，等新日期的持仓列表落地后按同一只重新对齐、数量按当日可卖重算
+    // （2026-12-10：此前整只清空，改个日期就得重新选一遍）。
     if (action === "sell" || action === "dividend" || action === "share_change") {
-      setSelectedSecurityId("");
-      setStockCode("");
-      setStockName("");
+      if (editingId) return;
       setQuantity("");
+      quantityEditedRef.current = false;
+      pendingHoldingResyncRef.current = "date";
     }
   }
 
@@ -1037,6 +1043,7 @@ export function StockTransactionFormModal({
     setSellHoldings([]);
     setSellHoldingsLoading(false);
     setSellHoldingsError("");
+    setSellHoldingsKey("");
     setTradeDate(detail?.defaultDate ?? todayDateInputValue());
     setSettleDate("");
     setQuantity("");
@@ -1091,6 +1098,7 @@ export function StockTransactionFormModal({
     setSellHoldings([]);
     setSellHoldingsLoading(false);
     setSellHoldingsError("");
+    setSellHoldingsKey("");
     setTradeDate(tx.tradeDate || todayDateInputValue());
     setSettleDate(tx.settleDate ?? "");
     setQuantity(tx.quantity == null ? "" : formatStockQuantity(Number(tx.quantity), language));
@@ -1521,6 +1529,7 @@ export function StockTransactionFormModal({
     const cachedRows = readStockHoldingsCache(cacheKey);
     setSellHoldingsError("");
     setSellHoldings(cachedRows ?? []);
+    setSellHoldingsKey(cachedRows ? cacheKey : "");
     setSellHoldingsLoading(!cachedRows);
     fetch(`/api/v1/stocks/holdings?${params.toString()}`, {
       signal: controller.signal,
@@ -1532,11 +1541,15 @@ export function StockTransactionFormModal({
         const rows = Array.isArray(data.data?.holdings) ? data.data.holdings : [];
         writeStockHoldingsCache(cacheKey, rows);
         setSellHoldings(rows);
+        setSellHoldingsKey(cacheKey);
       })
       .catch((error) => {
         if ((error as Error)?.name === "AbortError") return;
         // 有缓存就继续用缓存，别把已经能选的下拉清空。
-        if (!cachedRows) setSellHoldings([]);
+        if (!cachedRows) {
+          setSellHoldings([]);
+          setSellHoldingsKey("");
+        }
         setSellHoldingsError(error instanceof Error ? error.message : t("stockTx.error.holdingsLoadFailed"));
       })
       .finally(() => {
@@ -1584,26 +1597,34 @@ export function StockTransactionFormModal({
   }, [action, editingId, isAdjustAction, language, open, prefillStock, selectedSecurityId, sellHoldings, sellHoldingsLoading]);
 
   /**
-   * 切页签（买入/卖出/分红/股本变动/股息税）时保留当前这只股票：
-   * 等新页签的持仓列表回来后按 securityId（回退代码）重新对齐，
+   * 切页签（买入/卖出/分红/股本变动/股息税）或改交易日时保留当前这只股票：
+   * 等新页签/新日期对应的持仓列表回来后按 securityId（回退代码）重新对齐，
    * 卖出还要把数量换成当日可卖数量——换了口径后的持仓可能和上一页签不一样。
    */
   useEffect(() => {
     if (!open || !pendingHoldingResyncRef.current) return;
     if (!needsHoldingPicker) {
-      pendingHoldingResyncRef.current = false;
+      pendingHoldingResyncRef.current = null;
       return;
     }
     if (editingId) {
       // 编辑历史行时数量是用户填的，别拿持仓量覆盖。
-      pendingHoldingResyncRef.current = false;
+      pendingHoldingResyncRef.current = null;
       return;
     }
-    // 新页签的持仓列表还没落地（正在拉 / 还没开始拉）就再等一次：
-    // 切页签那一帧 sellHoldings 仍是旧值或空数组，这里提前收工会把选中值丢掉。
-    if (sellHoldingsLoading || sellHoldings.length === 0) return;
-    pendingHoldingResyncRef.current = false;
-    // 打开时带进来的那只股票到这里就交出去了，别留着让「改交易日清空重选」又被它选回来。
+    // 新页签/新日期的持仓列表还没落地就再等一次：
+    // 切页签那一帧 sellHoldings 仍是旧值，这里提前收工会把选中值丢掉。
+    if (sellHoldingsLoading) return;
+    const expectedKey = stockHoldingsCacheKey(stockAccountId, {
+      includeZero: isAdjustAction,
+      tradeDate: isAdjustAction ? undefined : tradeDate,
+    });
+    // 列表可能还是上一个交易日的（改日期后请求还没回来），按缓存键认人，别拿旧日期算数量。
+    if (sellHoldingsKey !== expectedKey) return;
+    if (sellHoldings.length === 0 && sellHoldingsError) return;
+    const resyncReason = pendingHoldingResyncRef.current;
+    pendingHoldingResyncRef.current = null;
+    // 打开时带进来的那只股票到这里就交出去了，别留着让「改交易日」又被它选回来。
     setPrefillStock(null);
     const code = normalizeStockCode(stockCode);
     const holding = (selectedSecurityId
@@ -1618,13 +1639,19 @@ export function StockTransactionFormModal({
       setMarket(holding.market);
       setStockCode(holding.stockCode);
       setStockName(holding.stockName?.trim() || holding.stockCode);
+    } else if (resyncReason === "date") {
+      // 改到的这一天确实没有这只股票的持仓（例如在买入之前/已清仓）：清掉选择，
+      // 避免拿别的日期的可卖数量提交卖出。切页签时保留代码，买回卖出仍能沿用。
+      setSelectedSecurityId("");
+      setStockCode("");
+      setStockName("");
     }
-    // 用户自己填过数量就留着；没填过才按新页签口径带出（卖出 = 当日可卖数量）。
+    // 用户自己填过数量就留着；没填过才按新页签/新日期口径带出（卖出 = 当日可卖数量）。
     if (!quantityEditedRef.current) {
       setQuantity(action === "sell" && holding ? formatStockQuantity(holding.quantity, language) : "");
     }
     setAmountTotalOverride(null);
-  }, [action, editingId, language, needsHoldingPicker, open, selectedSecurityId, sellHoldings, sellHoldingsLoading, stockCode]);
+  }, [action, editingId, isAdjustAction, language, needsHoldingPicker, open, selectedSecurityId, sellHoldings, sellHoldingsError, sellHoldingsKey, sellHoldingsLoading, stockAccountId, stockCode, tradeDate]);
 
   const loadFeeEstimate = useCallback(async (refresh = false) => {
     const normalizedCode = normalizeStockCode(stockCode);
