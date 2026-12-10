@@ -3,7 +3,6 @@ import { normalizeCreditCardLabelTemplate } from "@/lib/account-display";
 import { normalizeDateDisplayFormat } from "@/lib/date-utils";
 import { prisma } from "@/lib/db/prisma";
 import {
-  PREFERENCE_COOKIE_MIRROR,
   normalizeAccountDropdownGroupBy,
   normalizeAccountLabelFieldsSetting,
   normalizeBoolean,
@@ -37,25 +36,12 @@ import {
  * PUT /api/v1/settings/app-preferences — 接受任意子集并写库。
  *
  * 真源是 `HouseholdPreference`（见 prisma schema 注释）。cookie 只是把结果
- * 镜像给同步读取的客户端组件；`PreferencesSync` 在每次加载时用 GET 的结果
- * 校准镜像，所以换浏览器/换设备后设置会自动回来。
+ * 镜像给同步读取的客户端组件；页面里的 `setXxxPreference()` 在发 PUT 前已经
+ * 写过镜像，`PreferencesSync` 在每次加载时还会用 GET 的结果校准，所以换浏览器/
+ * 换设备后设置会自动回来。PUT 响应不再批量回写 cookie（见下方 fnOS 网关说明）。
  */
 
 type PreferencePatchBody = Partial<Record<keyof AppPreferences, unknown>>;
-
-const COOKIE_OPTIONS = {
-  path: "/",
-  maxAge: 60 * 60 * 24 * 365,
-  httpOnly: false,
-  sameSite: "lax" as const,
-};
-
-function mirrorToCookies(response: NextResponse, preferences: AppPreferences) {
-  for (const { key, pick } of PREFERENCE_COOKIE_MIRROR) {
-    response.cookies.set(key, pick(preferences), COOKIE_OPTIONS);
-  }
-
-}
 
 export async function GET() {
   try {
@@ -147,7 +133,13 @@ export async function PUT(req: NextRequest) {
     revalidateAfterSettingsChange();
 
     const response = NextResponse.json({ ok: true, ...preferences });
-    mirrorToCookies(response, preferences);
+    // 不要在这里把 30 多个偏好 cookie 全部回写到响应头。
+    //
+    // fnOS 应用中心把 /app/mmh 交给统一网关（trim_http_cgi），前面的 nginx
+    // 默认 proxy_buffer_size 只有 4k/8k；一次 PUT 回 31 个 Set-Cookie 时响应头
+    // 有 4.7KB，nginx 直接报 "upstream sent too big header" 并给浏览器 502。
+    // 页面里的 setXxxPreference() 在发请求前已经写过同一批 cookie，下一次加载
+    // 还会由 PreferencesSync 用 GET 的数据库真值校准，所以这里不需要再镜像。
 
     // 会话 cookie 续期沿用原有逻辑：改设置同时延长登录态。
     const maxAge = preferences.sessionDays * 24 * 60 * 60;

@@ -42,6 +42,7 @@ const GUARD_FILES = {
   layoutShim: path.join(root, "src", "app", "layout.tsx"),
   basePath: path.join(root, "src", "lib", "base-path.ts"),
   launcher: path.join(root, "scripts", "fnos", "mmh-unix-server.cjs"),
+  appPreferencesRoute: path.join(root, "src", "app", "api", "v1", "settings", "app-preferences", "route.ts"),
 };
 
 function read(file) {
@@ -774,6 +775,18 @@ function collectFnosGatewayGuardFailures() {
     .some((line) => line.includes("normalizeGatewayForwardedHost(req.headers)"));
   if (!calledForReal) {
     failures.push("scripts/fnos/mmh-unix-server.cjs must call normalizeGatewayForwardedHost(req.headers) in its request handler.");
+  }
+
+  // The fnOS gateway's nginx only buffers ~4k of upstream response headers.
+  // Mirroring every preference cookie in one PUT produced 31 Set-Cookie headers
+  // (4.7KB), so nginx answered 502 "upstream sent too big header" and every
+  // personalization change reverted. The client already writes these cookies
+  // before the request; the route must not bulk-mirror them again.
+  const appPreferencesSource = read(GUARD_FILES.appPreferencesRoute);
+  if (appPreferencesSource.includes("PREFERENCE_COOKIE_MIRROR")) {
+    failures.push(
+      "src/app/api/v1/settings/app-preferences/route.ts must not mirror PREFERENCE_COOKIE_MIRROR on PUT: the fnOS gateway rejects the 30+ Set-Cookie response headers with 502.",
+    );
   }
 
   // Layer 1: the call sites themselves.
