@@ -43,6 +43,7 @@
   ],
   "exclude": [
     "node_modules",
+    "release-artifacts",
     "relay",
     "scripts",
     "mmh-doc-edit",
