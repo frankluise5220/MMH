@@ -4,9 +4,11 @@ MMH 内置 MCP（Model Context Protocol）服务端。AI 助手（Claude Desktop
 
 所有余额、合计、持仓盈亏由 MMH 服务端计算后返回，助手不自行重算，口径与 Web 界面一致。账本数据留在你自己的设备或 NAS 上，助手只是远程调用。
 
+本指南的工具清单以 **0.1.97** 为准。MCP 端点从 0.1.71 起提供，但股票 / 基金交易、净资产看板、修改流水这些工具需要 0.1.97。
+
 ## 前置条件
 
-- MMH 0.1.71 或更高版本，更早版本没有 MCP 端点。
+- MMH 0.1.71 或更高版本，更早版本没有 MCP 端点；要使用本文列出的全部工具，请升到 0.1.97。
 - 一把 Access Key，在「设置 → MCP 接入说明」页顶部的 Access Key 列表创建。
   - 「只读（仅查询）」：只能查询，建议作为默认选择。
   - 「读写（查询 + 记账）」：额外允许记账和删账。
@@ -103,7 +105,7 @@ Key 走环境变量，不经过对话记录。
 
 ### mmh_list_transactions
 
-按账户分页读取流水，行含 id、date、postedAt、type、amount、accountName、toAccountName、categoryName、note；金额带符号，支出为负、收入为正。本工具没有日期区间过滤，「这个月」类问题不要用它逐页扫描，改用 `mmh_get_monthly_summary` 或 `mmh_query_investment_flow`。参数：`accountId`、`page`、`pageSize`（最大 100）、`locateDate`（定位到某日期附近的页）。
+按账户分页读取流水，行含 id、date、postedAt、type、amount、accountName、toAccountName、categoryName、note；金额带符号，支出为负、收入为正。`dateFrom` / `dateTo` 按明细页的时间轴窗口过滤（两端都含，各自可省略），`totalCount` 与分页也跟着窗口走，所以「这个月到现在」一次调用即可：`dateFrom` 填当月第一天、不填 `dateTo`。合计类问题仍优先用 `mmh_get_monthly_summary` 或 `mmh_query_investment_flow`，不要逐页加总。参数：`accountId`、`dateFrom`、`dateTo`、`page`、`pageSize`（最大 100）、`locateDate`（定位到某日期附近的页）。
 
 ### mmh_get_investment_shell
 
