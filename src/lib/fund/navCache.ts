@@ -145,28 +145,53 @@ export async function fetchHistoricalNavList(
  */
 
 /**
+ * 批量写净值的并发上限。
+ *
+ * 一段历史净值动辄几百条，逐条 `await setFundNav` 就是几百次 DB 往返 ——
+ * 东财接口早已批量抓回，写入却还是一条条，导入/补缺因此仍要等好几秒。
+ * 这里用有界并发把往返数压到 ~N/8，同时不打满 pg 连接池（桌面 SQLite 由
+ * Prisma 内部串行化，并发 Promise 不会真的并发写库）。
+ * 不能改用 createMany({ skipDuplicates })：净值/cumNav/申购状态可能更新，
+ * 必须保留 setFundNav 的 upsert 覆盖语义。
+ */
+const NAV_WRITE_CONCURRENCY = 8;
+
+/**
  * Write a historical NAV list into the cache table in bulk (including purchase status).
  */
 export async function preloadNavListToCache(
   fundCode: string,
   navList: NavListItem[]
 ): Promise<number> {
-  let written = 0;
+  if (navList.length === 0) return 0;
   // Check if any entry has a restricted purchase status and fetch purchase limit if so
   const hasRestriction = navList.some(n => n.sgzt?.includes("\u9650\u5236"));
   let purchaseLimit: number | null = null;
   if (hasRestriction) {
     purchaseLimit = await fetchPurchaseLimit(fundCode);
   }
-  for (const navItem of navList) {
-    try {
-      const limit = (navItem.sgzt?.includes("\u9650\u5236")) ? purchaseLimit : undefined;
-      await setFundNav(fundCode, utcDate(navItem.date), navItem.nav, navItem.cumNav, navItem.sgzt, limit ?? undefined);
-      written++;
-    } catch {
-      // A single failed write must not abort the whole batch
+  const writes = navList.map((navItem) => ({
+    navDate: utcDate(navItem.date),
+    nav: navItem.nav,
+    cumNav: navItem.cumNav,
+    sgzt: navItem.sgzt,
+    // 与逐条版本一致：只有「限制」状态才带当日上限；否则传 undefined 让 Prisma 不覆盖该列。
+    limit: navItem.sgzt?.includes("\u9650\u5236") ? (purchaseLimit ?? undefined) : undefined,
+  }));
+  let written = 0;
+  let cursor = 0;
+  const runners = Array.from({ length: Math.min(NAV_WRITE_CONCURRENCY, writes.length) }, async () => {
+    while (cursor < writes.length) {
+      const item = writes[cursor++];
+      try {
+        await setFundNav(fundCode, item.navDate, item.nav, item.cumNav, item.sgzt, item.limit);
+        written++;
+      } catch {
+        // A single failed write must not abort the whole batch
+      }
     }
-  }
+  });
+  await Promise.all(runners);
   return written;
 }
 
