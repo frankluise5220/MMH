@@ -14,6 +14,10 @@ const ERROR_KEY_BY_CODE: Record<string, string> = {
   REIMBURSEMENT_ADVANCE_ACCOUNT_MISSING: "reimburse.alert.advanceAccountMissing",
   REIMBURSEMENT_BALANCE_INSUFFICIENT: "reimburse.alert.balanceInsufficient",
   REIMBURSEMENT_ITEM_NOT_FOUND: "reimburse.alert.itemNotFound",
+  // 编辑窗在关窗之前先做一遍本地校验，这几个码以前只有服务端发，界面上会露出原始码。
+  REIMBURSEMENT_ITEM_AMOUNT_INVALID: "reimburse.alert.itemAmountInvalid",
+  REIMBURSEMENT_ITEM_DATE_INVALID: "reimburse.alert.itemDateInvalid",
+  REIMBURSEMENT_ITEM_DAYS_INVALID: "reimburse.alert.itemDaysInvalid",
   REIMBURSEMENT_ACTUAL_AMOUNT_INVALID: "reimburse.alert.actualAmountInvalid",
   REIMBURSEMENT_APPROVED_AMOUNT_INVALID: "reimburse.alert.approvedAmountInvalid",
   REIMBURSEMENT_APPROVED_AMOUNT_EXCEEDS_CLAIM: "reimburse.alert.approvedAmountExceedsClaim",
