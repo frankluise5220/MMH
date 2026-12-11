@@ -5,6 +5,7 @@ import { chunk, IN_CHUNK_SIZE } from "@/lib/server/prisma-in-chunks";
 import { recalcFundPositions } from "@/lib/fund/recalcPosition";
 import { syncFundTransactionsFromTxRecords } from "@/lib/fund/transactions";
 import { recalcPreciousMetalPositions } from "@/lib/metal/recalcPosition";
+import { recalcExchangeFundPositions } from "@/lib/exchange-fund/recalcPosition";
 import { recalcAndSaveAccountBalance } from "@/lib/server/account-balance";
 import { invalidateCreditCardCycleCacheForAccountIds } from "@/lib/server/credit-card-cycle-cache";
 import { syncIndependentBusinessTransactionFromTxRecord } from "@/lib/server/business-transactions";
@@ -14,6 +15,7 @@ import { createManySkipDuplicatesCompat } from "@/lib/server/prisma-create-many"
 import { revalidateAfterInvestChange, revalidateAfterTxChange } from "@/lib/server/revalidate";
 import {
   restoreBusinessRecordsForCashEntryIds,
+  type RestoredBusinessExchangeFundTarget,
   type RestoredBusinessFundTarget,
 } from "@/lib/server/entry-business-link";
 
@@ -416,7 +418,7 @@ async function revertCreatedEntryRelations(
     OR: [{ id: { in: ownedIds } }, { cashEntryId: { in: ownedIds } }],
   };
 
-  // 8 类独立业务单：基金 / 保险 / 理财 / 债券 / 存款 / 贵金属 / 股票 / 房产
+  // 9 类独立业务单：基金 / 保险 / 理财 / 债券 / 存款 / 贵金属 / 股票 / 场内基金 / 房产
   await tx.fundTransaction.updateMany({ where: businessWhere, data: { deletedAt } });
   await tx.insuranceTransaction.updateMany({ where: businessWhere, data: { deletedAt } });
   await tx.wealthTransaction.updateMany({ where: businessWhere, data: { deletedAt } });
@@ -424,6 +426,7 @@ async function revertCreatedEntryRelations(
   await tx.depositTransaction.updateMany({ where: businessWhere, data: { deletedAt } });
   await tx.preciousMetalTransaction.updateMany({ where: businessWhere, data: { deletedAt } });
   await tx.stockTransaction.updateMany({ where: businessWhere, data: { deletedAt } });
+  await tx.exchangeFundTransaction.updateMany({ where: businessWhere, data: { deletedAt } });
   await tx.propertyTransaction.updateMany({ where: businessWhere, data: { deletedAt } });
 
   // 基金现金流明细没有 deletedAt，只能物理删；业务-现金腿 link 软删。
@@ -562,13 +565,21 @@ export async function undoLatestEntryOperation(ctx: HouseholdContext) {
   // 业务单删除必然连带删除它的资金腿，腿在快照里恢复，业务单就按 link 反查一起恢复。
   // 撤销「新增」正好相反：关联刚被软删，这里绝不能把它们复活。
   const restoredBusiness = isCreate
-    ? { restoredCount: 0, fundTargets: [] as RestoredBusinessFundTarget[] }
+    ? {
+        restoredCount: 0,
+        fundTargets: [] as RestoredBusinessFundTarget[],
+        exchangeFundTargets: [] as RestoredBusinessExchangeFundTarget[],
+      }
     : await restoreBusinessRecordsForCashEntryIds(
       ctx,
       snapshots.map((snapshot) => String(snapshot.id ?? "")).filter(Boolean),
     ).catch((error) => {
       console.error("[entry-undo] failed to restore business records", error);
-      return { restoredCount: 0, fundTargets: [] as RestoredBusinessFundTarget[] };
+      return {
+        restoredCount: 0,
+        fundTargets: [] as RestoredBusinessFundTarget[],
+        exchangeFundTargets: [] as RestoredBusinessExchangeFundTarget[],
+      };
     });
   // 提取实物明细的固定资产交易没有 EntryBusinessLink，只能按 cashEntryId 反查恢复；
   // 撤销「新增」时关联刚被软删，绝不能复活。
@@ -592,12 +603,18 @@ export async function undoLatestEntryOperation(ctx: HouseholdContext) {
     forceInvestRevalidate:
       restoredBusiness.restoredCount > 0
       || restoredBusiness.fundTargets.length > 0
+      || restoredBusiness.exchangeFundTargets.length > 0
       || restoredMetalAssets.restoredCount > 0,
     skipBusinessSync: isCreate,
   });
   for (const target of restoredBusiness.fundTargets) {
     await recalcFundPositions(target.fundAccountId, [target.fundCode]).catch((error) => {
       console.error("[entry-undo] failed to recalculate restored fund position", { target, error });
+    });
+  }
+  for (const target of restoredBusiness.exchangeFundTargets) {
+    await recalcExchangeFundPositions(target.accountId, target.securityIds).catch((error) => {
+      console.error("[entry-undo] failed to recalculate restored exchange fund position", { target, error });
     });
   }
   const remainingCount = await getAvailableEntryUndoCount(ctx);

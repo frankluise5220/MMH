@@ -26,7 +26,7 @@ function inputJsonObjectOf(value: Record<string, unknown> | null | undefined, fa
   return JSON.parse(JSON.stringify(source)) as EntryBusinessLinkMetadata;
 }
 
-export type EntryBusinessType = "fund" | "stock" | "wealth" | "bond" | "deposit" | "insurance" | "metal" | "property" | "other_investment";
+export type EntryBusinessType = "fund" | "stock" | "exchange_fund" | "wealth" | "bond" | "deposit" | "insurance" | "metal" | "property" | "other_investment";
 export type EntryCashFlowDirection = "outflow" | "inflow" | "internal" | "none";
 export type EntryBusinessDeleteImpact = {
   linkId: string;
@@ -56,6 +56,7 @@ type EntryBusinessLinkSummaryRow = {
   depositTransactionId?: string | null;
   preciousMetalTransactionId?: string | null;
   stockTransactionId?: string | null;
+  exchangeFundTransactionId?: string | null;
   propertyTransactionId?: string | null;
   businessType: EntryBusinessType | string;
   linkType?: string | null;
@@ -96,6 +97,27 @@ type EntryBusinessLinkSummaryRow = {
     StockSecurity?: { stockName: string | null } | null;
   } | null;
   PropertyTransaction?: { id: string; deletedAt?: Date | null } | null;
+  ExchangeFundTransaction?: {
+    id: string;
+    deletedAt?: Date | null;
+    fundAccountId?: string | null;
+    cashAccountId?: string | null;
+    cashEntryId?: string | null;
+    securityId?: string | null;
+    market?: string | null;
+    fundCode?: string | null;
+    fundName?: string | null;
+    variant?: string | null;
+    action?: string | null;
+    tradeDate?: Date | null;
+    settleDate?: Date | null;
+    grossAmount?: unknown;
+    netAmount?: unknown;
+    quantity?: unknown;
+    price?: unknown;
+    fee?: unknown;
+    note?: string | null;
+  } | null;
 };
 
 const STOCK_TRANSACTION_SUMMARY_SELECT = {
@@ -120,6 +142,32 @@ const STOCK_TRANSACTION_SUMMARY_SELECT = {
   StockSecurity: { select: { stockName: true } },
 } as const;
 
+/**
+ * 场内基金交易摘要：明细页「编辑」要靠它直接派发 `mmh:exchange-fund:edit`，
+ * 所以字段要够还原编辑窗（动作/代码/日期/数量/价格/金额/费用/备付金账户）。
+ */
+const EXCHANGE_FUND_TRANSACTION_SUMMARY_SELECT = {
+  id: true,
+  deletedAt: true,
+  fundAccountId: true,
+  cashAccountId: true,
+  cashEntryId: true,
+  securityId: true,
+  market: true,
+  fundCode: true,
+  fundName: true,
+  variant: true,
+  action: true,
+  tradeDate: true,
+  settleDate: true,
+  grossAmount: true,
+  netAmount: true,
+  quantity: true,
+  price: true,
+  fee: true,
+  note: true,
+} as const;
+
 export const entryBusinessLinkSummaryInclude = {
   EntryBusinessLinkCash: {
     where: { deletedAt: null },
@@ -134,6 +182,7 @@ export const entryBusinessLinkSummaryInclude = {
       depositTransactionId: true,
       preciousMetalTransactionId: true,
       stockTransactionId: true,
+      exchangeFundTransactionId: true,
       propertyTransactionId: true,
       businessType: true,
       linkType: true,
@@ -154,6 +203,7 @@ export const entryBusinessLinkSummaryInclude = {
       DepositTransaction: { select: { id: true, deletedAt: true } },
       PreciousMetalTransaction: { select: { id: true, deletedAt: true } },
       StockTransaction: { select: STOCK_TRANSACTION_SUMMARY_SELECT },
+      ExchangeFundTransaction: { select: EXCHANGE_FUND_TRANSACTION_SUMMARY_SELECT },
       PropertyTransaction: { select: { id: true, deletedAt: true } },
     },
   },
@@ -170,6 +220,7 @@ export const entryBusinessLinkSummaryInclude = {
       depositTransactionId: true,
       preciousMetalTransactionId: true,
       stockTransactionId: true,
+      exchangeFundTransactionId: true,
       propertyTransactionId: true,
       businessType: true,
       linkType: true,
@@ -190,6 +241,7 @@ export const entryBusinessLinkSummaryInclude = {
       DepositTransaction: { select: { id: true, deletedAt: true } },
       PreciousMetalTransaction: { select: { id: true, deletedAt: true } },
       StockTransaction: { select: STOCK_TRANSACTION_SUMMARY_SELECT },
+      ExchangeFundTransaction: { select: EXCHANGE_FUND_TRANSACTION_SUMMARY_SELECT },
       PropertyTransaction: { select: { id: true, deletedAt: true } },
     },
   },
@@ -210,6 +262,7 @@ type BusinessEntryLike = {
   metalTypeId?: string | null;
   depositSourceEntryId?: string | null;
   stockTransactionId?: string | null;
+  exchangeFundTransactionId?: string | null;
   propertyTransactionId?: string | null;
   createdAt?: Date | string | null;
 };
@@ -227,6 +280,7 @@ export function classifyEntryBusinessType(entry: BusinessEntryLike): EntryBusine
       entry.metalTypeId ||
       entry.depositSourceEntryId ||
       entry.stockTransactionId ||
+      entry.exchangeFundTransactionId ||
       entry.propertyTransactionId,
   );
   if (!isInvestmentEntry || !hasBusinessFields) return null;
@@ -238,6 +292,7 @@ export function classifyEntryBusinessType(entry: BusinessEntryLike): EntryBusine
   if (entry.fundProductType === "deposit" || entry.depositSourceEntryId) return "deposit";
   if (entry.fundProductType === "metal" || entry.metalTypeId) return "metal";
   if (entry.fundProductType === "stock" || entry.stockTransactionId) return "stock";
+  if (entry.fundProductType === "exchange_fund" || entry.exchangeFundTransactionId) return "exchange_fund";
   if (entry.propertyTransactionId) return "property";
   if (entry.fundProductType === "fund" || entry.fundProductType === "money" || entry.fundCode) return "fund";
   return "other_investment";
@@ -341,6 +396,7 @@ export async function upsertEntryBusinessCashFlowLink(
     depositTransactionId?: string | null;
     preciousMetalTransactionId?: string | null;
     stockTransactionId?: string | null;
+    exchangeFundTransactionId?: string | null;
     propertyTransactionId?: string | null;
     businessType: EntryBusinessType;
     cashFlowDirection?: EntryCashFlowDirection | null;
@@ -357,6 +413,7 @@ export async function upsertEntryBusinessCashFlowLink(
           : params.depositTransactionId ? `deposit_${params.depositTransactionId}`
             : params.preciousMetalTransactionId ? `metal_${params.preciousMetalTransactionId}`
               : params.stockTransactionId ? `stock_${params.stockTransactionId}`
+                : params.exchangeFundTransactionId ? `exchange_fund_${params.exchangeFundTransactionId}`
                 : params.propertyTransactionId ? `property_${params.propertyTransactionId}`
                   : params.businessEntryId ? `entry_${params.businessEntryId}`
                     : "";
@@ -380,6 +437,7 @@ export async function upsertEntryBusinessCashFlowLink(
       depositTransactionId: params.depositTransactionId ?? null,
       preciousMetalTransactionId: params.preciousMetalTransactionId ?? null,
       stockTransactionId: params.stockTransactionId ?? null,
+      exchangeFundTransactionId: params.exchangeFundTransactionId ?? null,
       propertyTransactionId: params.propertyTransactionId ?? null,
       businessType: params.businessType,
       linkType: "cash_flow",
@@ -398,6 +456,7 @@ export async function upsertEntryBusinessCashFlowLink(
       depositTransactionId: params.depositTransactionId ?? null,
       preciousMetalTransactionId: params.preciousMetalTransactionId ?? null,
       stockTransactionId: params.stockTransactionId ?? null,
+      exchangeFundTransactionId: params.exchangeFundTransactionId ?? null,
       propertyTransactionId: params.propertyTransactionId ?? null,
       businessType: params.businessType,
       cashFlowDirection: params.cashFlowDirection ?? "none",
@@ -419,6 +478,7 @@ export function entryBusinessTypeLabel(type: EntryBusinessType | string, instrum
   if (type === "deposit") return "存款交易";
   if (type === "metal") return "贵金属交易";
   if (type === "stock") return "股票交易";
+  if (type === "exchange_fund") return "场内基金交易";
   if (type === "property") return "房产交易";
   if (type === "fund") return "基金交易";
   return "投资业务交易";
@@ -462,6 +522,7 @@ export function buildEntryBusinessLinkSummary(entry: {
     if (row.depositTransactionId && (!row.DepositTransaction || row.DepositTransaction.deletedAt)) continue;
     if (row.preciousMetalTransactionId && (!row.PreciousMetalTransaction || row.PreciousMetalTransaction.deletedAt)) continue;
     if (row.stockTransactionId && (!row.StockTransaction || row.StockTransaction.deletedAt)) continue;
+    if (row.exchangeFundTransactionId && (!row.ExchangeFundTransaction || row.ExchangeFundTransaction.deletedAt)) continue;
     if (row.propertyTransactionId && (!row.PropertyTransaction || row.PropertyTransaction.deletedAt)) continue;
     const targetId =
       row.fundTransactionId ??
@@ -514,6 +575,7 @@ export async function listEntryBusinessDeleteImpacts(
     depositTransactionId?: string | null;
     preciousMetalTransactionId?: string | null;
     stockTransactionId?: string | null;
+    exchangeFundTransactionId?: string | null;
     propertyTransactionId?: string | null;
   }) =>
     row.businessEntryId ??
@@ -524,6 +586,7 @@ export async function listEntryBusinessDeleteImpacts(
     row.depositTransactionId ??
     row.preciousMetalTransactionId ??
     row.stockTransactionId ??
+    row.exchangeFundTransactionId ??
     row.propertyTransactionId ??
     null;
 
@@ -541,6 +604,7 @@ export async function listEntryBusinessDeleteImpacts(
     depositTransactionId: true,
     preciousMetalTransactionId: true,
     stockTransactionId: true,
+    exchangeFundTransactionId: true,
     propertyTransactionId: true,
     businessType: true,
     linkType: true,
@@ -553,6 +617,7 @@ export async function listEntryBusinessDeleteImpacts(
     DepositTransaction: { select: { id: true, deletedAt: true } },
     PreciousMetalTransaction: { select: { id: true, deletedAt: true } },
     StockTransaction: { select: { id: true, deletedAt: true } },
+    ExchangeFundTransaction: { select: { id: true, deletedAt: true } },
     PropertyTransaction: { select: { id: true, deletedAt: true } },
   } as const;
 
@@ -571,6 +636,7 @@ export async function listEntryBusinessDeleteImpacts(
           { depositTransactionId: { in: part } },
           { preciousMetalTransactionId: { in: part } },
           { stockTransactionId: { in: part } },
+          { exchangeFundTransactionId: { in: part } },
           { propertyTransactionId: { in: part } },
         ],
       },
@@ -611,6 +677,7 @@ export async function listEntryBusinessDeleteImpacts(
     if (row.depositTransactionId && (!row.DepositTransaction || row.DepositTransaction.deletedAt)) continue;
     if (row.preciousMetalTransactionId && (!row.PreciousMetalTransaction || row.PreciousMetalTransaction.deletedAt)) continue;
     if (row.stockTransactionId && (!row.StockTransaction || row.StockTransaction.deletedAt)) continue;
+    if (row.exchangeFundTransactionId && (!row.ExchangeFundTransaction || row.ExchangeFundTransaction.deletedAt)) continue;
     if (row.propertyTransactionId && (!row.PropertyTransaction || row.PropertyTransaction.deletedAt)) continue;
 
     const businessEntryId = businessTargetIdOf(row);
@@ -624,6 +691,7 @@ export async function listEntryBusinessDeleteImpacts(
                   : hasId(row.depositTransactionId) ? row.depositTransactionId
                     : hasId(row.preciousMetalTransactionId) ? row.preciousMetalTransactionId
                       : hasId(row.stockTransactionId) ? row.stockTransactionId
+                        : hasId(row.exchangeFundTransactionId) ? row.exchangeFundTransactionId
                         : hasId(row.propertyTransactionId) ? row.propertyTransactionId
                           : row.cashEntryId;
     if (!selectedEntryId) continue;
@@ -637,6 +705,7 @@ export async function listEntryBusinessDeleteImpacts(
       hasId(row.depositTransactionId) ||
       hasId(row.preciousMetalTransactionId) ||
       hasId(row.stockTransactionId) ||
+      hasId(row.exchangeFundTransactionId) ||
       hasId(row.propertyTransactionId);
     const selectedSide =
       hasId(row.cashEntryId) && hasId(row.businessEntryId) ? "both"
@@ -686,6 +755,7 @@ export async function listEntryBusinessDeleteImpacts(
       && (!row.depositTransactionId || Boolean(row.DepositTransaction && !row.DepositTransaction.deletedAt))
       && (!row.preciousMetalTransactionId || Boolean(row.PreciousMetalTransaction && !row.PreciousMetalTransaction.deletedAt))
       && (!row.stockTransactionId || Boolean(row.StockTransaction && !row.StockTransaction.deletedAt))
+      && (!row.exchangeFundTransactionId || Boolean(row.ExchangeFundTransaction && !row.ExchangeFundTransaction.deletedAt))
       && (!row.propertyTransactionId || Boolean(row.PropertyTransaction && !row.PropertyTransaction.deletedAt));
     const siblingLinks = await prisma.entryBusinessLink.findMany({
       where: {
@@ -699,6 +769,7 @@ export async function listEntryBusinessDeleteImpacts(
           { depositTransactionId: { in: idsOfType("deposit") } },
           { preciousMetalTransactionId: { in: idsOfType("metal") } },
           { stockTransactionId: { in: idsOfType("stock") } },
+          { exchangeFundTransactionId: { in: idsOfType("exchange_fund") } },
           { propertyTransactionId: { in: idsOfType("property") } },
         ],
       },
@@ -756,21 +827,31 @@ export async function listEntryBusinessDeleteImpacts(
 }
 
 export type RestoredBusinessFundTarget = { fundAccountId: string; fundCode: string };
+export type RestoredBusinessExchangeFundTarget = { accountId: string; securityIds: string[] };
 
 /**
  * 撤销/恢复整笔删除的业务明细：按资金腿反查 EntryBusinessLink，把同一笔业务单
- * （基金/保险/理财/债券/存款/贵金属/股票/房产）的 deletedAt 清空。
+ * （基金/保险/理财/债券/存款/贵金属/股票/场内基金/房产）的 deletedAt 清空。
  * deletedAfter 用于只恢复「本次删除」连带删掉的业务单，避免复活更早单独删除的业务。
  */
 export async function restoreBusinessRecordsForCashEntryIds(
   ctx: HouseholdContext,
   cashEntryIds: string[],
   options?: { deletedAfter?: Date | null },
-): Promise<{ restoredCount: number; fundTargets: RestoredBusinessFundTarget[] }> {
+): Promise<{
+  restoredCount: number;
+  fundTargets: RestoredBusinessFundTarget[];
+  exchangeFundTargets: RestoredBusinessExchangeFundTarget[];
+}> {
   const ids = Array.from(new Set(cashEntryIds.filter(Boolean)));
-  const result: { restoredCount: number; fundTargets: RestoredBusinessFundTarget[] } = {
+  const result: {
+    restoredCount: number;
+    fundTargets: RestoredBusinessFundTarget[];
+    exchangeFundTargets: RestoredBusinessExchangeFundTarget[];
+  } = {
     restoredCount: 0,
     fundTargets: [],
+    exchangeFundTargets: [],
   };
   if (ids.length === 0) return result;
 
@@ -788,6 +869,7 @@ export async function restoreBusinessRecordsForCashEntryIds(
       depositTransactionId: true,
       preciousMetalTransactionId: true,
       stockTransactionId: true,
+      exchangeFundTransactionId: true,
       propertyTransactionId: true,
     },
   });
@@ -823,7 +905,7 @@ export async function restoreBusinessRecordsForCashEntryIds(
   }
 
   const restoreTable = async (
-    model: "insuranceTransaction" | "wealthTransaction" | "bondTransaction" | "depositTransaction" | "preciousMetalTransaction" | "stockTransaction" | "propertyTransaction",
+    model: "insuranceTransaction" | "wealthTransaction" | "bondTransaction" | "depositTransaction" | "preciousMetalTransaction" | "stockTransaction" | "exchangeFundTransaction" | "propertyTransaction",
     recordIds: string[],
   ) => {
     if (recordIds.length === 0) return;
@@ -845,6 +927,22 @@ export async function restoreBusinessRecordsForCashEntryIds(
   await restoreTable("depositTransaction", idsOf("depositTransactionId"));
   await restoreTable("preciousMetalTransaction", idsOf("preciousMetalTransactionId"));
   await restoreTable("stockTransaction", idsOf("stockTransactionId"));
+  const exchangeFundIds = idsOf("exchangeFundTransactionId");
+  await restoreTable("exchangeFundTransaction", exchangeFundIds);
+  if (exchangeFundIds.length > 0) {
+    // 资金腿恢复后持仓必须重放，否则明细回来了、持仓数量还停在删除后的状态。
+    const rows = await prisma.exchangeFundTransaction.findMany({
+      where: { householdId: ctx.householdId, id: { in: exchangeFundIds }, deletedAt: null },
+      select: { fundAccountId: true, securityId: true },
+    });
+    const byAccount = new Map<string, string[]>();
+    for (const row of rows) {
+      const list = byAccount.get(row.fundAccountId) ?? [];
+      if (row.securityId && !list.includes(row.securityId)) list.push(row.securityId);
+      byAccount.set(row.fundAccountId, list);
+    }
+    result.exchangeFundTargets.push(...Array.from(byAccount, ([accountId, securityIds]) => ({ accountId, securityIds })));
+  }
   await restoreTable("propertyTransaction", idsOf("propertyTransactionId"));
 
   return result;

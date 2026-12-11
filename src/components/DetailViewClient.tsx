@@ -198,6 +198,27 @@ export type DetailEntry = {
   bondTermDays?: number | null;
   bondMaturityDate?: string | null;
   stockTransactionId?: string | null;
+  exchangeFundTransactionId?: string | null;
+  exchangeFundTransaction?: {
+    id: string;
+    fundAccountId: string;
+    cashAccountId?: string | null;
+    cashEntryId?: string | null;
+    securityId?: string | null;
+    market?: string | null;
+    fundCode: string;
+    fundName?: string | null;
+    variant?: string | null;
+    action: string;
+    tradeDate: string;
+    settleDate?: string | null;
+    grossAmount?: number | null;
+    netAmount?: number | null;
+    quantity?: number | null;
+    price?: number | null;
+    fee?: number | null;
+    note?: string | null;
+  } | null;
   stockTransaction?: {
     id: string;
     stockAccountId: string;
@@ -1523,6 +1544,35 @@ export function DetailViewClient({
         },
       };
     }
+    // 场内基金：资金腿的「编辑」必须回到场内基金窗口。投资窗不认 ETF/LOF
+    // 的竞价成交口径（数量 × 价格、无申购确认日），强行打开会把它当开放式基金赎回。
+    const linkedExchangeFundTransaction = e.exchangeFundTransaction ?? null;
+    if (linkedExchangeFundTransaction || e.exchangeFundTransactionId) {
+      if (!linkedExchangeFundTransaction) return {};
+      return {
+        customEditEvent: {
+          name: "mmh:exchange-fund:edit",
+          detail: {
+            id: linkedExchangeFundTransaction.id,
+            fundAccountId: linkedExchangeFundTransaction.fundAccountId,
+            action: linkedExchangeFundTransaction.action || "buy",
+            tradeDate: linkedExchangeFundTransaction.tradeDate || dateStr,
+            settleDate: linkedExchangeFundTransaction.settleDate ?? null,
+            fundCode: linkedExchangeFundTransaction.fundCode || "",
+            fundName: linkedExchangeFundTransaction.fundName ?? null,
+            variant: linkedExchangeFundTransaction.variant ?? null,
+            securityId: linkedExchangeFundTransaction.securityId ?? null,
+            cashAccountId: linkedExchangeFundTransaction.cashAccountId ?? e.cashAccountId ?? e.accountId ?? null,
+            quantity: linkedExchangeFundTransaction.quantity ?? null,
+            price: linkedExchangeFundTransaction.price ?? null,
+            grossAmount: linkedExchangeFundTransaction.grossAmount ?? null,
+            netAmount: linkedExchangeFundTransaction.netAmount ?? null,
+            fee: linkedExchangeFundTransaction.fee ?? null,
+            note: linkedExchangeFundTransaction.note ?? e.businessNote ?? e.note ?? null,
+          },
+        },
+      };
+    }
     // 钱包绑货基的每日收益结转是「收入」，不是基金赎回：走普通收支编辑窗。
     // 否则基金窗会把它当成赎回、还要求选一个轻量模型里根本不存在的货币基金账户
     // （2026-11-20 用户报障）。迁移前的老行还是 investment，也一并按收入编辑。
@@ -2664,7 +2714,13 @@ export function DetailViewClient({
                           toggleRepayGroup(groupId);
                           return;
                         }
-                        if (!edit && !customEditEvent) return;
+                        if ((!edit && !customEditEvent) || (entry.businessLinkCount ?? 0) > 0) {
+                          // 业务关联行（股票 / 场内基金 / 保险等）的列表行不带业务对象，
+                          // 直接按行构造 payload 会退化成通用编辑窗（ETF 会被当成开放式
+                          // 基金赎回）。这类行一律先按 id 取完整记录再决定开哪个窗。
+                          if (!entry.readOnly) void openEntryEditor(entry);
+                          return;
+                        }
                         dispatchEntryEdit({ entryId: entry.id, edit, customEditEvent });
                       }}
                       className={`flex min-h-[68px] w-full items-center gap-3 px-3 py-2.5 text-left ${entry.repayGroupLeg ? "bg-slate-50/60 pl-8" : ""} ${detailDateBackground && !entry.repayGroupLeg ? (entryIndex % 2 === 0 ? "bg-white/70" : "bg-white/40") : ""}`}

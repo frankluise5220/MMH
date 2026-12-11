@@ -604,6 +604,7 @@ export function SidebarClient({
       selectedView === "investwealth" ||
       selectedView === "investbond" ||
       selectedView === "investstock" ||
+      selectedView === "investexchange" ||
       selectedView === "investproperty" ||
       selectedView === "regularinvest");
 

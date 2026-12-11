@@ -45,6 +45,8 @@ export function allowedInstitutionTypesForAccount(
   }
   if (accountKind === "investment") {
     if (productType === "stock") return ["brokerage"];
+    // 场内基金只能通过券商席位买卖（ETF/LOF/封闭式/REITs 都是场内竞价交易）。
+    if (productType === "exchange_fund") return ["brokerage"];
     if (productType === "fund" || productType === "money") return ["bank", "brokerage", "fund_company", "payment"];
     // 投顾组合挂在基金公司/代销平台（蚂蚁、天天、盈米等），机构口径与基金一致。
     if (productType === "advisor") return ["bank", "brokerage", "fund_company", "payment"];

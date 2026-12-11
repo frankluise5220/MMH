@@ -25,6 +25,8 @@ import { revalidateAfterInvestChange } from "@/lib/server/revalidate";
 import { ensureStockTransactionCashFlow } from "@/lib/stock/cashFlow";
 import { recalcStockPositions } from "@/lib/stock/recalcPosition";
 import { ensurePropertyTransactionCashFlow } from "@/lib/property/cashFlow";
+import { ensureExchangeFundTransactionCashFlow } from "@/lib/exchange-fund/cashFlow";
+import { recalcExchangeFundPositions } from "@/lib/exchange-fund/recalcPosition";
 import { getCashFlowDate } from "@/lib/cash-flow-date";
 
 export const runtime = "nodejs";
@@ -53,7 +55,7 @@ export async function POST(req: Request) {
     const businessType = String(body?.businessType ?? "").trim();
     const businessTransactionId = String(body?.businessTransactionId ?? "").trim();
 
-    if (!["wealth", "deposit", "insurance", "metal", "fund", "stock", "property"].includes(businessType)) {
+    if (!["wealth", "deposit", "insurance", "metal", "fund", "stock", "exchange_fund", "property"].includes(businessType)) {
       return NextResponse.json({ ok: false, code: "UNSUPPORTED_BUSINESS_TYPE", error: "不支持的业务交易类型" }, { status: 400 });
     }
     if (!businessTransactionId) {
@@ -62,6 +64,7 @@ export async function POST(req: Request) {
 
     const touchedAccountIds = new Set<string>();
     const stockAccountsToRecalc = new Set<string>();
+    const exchangeFundAccountsToRecalc = new Set<string>();
     const result = await prisma.$transaction(async (tx) => {
       if (businessType === "wealth") {
         const row = await tx.wealthTransaction.findFirst({
@@ -424,6 +427,29 @@ export async function POST(req: Request) {
         return { cashEntryId: link.cashEntryId, businessTransactionId: row.id, linkId: link.linkId };
       }
 
+      if (businessType === "exchange_fund") {
+        const row = await tx.exchangeFundTransaction.findFirst({
+          where: { id: businessTransactionId, householdId, deletedAt: null },
+          include: { FundAccount: true, CashAccount: true },
+        });
+        if (!row) throw new Error("场内基金交易记录不存在");
+        if (!row.cashAccountId || !row.CashAccount) throw new Error("这条场内基金记录缺少资金账户，无法自动建立资金侧记录");
+
+        const link = await ensureExchangeFundTransactionCashFlow(tx, {
+          householdId,
+          row,
+          fundAccount: row.FundAccount,
+          cashAccount: row.CashAccount,
+          metadata: { splitRecord: true, independentBusinessTransaction: true, repairedBy: "link-cash-flow" },
+        });
+        if (!link.cashEntryId) throw new Error("这条场内基金记录不是资金流交易，无法建立资金侧记录");
+
+        touchedAccountIds.add(row.fundAccountId);
+        touchedAccountIds.add(row.cashAccountId);
+        exchangeFundAccountsToRecalc.add(row.fundAccountId);
+        return { cashEntryId: link.cashEntryId, businessTransactionId: row.id, linkId: link.linkId };
+      }
+
       if (businessType === "property") {
         const row = await tx.propertyTransaction.findFirst({
           where: { id: businessTransactionId, householdId, deletedAt: null },
@@ -534,6 +560,9 @@ export async function POST(req: Request) {
 
     for (const id of stockAccountsToRecalc) {
       await recalcStockPositions(id).catch(() => undefined);
+    }
+    for (const id of exchangeFundAccountsToRecalc) {
+      await recalcExchangeFundPositions(id).catch(() => undefined);
     }
     for (const id of touchedAccountIds) {
       await recalcWealthPositions(id).catch(() => undefined);

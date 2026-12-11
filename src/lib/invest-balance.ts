@@ -449,10 +449,13 @@ export const computeInvestBalances = cache(
   const stockAccountIds = accounts
     .filter((account) => isPureInvestmentAccount(account) && account.investProductType === "stock")
     .map((account) => account.id);
+  const exchangeFundAccountIds = accounts
+    .filter((account) => isPureInvestmentAccount(account) && account.investProductType === "exchange_fund")
+    .map((account) => account.id);
   const propertyAccountIds = accounts
     .filter((account) => isPureInvestmentAccount(account) && account.investProductType === "property")
     .map((account) => account.id);
-  const nonFundAccountIds = new Set([...metalAccountIds, ...wealthAccountIds, ...bondAccountIds, ...stockAccountIds, ...propertyAccountIds]);
+  const nonFundAccountIds = new Set([...metalAccountIds, ...wealthAccountIds, ...bondAccountIds, ...stockAccountIds, ...exchangeFundAccountIds, ...propertyAccountIds]);
   const fundAccountIds = investIds.filter((id) => !nonFundAccountIds.has(id));
 
   const allHoldings = await prisma.fundHolding.findMany({
@@ -470,6 +473,9 @@ export const computeInvestBalances = cache(
     include: { BondProduct: true },
   });
   const allStockHoldings = await loadStockHoldingsForInvestSummary(stockAccountIds);
+  const allExchangeFundHoldings = exchangeFundAccountIds.length > 0
+    ? await prisma.exchangeFundHolding.findMany({ where: { accountId: { in: exchangeFundAccountIds } } })
+    : [];
   const allPropertyAssets = await loadPropertyAssetsForInvestSummary(propertyAccountIds);
 
   const productTypeByAccountId = new Map(accounts.map((account) => [account.id, account.investProductType]));
@@ -655,6 +661,16 @@ export const computeInvestBalances = cache(
     const assets = allPropertyAssets.filter((asset) => asset.accountId === acctId && asset.status !== "sold" && asset.status !== "disposed");
     const marketValue = assets.reduce((sum, asset) => sum + toNumber(asset.marketValue), 0);
     const totalCost = assets.reduce((sum, asset) => sum + toNumber(asset.cost), 0);
+    result.set(acctId, { marketValue, totalCost, floatingPnL: marketValue - totalCost });
+  }
+
+  // 场内基金与股票同一口径：只按未清仓持仓的市值/成本汇总，不叠加 Account.balance。
+  for (const acctId of exchangeFundAccountIds) {
+    const holdings = allExchangeFundHoldings.filter(
+      (holding) => holding.accountId === acctId && toNumber(holding.quantity) > 0.000001,
+    );
+    const marketValue = holdings.reduce((sum, holding) => sum + toNumber(holding.marketValue), 0);
+    const totalCost = holdings.reduce((sum, holding) => sum + toNumber(holding.cost), 0);
     result.set(acctId, { marketValue, totalCost, floatingPnL: marketValue - totalCost });
   }
 

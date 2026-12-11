@@ -13,6 +13,7 @@ import { TransactionFormModal } from "@/components/TransactionFormModal";
 import { MobileTransactionForm } from "@/components/mobile/MobileTransactionForm";
 import { InvestmentFormModal } from "@/components/InvestmentFormModal";
 import { StockTransactionFormModal } from "@/components/StockTransactionFormModal";
+import { ExchangeFundEntryHost } from "@/components/ExchangeFundEntryHost";
 import { PropertyFormModal } from "@/components/PropertyFormModal";
 import { WealthFormModal } from "@/components/WealthFormModal";
 import { BondFormModal } from "@/components/BondFormModal";
@@ -38,6 +39,7 @@ import type { BondShellEntry } from "@/components/BondShell";
  */
 const FundShell = nextDynamic(() => import("@/components/FundShell").then((m) => m.FundShell));
 const StockHoldingsPanel = nextDynamic(() => import("@/components/StockHoldingsPanel").then((m) => m.StockHoldingsPanel));
+const ExchangeFundShell = nextDynamic(() => import("@/components/ExchangeFundShell").then((m) => m.ExchangeFundShell));
 const PropertyShell = nextDynamic(() => import("@/components/PropertyShell").then((m) => m.PropertyShell));
 const LiabilityShell = nextDynamic(() => import("@/components/LiabilityShell").then((m) => m.LiabilityShell));
 const BondShell = nextDynamic(() => import("@/components/BondShell").then((m) => m.BondShell));
@@ -99,6 +101,8 @@ import { parseDetailDateRange } from "@/lib/server/detail-query-filters";
 import { loadBondShellData, loadBondLotOptions, bondSubtypeLabelKey } from "@/lib/server/bond-shell-data";
 import { loadRepoShellData } from "@/lib/server/repo-shell-data";
 import { computePositionDisplay } from "@/lib/invest-balance";
+import { loadExchangeFundShellData } from "@/lib/server/exchange-fund-shell";
+import type { SmartSelectOption } from "@/components/SmartSelect";
 import { revalidateAfterInvestChange, revalidateAfterTxChange } from "@/lib/server/revalidate";
 import { compareDetailEntriesAsc, compareDetailEntriesDescBy, getDetailEntryDisplayDate } from "@/lib/detail-entry-order";
 import { detailFilterScopeKey, loadDetailFilterState } from "@/lib/server/detail-filter-state";
@@ -469,6 +473,8 @@ export default async function Home({
               ? "investbond"
             : viewParamValue === "investstock"
               ? "investstock"
+              : viewParamValue === "investexchange"
+                ? "investexchange"
               : viewParamValue === "investproperty"
                 ? "investproperty"
                 : viewParamValue === "regularinvest"
@@ -655,7 +661,7 @@ export default async function Home({
     viewParam && INVEST_FAMILY_VIEWS.has(viewParam) && isInvestAccount && accountInvestProductType
       ? getInvestmentAccountView(selectedAccount)
       : viewParam;
-  const view: "bill" | "detail" | "allcash" | "investfund" | "investmoney" | "investwealth" | "investbond" | "investstock" | "investproperty" | "regularinvest" | "liability" | "overview" | "deposit" | "insurance" =
+  const view: "bill" | "detail" | "allcash" | "investfund" | "investmoney" | "investwealth" | "investbond" | "investstock" | "investexchange" | "investproperty" | "regularinvest" | "liability" | "overview" | "deposit" | "insurance" =
     isLiabilityAccount
       ? "liability"
       : normalizedViewParam
@@ -1588,6 +1594,11 @@ export default async function Home({
     selectedAccount && isPureInvestmentAccount(selectedAccount) && selectedAccount.investProductType === "stock"
       ? selectedAccount.id
       : stockAccountOptions[0]?.id ?? "";
+  const exchangeFundAccountOptions = investmentAccountOptions.filter((account) => account.investProductType === "exchange_fund");
+  const defaultExchangeFundInvestmentAccountId =
+    selectedAccount && isPureInvestmentAccount(selectedAccount) && selectedAccount.investProductType === "exchange_fund"
+      ? selectedAccount.id
+      : exchangeFundAccountOptions[0]?.id ?? "";
   const propertyAccountOptions = investmentAccountOptions.filter((account) => account.investProductType === "property");
   const defaultPropertyInvestmentAccountId =
     selectedAccount && isPureInvestmentAccount(selectedAccount) && selectedAccount.investProductType === "property"
@@ -1610,6 +1621,7 @@ export default async function Home({
     ? accountOptions.filter(isStockTransferEligibleAccount)
     : accountOptions.filter((a) => isTransferDropdownAccount(a));
   const stockAccountSSOptions = buildAccountSSOptions(a => a.kind === "investment" && a.investProductType === "stock");
+  const exchangeFundAccountSSOptions = buildAccountSSOptions(a => a.kind === "investment" && a.investProductType === "exchange_fund");
   const propertyAccountSSOptions = buildAccountSSOptions(a => a.kind === "investment" && a.investProductType === "property");
   // 提取实物的目标账户只能是「贵金属实物」固定资产账户（fixedAssetType=collectible，
   // 与 extractMetalToFixedAsset 落库口径一致），房产 / 汽车 / 设备等账户不能接收实物。
@@ -1721,6 +1733,19 @@ export default async function Home({
       ),
       currency: a.currency,
     }));
+  // 场内基金弹窗用的两个下拉：只放场内基金账户 + 资金账户。
+  // 不走 buildAccountSSOptions —— 关掉「按类型筛选账户」时它会忽略过滤条件，把所有账户都列出来。
+  const exchangeFundAccountSelectOptions: SmartSelectOption[] = exchangeFundAccountOptions.map((account) => ({
+    id: account.id,
+    label: account.label ?? account.name,
+    subLabel: account.subLabel,
+  }));
+  const exchangeFundCashAccountSelectOptions: SmartSelectOption[] = cashAccountList.map((account) => ({
+    id: account.id,
+    label: account.label,
+    subLabel: account.subLabel,
+    currency: account.currency,
+  }));
   // 开放式基金与货币基金是两套口径（净值涨跌 vs 每万份收益），账户不能互串：
   // 货基视图只给货基账户、开放式基金视图只给开放式基金账户。
   // `investProductType` 为空的历史账户两类都放行，否则老数据会在下拉里凭空消失。
@@ -2208,6 +2233,10 @@ export default async function Home({
     : [];
   const investstockData = view === "investstock" && accountId
     ? await computePositionDisplay(ctx, accountId)
+    : null;
+  // 场内基金：持仓表 + 交易明细都来自独立的 exchange_fund_* 表。
+  const investexchangeData = view === "investexchange" && accountId
+    ? await loadExchangeFundShellData({ householdId, accountId })
     : null;
   let investpropertyData: Awaited<ReturnType<typeof loadFixedAssetPositionDisplay>> | null = null;
   let investpropertyEntries: Awaited<ReturnType<typeof loadFixedAssetTransactionEntries>> = [];
@@ -3356,6 +3385,8 @@ export default async function Home({
                       ? "bond"
                     : view === "investstock"
                       ? "stock"
+                    : view === "investexchange"
+                      ? "exchange-fund"
                     : view === "investproperty"
                       ? "property"
                     : currentInvestData
@@ -3397,6 +3428,8 @@ export default async function Home({
                   defaultStockAccountId: defaultStockInvestmentAccountId,
                   defaultStockCashAccountId,
                   defaultStockTransferFromAccountId,
+                  defaultExchangeFundAccountId: defaultExchangeFundInvestmentAccountId,
+                  defaultExchangeFundCashAccountId: defaultInvestCashAccountId,
                   defaultPropertyAccountId: defaultPropertyInvestmentAccountId,
                   defaultMetalAccountId: defaultMetalInvestmentAccountId,
                   defaultWealthAccountId: defaultWealthAccountForSelectedInstitution,
@@ -3441,11 +3474,14 @@ export default async function Home({
                   {
                     key: "investment",
                     label: t("entry.kind.investment"),
-                    // 基金分两类产品：开放式基金按净值/份额，货币基金净值恒为 1、收益红利再投。
-                    // 子项用 productType 锁定弹窗的产品类型，不受当前账户/视图影响。
+                    // 基金分三类产品：开放式基金按净值/份额，货币基金净值恒为 1、收益红利再投，
+                    // 场内基金按成交价 × 份额。前两项用 productType 锁定弹窗的产品类型，
+                    // 不受当前账户/视图影响；场内基金有自己的记账窗，打开后可在页签里
+                    // 切买入/卖出/分红/份额拆分/份额合并。
                     children: [
                       { key: "investment", label: t("investment.product.fund"), productType: "fund" },
                       { key: "investment", label: t("investment.product.money"), productType: "money" },
+                      { key: "exchange-fund", label: t("investment.product.exchange_fund") },
                     ],
                   },
                   {
@@ -3594,6 +3630,13 @@ export default async function Home({
                 cashAccounts={cashAccountList}
                 cashAccountSSOptions={cashAccountSSOptions}
                 editInvestmentAction={editInvestment}
+              />
+              <ExchangeFundEntryHost
+                accountOptions={exchangeFundAccountSelectOptions}
+                cashAccountOptions={exchangeFundCashAccountSelectOptions}
+                defaultAccountId={defaultExchangeFundInvestmentAccountId}
+                defaultCashAccountId={defaultInvestCashAccountId}
+                nestedFieldData={nestedFieldData}
               />
               <PropertyFormModal
                 defaultPropertyAccountId={defaultPropertyInvestmentAccountId}
@@ -4137,6 +4180,17 @@ export default async function Home({
               accountOptions={accountOptions}
               categoryOptions={categoryBatchReplaceOptions}
               tagOptions={tagBatchReplaceOptions}
+            />
+          ) : view === "investexchange" && investexchangeData ? (
+            <ExchangeFundShell
+              key={`investexchange-${accountId}`}
+              accountId={accountId}
+              accountLabel={selectedAccountLabel}
+              currency={selectedAccount?.currency ?? baseCurrency}
+              holdings={JSON.parse(JSON.stringify(investexchangeData.holdings))}
+              entries={JSON.parse(JSON.stringify(investexchangeData.entries))}
+              totals={investexchangeData.totals}
+              defaultCashAccountId={defaultInvestCashAccountId}
             />
           ) : view === "investstock" && investstockData ? (
             <StockHoldingsPanel

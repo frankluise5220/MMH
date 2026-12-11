@@ -1459,6 +1459,7 @@ export async function ensureSqliteRestoreCompatibilitySchema() {
   await ensureSqliteColumn("UserSettings", "sessionDays", "INTEGER NOT NULL DEFAULT 30");
   await ensureSqliteColumn("entry_business_links", "stockTransactionId", "TEXT");
   await ensureSqliteColumn("entry_business_links", "propertyTransactionId", "TEXT");
+  await ensureSqliteColumn("entry_business_links", "exchangeFundTransactionId", "TEXT");
   await prisma.$executeRawUnsafe(
     'CREATE TABLE IF NOT EXISTS "DepositProduct" ("id" TEXT NOT NULL PRIMARY KEY, "name" TEXT NOT NULL, "shortName" TEXT, "currency" TEXT NOT NULL DEFAULT \'CNY\', "annualRate" DECIMAL, "termDays" INTEGER, "note" TEXT, "isActive" BOOLEAN NOT NULL DEFAULT true, "householdId" TEXT NOT NULL, "institutionId" TEXT, "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)',
   );
@@ -1925,6 +1926,9 @@ export async function buildHouseholdBackupPayload(
     stockHoldings,
     stockTransactions,
     stockPriceCache,
+    exchangeFundSecurities,
+    exchangeFundHoldings,
+    exchangeFundTransactions,
     stockFeeRules,
     stockMarketFeeRules,
     propertyAssets,
@@ -2045,6 +2049,24 @@ export async function buildHouseholdBackupPayload(
       "stockPriceCache",
       { where: { StockSecurity: { is: { householdId } } }, orderBy: [{ priceDate: "asc" }, { market: "asc" }, { stockCode: "asc" }] },
       { tableNames: ["stock_price_cache", "stock_securities"] },
+    ),
+    optionalPrismaFindMany<Record<string, unknown>>(
+      prisma,
+      "exchangeFundSecurity",
+      { where: { householdId }, orderBy: [{ market: "asc" }, { fundCode: "asc" }] },
+      { tableNames: ["exchange_fund_securities"] },
+    ),
+    optionalPrismaFindMany<Record<string, unknown>>(
+      prisma,
+      "exchangeFundHolding",
+      { where: { householdId }, orderBy: [{ accountId: "asc" }, { market: "asc" }, { fundCode: "asc" }] },
+      { tableNames: ["exchange_fund_holdings"] },
+    ),
+    optionalPrismaFindMany<Record<string, unknown>>(
+      prisma,
+      "exchangeFundTransaction",
+      { where: { householdId }, orderBy: [{ createdAt: "asc" }] },
+      { tableNames: ["exchange_fund_transactions"] },
     ),
     optionalPrismaFindMany<Record<string, unknown>>(
       prisma,
@@ -2287,6 +2309,9 @@ export async function buildHouseholdBackupPayload(
       stockHoldings,
       stockTransactions,
       stockPriceCache,
+      exchangeFundSecurities,
+      exchangeFundHoldings,
+      exchangeFundTransactions,
       stockFeeRules,
       stockMarketFeeRules,
       propertyAssets,
@@ -2419,6 +2444,9 @@ async function buildHouseholdBackupWorkbook(payload: HouseholdBackupPayload) {
     ["StockHoldings", sheetRows(payload.data.stockHoldings)],
     ["StockTransactions", sheetRows(payload.data.stockTransactions)],
     ["StockPriceCache", sheetRows(payload.data.stockPriceCache)],
+    ["ExchangeFundSecurities", sheetRows(payload.data.exchangeFundSecurities)],
+    ["ExchangeFundHoldings", sheetRows(payload.data.exchangeFundHoldings)],
+    ["ExchangeFundTransactions", sheetRows(payload.data.exchangeFundTransactions)],
     ["StockFeeRules", sheetRows(payload.data.stockFeeRules)],
     ["StockMarketFeeRules", sheetRows(payload.data.stockMarketFeeRules)],
     ["PropertyAssets", sheetRows(payload.data.propertyAssets)],
@@ -2523,6 +2551,9 @@ export async function buildHouseholdTableExportWorkbook(payload: HouseholdBackup
     ["StockHoldings", sheetRows(payload.data.stockHoldings)],
     ["StockTransactions", sheetRows(payload.data.stockTransactions)],
     ["StockPriceCache", sheetRows(payload.data.stockPriceCache)],
+    ["ExchangeFundSecurities", sheetRows(payload.data.exchangeFundSecurities)],
+    ["ExchangeFundHoldings", sheetRows(payload.data.exchangeFundHoldings)],
+    ["ExchangeFundTransactions", sheetRows(payload.data.exchangeFundTransactions)],
     ["StockFeeRules", sheetRows(payload.data.stockFeeRules)],
     ["StockMarketFeeRules", sheetRows(payload.data.stockMarketFeeRules)],
     ["PropertyAssets", sheetRows(payload.data.propertyAssets)],
@@ -2776,6 +2807,9 @@ export function parseBackupPayload(raw: unknown) {
       stockHoldings: ensureArray(data.stockHoldings ?? [], "data.stockHoldings"),
       stockTransactions: ensureArray(data.stockTransactions ?? [], "data.stockTransactions"),
       stockPriceCache: ensureArray(data.stockPriceCache ?? [], "data.stockPriceCache"),
+      exchangeFundSecurities: ensureArray(data.exchangeFundSecurities ?? [], "data.exchangeFundSecurities"),
+      exchangeFundHoldings: ensureArray(data.exchangeFundHoldings ?? [], "data.exchangeFundHoldings"),
+      exchangeFundTransactions: ensureArray(data.exchangeFundTransactions ?? [], "data.exchangeFundTransactions"),
       stockFeeRules: ensureArray(data.stockFeeRules ?? [], "data.stockFeeRules"),
       stockMarketFeeRules: ensureArray(data.stockMarketFeeRules ?? [], "data.stockMarketFeeRules"),
       propertyAssets: ensureArray(data.propertyAssets ?? [], "data.propertyAssets"),
@@ -2893,6 +2927,17 @@ async function restoreSingleHouseholdBackup(
       )
       .map((item) => String(item.id)),
   );
+  const importedExchangeFundSecurities = new Set(data.exchangeFundSecurities.map((item) => String(item.id)));
+  const importedExchangeFundTransactions = new Set(
+    data.exchangeFundTransactions
+      .filter(
+        (item) =>
+          importedAccounts.has(String(item.fundAccountId)) &&
+          (!item.cashAccountId || importedAccounts.has(String(item.cashAccountId))) &&
+          (!item.securityId || importedExchangeFundSecurities.has(String(item.securityId))),
+      )
+      .map((item) => String(item.id)),
+  );
   const importedPropertyAssets = new Set(
     data.propertyAssets
       .filter((item) => importedAccounts.has(String(item.accountId)))
@@ -2956,6 +3001,11 @@ async function restoreSingleHouseholdBackup(
     data.stockFeeRules.length > 0 ||
     data.stockMarketFeeRules.length > 0 ||
     data.entryBusinessLinks.some((item) => item.stockTransactionId != null);
+  const backupContainsExchangeFundData =
+    data.exchangeFundSecurities.length > 0 ||
+    data.exchangeFundHoldings.length > 0 ||
+    data.exchangeFundTransactions.length > 0 ||
+    data.entryBusinessLinks.some((item) => item.exchangeFundTransactionId != null);
 
   await prisma.$transaction(async (tx) => {
     // 事务内是同步 SQLite 驱动：不显式让出事件循环，这个事务会独占到提交为止。
@@ -3100,6 +3150,34 @@ async function restoreSingleHouseholdBackup(
       )
     ) {
       restoreError("当前系统版本不支持股票数据，请先更新并完成数据库迁移后再恢复。");
+    }
+    const exchangeFundTransactionsDeleted = await optionalPrismaDeleteMany(
+      tx,
+      "exchangeFundTransaction",
+      { where: { householdId } },
+      { tableNames: ["exchange_fund_transactions"] },
+    );
+    const exchangeFundHoldingsDeleted = await optionalPrismaDeleteMany(
+      tx,
+      "exchangeFundHolding",
+      { where: { householdId } },
+      { tableNames: ["exchange_fund_holdings"] },
+    );
+    const exchangeFundSecuritiesDeleted = await optionalPrismaDeleteMany(
+      tx,
+      "exchangeFundSecurity",
+      { where: { householdId } },
+      { tableNames: ["exchange_fund_securities"] },
+    );
+    if (
+      backupContainsExchangeFundData &&
+      (
+        !exchangeFundTransactionsDeleted ||
+        !exchangeFundHoldingsDeleted ||
+        !exchangeFundSecuritiesDeleted
+      )
+    ) {
+      restoreError("当前系统版本不支持场内基金数据，请先更新并完成数据库迁移后再恢复。");
     }
     await yieldRestoreLoop();
     await tx.creditCardInstallmentPlan.deleteMany({ where: { householdId } });
@@ -4757,6 +4835,105 @@ async function restoreSingleHouseholdBackup(
         })),
       new Set(["settleDate", "deletedAt"]), "stock_transactions",
     );
+
+    if (data.exchangeFundSecurities.length > 0) {
+      await createManyRecords(
+        tx.exchangeFundSecurity,
+        data.exchangeFundSecurities.map((item) => ({
+          id: String(item.id),
+          householdId,
+          market: String(item.market ?? "CN"),
+          fundCode: String(item.fundCode ?? ""),
+          fundName: String(item.fundName ?? item.fundCode ?? ""),
+          variant: String(item.variant ?? "etf") as never,
+          currency: item.currency == null ? "CNY" : String(item.currency),
+          exchange: item.exchange == null ? null : String(item.exchange),
+          isActive: item.isActive == null ? true : Boolean(item.isActive),
+          createdAt: item.createdAt ? new Date(String(item.createdAt)) : new Date(),
+          updatedAt: item.updatedAt ? new Date(String(item.updatedAt)) : new Date(),
+        })),
+        new Set(),
+        "exchange_fund_securities",
+      );
+    }
+
+    if (data.exchangeFundHoldings.length > 0) {
+      await createManyRecords(
+        tx.exchangeFundHolding,
+        data.exchangeFundHoldings
+          .filter((item) => importedAccounts.has(String(item.accountId)) && importedExchangeFundSecurities.has(String(item.securityId)))
+          .map((item) => ({
+            id: String(item.id),
+            householdId,
+            accountId: String(item.accountId),
+            securityId: String(item.securityId),
+            market: String(item.market ?? "CN"),
+            fundCode: String(item.fundCode ?? ""),
+            fundName: item.fundName == null ? null : String(item.fundName),
+            variant: String(item.variant ?? "etf") as never,
+            quantity: item.quantity == null ? "0" : String(item.quantity),
+            avgCost: item.avgCost == null ? "0" : String(item.avgCost),
+            cost: item.cost == null ? "0" : String(item.cost),
+            latestPrice: item.latestPrice == null ? null : String(item.latestPrice),
+            latestPriceDate: item.latestPriceDate ? new Date(String(item.latestPriceDate)) : null,
+            marketValue: item.marketValue == null ? "0" : String(item.marketValue),
+            historicalProfit: item.historicalProfit == null ? "0" : String(item.historicalProfit),
+            updatedAt: item.updatedAt ? new Date(String(item.updatedAt)) : new Date(),
+          })),
+        new Set(["latestPriceDate"]),
+        "exchange_fund_holdings",
+      );
+    }
+
+    if (data.exchangeFundTransactions.length > 0) {
+      await createManyRecords(
+        tx.exchangeFundTransaction,
+        data.exchangeFundTransactions
+          .filter(
+            (item) =>
+              importedAccounts.has(String(item.fundAccountId)) &&
+              (!item.cashAccountId || importedAccounts.has(String(item.cashAccountId))) &&
+              (!item.securityId || importedExchangeFundSecurities.has(String(item.securityId))),
+          )
+          .map((item) => ({
+            ...item,
+            householdId,
+            fundAccountId: String(item.fundAccountId),
+            cashAccountId:
+              item.cashAccountId && importedAccounts.has(String(item.cashAccountId))
+                ? String(item.cashAccountId)
+                : null,
+            cashEntryId:
+              item.cashEntryId && importedTransactions.has(String(item.cashEntryId))
+                ? String(item.cashEntryId)
+                : null,
+            securityId:
+              item.securityId && importedExchangeFundSecurities.has(String(item.securityId))
+                ? String(item.securityId)
+                : null,
+            market: String(item.market ?? "CN"),
+            fundCode: String(item.fundCode ?? ""),
+            fundName: item.fundName == null ? null : String(item.fundName),
+            variant: String(item.variant ?? "etf") as never,
+            action: String(item.action ?? "buy") as never,
+            source: item.source == null ? "manual" : String(item.source),
+            entryOrigin: item.entryOrigin == null ? "manual" : String(item.entryOrigin),
+            grossAmount: item.grossAmount == null ? "0" : String(item.grossAmount),
+            netAmount: item.netAmount == null ? null : String(item.netAmount),
+            quantity: item.quantity == null ? null : String(item.quantity),
+            price: item.price == null ? null : String(item.price),
+            fee: item.fee == null ? null : String(item.fee),
+            commission: item.commission == null ? null : String(item.commission),
+            stampTax: item.stampTax == null ? null : String(item.stampTax),
+            transferFee: item.transferFee == null ? null : String(item.transferFee),
+            otherFee: item.otherFee == null ? null : String(item.otherFee),
+            realizedProfit: item.realizedProfit == null ? null : String(item.realizedProfit),
+            note: item.note == null ? null : String(item.note),
+          })),
+        new Set(["settleDate", "deletedAt"]),
+        "exchange_fund_transactions",
+      );
+    }
 
     if (propertyTransactionDelegate) {
       await createManyRecords(

@@ -56,6 +56,8 @@ const INTENTIONAL_EXCLUSIONS = new Map(
     FundNavCache: "Derived cache, rebuilt on demand.",
     FundProfile: "Fund reference data fetched from the vendor API, rebuilt on demand.",
     StockPriceCache: "Derived cache, rebuilt on demand.",
+    ExchangeFundPriceCache:
+      "Derived market price cache for exchange-traded funds, rebuilt on demand by the price refresh endpoint.",
     FundQueryApi: "Global vendor credentials, exported separately and never household-scoped on restore.",
     SystemSetting: "Global instance settings, exported/restored outside the household scope.",
     AccessKey: "Global API keys, exported/restored outside the household scope.",

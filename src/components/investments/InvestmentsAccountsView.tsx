@@ -26,15 +26,16 @@ import { InvestmentsHideZeroToggle } from "@/components/InvestmentsHideZeroToggl
 const INVEST_KINDS = [AccountKind.investment];
 const FUND_LIKE_PRODUCT_TYPES: FundProductType[] = [FundProductType.fund, FundProductType.money];
 /**
- * 「投资」页放真正的投资产品：基金/货基、股票、银行理财、债券、贵金属、投顾。
+ * 「投资」页放真正的投资产品：基金/货基、股票、场内基金、银行理财、债券、贵金属、投顾。
  * 「其他」页 = 保险 + 固定资产（实物资产）。定期存款属于资产类，不在这两页
  * （2026-12-06 用户：「固定资产就不应该在投资页，单独一页其他」「理财也是投资」
- * 「其他里应该是保险、固定资产，定期存款也是资产类」）。
+ * 「其他里应该是保险、固定资产、定期存款也是资产类」）。
  */
 const INVEST_PAGE_PRODUCT_TYPES: FundProductType[] = [
   FundProductType.fund,
   FundProductType.money,
   FundProductType.stock,
+  FundProductType.exchange_fund,
   FundProductType.wealth,
   FundProductType.bond,
   FundProductType.metal,

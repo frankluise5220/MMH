@@ -28,7 +28,7 @@ type ExpectedBusinessEntry = {
   cannotRepairDetail?: string;
 };
 
-const BUSINESS_TYPES: BusinessIntegrityType[] = ["fund", "stock", "insurance", "wealth", "bond", "deposit", "metal", "property"];
+const BUSINESS_TYPES: BusinessIntegrityType[] = ["fund", "stock", "exchange_fund", "insurance", "wealth", "bond", "deposit", "metal", "property"];
 
 function isRegularInvestRefund(entry: { fundSubtype?: string | null; source?: string | null }) {
   return isRegularInvestRefundEntry(entry);
@@ -129,6 +129,18 @@ async function getExpectedBusinessEntries(householdId: string): Promise<Expected
     });
   }
 
+  const exchangeFundTransactions = await prisma.exchangeFundTransaction.findMany({
+    where: { householdId, deletedAt: null },
+    select: { id: true },
+  });
+  for (const row of exchangeFundTransactions) {
+    expected.set(`exchange_fund:${row.id}`, {
+      id: row.id,
+      businessType: "exchange_fund",
+      canRepair: true,
+    });
+  }
+
   const propertyTransactions = await prisma.propertyTransaction.findMany({
     where: { householdId, deletedAt: null },
     select: { id: true },
@@ -145,9 +157,10 @@ async function getExpectedBusinessEntries(householdId: string): Promise<Expected
 }
 
 async function existingBusinessIdsByType(householdId: string) {
-  const [fund, stock, insurance, wealth, bond, deposit, metal, property] = await Promise.all([
+  const [fund, stock, exchangeFund, insurance, wealth, bond, deposit, metal, property] = await Promise.all([
     prisma.fundTransaction.findMany({ where: { householdId, deletedAt: null }, select: { id: true } }),
     prisma.stockTransaction.findMany({ where: { householdId, deletedAt: null }, select: { id: true } }),
+    prisma.exchangeFundTransaction.findMany({ where: { householdId, deletedAt: null }, select: { id: true } }),
     prisma.insuranceTransaction.findMany({ where: { householdId, deletedAt: null }, select: { id: true } }),
     prisma.wealthTransaction.findMany({ where: { householdId, deletedAt: null }, select: { id: true } }),
     prisma.bondTransaction.findMany({ where: { householdId, deletedAt: null }, select: { id: true } }),
@@ -158,6 +171,7 @@ async function existingBusinessIdsByType(householdId: string) {
   return {
     fund: new Set(fund.map((row) => row.id)),
     stock: new Set(stock.map((row) => row.id)),
+    exchange_fund: new Set(exchangeFund.map((row) => row.id)),
     insurance: new Set(insurance.map((row) => row.id)),
     wealth: new Set(wealth.map((row) => row.id)),
     bond: new Set(bond.map((row) => row.id)),
@@ -180,6 +194,7 @@ async function linkedBusinessIdsByType(householdId: string) {
       depositTransactionId: true,
       preciousMetalTransactionId: true,
       stockTransactionId: true,
+      exchangeFundTransactionId: true,
       propertyTransactionId: true,
     },
   });
@@ -187,6 +202,7 @@ async function linkedBusinessIdsByType(householdId: string) {
   const result: Record<BusinessIntegrityType, Set<string>> = {
     fund: new Set(),
     stock: new Set(),
+    exchange_fund: new Set(),
     insurance: new Set(),
     wealth: new Set(),
     bond: new Set(),
@@ -205,6 +221,7 @@ async function linkedBusinessIdsByType(householdId: string) {
       row.depositTransactionId ??
       row.preciousMetalTransactionId ??
       row.stockTransactionId ??
+      row.exchangeFundTransactionId ??
       row.propertyTransactionId ??
       row.businessEntryId;
     if (id) result[type].add(id);
@@ -279,6 +296,7 @@ export async function repairBusinessTransactionIntegrity(householdId: string, li
   const repairableIdsByType: Record<BusinessIntegrityType, Set<string>> = {
     fund: new Set(),
     stock: new Set(),
+    exchange_fund: new Set(),
     insurance: new Set(),
     wealth: new Set(),
     bond: new Set(),

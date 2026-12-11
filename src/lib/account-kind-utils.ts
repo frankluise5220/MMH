@@ -18,7 +18,7 @@ export type AccountKindLike = {
 
 type CashTargetOperation = "transfer" | "investment" | "wealth" | "deposit" | "liability";
 
-type InvestmentAccountView = "investfund" | "investmoney" | "investwealth" | "investbond" | "investstock" | "investproperty" | "detail";
+type InvestmentAccountView = "investfund" | "investmoney" | "investwealth" | "investbond" | "investstock" | "investexchange" | "investproperty" | "detail";
 
 /**
  * Fund/cash family kinds that may still change among themselves after an
@@ -147,6 +147,9 @@ export function getInvestmentAccountView(account: Pick<AccountKindLike, "investP
   // 投顾组合与理财共用理财视图（交易链路同构：份额 × 手动净值）。
   if (account?.investProductType === "wealth" || account?.investProductType === "advisor") return "investwealth";
   if (account?.investProductType === "stock") return "investstock";
+  // 场内基金（ETF/LOF/封闭式/REITs）是「成交价 × 份额」的场内交易，与场外申赎无关，
+  // 有自己的持仓/交易视图。
+  if (account?.investProductType === "exchange_fund") return "investexchange";
   if (account?.investProductType === "property") return "investproperty";
   return "investfund";
 }
