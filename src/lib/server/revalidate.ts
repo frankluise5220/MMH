@@ -34,6 +34,23 @@ export function revalidateAfterEntryOrderChange() {
   revalidateTag("entries", "max");
 }
 
+/**
+ * 报销单抬头 / 明细的写操作：**一条流水都不碰**。
+ *
+ * 报销单据不是流水：抬头、费用行、发票信息只改 Reimbursement / ReimbursementItem。
+ * 以前这些动作也走 `revalidateAfterTxChange()`，于是每次保存都会 purge 首页并让
+ * server action 的响应带一份整页 RSC payload —— 编辑一张 5 行的单据 = 6 次整页重渲染，
+ * 用户看到的就是「保存要等好几秒」。这里只立即过期 `common-data`（往来款余额链读它），
+ * 不动 `entries`、不动 `category-usage`、不带任何 `revalidatePath`。
+ *
+ * 真正写流水的动作（结算、删除单据撤流水、关联/取消关联）仍走 `revalidateAfterTxChange`。
+ */
+export function revalidateAfterReimbursementChange() {
+  // 立即过期而不是 "max"：报销页保存后客户端会立刻重新拉一次概览，
+  // stale-while-revalidate 会把写之前的快照递回去（「改了金额列表还是旧的」）。
+  expireTagNow("common-data");
+}
+
 export function revalidateAfterInvestChange(options?: RevalidateOptions) {
   revalidateAfterTxChange(options);
   // 持仓必须 read-your-own-writes：投资账户的持仓 / 份额来自

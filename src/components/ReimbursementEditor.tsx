@@ -2,6 +2,9 @@
 import { ModalLayer } from "@/components/ModalLayer";
 
 import { useI18n } from "@/lib/i18n";
+import { evaluateArithmeticExpression } from "@/lib/arithmetic-expression";
+import { runBackgroundCommit } from "@/lib/client/background-commit";
+import { showToast } from "@/lib/client/confirm-dialog";
 import { formatAmountDraft, formatMoneyYuan } from "@/lib/format";
 import { AlertTriangle, Eraser, Link2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -63,6 +66,59 @@ type EditableHeader = {
 };
 
 // ─── Main editor component ───────────────────────────────────────────────────
+
+/**
+ * 保存失败时的草稿暂存。
+ *
+ * 保存已经改成「先关窗、后台写库」：窗口关掉之后若后台失败，用户刚敲的内容就只剩
+ * 这份快照。按单据 id 存一份，下次打开这张单据时带回来，用户在窗口里关掉或再次
+ * 保存成功时才移除（**不在读取时就删**：开发态 StrictMode 会把初始 state 求值两次，
+ * 读一次就删会让第二次挂载拿到空快照，草稿悄悄丢失）。
+ */
+type ReimbursementDraftSnapshot = {
+  header: EditableHeader;
+  items: EditableItem[];
+  kind: ReimbursementKindValue;
+};
+const failedDrafts = new Map<string, ReimbursementDraftSnapshot>();
+function readFailedDraft(id: string) {
+  return failedDrafts.get(id) ?? null;
+}
+function clearFailedDraft(id: string) {
+  failedDrafts.delete(id);
+}
+
+function draftHeaderFrom(reimbursement: ReimbursementData): EditableHeader {
+  return {
+    batchId: reimbursement.batchId ?? "",
+    documentNumber: reimbursement.documentNumber ?? reimbursement.title,
+    travelStartDate: reimbursement.travelStartDate ?? "",
+    travelEndDate: reimbursement.travelEndDate ?? "",
+    travelReason: reimbursement.travelReason ?? "",
+    note: reimbursement.note ?? "",
+    attachmentCount: String(reimbursement.attachmentCount ?? ""),
+  };
+}
+
+function draftItemsFrom(reimbursement: ReimbursementData): EditableItem[] {
+  return reimbursement.items.map((item) => ({
+    id: item.id,
+    txRecordId: item.txRecordId,
+    categoryName: item.categoryName,
+    expenseItem: item.expenseItem,
+    days: String(item.days ?? ""),
+    fromPlace: item.fromPlace ?? "",
+    toPlace: item.toPlace ?? "",
+    amount: formatAmountDraft(item.amount),
+    outsideTransportAmount: formatAmountDraft(item.outsideTransportAmount ?? 0),
+    cityTransportAmount: formatAmountDraft(item.cityTransportAmount ?? 0),
+    subsidyAmount: formatAmountDraft(item.subsidyAmount ?? 0),
+    lodgingAmount: formatAmountDraft(item.lodgingAmount ?? 0),
+    entryDate: item.entryDate,
+    note: item.note,
+  }));
+}
+
 export function ReimbursementEditor({
   reimbursement,
   batches,
@@ -86,6 +142,8 @@ export function ReimbursementEditor({
   batches: ReimbursementBatchData[];
   candidates: ReimbursementCandidateData[];
   actions: {
+    /** 抬头 + 全部明细行一次事务写入（编辑窗保存的唯一入口）。 */
+    saveDocument: (formData: FormData) => Promise<{ ok: boolean; error?: string }>;
     update: (formData: FormData) => Promise<{ ok: boolean; error?: string }>;
     updateItem: (formData: FormData) => Promise<{ ok: boolean; error?: string }>;
     createItem: (formData: FormData) => Promise<{ ok: boolean; error?: string }>;
@@ -113,8 +171,12 @@ export function ReimbursementEditor({
   const isPending = reimbursement.status === "pending";
   const isAuditMode = mode === "audit";
   const isEditable = isPending && !isAuditMode;
+  // 上一次「先关窗、后台保存」失败留下的草稿（在窗口里关掉或存成功后才移除）。
+  const [restoredDraft] = useState(() => readFailedDraft(reimbursement.id));
   // 「代付」报销类型已废弃：历史 advance 单据按一般报销编辑。
-  const [kind, setKind] = useState<ReimbursementKindValue>(reimbursement.kind === "advance" ? "general" : reimbursement.kind);
+  const [kind, setKind] = useState<ReimbursementKindValue>(
+    restoredDraft?.kind ?? (reimbursement.kind === "advance" ? "general" : reimbursement.kind),
+  );
   const isTravel = kind === "travel";
 
   // 校验失败、保存异常都用这层 MMH 提示窗，不再弹浏览器原生 alert：
@@ -122,37 +184,11 @@ export function ReimbursementEditor({
   const [notice, setNotice] = useState<string | null>(null);
 
   // ── Header state ────────────────────────────────────────────────────────────
-  const [header, setHeader] = useState<EditableHeader>({
-    batchId: reimbursement.batchId ?? "",
-    documentNumber: reimbursement.documentNumber ?? reimbursement.title,
-    travelStartDate: reimbursement.travelStartDate ?? "",
-    travelEndDate: reimbursement.travelEndDate ?? "",
-    travelReason: reimbursement.travelReason ?? "",
-    note: reimbursement.note ?? "",
-    attachmentCount: String(reimbursement.attachmentCount ?? ""),
-  });
+  const [header, setHeader] = useState<EditableHeader>(() => restoredDraft?.header ?? draftHeaderFrom(reimbursement));
 
   // ── Items state ─────────────────────────────────────────────────────────────
-  const [items, setItems] = useState<EditableItem[]>(() =>
-    reimbursement.items.map((item) => ({
-      id: item.id,
-      txRecordId: item.txRecordId,
-      categoryName: item.categoryName,
-      expenseItem: item.expenseItem,
-      days: String(item.days ?? ""),
-      fromPlace: item.fromPlace ?? "",
-      toPlace: item.toPlace ?? "",
-      amount: formatAmountDraft(item.amount),
-      outsideTransportAmount: formatAmountDraft(item.outsideTransportAmount ?? 0),
-      cityTransportAmount: formatAmountDraft(item.cityTransportAmount ?? 0),
-      subsidyAmount: formatAmountDraft(item.subsidyAmount ?? 0),
-      lodgingAmount: formatAmountDraft(item.lodgingAmount ?? 0),
-      entryDate: item.entryDate,
-      note: item.note,
-    })),
-  );
+  const [items, setItems] = useState<EditableItem[]>(() => restoredDraft?.items ?? draftItemsFrom(reimbursement));
 
-  const [savingHeader, setSavingHeader] = useState(false);
   const [savingItems, setSavingItems] = useState(false);
   const [linkingTransaction, setLinkingTransaction] = useState(false);
   const [showLinkDialog, setShowLinkDialog] = useState(false);
@@ -161,40 +197,34 @@ export function ReimbursementEditor({
   const [candidateQuery, setCandidateQuery] = useState("");
   const [savedMessage, setSavedMessage] = useState<string | null>(null);
   const [linkedTransactions, setLinkedTransactions] = useState(reimbursement.linkedTransactions);
+  const initialReimbursementRef = useRef(reimbursement);
   const preserveLocalStateRef = useRef(false);
   useEffect(() => {
+    // 挂载时状态已经由 props 初始化（包括失败草稿），同一份数据不需要再同步一次。
+    // 开发态 StrictMode 会把 effect 跑两遍，靠这层身份判断才不会把草稿冲回服务端值。
+    if (initialReimbursementRef.current === reimbursement) return;
     if (preserveLocalStateRef.current) {
       preserveLocalStateRef.current = false;
       return;
     }
-    setHeader({
-      batchId: reimbursement.batchId ?? "",
-      documentNumber: reimbursement.documentNumber ?? reimbursement.title,
-      travelStartDate: reimbursement.travelStartDate ?? "",
-      travelEndDate: reimbursement.travelEndDate ?? "",
-      travelReason: reimbursement.travelReason ?? "",
-      note: reimbursement.note ?? "",
-      attachmentCount: String(reimbursement.attachmentCount ?? ""),
-    });
+    setHeader(draftHeaderFrom(reimbursement));
     setKind(reimbursement.kind === "advance" ? "general" : reimbursement.kind);
-    setItems(reimbursement.items.map((item) => ({
-      id: item.id,
-      txRecordId: item.txRecordId,
-      categoryName: item.categoryName,
-      expenseItem: item.expenseItem,
-      days: String(item.days ?? ""),
-      fromPlace: item.fromPlace ?? "",
-      toPlace: item.toPlace ?? "",
-      amount: formatAmountDraft(item.amount),
-      outsideTransportAmount: formatAmountDraft(item.outsideTransportAmount ?? 0),
-      cityTransportAmount: formatAmountDraft(item.cityTransportAmount ?? 0),
-      subsidyAmount: formatAmountDraft(item.subsidyAmount ?? 0),
-      lodgingAmount: formatAmountDraft(item.lodgingAmount ?? 0),
-      entryDate: item.entryDate,
-      note: item.note,
-    })));
+    setItems(draftItemsFrom(reimbursement));
     setLinkedTransactions(reimbursement.linkedTransactions);
   }, [reimbursement]);
+
+  // 带回来的草稿要说明来路，否则用户会以为自己上次保存成功了。
+  useEffect(() => {
+    if (!restoredDraft) return;
+    showToast({ message: t("reimburse.alert.draftRestored"), tone: "error", duration: 8000 });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [restoredDraft]);
+
+  /** 用户自己关窗：这份草稿已经没有意义，别再带到下次打开。 */
+  const closeEditor = () => {
+    clearFailedDraft(reimbursement.id);
+    onClose();
+  };
 
   // ── Derived totals ──────────────────────────────────────────────────────────
   const itemTotals = useMemo(() => {
@@ -219,83 +249,99 @@ export function ReimbursementEditor({
   );
   /** 关键字过滤只影响列表展示，勾选结果仍按 `selectedTransactionIds` 取。 */
   const visibleCandidates = filterReimbursementCandidates(availableCandidates, candidateQuery);
-  const buildItemFormData = (item: EditableItem, index: number) => {
-    const fd = new FormData();
-    fd.set("itemId", item.id);
-    fd.set("reimbursementId", reimbursement.id);
-    fd.set("expenseItem", item.expenseItem ?? "");
-    fd.set("categoryName", item.categoryName ?? "");
-    fd.set("fromPlace", item.fromPlace);
-    fd.set("toPlace", item.toPlace);
-    fd.set("amount", item.amount);
-    if (isTravel) {
-      fd.set("outsideTransportAmount", item.outsideTransportAmount);
-      fd.set("cityTransportAmount", item.cityTransportAmount);
-      fd.set("subsidyAmount", item.subsidyAmount);
-      fd.set("lodgingAmount", item.lodgingAmount);
-      fd.set("amount", String(itemTotals[index] ?? 0));
+  /** 抬头 + 明细一次提交的行载荷：金额在这里按算术表达式算好，服务端不再二次解析字符串。 */
+  const buildDocumentItems = () => items.map((item, index) => {
+    const daysRaw = item.days.trim();
+    return {
+      itemId: item.id,
+      expenseItem: item.expenseItem,
+      categoryName: item.categoryName,
+      fromPlace: item.fromPlace,
+      toPlace: item.toPlace,
+      amount: isTravel ? (itemTotals[index] ?? 0) : (evaluateCalcInputExpression(item.amount, 0) ?? 0),
+      ...(isTravel ? {
+        outsideTransportAmount: evaluateCalcInputExpression(item.outsideTransportAmount, 0) ?? 0,
+        cityTransportAmount: evaluateCalcInputExpression(item.cityTransportAmount, 0) ?? 0,
+        subsidyAmount: evaluateCalcInputExpression(item.subsidyAmount, 0) ?? 0,
+        lodgingAmount: evaluateCalcInputExpression(item.lodgingAmount, 0) ?? 0,
+      } : {}),
+      days: daysRaw ? Math.floor(evaluateCalcInputExpression(daysRaw, 0) ?? 0) : null,
+      entryDate: item.entryDate,
+      note: item.note,
+    };
+  });
+
+  /** 关窗之前必须拦住的问题：窗口一关就只剩 toast，来不及再让用户回去改。 */
+  const validateDocument = (): string | null => {
+    if (!header.documentNumber.trim()) return "REIMBURSEMENT_TITLE_REQUIRED";
+    if (header.attachmentCount.trim()) {
+      const count = evaluateArithmeticExpression(header.attachmentCount);
+      if (count == null || !Number.isFinite(count) || count < 0) return "REIMBURSEMENT_ATTACHMENT_COUNT_INVALID";
     }
-    fd.set("entryDate", item.entryDate);
-    fd.set("days", item.days);
-    fd.set("note", item.note ?? "");
-    return fd;
+    for (const item of items) {
+      if (!item.entryDate) return "REIMBURSEMENT_ITEM_DATE_INVALID";
+      if (item.days.trim()) {
+        const days = evaluateCalcInputExpression(item.days, 0);
+        if (days == null || !Number.isFinite(days) || days < 0) return "REIMBURSEMENT_ITEM_DAYS_INVALID";
+      }
+      if (!isTravel && (evaluateCalcInputExpression(item.amount, 0) ?? 0) <= 0) {
+        return "REIMBURSEMENT_ITEM_AMOUNT_INVALID";
+      }
+    }
+    return null;
   };
 
-  const saveItemData = async (item: EditableItem, index: number) => {
-    const formData = buildItemFormData(item, index);
-    return item.id.startsWith("draft-")
-      ? actions.createItem(formData)
-      : actions.updateItem(formData);
-  };
-
-  // Save the header and every edited row together so the main Save button
-  // cannot leave date or amount changes only in the editor's local state.
-  const saveAll = async () => {
-    if (savingHeader || savingItems || !isEditable) return;
-    setSavingHeader(true);
-    try {
-      const headerFormData = new FormData();
-      headerFormData.set("reimbursementId", reimbursement.id);
-      headerFormData.set("kind", kind);
-      headerFormData.set("batchId", header.batchId);
-      headerFormData.set("documentNumber", header.documentNumber);
-      headerFormData.set("title", header.documentNumber);
-      headerFormData.set("travelStartDate", header.travelStartDate);
-      headerFormData.set("travelEndDate", header.travelEndDate);
-      headerFormData.set("travelReason", header.travelReason);
-      headerFormData.set("note", header.note);
-      headerFormData.set("attachmentCount", header.attachmentCount);
-      const headerResult = await actions.update(headerFormData);
-      if (!headerResult.ok) {
-        setNotice(reimbursementErrorMessage(headerResult.error, t));
-        return;
-      }
-
-      for (const [index, item] of items.entries()) {
-        const itemResult = await saveItemData(item, index);
-        if (!itemResult.ok) {
-          setNotice(reimbursementErrorMessage(itemResult.error, t));
-          return;
-        }
-      }
-
-      preserveLocalStateRef.current = true;
-      await onSaved?.();
-      // 保存成功后关窗：列表已经刷新，停在旧窗口里看不到结果，还容易再点一次保存。
-      onClose();
-    } catch (error) {
-      // 服务端 action 被拦下（会话过期、只读账号、请求超时）时是**抛错**而不是返回
-      // ok:false。以前这里没有 catch，点了保存既没关窗也没提示，看起来像按钮没生效。
-      const message = error instanceof Error ? error.message : "";
-      console.error("[reimbursement] 保存失败", error);
-      setNotice(
-        message.startsWith("REIMBURSEMENT_")
-          ? reimbursementErrorMessage(message, t)
-          : t("reimburse.alert.updateFailed"),
-      );
-    } finally {
-      setSavingHeader(false);
+  /**
+   * 保存：**先把窗口关掉**，抬头与全部明细行在后台一个事务里写完。
+   *
+   * 用户改的是自己的报销单，没必要盯着转圈：关窗后列表立刻可用，写库、校验、
+   * 合计重算都在后台跑，进度与结果交给全局状态条 / toast。事务保证「要么全写、
+   * 要么一条不写」，失败时服务端整份回滚；本地草稿暂存一份，下次打开这张单据
+   * 时原样带回来，用户不会白填。
+   */
+  const saveAll = () => {
+    if (savingItems || !isEditable) return;
+    const invalid = validateDocument();
+    if (invalid) {
+      setNotice(reimbursementErrorMessage(invalid, t));
+      return;
     }
+    const documentFormData = new FormData();
+    documentFormData.set("reimbursementId", reimbursement.id);
+    documentFormData.set("kind", kind);
+    documentFormData.set("batchId", header.batchId);
+    documentFormData.set("documentNumber", header.documentNumber);
+    documentFormData.set("title", header.documentNumber);
+    documentFormData.set("travelStartDate", header.travelStartDate);
+    documentFormData.set("travelEndDate", header.travelEndDate);
+    documentFormData.set("travelReason", header.travelReason);
+    documentFormData.set("note", header.note);
+    documentFormData.set("attachmentCount", header.attachmentCount);
+    documentFormData.set("items", JSON.stringify(buildDocumentItems()));
+
+    const snapshot: ReimbursementDraftSnapshot = { header, items, kind };
+    onClose();
+    runBackgroundCommit({
+      id: `reimbursement-save:${reimbursement.id}`,
+      title: t("reimburse.editor.title"),
+      steps: [{ label: t("liabilityShell.saving"), run: () => actions.saveDocument(documentFormData) }],
+      successLabel: t("backgroundTask.done"),
+      describeError: (errorCode) => reimbursementErrorMessage(errorCode, t),
+      onSuccess: () => {
+        clearFailedDraft(reimbursement.id);
+        // 列表在后台刷新：窗口已经关了，用户这时看到的还是旧数字也不算错，
+        // 刷新完自动变成保存后的值。
+        void onSaved?.();
+      },
+      onFailure: (errorCode) => {
+        failedDrafts.set(reimbursement.id, snapshot);
+        showToast({
+          message: `${t("reimburse.alert.updateFailed")}：${reimbursementErrorMessage(errorCode, t)}`,
+          tone: "error",
+          duration: 9000,
+        });
+      },
+    });
   };
 
   const linkTransactions = async (txRecordIds: string[]) => {
@@ -460,7 +506,7 @@ export function ReimbursementEditor({
           {savedMessage ? <span className="ml-2 text-xs font-normal text-emerald-600">{savedMessage}</span> : null}
         </>
       }
-      onClose={onClose}
+      onClose={closeEditor}
       onSubmit={(event) => {
         event.preventDefault();
         submitFromShell();
@@ -493,9 +539,9 @@ export function ReimbursementEditor({
           <button
             type="submit"
             className="primary-button h-9 px-3"
-            disabled={savingHeader || savingItems}
+            disabled={savingItems}
           >
-            {savingHeader ? t("liabilityShell.saving") : t("common.save")}
+            {t("common.save")}
           </button>
         ) : undefined
       }

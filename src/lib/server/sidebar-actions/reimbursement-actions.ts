@@ -5,7 +5,7 @@ import { prisma } from "@/lib/db/prisma";
 import { isPureInvestmentAccount } from "@/lib/account-kind-utils";
 import { computeLoanPrincipalBalancesAsOf, recalcAndSaveAccountBalance } from "@/lib/server/account-balance";
 import { getHouseholdScope } from "@/lib/server/household-scope";
-import { revalidateAfterTxChange } from "@/lib/server/revalidate";
+import { revalidateAfterReimbursementChange, revalidateAfterTxChange } from "@/lib/server/revalidate";
 import { statementMonthForTransfer } from "@/lib/transaction-semantics";
 import { evaluateArithmeticExpression } from "@/lib/arithmetic-expression";
 import {
@@ -145,6 +145,8 @@ export type ReimbursementBatchData = {
 
 /** One editable row submitted by the reimbursement form. */
 type ReimbursementItemInput = {
+  /** 已有行带上 id；`draft-` 前缀（或空）表示编辑窗里新加、还没落库的行。 */
+  itemId?: string | null;
   txRecordId?: string | null;
   advanceAccountId?: string | null;
   expenseItem?: string | null;
@@ -268,6 +270,7 @@ function parseItemInputs(value: FormDataEntryValue | null): ReimbursementItemInp
     return parsed
       .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
       .map((item) => ({
+        itemId: typeof item.itemId === "string" && item.itemId ? item.itemId : null,
         txRecordId: typeof item.txRecordId === "string" && item.txRecordId ? item.txRecordId : null,
         advanceAccountId: typeof item.advanceAccountId === "string" && item.advanceAccountId ? item.advanceAccountId : null,
         expenseItem: typeof item.expenseItem === "string" ? item.expenseItem : null,
@@ -906,7 +909,7 @@ export async function createReimbursement(formData: FormData): Promise<Reimburse
   } catch (error) {
     return { ok: false as const, error: error instanceof Error ? error.message : "REIMBURSEMENT_CREATE_FAILED" };
   }
-  revalidateAfterTxChange();
+  revalidateAfterReimbursementChange();
   return { ok: true as const };
 }
 
@@ -1368,7 +1371,7 @@ export async function approveReimbursement(formData: FormData): Promise<Reimburs
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : "REIMBURSEMENT_UNKNOWN" };
   }
-  revalidateAfterTxChange();
+  revalidateAfterReimbursementChange();
   return { ok: true };
 }
 
@@ -1398,7 +1401,7 @@ export async function cancelReimbursementApproval(formData: FormData): Promise<R
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : "REIMBURSEMENT_UNKNOWN" };
   }
-  revalidateAfterTxChange();
+  revalidateAfterReimbursementChange();
   return { ok: true };
 }
 
@@ -1553,7 +1556,223 @@ export async function updateReimbursement(formData: FormData): Promise<Reimburse
     const message = error instanceof Error ? error.message : "REIMBURSEMENT_UNKNOWN";
     return { ok: false as const, error: message };
   }
-  revalidateAfterTxChange();
+  revalidateAfterReimbursementChange();
+  return { ok: true as const };
+}
+
+// ─── Atomic document save: header + every row in one transaction ─────────────
+/**
+ * 编辑窗「保存」的唯一落库入口：抬头与全部明细行在**同一个事务**里写完。
+ *
+ * 以前前端是「先抬头、再逐行」N+1 次 server action，而每次 action 都会
+ * purge 首页（`revalidateAfterTxChange` 默认 `revalidatePath("/")`），
+ * 于是一张 5 行的单据保存 = 6 次整页重渲染，用户看到的就是「保存要等好几秒」。
+ *
+ * 现在一次请求、一个事务：要么全部写入、要么一条都不写。前端因此可以先关窗，
+ * 校验与写库都在后台完成；失败时数据没有任何改动，重新打开单据即是最新状态。
+ * 报销单不写流水，所以这里只做 `revalidateAfterReimbursementChange()`。
+ */
+export async function saveReimbursementDocument(formData: FormData): Promise<ReimbursementActionResult> {
+  const { householdId } = await getHouseholdScope();
+  const reimbursementId = String(formData.get("reimbursementId") ?? "").trim();
+  if (!reimbursementId) return { ok: false as const, error: "REIMBURSEMENT_NOT_FOUND" };
+  const documentNumber = String(formData.get("documentNumber") ?? "").trim();
+  const submittedTitle = String(formData.get("title") ?? "").trim();
+  const title = documentNumber || submittedTitle;
+  if (!title) return { ok: false as const, error: "REIMBURSEMENT_TITLE_REQUIRED" };
+  const travelStartDateRaw = String(formData.get("travelStartDate") ?? "").trim();
+  const travelEndDateRaw = String(formData.get("travelEndDate") ?? "").trim();
+  const travelReason = String(formData.get("travelReason") ?? "").trim();
+  const note = String(formData.get("note") ?? "").trim();
+  const batchId = String(formData.get("batchId") ?? "").trim();
+  const kindRaw = String(formData.get("kind") ?? "").trim();
+  const kind = kindRaw ? parseReimbursementKind(kindRaw) : null;
+  const attachmentCountRaw = String(formData.get("attachmentCount") ?? "").trim();
+  const attachmentCountValue = attachmentCountRaw ? evaluateArithmeticExpression(attachmentCountRaw) : null;
+  const attachmentCount = attachmentCountRaw
+    ? attachmentCountValue == null ? Number.NaN : Math.round(attachmentCountValue)
+    : null;
+  if (attachmentCountRaw && (attachmentCount == null || !Number.isInteger(attachmentCount) || attachmentCount < 0)) {
+    return { ok: false as const, error: "REIMBURSEMENT_ATTACHMENT_COUNT_INVALID" };
+  }
+  const travelStartDate = parseDateValue(travelStartDateRaw);
+  const travelEndDate = parseDateValue(travelEndDateRaw);
+  if ((travelStartDateRaw && (!travelStartDate || Number.isNaN(travelStartDate.getTime())))
+    || (travelEndDateRaw && (!travelEndDate || Number.isNaN(travelEndDate.getTime())))) {
+    return { ok: false as const, error: "REIMBURSEMENT_DATE_INVALID" };
+  }
+
+  type NormalizedRow = {
+    itemId: string | null;
+    expenseItem: ReimbursementExpenseItem | null;
+    categoryName: string | null;
+    fromPlace: string | null;
+    toPlace: string | null;
+    note: string | null;
+    amount: number;
+    travel: boolean;
+    outsideTransportAmount: number;
+    cityTransportAmount: number;
+    subsidyAmount: number;
+    lodgingAmount: number;
+    days: number | null;
+    entryDate: Date;
+  };
+  const rows: NormalizedRow[] = [];
+  for (const row of parseItemInputs(formData.get("items"))) {
+    // 差旅行按四个分项之和落库（单据页要按列显示与汇总），一般行只认金额格。
+    const travel = row.outsideTransportAmount != null || row.cityTransportAmount != null
+      || row.subsidyAmount != null || row.lodgingAmount != null;
+    const outsideTransportAmount = toMoney(Math.abs(row.outsideTransportAmount ?? 0));
+    const cityTransportAmount = toMoney(Math.abs(row.cityTransportAmount ?? 0));
+    const subsidyAmount = toMoney(Math.abs(row.subsidyAmount ?? 0));
+    const lodgingAmount = toMoney(Math.abs(row.lodgingAmount ?? 0));
+    const amount = travel
+      ? toMoney(outsideTransportAmount + cityTransportAmount + subsidyAmount + lodgingAmount)
+      : toMoney(row.amount);
+    if (!travel && amount <= 0) return { ok: false as const, error: "REIMBURSEMENT_ITEM_AMOUNT_INVALID" };
+    if (row.expenseItem && !parseExpenseItem(row.expenseItem)) {
+      return { ok: false as const, error: "REIMBURSEMENT_ITEM_INVALID" };
+    }
+    const days = row.days == null ? null : Math.max(0, Math.floor(row.days));
+    if (days != null && !Number.isInteger(days)) return { ok: false as const, error: "REIMBURSEMENT_ITEM_DAYS_INVALID" };
+    const entryDate = parseDateValue(row.entryDate);
+    if (!entryDate || Number.isNaN(entryDate.getTime())) {
+      return { ok: false as const, error: "REIMBURSEMENT_ITEM_DATE_INVALID" };
+    }
+    rows.push({
+      itemId: row.itemId ?? null,
+      expenseItem: parseExpenseItem(row.expenseItem),
+      categoryName: row.categoryName ?? null,
+      fromPlace: row.fromPlace ?? null,
+      toPlace: row.toPlace ?? null,
+      note: row.note ?? null,
+      amount,
+      travel,
+      outsideTransportAmount,
+      cityTransportAmount,
+      subsidyAmount,
+      lodgingAmount,
+      days,
+      entryDate,
+    });
+  }
+
+  try {
+    await prisma.$transaction(async (tx) => {
+      const reimbursement = await tx.reimbursement.findFirst({
+        where: { id: reimbursementId, householdId, deletedAt: null },
+        select: {
+          id: true,
+          status: true,
+          batchId: true,
+          advanceAccountId: true,
+          items: { select: { id: true, amount: true } },
+        },
+      });
+      if (!reimbursement) throw new Error("REIMBURSEMENT_NOT_FOUND");
+      if (reimbursement.status !== ReimbursementStatus.pending) throw new Error("REIMBURSEMENT_NOT_PENDING");
+
+      // 批次归属：与 updateReimbursement 同一口径（批次必须属于本对象；已付款批次不能再改）。
+      let batch = batchId
+        ? await tx.reimbursementBatch.findFirst({
+          where: { id: batchId, householdId, ...(reimbursement.advanceAccountId ? { advanceAccountId: reimbursement.advanceAccountId } : {}) },
+          select: { id: true, advanceAccountId: true },
+        })
+        : null;
+      if (batchId && !batch) throw new Error("REIMBURSEMENT_BATCH_INVALID");
+      if (!batch && !batchId && reimbursement.advanceAccountId) {
+        batch = await tx.reimbursementBatch.create({
+          data: { householdId, advanceAccountId: reimbursement.advanceAccountId, title },
+          select: { id: true, advanceAccountId: true },
+        });
+      }
+      const batchReimbursements = batch
+        ? await tx.reimbursement.findMany({ where: { batchId: batch.id, deletedAt: null }, select: { paymentTxRecordId: true } })
+        : [];
+      if (batch && batchReimbursements.length > 0) {
+        const paymentTxRecordIds = batchReimbursements
+          .map((item) => item.paymentTxRecordId)
+          .filter((id): id is string => Boolean(id));
+        const uniquePaymentTxRecordIds = [...new Set(paymentTxRecordIds)];
+        const validPaymentCount = paymentTxRecordIds.length
+          ? await tx.txRecord.count({ where: { householdId, id: { in: uniquePaymentTxRecordIds }, deletedAt: null } })
+          : 0;
+        if (paymentTxRecordIds.length === batchReimbursements.length && validPaymentCount === uniquePaymentTxRecordIds.length) {
+          throw new Error("REIMBURSEMENT_BATCH_ALREADY_PAID");
+        }
+      }
+      if (batch && documentNumber) {
+        const duplicate = await tx.reimbursement.findFirst({
+          where: { batchId: batch.id, householdId, documentNumber, deletedAt: null, id: { not: reimbursementId } },
+          select: { id: true },
+        });
+        if (duplicate) throw new Error("REIMBURSEMENT_DOCUMENT_NUMBER_DUPLICATE");
+      }
+
+      const existingItemIds = new Set(reimbursement.items.map((item) => item.id));
+      const savedExistingIds = new Set<string>();
+      for (const row of rows) {
+        const itemData = {
+          amount: new Prisma.Decimal(row.amount),
+          ...(row.travel ? {
+            outsideTransportAmount: new Prisma.Decimal(row.outsideTransportAmount),
+            cityTransportAmount: new Prisma.Decimal(row.cityTransportAmount),
+            subsidyAmount: new Prisma.Decimal(row.subsidyAmount),
+            lodgingAmount: new Prisma.Decimal(row.lodgingAmount),
+          } : {}),
+          days: row.days,
+          entryDate: row.entryDate,
+          categoryName: row.categoryName,
+          expenseItem: row.expenseItem,
+          fromPlace: row.fromPlace,
+          toPlace: row.toPlace,
+          note: row.note,
+        };
+        if (row.itemId && existingItemIds.has(row.itemId)) {
+          savedExistingIds.add(row.itemId);
+          await tx.reimbursementItem.update({ where: { id: row.itemId }, data: itemData });
+        } else if (row.itemId && !row.itemId.startsWith("draft-")) {
+          // 行在别处被删掉了（或不属于本单）：整份保存失败，让用户重开单据看最新内容。
+          throw new Error("REIMBURSEMENT_ITEM_NOT_FOUND");
+        } else {
+          await tx.reimbursementItem.create({
+            data: {
+              reimbursementId,
+              txRecordId: null,
+              advanceAccountId: reimbursement.advanceAccountId ?? null,
+              ...itemData,
+            },
+          });
+        }
+      }
+
+      // 合计 = 本次提交的行 + 编辑器里没有出现的行（保守保留，绝不因为一次保存把别的行抹掉）。
+      const untouchedTotal = reimbursement.items
+        .filter((item) => !savedExistingIds.has(item.id))
+        .reduce((sum, item) => sum + Number(item.amount), 0);
+      const submittedTotal = rows.reduce((sum, row) => sum + row.amount, 0);
+      await tx.reimbursement.update({
+        where: { id: reimbursementId },
+        data: {
+          documentNumber: documentNumber || null,
+          title,
+          ...(kind ? { kind } : {}),
+          travelStartDate,
+          travelEndDate,
+          travelReason: travelReason || null,
+          note: note || null,
+          attachmentCount,
+          batchId: batch?.id ?? reimbursement.batchId ?? null,
+          advanceAccountId: reimbursement.advanceAccountId ?? batch?.advanceAccountId ?? null,
+          totalAmount: new Prisma.Decimal(toMoney(untouchedTotal + submittedTotal)),
+        },
+      });
+    });
+  } catch (error) {
+    return { ok: false as const, error: error instanceof Error ? error.message : "REIMBURSEMENT_UNKNOWN" };
+  }
+  revalidateAfterReimbursementChange();
   return { ok: true as const };
 }
 
@@ -1622,7 +1841,7 @@ export async function updateReimbursementItem(formData: FormData): Promise<Reimb
     const message = error instanceof Error ? error.message : "REIMBURSEMENT_UNKNOWN";
     return { ok: false as const, error: message };
   }
-  revalidateAfterTxChange();
+  revalidateAfterReimbursementChange();
   return { ok: true as const };
 }
 
@@ -1689,7 +1908,7 @@ export async function createReimbursementItem(formData: FormData): Promise<Reimb
   } catch (error) {
     return { ok: false as const, error: error instanceof Error ? error.message : "REIMBURSEMENT_UNKNOWN" };
   }
-  revalidateAfterTxChange();
+  revalidateAfterReimbursementChange();
   return { ok: true as const };
 }
 
@@ -1828,6 +2047,6 @@ export async function deleteReimbursementItem(formData: FormData): Promise<Reimb
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : "REIMBURSEMENT_ITEM_DELETE_FAILED" };
   }
-  revalidateAfterTxChange();
+  revalidateAfterReimbursementChange();
   return { ok: true };
 }

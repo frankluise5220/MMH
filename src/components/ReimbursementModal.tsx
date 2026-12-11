@@ -37,6 +37,25 @@ export type ReimbursementCashAccountOption = {
 
 const reimbursementActionButtonClass = `${ROW_ACTION_BUTTON_BOX_CLASS} border-slate-200 bg-white disabled:cursor-not-allowed disabled:opacity-50`;
 
+/** 单据的「发生日期」＝ 明细行日期的最早～最晚，单日时只有一天。 */
+function reimbursementOccurredRange(reimbursement: ReimbursementData) {
+  let start = "";
+  let end = "";
+  for (const item of reimbursement.items) {
+    const date = item.entryDate;
+    if (!date) continue;
+    if (!start || date < start) start = date;
+    if (!end || date > end) end = date;
+  }
+  return start ? { start, end } : null;
+}
+
+function reimbursementOccurredLabel(reimbursement: ReimbursementData) {
+  const range = reimbursementOccurredRange(reimbursement);
+  if (!range) return "";
+  return range.start === range.end ? range.start : `${range.start} – ${range.end}`;
+}
+
 // Fields that can be batch-replaced across selected pending documents (document header level).
 type ReimbursementBatchEditField = "kind" | "travelStartDate" | "travelEndDate" | "travelReason" | "note";
 
@@ -54,6 +73,8 @@ export type ReimbursementActions = {
   cancelApproval: (formData: FormData) => Promise<ReimbursementActionResult>;
   delete: (formData: FormData) => Promise<ReimbursementActionResult>;
   updateInvoice: (formData: FormData) => Promise<ReimbursementActionResult>;
+  /** 编辑窗保存：抬头 + 全部明细行一次事务写入。 */
+  saveDocument: (formData: FormData) => Promise<ReimbursementActionResult>;
   update: (formData: FormData) => Promise<ReimbursementActionResult>;
   updateItem: (formData: FormData) => Promise<ReimbursementActionResult>;
   createItem: (formData: FormData) => Promise<ReimbursementActionResult>;
@@ -396,6 +417,29 @@ export function ReimbursementWorkspace({
       truncate: true,
       render: (reimbursement: ReimbursementData) => <span className="text-slate-500">{reimbursement.advanceAccountName ?? "-"}</span>,
     } satisfies AdvancedDataTableColumn<ReimbursementData>] : []),
+    {
+      key: "occurredDate",
+      label: t("reimburse.document.occurredDate"),
+      width: 190,
+      minWidth: 140,
+      filterText: (reimbursement) => reimbursementOccurredLabel(reimbursement),
+      sortValue: (reimbursement) => reimbursementOccurredRange(reimbursement)?.start ?? "",
+      render: (reimbursement) => {
+        const range = reimbursementOccurredRange(reimbursement);
+        if (!range) return <span className="text-slate-600">-</span>;
+        return (
+          <span className="tabular-nums text-slate-600">
+            <span className="whitespace-nowrap">{range.start}</span>
+            {range.start === range.end ? null : (
+              <>
+                <span className="px-0.5">–</span>
+                <span className="whitespace-nowrap">{range.end}</span>
+              </>
+            )}
+          </span>
+        );
+      },
+    },
     {
       key: "createdAt",
       label: t("reimburse.document.submittedDate"),
@@ -1452,6 +1496,7 @@ export function ReimbursementWorkspace({
           canCancelApproval={approvalTarget?.approvedAmount != null && approvalTarget.status !== "reimbursed"}
           auditBusy={busy}
           actions={{
+            saveDocument: actions.saveDocument,
             update: actions.update,
             updateItem: actions.updateItem,
             createItem: actions.createItem,
