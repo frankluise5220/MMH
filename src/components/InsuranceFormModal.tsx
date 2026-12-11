@@ -17,6 +17,8 @@ import { kindLabel } from "@/lib/account-kinds";
 import { buildAccountDisplayOption } from "@/lib/account-display";
 import { formatAmountDraft, formatMoneyLoose as formatMoney } from "@/lib/format";
 import { dispatchFinanceDataChanged } from "@/lib/client/refresh";
+import { runBackgroundCommit } from "@/lib/client/background-commit";
+import { showToast } from "@/lib/client/confirm-dialog";
 import { isEntryConversionRequest } from "@/lib/client/entry-conversion";
 import { fetchSettingsAccountData } from "@/lib/client/settingsCache";
 import { useSettingsDataVersion } from "@/lib/client/use-settings-data-version";
@@ -864,35 +866,60 @@ export function InsuranceFormModal({
         insurancePremiumBackfillPastRecords: options.backfillPastRecords,
       };
 
-      const response = await fetch("/api/v1/transactions/detail", {
-        method: isEdit ? "PUT" : "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      const data = (await response.json().catch(() => null)) as { ok?: boolean; error?: string; data?: { id?: string } } | null;
-      if (!response.ok || !data?.ok) {
-        throw new Error(data?.error || (isEdit ? t("liabilityTx.alert.saveFailed") : t("txForm.alert.saveFailed")));
-      }
-
-      if (isEdit) {
-        window.dispatchEvent(new CustomEvent("mmh:insurance:edit:success", { detail: { requestId } }));
-      } else if (requestId) {
-        // 「转换交易」靠 requestId 把这次新建和原记录串起来（见 lib/client/entry-conversion.ts）。
-        window.dispatchEvent(new CustomEvent("mmh:insurance:create:success", { detail: { requestId } }));
-      }
-      if (keepAdding && !isEdit) {
-        resetAfterKeepAdding();
-      } else {
-        setOpen(false);
-        if (!isEdit) resetForm();
-      }
-      requestAnimationFrame(() => {
-        dispatchFinanceDataChanged({ reason: "insurance-save" });
+      const keepOpen = keepAdding && !isEdit;
+      // 校验都过了：除了「继续添加」要留着窗口，先把窗口关掉，写库交给后台；
+      // 失败再原样打开，草稿不清。
+      if (!keepOpen) setOpen(false);
+      setSubmitting(false);
+      runBackgroundCommit({
+        id: `insurance-save:${isEdit ? entryId : "new"}`,
+        title: isEdit ? t("insuranceFormModal.editPolicy") : t("insuranceFormModal.newPolicy"),
+        steps: [
+          {
+            label: t("liabilityShell.saving"),
+            run: async () => {
+              const response = await fetch("/api/v1/transactions/detail", {
+                method: isEdit ? "PUT" : "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload),
+              });
+              const data = (await response.json().catch(() => null)) as { ok?: boolean; error?: string; data?: { id?: string } } | null;
+              if (!response.ok || !data?.ok) {
+                return { ok: false, error: data?.error || (isEdit ? t("liabilityTx.alert.saveFailed") : t("txForm.alert.saveFailed")) };
+              }
+              return { ok: true };
+            },
+          },
+        ],
+        successLabel: t("backgroundTask.done"),
+        onSuccess: () => {
+          setSubmitting(false);
+          if (isEdit) {
+            window.dispatchEvent(new CustomEvent("mmh:insurance:edit:success", { detail: { requestId } }));
+          } else if (requestId) {
+            // 「转换交易」靠 requestId 把这次新建和原记录串起来（见 lib/client/entry-conversion.ts）。
+            window.dispatchEvent(new CustomEvent("mmh:insurance:create:success", { detail: { requestId } }));
+          }
+          if (keepOpen) resetAfterKeepAdding();
+          else if (!isEdit) resetForm();
+          requestAnimationFrame(() => {
+            dispatchFinanceDataChanged({ reason: "insurance-save" });
+          });
+        },
+        onFailure: (errorCode) => {
+          setSubmitting(false);
+          if (!keepOpen) setOpen(true);
+          const fallback = isEdit ? t("liabilityTx.alert.saveFailed") : t("txForm.alert.saveFailed");
+          showToast({
+            message: `${fallback}：${errorCode || fallback}`,
+            tone: "error",
+            duration: 9000,
+          });
+        },
       });
     } catch (error) {
-      window.alert(error instanceof Error ? error.message : t("liabilityTx.alert.saveFailed"));
-    } finally {
       setSubmitting(false);
+      window.alert(error instanceof Error ? error.message : t("liabilityTx.alert.saveFailed"));
     }
   }
 
