@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { computeOverviewSummary } from "@/lib/server/overview-summary";
-import { getHouseholdScope } from "@/lib/server/household-scope";
+import { getApiHouseholdScope } from "@/lib/server/api-auth";
 import { accountLabelFieldsFromRequest } from "@/lib/server/account-label-fields";
 import { DISPLAY_LANGUAGE_COOKIE } from "@/lib/server/i18n";
 
@@ -67,7 +67,7 @@ export const dynamic = "force-dynamic";
  */
 export async function GET(req: NextRequest) {
   try {
-    const ctx = await getHouseholdScope();
+    const ctx = await getApiHouseholdScope(req);
     const raw = req.cookies.get(DISPLAY_LANGUAGE_COOKIE)?.value;
     const language = raw === "en-US" || raw === "ja-JP" ? raw : "zh-CN";
     const data = await computeOverviewSummary(ctx, undefined, language, {

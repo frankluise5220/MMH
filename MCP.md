@@ -68,11 +68,26 @@ Key 走环境变量，不经过对话记录。
 | `mmh_list_bond_lots` | 只读 | 列出债券存单 |
 | `mmh_query_investment_flow` | 只读 | 按日期区间汇总买入 / 卖出金额 |
 | `mmh_get_monthly_summary` | 只读 | 年度收支统计 |
+| `mmh_get_net_worth` | 只读 | 净资产、投资市值、本月收支与信用卡占用 |
+| `mmh_list_stock_holdings` | 只读 | 单个股票账户的持仓、成本与浮盈 |
 | `mmh_create_transaction` | 读写 | 记一笔支出 / 收入 / 转账 |
+| `mmh_record_stock_trade` | 读写 | 记一笔股票买入 / 卖出 / 分红 / 送转 |
+| `mmh_delete_stock_trade` | 读写 | 删除一笔股票交易 |
+| `mmh_record_fund_trade` | 读写 | 记一笔基金 / 货币基金申购、赎回或分红 |
 | `mmh_update_transaction` | 读写 | 改一笔支出 / 收入的备注、分类、标签 |
 | `mmh_delete_transaction` | 读写 | 删除一笔流水 |
 
-只读 Key 的 `tools/list` 看不到三个写工具，写调用还会在服务端再次被拦下。
+只读 Key 的 `tools/list` 看不到写工具，写调用还会在服务端再次被拦下。
+
+### 账户怎么选
+
+投资类工具（股票持仓、股票交易、基金申赎）都支持 `accountId` 或 `accountName`，资金账户支持 `cashAccountId` 或 `cashAccountName`。规则由服务端固定，不靠助手自觉：
+
+- 给 id：必须是该类型账户，否则返回 `ACCOUNT_NOT_FOUND`；
+- 给名称：必须唯一命中；同名多个返回 `AMBIGUOUS_ACCOUNT` 并列出候选，助手应当追问；
+- 都不给：只有一个候选时自动使用；两个及以上返回 `ACCOUNT_REQUIRED`，**绝不默认第一个**。
+
+成功返回里带 `resolvedAccount` / `resolvedAccounts`，写明最终记到了哪个账户。
 
 ## 各工具说明
 
@@ -117,6 +132,17 @@ Key 走环境变量，不经过对话记录。
 
 按年度返回收支统计：全年收支合计、逐月收支与结余、分类 / 标签 / 机构分布，与 Web「统计」页面完全同口径。「这个月花了多少」「哪类支出最多」优先用它。参数：`year`（省略为当前年）、`accountIds`、`tagIds`。
 
+### mmh_get_net_worth
+
+整个账簿的看板总览，与 Web 首页同口径：净资产、日常账户合计、投资市值 / 成本 / 浮盈、固定资产、保险资产、本月收支、信用卡已用与额度、资产分布、前几大持仓。
+
+- 所有合计都已换算成账簿本位币；缺汇率的币种不计入合计，单列在 `missingFxCurrencies`，不会按 1:1 混算。
+- 账户级明细不在这里重复，用 `mmh_list_accounts`。
+
+### mmh_list_stock_holdings
+
+单个股票账户的持仓：数量、成本、市价、市值、浮盈，以及账户合计。参数：`accountId` 或 `accountName`、`includeZero`（连已清仓的零持仓一起返回，分红 / 红利税录入需要）、`tradeDate`（按指定日期取当时持仓）。多个股票账户且未指定时返回 `ACCOUNT_REQUIRED`，不会猜一个。
+
 ### mmh_create_transaction
 
 记一笔支出 / 收入 / 转账。服务端解析分类、维护账户余额与投资持仓、写入账单周期。
@@ -128,6 +154,33 @@ Key 走环境变量，不经过对话记录。
 - 贷款、存款、基金资金、股票资金、基金、理财账户不能作为普通转账对手方，这类操作请用 MMH 里对应的专用记账窗口。
 
 返回新建流水的 id。
+
+### mmh_record_stock_trade
+
+在一个股票账户里记一笔交易。服务端写资金侧流水、更新持仓、按账户费率规则算费用。
+
+- 账户用 `accountId` 或 `accountName`；两个及以上股票账户且都没给时返回 `ACCOUNT_REQUIRED`，会列出候选等用户选择。
+- `action`：`buy` / `sell`（数量 + 价格必填）、`dividend`（`grossAmount` 为税前分红，`netAmount` 为实际到账）、`bonus_share` / `split_share` / `merge_share`（只给数量）、`fee_adjustment` / `tax_adjustment` / `tax_refund`（只给金额）。
+- `securityId` 或 `stockCode` 指定证券；没有证券档案时按代码 / 名称 / 市场自动创建，市场可从代码推断。
+- `cashAccountId` 是资金账户，省略则用该券商账户的默认资金账户；也可以用 `cashAccountName` 指定，同名多个同样会返回 `AMBIGUOUS_ACCOUNT`。
+- 各项费用可省略（按规则算）也可显式给。
+- 传 `externalLinkId` 可幂等：同一 id 重复提交返回已存在的行并带 `duplicate=true`，适合券商流水导入去重。
+- 返回带 `resolvedAccount` / `resolvedCashAccount` 与行上的 `stockAccountName` / `cashAccountName`，助手应把账户名复述给用户。
+
+### mmh_delete_stock_trade
+
+按交易 id（也接受其资金流水 id）删除一笔股票交易；服务端同步删除资金行、重算持仓，并保留可撤销快照。删除前先回读确认。
+
+### mmh_record_fund_trade
+
+记一笔基金 / 货币基金申赎或分红，写资金流水并重算持仓；给了 `fundCode` 时按确认库自动推导 T+N 确认日与到账日。
+
+- `action`：`buy` / `sell`（赎回）/ `dividend_cash` / `dividend_reinvest` / `switch_in` / `switch_out` / `buy_failed`。
+- 基金账户用 `accountId` 或 `accountName`；多个基金账户且未指定时返回 `ACCOUNT_REQUIRED`，不默认第一个。
+- 买入：`cashAccountId` 是付款账户，`amount` 是含手续费的申购金额；买、卖与现金分红都必须能定位资金账户（`cashAccountId` 或 `cashAccountName`），否则资金侧不会落账。
+- 赎回：`units` 是赎回份额，`amount` 是赎回总额，`arrivalAmount` 是实际到账；`sell` 在服务端落为 `redeem`。
+- 红利再投没有现金流动，给了 `units` 时 `amount` 可以为 0。
+- 只覆盖基金与货币基金；理财、存款、债券、贵金属各有业务表，不在此工具范围。
 
 ### mmh_update_transaction
 
@@ -143,8 +196,7 @@ Key 走环境变量，不经过对话记录。
 
 - 合计、余额、持仓盈亏一律以服务端返回为准，不要用明细行自行加总。
 - 记账用三级分类名（如「外出就餐」）。「餐饮」是二级父分类，直接传入会失败，先调 `mmh_list_categories` 确认真实名称。
-- 日期统一用 YYYY-MM-DD；金额不做跨币种换算。
-- 净资产汇总工具尚未上线，暂不提供。
+- 日期统一用 YYYY-MM-DD；金额不做跨币种换算（净资产与资产分布除外，它们已按本位币换算）。
 - 在浏览器里直接调用 `/api/v1/transactions/detail` 等 GET 端点会被 CORS 预检拦下（这些端点未导出 OPTIONS）；经 `/api/v1/mcp` 调用不受影响，桌面 MCP 客户端也不受限制。
 
 ## 常见鉴权失败
@@ -164,13 +216,16 @@ Key 走环境变量，不经过对话记录。
 查账：
 - 账户和余额用 mmh_list_accounts。余额一律以服务端返回为准，禁止用流水自行加总。
 - 分类用 mmh_list_categories。分类分三级，记账时必须用已存在的三级分类名（如「外出就餐」）；「餐饮」是二级父分类，不能直接使用。
-- 按账户翻流水用 mmh_list_transactions。它没有日期区间过滤，不要用它逐页扫描「这个月」类问题。
+- 按账户翻流水用 mmh_list_transactions。可以用 dateFrom / dateTo 限定显示区间，不要为了「这个月」逐页扫描全表。
 - 「这个月花了多少」「哪类支出最多」优先用 mmh_get_monthly_summary（年度收支统计，与 Web 统计页同口径）。
+- 「现在总共有多少钱」「投资赚了多少」用 mmh_get_net_worth（净资产看板，合计已按本位币换算）。
 - 「这个月买了多少基金」「今年赎回了多少」「定投投了多少」用 mmh_query_investment_flow。口径：默认按申请日归集（可选确认日）；分红再投不计入买入；申购失败退款从买入中扣除；定投申购计入买入并在 regularInvestAmount 单列；目前只覆盖基金与货币基金。
-- 单个投资账户的持仓、明细、市值 / 成本 / 历史收益用 mmh_get_investment_shell；债券用 mmh_list_bond_lots，存款用 mmh_list_deposit_lots（按张管理，一张一行）。
+- 单个投资账户的持仓、明细、市值 / 成本 / 历史收益用 mmh_get_investment_shell；股票持仓用 mmh_list_stock_holdings；债券用 mmh_list_bond_lots，存款用 mmh_list_deposit_lots（按张管理，一张一行）。
 
 记账与删账：
 - 记一笔支出 / 收入 / 转账用 mmh_create_transaction。金额传绝对值，符号由 type 决定；账户和分类按 ID 或精确名称指定；贷款、存款、基金资金、股票资金、基金、理财账户不能作为普通转账对手方。
+- 股票买卖、分红、送转用 mmh_record_stock_trade（买卖必须给数量和价格；分红给金额；送转给数量）；删除股票交易用 mmh_delete_stock_trade，删除前先回读确认。
+- 基金 / 货币基金申购、赎回、分红用 mmh_record_fund_trade；赎回时 action 传 sell。理财、存款、债券、贵金属不在这个工具范围内。
 - 改备注 / 分类 / 标签用 mmh_update_transaction，没传的字段保持原值。金额、日期、类型、账户不开放：改它们会牵涉报销与业务关联，请在 Web 界面改。
 - 删除流水用 mmh_delete_transaction。删除前必须先回读确认目标流水。
 
