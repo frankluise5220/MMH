@@ -23,15 +23,20 @@ import { getInvestmentStatisticItems, type InvestmentStatisticEntryLike } from "
 import { readInvestmentReportCache, writeInvestmentReportCache } from "@/lib/server/investment-report-cache";
 
 export type InvestmentProfitPeriod = "day" | "month" | "year";
-type InvestmentProfitKind = "fund" | "money" | "stock" | "wealth" | "deposit" | "fixedAsset";
+type InvestmentProfitKind = "fund" | "stock" | "wealth" | "deposit" | "fixedAsset";
 
 export type InvestmentProfitReportRow = {
   key: string;
   label: string;
   subLabel: string;
+  /**
+   * 基金收益（开放式 + 货币 + 场内）。
+   *
+   * 2026-12-11 用户裁定合并成一列：货基按「份额结转金额」计、开放式按「净值差」计、
+   * 场内按「市值快照差」计，口径各自不同，但报表只有一列可放，拆开陈列反而写不下。
+   * 合并只发生在展示/汇总层：三者的收益仍由各自的算法算出后再累加到这里。
+   */
   fundProfit: number;
-  /** 货币基金单列：收益来自份额结转，估值恒按 1 元/份，与开放式基金不可合并看。 */
-  moneyProfit: number;
   stockProfit: number;
   wealthProfit: number;
   depositProfit: number;
@@ -263,9 +268,9 @@ function monthLabel(language: DisplayLanguage, month: number) {
 }
 
 function productKindOf(entry: InvestmentStatisticEntryLike): InvestmentProfitKind {
-  // 货基必须单独成一类：它的净值恒为 1，收益是份额结转，混进「基金」会让
-  // 开放式基金的净值型收益与货基的摊余型收益无法对照。
-  if (entry.fundProductType === "money") return "money";
+  // 货基不再单列（2026-12-11 用户裁定合并「基金」一列）：它没有净值差，
+  // 收益由 `accountDailyNavDeltaProfit` / `bucketMoneyFundIncome` 单独算出后
+  // 同样累加进 fundProfit，这里直接落回 "fund" 即可。
   if (entry.fundProductType === "stock") return "stock";
   if (entry.fundProductType === "property") return "fixedAsset";
   if (entry.fundProductType === "wealth") return "wealth";
@@ -279,7 +284,6 @@ function createRow(bucket: Pick<Bucket, "key" | "label" | "subLabel">): Investme
     label: bucket.label,
     subLabel: bucket.subLabel,
     fundProfit: 0,
-    moneyProfit: 0,
     stockProfit: 0,
     wealthProfit: 0,
     depositProfit: 0,
@@ -292,8 +296,7 @@ function createRow(bucket: Pick<Bucket, "key" | "label" | "subLabel">): Investme
 
 function addProfit(row: InvestmentProfitReportRow, kind: InvestmentProfitKind, profit: number, count = 1) {
   if (profit === 0) return;
-  if (kind === "money") row.moneyProfit += profit;
-  else if (kind === "stock") row.stockProfit += profit;
+  if (kind === "stock") row.stockProfit += profit;
   else if (kind === "wealth") row.wealthProfit += profit;
   else if (kind === "deposit") row.depositProfit += profit;
   else if (kind === "fixedAsset") row.fixedAssetProfit += profit;
@@ -1436,8 +1439,8 @@ async function applyFundValuationProfit(params: {
       const row = params.rows.get(bucket.key);
       if (row) {
         addProfit(row, "fund", daily.profit, daily.count);
-        // 笔数已随 fund 累加，这里只分金额，避免同一天被计两次。
-        addProfit(row, "money", daily.moneyProfit, 0);
+        // 货基结转金额与净值差同列：笔数已随 fund 累加，这里只补金额，避免同一天被计两次。
+        addProfit(row, "fund", daily.moneyProfit, 0);
       }
       continue;
     }
@@ -1471,10 +1474,12 @@ async function applyFundValuationProfit(params: {
     const row = params.rows.get(bucket.key);
     if (row) {
       // 快照总收益里已含货基（结转份额抬高了 units × 1），按结转金额拆出后
-      // 其余才是开放式基金的净值型收益，两者口径不同不能混在一起看。
+      // 快照总收益里已含货基（结转份额抬高了 units × 1）。货基与开放式基金同列
+      // （2026-12-11 用户裁定合并「基金」一列），但货基部分仍按结转金额单独取数，
+      // 避免把结转流水当成净值差再算一遍。
       const moneyProfit = bucketMoneyFundIncome({ entriesByAccountId, start: bucket.start, end: bucket.end });
       addProfit(row, "fund", roundMoney(profit - moneyProfit), Math.max(1, contributorCount));
-      addProfit(row, "money", moneyProfit, 0);
+      addProfit(row, "fund", moneyProfit, 0);
     }
     previousSnapshot = currentSnapshot;
   }
@@ -2007,7 +2012,6 @@ async function buildInvestmentProfitReport(
   const orderedRows = buckets.map((bucket) => rows.get(bucket.key)!).map((row) => ({
     ...row,
     fundProfit: roundMoney(row.fundProfit),
-    moneyProfit: roundMoney(row.moneyProfit),
     stockProfit: roundMoney(row.stockProfit),
     wealthProfit: roundMoney(row.wealthProfit),
     depositProfit: roundMoney(row.depositProfit),
@@ -2018,7 +2022,6 @@ async function buildInvestmentProfitReport(
   const totals = orderedRows.reduce(
     (sum, row) => ({
       fundProfit: roundMoney(sum.fundProfit + row.fundProfit),
-      moneyProfit: roundMoney(sum.moneyProfit + row.moneyProfit),
       stockProfit: roundMoney(sum.stockProfit + row.stockProfit),
       wealthProfit: roundMoney(sum.wealthProfit + row.wealthProfit),
       depositProfit: roundMoney(sum.depositProfit + row.depositProfit),
@@ -2027,7 +2030,7 @@ async function buildInvestmentProfitReport(
       dividendIncome: roundMoney(sum.dividendIncome + row.dividendIncome),
       count: sum.count + row.count,
     }),
-    { fundProfit: 0, moneyProfit: 0, stockProfit: 0, wealthProfit: 0, depositProfit: 0, fixedAssetProfit: 0, totalProfit: 0, dividendIncome: 0, count: 0 },
+    { fundProfit: 0, stockProfit: 0, wealthProfit: 0, depositProfit: 0, fixedAssetProfit: 0, totalProfit: 0, dividendIncome: 0, count: 0 },
   );
 
   return {

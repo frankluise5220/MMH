@@ -161,7 +161,7 @@ export async function loadFundStatisticSourceEntries(
   for (const row of rows) {
     // 货基收益结转只增份额、没有现金流，不能当买入流水统计（会多出一条 0 元买入）。
     // 它也不能走「交易条目」这条路：收益已经由估值侧（快照 / 每日净值差）按
-    // source === money_fund_income 单独计入「货币基金」桶，这里再算一次就是双份
+    // source === money_fund_income 单独算出、累加进报表的「基金」列，这里再算一次就是双份
     // （2026-11-18 实测月度货基收益正好翻倍：4.01 → 8.02）。
     if (row.source === TRANSACTION_SOURCE_MONEY_INCOME) continue;
     const fundName = row.fundCode ? fundNameByCode.get(row.fundCode) ?? null : null;
@@ -347,7 +347,7 @@ export async function loadWalletMoneyFundIncomeEntries(
  * 它让货基份额真实增加，属于已实现收益，收入/支出报表要计入。
  *
  * `loadFundStatisticSourceEntries` 会跳过 source=money_fund_income 的行（那里由估值侧
- * 的货基桶单算盈亏、并体现在持仓市值里），所以收入这一侧必须单独取一份。
+ * 单独算货基收益、并入报表「基金」列、并体现在持仓市值里），所以收入这一侧必须单独取一份。
  *
  * 旧口径钱包侧的镜像行（TxRecord、fundSubtype=buy、挂在 ewallet 上）与这里是一笔
  * 收益的两侧记录，只算这里一份，镜像行继续排除。
