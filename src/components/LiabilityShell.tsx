@@ -33,6 +33,11 @@ import {
   FINANCE_DATA_CHANGED_EVENT,
   type FinanceDataChangedDetail,
 } from "@/lib/client/refresh";
+import { replaceCurrentRouteUrl } from "@/lib/client/route-url-sync";
+import {
+  clearLiabilitySelectionSnapshot,
+  setLiabilitySelectionSnapshot,
+} from "@/lib/client/liability-selection";
 import { useEntryReconcileState } from "@/lib/client/use-entry-reconcile-state";
 import {
   buildMortgageLprRateAdjustments,
@@ -70,6 +75,8 @@ type LiabilityRow = {
   objectName: string;
   itemName: string;
   accountId: string;
+  /** 该行包含的全部往来款/贷款账户（组合行是多只；accountIds[0] 是记账默认账户）。 */
+  accountIds?: string[];
   institutionId: string;
   counterpartyId: string;
   /** Counterparty flag: only flagged objects expose the reimbursement entry. */
@@ -579,6 +586,24 @@ export function LiabilityShell({
   const selfSelectedRowKeyRef = useRef<string | null>(null);
   /** 需要把某一行滚进视口的一次性请求（键 + 递增 id，同一行也能再次请求）。 */
   const [rowScrollRequest, setRowScrollRequest] = useState<{ key: string; id: number } | null>(null);
+  // 本地切换（2026-12-10，切换往来对象不再走整页 RSC 导航——每次整页往返是 1.5MB
+  // flight 载荷 + 全树重渲染，点行到明细换内容要 1.2-1.9s）：点行立即本地选中并
+  // 同步 URL（replaceCurrentRouteUrl），明细/还款表从 /api/v1/liability/detail 取回
+  // （口径与 page.tsx 负债段同一套服务端代码）。记账/编辑后的 router.refresh() 会
+  // 重新送达 RSC props，届时丢弃本地覆盖、以服务端口径收敛（见下方收敛 effect）。
+  const [localSelection, setLocalSelection] = useState<{
+    key: string;
+    entries: LiabilityEntry[];
+    scheduleRows: RepaymentScheduleRow[];
+  } | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  /** 取数序号：行切换/props 收敛时递增，在途响应据此作废。 */
+  const detailFetchSeqRef = useRef(0);
+  /** 行 key → 已取回的明细/还款表；来回切同一批对象直接命中，不再发请求。 */
+  const detailCacheRef = useRef(new Map<string, { entries: LiabilityEntry[]; scheduleRows: RepaymentScheduleRow[] }>());
+  const effectiveSelectedKey = localSelection?.key ?? selectedKey;
+  const effectiveEntries = localSelection?.entries ?? entries;
+  const effectiveScheduleRows = localSelection?.scheduleRows ?? repaymentScheduleRows;
   // 收起「显示已还完」时直接过滤掉已结清行；是否展开只由用户勾选决定，
   // 不再由选中的行反向改写这个开关（见上面的 showSettledRows 说明）。
   // 例外：点名选中的行始终保留——从设置页 / 侧边栏点一个余额为 0 的贷款账户进来时，
@@ -586,8 +611,8 @@ export function LiabilityShell({
   const baseRows = useMemo(
     () => (showSettledRows
       ? rows
-      : rows.filter((row) => !isSettledLiabilityRow(row) || row.key === selectedKey)),
-    [rows, selectedKey, showSettledRows],
+      : rows.filter((row) => !isSettledLiabilityRow(row) || row.key === effectiveSelectedKey)),
+    [rows, effectiveSelectedKey, showSettledRows],
   );
   const childrenByParentKey = useMemo(() => collectLiabilityChildrenByParentKey(baseRows), [baseRows]);
   const safeAccountEditData = Array.isArray(accountEditData) ? accountEditData : EMPTY_ACCOUNT_EDIT_DATA;
@@ -613,8 +638,8 @@ export function LiabilityShell({
     ? t(`loan.type.${loanViewType}`)
     : "";
   const selectedRow =
-    baseRows.find((row) => row.key === selectedKey) ??
-    rows.find((row) => row.key === selectedKey) ??
+    baseRows.find((row) => row.key === effectiveSelectedKey) ??
+    rows.find((row) => row.key === effectiveSelectedKey) ??
     null;
   const remainingTotalLabel = selectedLoanType || selectedRow?.objectType === "银行贷款"
     ? t("liabilityShell.remainingTotal.payable")
@@ -665,9 +690,9 @@ export function LiabilityShell({
   }, []);
   const visibleRepaymentScheduleRows = useMemo(
     () => showPaidScheduleRows
-      ? repaymentScheduleRows
-      : repaymentScheduleRows.filter((row) => shouldShowUnpaidScheduleRow(row, todayKey)),
-    [repaymentScheduleRows, showPaidScheduleRows, todayKey],
+      ? effectiveScheduleRows
+      : effectiveScheduleRows.filter((row) => shouldShowUnpaidScheduleRow(row, todayKey)),
+    [effectiveScheduleRows, showPaidScheduleRows, todayKey],
   );
   const schedulePeriodCounts = useMemo(() => {
     let visible = 0;
@@ -675,11 +700,11 @@ export function LiabilityShell({
       if (isScheduleRepaymentPeriodRow(row)) visible += 1;
     }
     let total = 0;
-    for (const row of repaymentScheduleRows) {
+    for (const row of effectiveScheduleRows) {
       if (isScheduleRepaymentPeriodRow(row)) total += 1;
     }
     return { visible, total };
-  }, [repaymentScheduleRows, visibleRepaymentScheduleRows]);
+  }, [effectiveScheduleRows, visibleRepaymentScheduleRows]);
   // 勾选“显示已还”后，把视口定位到当前月份的还款记录上。
   const repaymentScrollAnchorKey = useMemo(() => {
     if (!showPaidScheduleRows) return null;
@@ -712,7 +737,7 @@ export function LiabilityShell({
   }, []);
 
   useEffect(() => {
-    const selected = rows.find((row) => row.key === selectedKey);
+    const selected = rows.find((row) => row.key === effectiveSelectedKey);
     if (!selected?.parentKey) return;
     setExpandedLiabilityRowKeys((current) => {
       if (current.has(selected.parentKey ?? "")) return current;
@@ -720,7 +745,7 @@ export function LiabilityShell({
       next.add(selected.parentKey ?? "");
       return next;
     });
-  }, [rows, selectedKey]);
+  }, [rows, effectiveSelectedKey]);
 
   /**
    * 从别处带着 liabilityPerson 进来（费用报销的「返回至往来款」、侧边栏、账户设置页）时，
@@ -743,10 +768,10 @@ export function LiabilityShell({
   }, [detailTab, isSelectedBankLoan]);
 
   /**
-   * 往来款视图的行、余额和明细全部由 RSC（page.tsx）算好传进来，本组件没有自己的取数
-   * 通道：记账 / 编辑 / 删除 / 转换之后只能让服务端重算一遍。少了这一步，转成支出后
-   * 提示「原记录已删除」、明细表里那条还在、往来对象和顶部汇总也停在旧余额
-   * （2026-11-17 用户报的就是这个）。
+   * 行的余额/汇总由 RSC（page.tsx）算好传进来；本组件自己的取数通道只有「切行取明细」
+   * （/api/v1/liability/detail）。记账 / 编辑 / 删除 / 转换之后仍然只能让服务端重算
+   * 整页（router.refresh），少了这一步，转成支出后提示「原记录已删除」、明细表里
+   * 那条还在、往来对象和顶部汇总也停在旧余额（2026-11-17 用户报的就是这个）。
    */
   useEffect(() => {
     let timer: number | null = null;
@@ -774,8 +799,39 @@ export function LiabilityShell({
     };
   }, [router, rows]);
 
+  // RSC props 重新送达（router.refresh() 或外部整页导航）时以服务端为唯一真源：
+  // 丢弃本地覆盖并作废在途取数。本地切换本身不产生新 props，不会触发这里。
+  useEffect(() => {
+    detailFetchSeqRef.current += 1;
+    setDetailLoading(false);
+    setLocalSelection(null);
+  }, [entries, repaymentScheduleRows, selectedKey]);
+
+  // 记账入口（胶囊菜单 / 记一笔）的默认账户跟随当前选中行：整页导航时由 RSC props
+  // 提供，本地切换时 UnifiedEntryLauncher 读这份快照，两条路同一口径（accountIds[0] /
+  // counterparty:<id>|institution:<id>，与 page.tsx 的 launcher context 一致）。
+  useEffect(() => {
+    if (selectedRow) {
+      setLiabilitySelectionSnapshot({
+        key: selectedRow.key,
+        isLoan: selectedRow.isLoan === true,
+        loanType: selectedRow.loanType ?? null,
+        isConsumerLoan: selectedRow.isConsumerLoan ?? null,
+        defaultLiabilityAccountId: selectedRow.accountIds?.[0] ?? "",
+        defaultLiabilityInstitutionId: selectedRow.counterpartyId
+          ? `counterparty:${selectedRow.counterpartyId}`
+          : selectedRow.institutionId
+            ? `institution:${selectedRow.institutionId}`
+            : "",
+      });
+    } else {
+      clearLiabilitySelectionSnapshot();
+    }
+    return () => clearLiabilitySelectionSnapshot();
+  }, [selectedRow]);
+
   const loanSetupEditForAccount = useCallback((accountId: string): LoanQuickEditValue | null => {
-    const entry = entries
+    const entry = effectiveEntries
       .filter((item) => (
         item.liabilityEdit?.dialogType === "loan" &&
         item.liabilityEdit.mode === "borrow_in" &&
@@ -790,16 +846,16 @@ export function LiabilityShell({
       dialogType: "loan",
       loanType: accountLoanType(account),
     };
-  }, [accountEditDataById, entries]);
+  }, [accountEditDataById, effectiveEntries]);
 
   /**
    * 贷款账户没有借款记录（例如新建账户时只填了初始余额）时，可编辑的只有那条余额初始化行。
    * 明细里它的编辑动作是 mmh:balance-reconcile:edit，放到余额校准按钮里统一处理。
    */
   const balanceReconcileEditForAccount = useCallback((accountId: string) => {
-    const entry = entries.find((item) => item.balanceReconcileEdit?.accountId === accountId);
+    const entry = effectiveEntries.find((item) => item.balanceReconcileEdit?.accountId === accountId);
     return entry?.balanceReconcileEdit ?? null;
-  }, [entries]);
+  }, [effectiveEntries]);
 
   /** 打开余额校准弹窗：有余额初始化行就带着它一起填，没有就开空白的「校准当前余额」。 */
   const openLoanReconcileFor = useCallback((accountId: string) => {
@@ -838,17 +894,66 @@ export function LiabilityShell({
     setPendingLoanReconcileEdit(null);
   }, []);
 
+  /**
+   * 本地切行（2026-12-10）：点行不再 router.push 整页——立即本地选中（上表高亮、
+   * 下表先清空再取回），URL 用 replaceCurrentRouteUrl 跟新，明细/还款表从
+   * /api/v1/liability/detail 取回。取数失败才回退整页导航，让服务端渲染兜底。
+   */
+  function switchLiabilityRow(row: LiabilityRow) {
+    selfSelectedRowKeyRef.current = row.key;
+    const urlParams = new URLSearchParams(window.location.search);
+    urlParams.set("view", "liability");
+    urlParams.set("liabilityPerson", row.key);
+    replaceCurrentRouteUrl(`/?${urlParams.toString()}`);
+    const cached = detailCacheRef.current.get(row.key);
+    if (cached) {
+      detailFetchSeqRef.current += 1;
+      setDetailLoading(false);
+      setLocalSelection({ key: row.key, entries: cached.entries, scheduleRows: cached.scheduleRows });
+      return;
+    }
+    const seq = ++detailFetchSeqRef.current;
+    setLocalSelection({ key: row.key, entries: [], scheduleRows: [] });
+    setDetailLoading(true);
+    const requestParams = new URLSearchParams({ key: row.key });
+    const accountParam = urlParams.get("account");
+    if (accountParam) requestParams.set("account", accountParam);
+    const loanTypeParam = urlParams.get("loanType");
+    if (loanTypeParam) requestParams.set("loanType", loanTypeParam);
+    fetch(`/api/v1/liability/detail?${requestParams.toString()}`)
+      .then(async (res) => {
+        const payload = await res.json();
+        if (seq !== detailFetchSeqRef.current) return;
+        if (!res.ok || !payload?.ok || !payload.data) throw new Error("liability detail fetch failed");
+        const next = {
+          entries: payload.data.entries as LiabilityEntry[],
+          scheduleRows: payload.data.repaymentScheduleRows as RepaymentScheduleRow[],
+        };
+        if (detailCacheRef.current.size >= 40) {
+          // 会话内上限：整清即可，重取只是再点一次的代价，不影响正确性。
+          detailCacheRef.current.clear();
+        }
+        detailCacheRef.current.set(row.key, next);
+        setLocalSelection({ key: row.key, entries: next.entries, scheduleRows: next.scheduleRows });
+        setDetailLoading(false);
+      })
+      .catch(() => {
+        if (seq !== detailFetchSeqRef.current) return;
+        const params = new URLSearchParams(window.location.search);
+        params.set("view", "liability");
+        params.set("liabilityPerson", row.key);
+        router.push(`/?${params.toString()}`, { scroll: false });
+      });
+  }
+
   function openLiabilityRow(row: LiabilityRow) {
     if (rowClickTimerRef.current) {
       window.clearTimeout(rowClickTimerRef.current);
     }
     selfSelectedRowKeyRef.current = row.key;
     rowClickTimerRef.current = window.setTimeout(() => {
-      const params = new URLSearchParams(window.location.search);
-      params.set("view", "liability");
-      params.set("liabilityPerson", row.key);
-      router.push(`/?${params.toString()}`, { scroll: false });
       rowClickTimerRef.current = null;
+      switchLiabilityRow(row);
     }, 360);
   }
 
@@ -861,11 +966,7 @@ export function LiabilityShell({
       window.clearTimeout(rowClickTimerRef.current);
       rowClickTimerRef.current = null;
     }
-    selfSelectedRowKeyRef.current = row.key;
-    const params = new URLSearchParams(window.location.search);
-    params.set("view", "liability");
-    params.set("liabilityPerson", row.key);
-    router.push(`/?${params.toString()}`, { scroll: false });
+    switchLiabilityRow(row);
   }
 
   /** 手机卡片点击整张卡＝编辑这一笔（汇总行在调用处换成展开 / 收起）。 */
@@ -1962,15 +2063,23 @@ export function LiabilityShell({
 
               <div className="px-3 py-2.5">
                 {detailTab === "entries" || !isSelectedBankLoan ? (
-                  <LiabilityMobileEntryCards
-                    entries={entries}
-                    expandedGroups={expandedRepayGroups}
-                    isLoanTableView={isLoanTableView}
-                    isRedUp={isRedUp}
-                    onToggleGroup={toggleRepayGroup}
-                    onEdit={dispatchLiabilityEntryEdit}
-                    emptyText={t("liabilityShell.emptyEntries")}
-                  />
+                  <>
+                    {detailLoading ? (
+                      <div className="mb-2 flex items-center justify-center gap-1.5 rounded-full bg-blue-50 px-3 py-1 text-[11px] font-medium text-blue-700">
+                        <RefreshCw className="h-3 w-3 animate-spin" />
+                        {t("common.loading")}
+                      </div>
+                    ) : null}
+                    <LiabilityMobileEntryCards
+                      entries={effectiveEntries}
+                      expandedGroups={expandedRepayGroups}
+                      isLoanTableView={isLoanTableView}
+                      isRedUp={isRedUp}
+                      onToggleGroup={toggleRepayGroup}
+                      onEdit={dispatchLiabilityEntryEdit}
+                      emptyText={t("liabilityShell.emptyEntries")}
+                    />
+                  </>
                 ) : (
                   <div className="space-y-2">
                     <label className="flex cursor-pointer items-center justify-between gap-2 rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-medium text-slate-600">
@@ -2115,6 +2224,12 @@ export function LiabilityShell({
               <BasicDetailBatchDeleteMessage />
               {/* 转换成功后删除原记录：Watcher 必须在选中区之内常驻，不能跟着按钮卸载。 */}
               <BasicDetailConvertWatcher />
+              {detailLoading ? (
+                <div className="flex items-center justify-center gap-2 border-b border-blue-100 bg-blue-50/60 px-4 py-1.5 text-xs font-medium text-blue-700">
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                  {t("common.loading")}
+                </div>
+              ) : null}
               <LiabilityEntriesTable
                 accountOptions={accountOptions}
                 categoryOptions={categoryOptions}
@@ -2127,7 +2242,7 @@ export function LiabilityShell({
                     : undefined
                 }
                 columns={entryColumns}
-                entries={entries}
+                entries={effectiveEntries}
                 expandedRepayGroups={expandedRepayGroups}
                 onToggleRepayGroup={toggleRepayGroup}
                 isLoanTableView={isLoanTableView}
