@@ -22,6 +22,7 @@ type EntryProductType =
   | "deposit"
   | "metal"
   | "stock"
+  | "exchange_fund"
   | "property"
   | "insurance";
 
@@ -34,6 +35,7 @@ const ENTRY_PRODUCT_TYPES: readonly string[] = [
   "deposit",
   "metal",
   "stock",
+  "exchange_fund",
   "property",
   "insurance",
 ];
@@ -69,6 +71,8 @@ function productTypeFromBusinessLabels(labels: readonly string[] | null | undefi
     if (text.includes("贵金属交易")) return "metal";
     if (text.includes("保险交易")) return "insurance";
     if (text.includes("股票交易")) return "stock";
+    // 必须排在「基金交易」之前：「场内基金交易」包含后者，否则会被误判成场外基金。
+    if (text.includes("场内基金交易")) return "exchange_fund";
     if (text.includes("房产交易")) return "property";
     if (text.includes("基金交易")) return "fund";
   }
@@ -97,7 +101,7 @@ export function resolveEntryProductType(entry: {
 /** `link-cash-flow` 接口接受 businessType；货币基金归基金，债券/投顾走理财链路。 */
 export function toBusinessLinkType(
   productType: EntryProductType | null,
-): "fund" | "wealth" | "deposit" | "metal" | "insurance" | "stock" | "property" | null {
+): "fund" | "wealth" | "deposit" | "metal" | "insurance" | "stock" | "exchange_fund" | "property" | null {
   if (!productType) return null;
   if (productType === "money") return "fund";
   if (productType === "bond" || productType === "advisor") return "wealth";

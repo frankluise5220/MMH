@@ -38,6 +38,7 @@ async function softDeleteIndependentBusinessProjection(client: TxClient, entryId
     client.depositTransaction.updateMany({ where: { id: entryId, deletedAt: null }, data: { deletedAt } }),
     client.preciousMetalTransaction.updateMany({ where: { id: entryId, deletedAt: null }, data: { deletedAt } }),
     client.stockTransaction.updateMany({ where: { id: entryId, deletedAt: null }, data: { deletedAt } }),
+    client.exchangeFundTransaction.updateMany({ where: { id: entryId, deletedAt: null }, data: { deletedAt } }),
     client.propertyTransaction.updateMany({ where: { id: entryId, deletedAt: null }, data: { deletedAt } }),
     client.entryBusinessLink.updateMany({
       where: {
@@ -50,6 +51,7 @@ async function softDeleteIndependentBusinessProjection(client: TxClient, entryId
           { depositTransactionId: entryId },
           { preciousMetalTransactionId: entryId },
           { stockTransactionId: entryId },
+          { exchangeFundTransactionId: entryId },
           { propertyTransactionId: entryId },
         ],
       },

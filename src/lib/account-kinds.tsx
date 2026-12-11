@@ -51,6 +51,7 @@ const INVEST_PRODUCT_TYPE_LABEL_KEYS: Record<string, string> = {
   bond: "investment.product.bond",
   metal: "investment.product.metal",
   stock: "investment.product.stock",
+  exchange_fund: "investment.product.exchange_fund",
   property: "investment.product.property",
   deposit: "investment.product.deposit",
 };
@@ -65,6 +66,7 @@ const INVEST_PRODUCT_TYPE_LABEL_FALLBACK: Record<string, string> = {
   bond: "债券",
   metal: "贵金属",
   stock: "股票",
+  exchange_fund: "场内基金",
   property: "固定资产",
   deposit: "定期存款",
 };

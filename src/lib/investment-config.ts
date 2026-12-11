@@ -20,9 +20,13 @@ export type ProductType =
   | "deposit"
   | "metal"
   | "stock"
+  | "exchange_fund"
   | "property";
 
-/** 账户类型下拉（UI 列表）：投顾组合（advisor）已收口，不再提供新建入口（2026-11-03）。 */
+/**
+ * 账户类型下拉（UI 列表）：投顾组合（advisor）已收口，不再提供新建入口（2026-11-03）。
+ * 场内基金（ETF/LOF/封闭式/REITs）是独立产品类型，账套与股票一致挂投资账户。
+ */
 export const PRODUCT_TYPES: readonly ProductType[] = [
   "fund",
   "money",
@@ -31,6 +35,7 @@ export const PRODUCT_TYPES: readonly ProductType[] = [
   "deposit",
   "metal",
   "stock",
+  "exchange_fund",
   "property",
 ];
 
@@ -50,7 +55,7 @@ export function isWealthLikeProductType(productType: string | null | undefined):
 }
 
 export function supportsCostBasisMethod(productType: string | null | undefined): boolean {
-  return productType === "fund" || productType === "money" || productType === "stock";
+  return productType === "fund" || productType === "money" || productType === "stock" || productType === "exchange_fund";
 }
 
 // Transaction types supported by each product type (layout grouping)
@@ -65,6 +70,9 @@ export const PRODUCT_SUBTYPES: Record<ProductType, FundSubtype[][]> = {
   deposit: [["buy", "redeem"]],
   metal: [["buy", "redeem"]],
   stock: [],
+  // 场内基金有自己的录入窗口（ExchangeFundTransactionFormModal）：买入/卖出/分红/
+  // 份额拆分合并都不是基金申赎语义，不塞进基金页签。
+  exchange_fund: [],
   property: [],
 };
 

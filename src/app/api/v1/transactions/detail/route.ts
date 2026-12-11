@@ -1034,6 +1034,7 @@ async function loadApiDetailRecord(entryId: string) {
     })
     : null;
   const linkedStockTransaction = linkedStockTransactionOf(entry);
+  const linkedExchangeFundTransaction = linkedExchangeFundTransactionOf(entry);
   return {
     id: entry.id,
     date: formatDateUtc(entry.date),
@@ -1100,6 +1101,7 @@ async function loadApiDetailRecord(entryId: string) {
     ...buildEntryBusinessLinkSummary(entry),
     ...(linkedWealthTransaction ? linkedWealthDetailFields(entry, linkedWealthTransaction) : {}),
     ...(linkedStockTransaction ? linkedStockDetailFields(linkedStockTransaction) : {}),
+    ...(linkedExchangeFundTransaction ? linkedExchangeFundDetailFields(linkedExchangeFundTransaction) : {}),
     attachments: mapEntryAttachments(entry),
     entryTags: mapEntryTags(entry),
   };
@@ -1243,6 +1245,41 @@ function linkedStockDetailFields(stockRow: any) {
       price: stockRow.price == null ? null : toNumber(stockRow.price),
       brokerTradeId: stockRow.brokerTradeId ?? null,
       note: stockRow.note ?? null,
+    },
+  };
+}
+
+function linkedExchangeFundTransactionOf(entry: {
+  EntryBusinessLinkCash?: Array<{ exchangeFundTransactionId?: string | null; ExchangeFundTransaction?: any | null }> | null;
+  EntryBusinessLinkBusiness?: Array<{ exchangeFundTransactionId?: string | null; ExchangeFundTransaction?: any | null }> | null;
+}) {
+  return [...(entry.EntryBusinessLinkCash ?? []), ...(entry.EntryBusinessLinkBusiness ?? [])]
+    .find((link) => link.exchangeFundTransactionId && link.ExchangeFundTransaction && !link.ExchangeFundTransaction.deletedAt)
+    ?.ExchangeFundTransaction ?? null;
+}
+
+function linkedExchangeFundDetailFields(row: any) {
+  return {
+    exchangeFundTransactionId: row.id,
+    exchangeFundTransaction: {
+      id: row.id,
+      fundAccountId: row.fundAccountId,
+      cashAccountId: row.cashAccountId ?? null,
+      cashEntryId: row.cashEntryId ?? null,
+      securityId: row.securityId ?? null,
+      market: row.market ?? "",
+      fundCode: row.fundCode ?? "",
+      fundName: row.fundName ?? null,
+      variant: row.variant ?? null,
+      action: row.action,
+      tradeDate: row.tradeDate ? formatDateUtc(row.tradeDate) : "",
+      settleDate: row.settleDate ? formatDateUtc(row.settleDate) : null,
+      grossAmount: row.grossAmount == null ? null : toNumber(row.grossAmount),
+      netAmount: row.netAmount == null ? null : toNumber(row.netAmount),
+      quantity: row.quantity == null ? null : toNumber(row.quantity),
+      price: row.price == null ? null : toNumber(row.price),
+      fee: row.fee == null ? null : toNumber(row.fee),
+      note: row.note ?? null,
     },
   };
 }
@@ -1946,6 +1983,7 @@ export async function GET(req: Request) {
         ? await resolveFundTransactionFeeRate(linkedFundTransaction)
         : await resolveRecordFundFeeRate(record);
       const linkedStockTransaction = linkedStockTransactionOf(record);
+      const linkedExchangeFundTransaction = linkedExchangeFundTransactionOf(record);
       const entry = {
         id: record.id,
         date: formatDateUtc(record.date),
@@ -2068,6 +2106,7 @@ export async function GET(req: Request) {
         ...buildEntryBusinessLinkSummary(record),
         ...(linkedWealthTransaction ? linkedWealthDetailFields(record, linkedWealthTransaction) : {}),
         ...(linkedStockTransaction ? linkedStockDetailFields(linkedStockTransaction) : {}),
+        ...(linkedExchangeFundTransaction ? linkedExchangeFundDetailFields(linkedExchangeFundTransaction) : {}),
         attachments: mapEntryAttachments(record),
         entryTags: mapEntryTags(record),
         linkedCandidateEntries: await getFundLinkCandidateEntries(linkedFundCandidateSeed ?? record, hidFilter.householdId),
@@ -2324,6 +2363,7 @@ export async function GET(req: Request) {
       const linkedFundId = linkedFundTransactionIdOf(e);
       const linkedFund = linkedFundId ? linkedFundById.get(linkedFundId) ?? null : null;
       const linkedStockTransaction = linkedStockTransactionOf(e);
+      const linkedExchangeFundTransaction = linkedExchangeFundTransactionOf(e);
       return ({
       id: e.id,
       date: formatDateUtc(e.date),
@@ -2408,6 +2448,7 @@ export async function GET(req: Request) {
       ...(linkedWealth ? linkedWealthDetailFields(e, linkedWealth) : {}),
       ...(!linkedWealth && linkedFund ? linkedFundDetailFields(e, linkedFund) : {}),
       ...(linkedStockTransaction ? linkedStockDetailFields(linkedStockTransaction) : {}),
+      ...(linkedExchangeFundTransaction ? linkedExchangeFundDetailFields(linkedExchangeFundTransaction) : {}),
       attachments: mapEntryAttachments(e),
       entryTags: mapEntryTags(e),
     });

@@ -630,6 +630,13 @@ function applyRuntimeMigrations(db) {
       db.exec("UPDATE transactions SET categoryId = (SELECT id FROM Category WHERE householdId = transactions.householdId AND name = '基金收益' AND type = 'income' LIMIT 1), categoryName = '基金收益' WHERE source = 'money_fund_income' AND categoryId IS NULL AND EXISTS (SELECT 1 FROM Category WHERE householdId = transactions.householdId AND name = '基金收益' AND type = 'income')");
     }
   }
+  // 2026-12-11 场内基金：四张 exchange_fund_* 新表由 native-init.sql 的「只建缺失表」
+  // 自动创建，这里补存量库 entry_business_links 上的关联列（关联摘要在全列读取）。
+  // 与 prisma/migrations/20261211_add_exchange_fund 及 build-fnos-package.cjs 同义。
+  if (tableExists(db, "entry_business_links")) {
+    addColumnIfMissing(db, "entry_business_links", "exchangeFundTransactionId", "TEXT");
+    db.exec('CREATE INDEX IF NOT EXISTS "entry_business_links_exchangeFundTransactionId_idx" ON "entry_business_links"("exchangeFundTransactionId")');
+  }
 }
 
 fs.mkdirSync(dataDir, { recursive: true });

@@ -136,6 +136,9 @@ model Account {
   StockFeeRule                                               StockFeeRule[]
   StockTransaction                                           StockTransaction[]          @relation("StockTransaction_stockAccount")
   StockTransactionCashAccount                                StockTransaction[]          @relation("StockTransaction_cashAccount")
+  ExchangeFundHolding                                        ExchangeFundHolding[]
+  ExchangeFundTransaction                                    ExchangeFundTransaction[]   @relation("ExchangeFundTransaction_fundAccount")
+  ExchangeFundTransactionCashAccount                         ExchangeFundTransaction[]   @relation("ExchangeFundTransaction_cashAccount")
   PropertyAsset                                              PropertyAsset[]
   MortgagedPropertyAssets                                    PropertyAsset[]             @relation("MortgageLoanAccountToPropertyAsset")
   PropertyTransaction                                        PropertyTransaction[]       @relation("PropertyTransaction_propertyAccount")
@@ -1074,6 +1077,123 @@ model StockPriceCache {
   @@map("stock_price_cache")
 }
 
+/// 场内基金（ETF / LOF / 封闭式 / REITs）证券主数据。与 StockSecurity 平行、独立成表：
+/// 场内基金按「价格 × 数量」在交易所成交，但费用口径（ETF/LOF 免印花税）、分红口径
+/// （REITs 强制高比例分配）、份额折算都与股票不同，混用一张表会让统计口径失真。
+model ExchangeFundSecurity {
+  id          String              @id @default(cuid())
+  householdId String
+  market      String
+  fundCode    String
+  fundName    String
+  variant     ExchangeFundVariant @default(etf)
+  currency    String              @default("CNY")
+  exchange    String?
+  isActive    Boolean             @default(true)
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @default(now()) @updatedAt
+  Household   Household           @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  Holdings    ExchangeFundHolding[]
+  Transactions ExchangeFundTransaction[]
+  PriceCache  ExchangeFundPriceCache[]
+
+  @@unique([householdId, market, fundCode])
+  @@index([householdId, fundName])
+  @@index([market, fundCode])
+  @@map("exchange_fund_securities")
+}
+
+model ExchangeFundHolding {
+  id               String              @id @default(cuid())
+  householdId      String
+  accountId        String
+  securityId       String
+  market           String
+  fundCode         String
+  fundName         String?
+  variant          ExchangeFundVariant @default(etf)
+  quantity         Decimal             @default(0)
+  avgCost          Decimal             @default(0)
+  cost             Decimal             @default(0)
+  latestPrice      Decimal?
+  latestPriceDate  DateTime?
+  marketValue      Decimal             @default(0)
+  historicalProfit Decimal             @default(0)
+  updatedAt        DateTime            @default(now()) @updatedAt
+  Household        Household           @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  Account          Account             @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  Security         ExchangeFundSecurity @relation(fields: [securityId], references: [id], onDelete: Cascade)
+
+  @@unique([accountId, securityId])
+  @@index([householdId, accountId])
+  @@index([accountId])
+  @@index([securityId])
+  @@index([market, fundCode])
+  @@map("exchange_fund_holdings")
+}
+
+model ExchangeFundTransaction {
+  id             String              @id @default(cuid())
+  householdId    String
+  fundAccountId  String
+  cashAccountId  String?
+  cashEntryId    String?             @unique
+  securityId     String?
+  market         String
+  fundCode       String
+  fundName       String?
+  variant        ExchangeFundVariant @default(etf)
+  action         ExchangeFundAction
+  source         String?             @default("manual")
+  entryOrigin    String?             @default("manual")
+  tradeDate      DateTime
+  settleDate     DateTime?
+  grossAmount    Decimal
+  netAmount      Decimal?
+  quantity       Decimal?
+  price          Decimal?
+  fee            Decimal?
+  commission     Decimal?
+  stampTax       Decimal?
+  transferFee    Decimal?
+  otherFee       Decimal?
+  realizedProfit Decimal?
+  note           String?
+  deletedAt      DateTime?
+  createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @default(now()) @updatedAt
+  Household      Household           @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  FundAccount    Account             @relation("ExchangeFundTransaction_fundAccount", fields: [fundAccountId], references: [id], onDelete: Cascade)
+  CashAccount    Account?            @relation("ExchangeFundTransaction_cashAccount", fields: [cashAccountId], references: [id], onDelete: SetNull)
+  Security       ExchangeFundSecurity? @relation(fields: [securityId], references: [id], onDelete: SetNull)
+  EntryBusinessLink EntryBusinessLink[]
+
+  @@index([householdId, fundAccountId, fundCode])
+  @@index([cashEntryId])
+  @@index([fundAccountId, tradeDate])
+  @@index([deletedAt])
+  @@map("exchange_fund_transactions")
+}
+
+model ExchangeFundPriceCache {
+  id         String   @id @default(cuid())
+  securityId String?
+  market     String
+  fundCode   String
+  priceDate  DateTime
+  closePrice Decimal
+  currency   String   @default("CNY")
+  source     String   @default("manual")
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @default(now()) @updatedAt
+  Security   ExchangeFundSecurity? @relation(fields: [securityId], references: [id], onDelete: SetNull)
+
+  @@unique([market, fundCode, priceDate])
+  @@index([securityId, priceDate])
+  @@index([priceDate])
+  @@map("exchange_fund_price_cache")
+}
+
 /// 股票收盘价查询源。与 FundQueryApi 同构，但独立成表：基金源被 Account 外键引用，
 /// 混用会让「这条源是给基金还是股票」变成隐含语义，且两边的 parser 完全不同。
 /// 内置的东财 / 腾讯两条以 builtin=true 落库，可调优先级、可停用，不可删除。
@@ -1327,6 +1447,7 @@ model EntryBusinessLink {
   depositTransactionId       String?
   preciousMetalTransactionId String?
   stockTransactionId         String?
+  exchangeFundTransactionId  String?
   propertyTransactionId      String?
   businessType               EntryBusinessType
   linkType                   EntryBusinessLinkType     @default(cash_flow)
@@ -1347,6 +1468,7 @@ model EntryBusinessLink {
   DepositTransaction         DepositTransaction?       @relation(fields: [depositTransactionId], references: [id], onDelete: SetNull)
   PreciousMetalTransaction   PreciousMetalTransaction? @relation(fields: [preciousMetalTransactionId], references: [id], onDelete: SetNull)
   StockTransaction           StockTransaction?         @relation(fields: [stockTransactionId], references: [id], onDelete: SetNull)
+  ExchangeFundTransaction    ExchangeFundTransaction?  @relation(fields: [exchangeFundTransactionId], references: [id], onDelete: SetNull)
   PropertyTransaction        PropertyTransaction?      @relation(fields: [propertyTransactionId], references: [id], onDelete: SetNull)
 
   @@unique([cashEntryId, businessEntryId, linkType])
@@ -1360,6 +1482,7 @@ model EntryBusinessLink {
   @@index([depositTransactionId])
   @@index([preciousMetalTransactionId])
   @@index([stockTransactionId])
+  @@index([exchangeFundTransactionId])
   @@index([propertyTransactionId])
   @@index([deletedAt])
   @@map("entry_business_links")
@@ -1390,6 +1513,9 @@ model Household {
   StockSecurity             StockSecurity[]
   StockTransaction          StockTransaction[]
   StockMarketFeeRule        StockMarketFeeRule[]
+  ExchangeFundSecurity      ExchangeFundSecurity[]
+  ExchangeFundHolding       ExchangeFundHolding[]
+  ExchangeFundTransaction   ExchangeFundTransaction[]
   PropertyAsset             PropertyAsset[]
   PropertyAssetDepreciation PropertyAssetDepreciation[]
   PropertyValuation         PropertyValuation[]
@@ -2480,6 +2606,9 @@ enum FundProductType {
   metal
   stock
   property
+  /// 场内基金账户（ETF / LOF / 封闭式基金 / 公募 REITs）。
+  /// 与 stock 一样是「价格 × 数量」的场内交易，但数据模型独立：见 ExchangeFund* 四张表。
+  exchange_fund
 }
 
 enum TradingCalendar {
@@ -2502,6 +2631,25 @@ enum FundSubtype {
   write_off
 }
 
+/// 场内基金品种。账户维度只区分「场内基金」，具体品种挂在证券主数据上，
+/// 因为一个证券账户/场内基金账户会同时持有 ETF、LOF、REITs 等多个品种。
+enum ExchangeFundVariant {
+  etf
+  lof
+  closed_end
+  reit
+}
+
+/// 场内基金交易动作。场内是「已知价格与数量」成交，没有场外的净值申赎与 T+N 确认；
+/// 封闭式/REITs 会有强制分红，ETF/LOF 会有份额折算（split_share / merge_share）。
+enum ExchangeFundAction {
+  buy
+  sell
+  dividend
+  split_share
+  merge_share
+}
+
 enum FundCashFlowKind {
   buy_out
   refund_in
@@ -2516,6 +2664,7 @@ enum FundCashFlowKind {
 enum EntryBusinessType {
   fund
   stock
+  exchange_fund
   wealth
   bond
   deposit

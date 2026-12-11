@@ -71,6 +71,13 @@ export function revalidateAfterStockTransactionChange(options?: RevalidateOption
   expireTagNow("stock-holding-report");
 }
 
+/** 场内基金写入：持仓与资金腿都要 read-your-own-writes，和股票同样立即过期。 */
+export function revalidateAfterExchangeFundChange(options?: RevalidateOptions) {
+  revalidateAfterInvestChange(options);
+  expireTagNow("exchange-fund-transactions");
+  expireTagNow("exchange-fund-holdings");
+}
+
 /**
  * Fund-shell saves (fund / money / metal / wealth) refresh ONLY via tags —
  * no revalidatePath, so the server action response does not carry a fresh RSC

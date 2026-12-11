@@ -10,6 +10,7 @@ import { prisma } from "@/lib/db/prisma";
 import { recalcFundPositions } from "@/lib/fund/recalcPosition";
 import { syncFundTransactionsFromTxRecords } from "@/lib/fund/transactions";
 import { recalcPreciousMetalPositions } from "@/lib/metal/recalcPosition";
+import { recalcExchangeFundPositions } from "@/lib/exchange-fund/recalcPosition";
 import { recalcAndSaveAccountBalance } from "@/lib/server/account-balance";
 import { logger } from "@/lib/logger";
 import type { HouseholdContext } from "@/lib/server/household-scope";
@@ -17,6 +18,7 @@ import { invalidateCreditCardCycleCacheForAccountIds } from "@/lib/server/credit
 import { revalidateAfterInvestChange, revalidateAfterTxChange } from "@/lib/server/revalidate";
 import {
   restoreBusinessRecordsForCashEntryIds,
+  type RestoredBusinessExchangeFundTarget,
   type RestoredBusinessFundTarget,
 } from "@/lib/server/entry-business-link";
 import { syncIndependentBusinessTransactionFromTxRecord } from "@/lib/server/business-transactions";
@@ -81,7 +83,11 @@ export async function restoreDeletedEntries(ctx: HouseholdContext, transactionId
   // 否则投资侧派生行会永远回不来。业务单按 link 反查，不依赖资金腿上的 fundCode。
   const restoredBusiness = await restoreBusinessRecordsForCashEntryIds(ctx, transactionIds).catch((error) => {
     logger.catchLog("恢复整笔业务明细失败", "entry-restore.ts")(error);
-    return { restoredCount: 0, fundTargets: [] as RestoredBusinessFundTarget[] };
+    return {
+      restoredCount: 0,
+      fundTargets: [] as RestoredBusinessFundTarget[],
+      exchangeFundTargets: [] as RestoredBusinessExchangeFundTarget[],
+    };
   });
   // 提取实物的固定资产交易只靠 cashEntryId 挂在明细上（没有 EntryBusinessLink），删除时被连带软删、
   // 资产被重算成已删除；这里要把它一起复活，否则撤销删除后收藏品资产永远回不来。
@@ -124,6 +130,11 @@ export async function restoreDeletedEntries(ctx: HouseholdContext, transactionId
   for (const [acctId, codes] of fundAccountsToRecalc) {
     await recalcFundPositions(acctId, codes).catch(logger.catchLog("操作失败", "entry-restore.ts"));
   }
+  for (const target of restoredBusiness.exchangeFundTargets) {
+    await recalcExchangeFundPositions(target.accountId, target.securityIds).catch(
+      logger.catchLog("场内基金持仓重算失败", "entry-restore.ts"),
+    );
+  }
   for (const acctId of metalAccountsToRecalc) {
     await recalcPreciousMetalPositions(acctId).catch(logger.catchLog("操作失败", "entry-restore.ts"));
   }
@@ -139,6 +150,7 @@ export async function restoreDeletedEntries(ctx: HouseholdContext, transactionId
     touchedInvestment
     || restoredBusiness.restoredCount > 0
     || restoredBusiness.fundTargets.length > 0
+    || restoredBusiness.exchangeFundTargets.length > 0
     || restoredMetalAssets.restoredCount > 0
   ) {
     revalidateAfterInvestChange();

@@ -57,6 +57,7 @@ export function MobileNavigation() {
     rootView === "investwealth" ||
     rootView === "investbond" ||
     rootView === "investstock" ||
+    rootView === "investexchange" ||
     rootView === "investproperty" ||
     rootView === "regularinvest";
 

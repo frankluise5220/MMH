@@ -23,6 +23,11 @@ type EntryKind =
   | "stock-transfer"
   | "stock-dividend"
   | "stock-repo"
+  | "exchange-fund"
+  | "exchange-fund-sell"
+  | "exchange-fund-dividend"
+  | "exchange-fund-split"
+  | "exchange-fund-merge"
   | "property"
   | "property-improvement"
   | "property-sell"
@@ -69,6 +74,9 @@ type Props = {
     defaultStockAccountId?: string;
     defaultStockCashAccountId?: string;
     defaultStockTransferFromAccountId?: string;
+    /** 场内基金（ETF/LOF/封闭式/REITs）账户与资金账户。 */
+    defaultExchangeFundAccountId?: string;
+    defaultExchangeFundCashAccountId?: string;
     defaultPropertyAccountId?: string;
     defaultMetalAccountId?: string;
     defaultWealthAccountId?: string;
@@ -261,6 +269,31 @@ function dispatchEntryAction(
     // StockHoldingsPanel 维持）时，点它直接弹出**逆回购记账窗**，而不是买入
     // （2026-11-12 用户：「如果在股票逆回购，点击胶囊按钮，就出现逆回购记一笔的界面」）。
     // 其他情况仍是原来的买入。
+    case "exchange-fund":
+    case "exchange-fund-sell":
+    case "exchange-fund-dividend":
+    case "exchange-fund-split":
+    case "exchange-fund-merge": {
+      const action = kind === "exchange-fund-sell"
+        ? "sell"
+        : kind === "exchange-fund-dividend"
+          ? "dividend"
+          : kind === "exchange-fund-split"
+            ? "split_share"
+            : kind === "exchange-fund-merge"
+              ? "merge_share"
+              : "buy";
+      // 具体基金由用户在弹窗里按代码选；视图内选中的那只由 ExchangeFundShell 自己带进 detail。
+      window.dispatchEvent(new CustomEvent("mmh:exchange-fund:create", {
+        detail: {
+          requestId,
+          defaultAction: action,
+          defaultAccountId: context?.defaultExchangeFundAccountId ?? context?.defaultInvestmentAccountId ?? "",
+          defaultCashAccountId: context?.defaultExchangeFundCashAccountId ?? context?.defaultCashAccountId ?? "",
+        },
+      }));
+      return;
+    }
     case "stock": {
       const onRepoLots = new URLSearchParams(window.location.search).get("stockTab") === "repo";
       const stockAccountId = context?.defaultStockAccountId ?? context?.defaultInvestmentAccountId ?? "";

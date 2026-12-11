@@ -8,6 +8,7 @@ import { logger } from "@/lib/logger";
 import { recalcPreciousMetalPositions } from "@/lib/metal/recalcPosition";
 import { recalcPropertyAssetsFromTransactions } from "@/lib/property/transactions";
 import { recalcStockPositions } from "@/lib/stock/recalcPosition";
+import { recalcExchangeFundPositions } from "@/lib/exchange-fund/recalcPosition";
 import { recalcWealthPositions } from "@/lib/wealth-position";
 import { isAdmin } from "@/lib/server/auth";
 import {
@@ -40,6 +41,7 @@ function collectInvestmentRecalcTargets(
     fundAccountsToRecalc: Map<string, string[]>;
     metalAccountsToRecalc: Set<string>;
     stockAccountsToRecalc: Set<string>;
+    exchangeFundAccountsToRecalc?: Map<string, Set<string>>;
     wealthAccountsToRecalc: Set<string>;
     propertyAssetIdsToRecalc?: Set<string>;
   },
@@ -85,6 +87,8 @@ type InvestmentRecalcTargets = {
   fundAccountsToRecalc: Map<string, string[]>;
   metalAccountsToRecalc: Set<string>;
   stockAccountsToRecalc: Set<string>;
+  /** 场内基金：账户 → 需要重算的证券 id（空集合表示整账户）。 */
+  exchangeFundAccountsToRecalc: Map<string, Set<string>>;
   wealthAccountsToRecalc: Set<string>;
   propertyAssetIdsToRecalc: Set<string>;
 };
@@ -294,9 +298,49 @@ async function collectFundTransactionRecalcTargetsByEntryIds(
 }
 
 /**
+ * 场内基金持仓重算目标。
+ *
+ * 资金腿的 `accountId` 是现金账户，穿不到基金账户，所以只能按「业务行 id / cashEntryId」
+ * 反查 `exchange_fund_transactions` 拿到基金账户与证券；删除资金腿时必须这样补上，
+ * 否则持仓还停在旧数量（现金腿没了，持仓看起来凭空多出来）。
+ */
+async function collectExchangeFundRecalcTargetsByEntryIds(
+  householdId: string,
+  entryIds: string[],
+  targets: InvestmentRecalcTargets,
+) {
+  const ids = Array.from(new Set(entryIds.filter(Boolean)));
+  if (ids.length === 0) return;
+  for (const part of chunk(ids, IN_CHUNK_SIZE)) {
+    const rows = await prisma.exchangeFundTransaction.findMany({
+      where: {
+        householdId,
+        OR: [
+          { id: { in: part } },
+          { cashEntryId: { in: part } },
+          { EntryBusinessLink: { some: { cashEntryId: { in: part } } } },
+        ],
+      },
+      select: { fundAccountId: true, securityId: true },
+    });
+    for (const row of rows) {
+      const set = targets.exchangeFundAccountsToRecalc.get(row.fundAccountId) ?? new Set<string>();
+      if (row.securityId) set.add(row.securityId);
+      targets.exchangeFundAccountsToRecalc.set(row.fundAccountId, set);
+    }
+  }
+}
+
+function addExchangeFundRecalcTarget(targets: InvestmentRecalcTargets, accountId: string, securityId: string | null | undefined) {
+  const set = targets.exchangeFundAccountsToRecalc.get(accountId) ?? new Set<string>();
+  if (securityId) set.add(securityId);
+  targets.exchangeFundAccountsToRecalc.set(accountId, set);
+}
+
+/**
  * 整笔删除范围：这些资金腿属于同一笔独立业务单（基金/保险/理财/债券/存款/贵金属/
- * 股票/房产）时，返回该业务单的全部资金腿。删除与撤销删除都以整笔业务单为单位，
- * 不会留下孤儿腿——例如基金买入 200 + 退回 100 两条腿，删任意一条都删两条。
+ * 股票/场内基金/房产）时，返回该业务单的全部资金腿。删除与撤销删除都以整笔业务单
+ * 为单位，不会留下孤儿腿——例如基金买入 200 + 退回 100 两条腿，删任意一条都删两条。
  */
 async function collectWholeBusinessLegIds(householdId: string, entryIds: string[]): Promise<string[]> {
   const ids = Array.from(new Set(entryIds.filter(Boolean)));
@@ -311,6 +355,7 @@ async function collectWholeBusinessLegIds(householdId: string, entryIds: string[
       depositTransactionId: true,
       preciousMetalTransactionId: true,
       stockTransactionId: true,
+      exchangeFundTransactionId: true,
       propertyTransactionId: true,
     },
   });
@@ -329,6 +374,7 @@ async function collectWholeBusinessLegIds(householdId: string, entryIds: string[
         { depositTransactionId: { in: idsOf("depositTransactionId") } },
         { preciousMetalTransactionId: { in: idsOf("preciousMetalTransactionId") } },
         { stockTransactionId: { in: idsOf("stockTransactionId") } },
+        { exchangeFundTransactionId: { in: idsOf("exchangeFundTransactionId") } },
         { propertyTransactionId: { in: idsOf("propertyTransactionId") } },
       ],
     },
@@ -571,6 +617,30 @@ async function softDeleteIndependentBusinessRecordsByIds(
     targets.stockAccountsToRecalc.add(row.stockAccountId);
   }
 
+  // 场内基金：不产生现金腿的动作（份额拆分/合并）也可能单独存在，
+  // 所以除了 cashEntryId，还要按业务 id 命中。
+  const exchangeFundRows = await prisma.exchangeFundTransaction.findMany({
+    where: {
+      householdId: ctx.householdId,
+      deletedAt: null,
+      OR: [{ id: { in: ids } }, { cashEntryId: { in: ids } }],
+    },
+    select: { id: true, cashEntryId: true, fundAccountId: true, cashAccountId: true, securityId: true },
+  });
+  for (const row of exchangeFundRows) {
+    const updated = await prisma.exchangeFundTransaction.updateMany({
+      where: { id: row.id, householdId: ctx.householdId, deletedAt: null },
+      data: { deletedAt },
+    });
+    if (updated.count === 0) continue;
+    result.deletedCount += updated.count;
+    result.touchedInvestment = true;
+    pushRemovedIds(row.id, row.cashEntryId);
+    addOptionalAccountId(targets, row.fundAccountId);
+    addOptionalAccountId(targets, row.cashAccountId);
+    addExchangeFundRecalcTarget(targets, row.fundAccountId, row.securityId);
+  }
+
   const propertyRows = await prisma.propertyTransaction.findMany({
     where: {
       householdId: ctx.householdId,
@@ -611,6 +681,7 @@ async function softDeleteIndependentBusinessRecordsByIds(
       { depositTransactionId: { in: ids } },
       { preciousMetalTransactionId: { in: ids } },
       { stockTransactionId: { in: ids } },
+      { exchangeFundTransactionId: { in: ids } },
       { propertyTransactionId: { in: ids } },
     ],
   });
@@ -762,6 +833,7 @@ async function detachBusinessSideBusinessLinks(txRecord: TxRecord) {
         depositTransactionId: null,
         preciousMetalTransactionId: null,
         stockTransactionId: null,
+        exchangeFundTransactionId: null,
         propertyTransactionId: null,
         note: "Business side detached; cash detail kept",
         metadata: mergeEntryBusinessLinkMetadata(link.metadata, {
@@ -828,6 +900,7 @@ export async function softDeleteEntriesByIds(
   const fundAccountsToRecalc = new Map<string, string[]>();
   const metalAccountsToRecalc = new Set<string>();
   const stockAccountsToRecalc = new Set<string>();
+  const exchangeFundAccountsToRecalc = new Map<string, Set<string>>();
   const wealthAccountsToRecalc = new Set<string>();
   const propertyAssetIdsToRecalc = new Set<string>();
   const accountsToRecalcBalance = new Set<string>();
@@ -864,6 +937,7 @@ export async function softDeleteEntriesByIds(
           fundAccountsToRecalc,
           metalAccountsToRecalc,
           stockAccountsToRecalc,
+          exchangeFundAccountsToRecalc,
           wealthAccountsToRecalc,
           propertyAssetIdsToRecalc,
         });
@@ -950,6 +1024,7 @@ export async function softDeleteEntriesByIds(
       fundAccountsToRecalc,
       metalAccountsToRecalc,
       stockAccountsToRecalc,
+      exchangeFundAccountsToRecalc,
       wealthAccountsToRecalc,
       propertyAssetIdsToRecalc,
     });
@@ -962,6 +1037,7 @@ export async function softDeleteEntriesByIds(
       fundAccountsToRecalc,
       metalAccountsToRecalc,
       stockAccountsToRecalc,
+      exchangeFundAccountsToRecalc,
       wealthAccountsToRecalc,
       propertyAssetIdsToRecalc,
     });
@@ -991,6 +1067,7 @@ export async function softDeleteEntriesByIds(
         fundAccountsToRecalc,
         metalAccountsToRecalc,
         stockAccountsToRecalc,
+        exchangeFundAccountsToRecalc,
         wealthAccountsToRecalc,
         propertyAssetIdsToRecalc,
       });
@@ -1025,10 +1102,24 @@ export async function softDeleteEntriesByIds(
       fundAccountsToRecalc,
       metalAccountsToRecalc,
       stockAccountsToRecalc,
+      exchangeFundAccountsToRecalc,
       wealthAccountsToRecalc,
       propertyAssetIdsToRecalc,
     },
   ).catch(logger.catchLog("收集基金重算目标失败", "entry-delete.ts"));
+  await collectExchangeFundRecalcTargetsByEntryIds(
+    ctx.householdId,
+    [...changedFundEntryIds, ...deletedEntryIds, ...removedEntryIds],
+    {
+      accountsToRecalcBalance,
+      fundAccountsToRecalc,
+      metalAccountsToRecalc,
+      stockAccountsToRecalc,
+      exchangeFundAccountsToRecalc,
+      wealthAccountsToRecalc,
+      propertyAssetIdsToRecalc,
+    },
+  ).catch(logger.catchLog("收集场内基金重算目标失败", "entry-delete.ts"));
   for (const [accountId, fundCodes] of fundAccountsToRecalc) {
     await recalcFundPositions(accountId, fundCodes).catch(logger.catchLog("操作失败", "entry-delete.ts"));
   }
@@ -1037,6 +1128,12 @@ export async function softDeleteEntriesByIds(
   }
   for (const accountId of stockAccountsToRecalc) {
     await recalcStockPositions(accountId).catch(logger.catchLog("股票持仓重算失败", "entry-delete.ts"));
+  }
+  for (const [accountId, securityIds] of exchangeFundAccountsToRecalc) {
+    const ids = Array.from(securityIds);
+    await recalcExchangeFundPositions(accountId, ids.length > 0 ? ids : undefined).catch(
+      logger.catchLog("场内基金持仓重算失败", "entry-delete.ts"),
+    );
   }
   for (const accountId of wealthAccountsToRecalc) {
     await recalcWealthPositions(accountId).catch(logger.catchLog("理财持仓收益重算失败", "entry-delete.ts"));

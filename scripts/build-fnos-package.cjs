@@ -3762,6 +3762,19 @@ const MIGRATIONS = [
       addColumnIfMissing(db, "HouseholdPreference", "sidebarMoneyFundWalletsAsInvestments", "BOOLEAN NOT NULL DEFAULT 0");
     },
   },
+  {
+    // 2026-12-11 场内基金（ETF/LOF/封闭式/REITs）：四张 exchange_fund_* 新表由
+    // native-init.sql 的「只建缺失表」机制自动创建，这里只补存量库 entry_business_links
+    // 上的关联列。与 prisma/migrations/20261211_add_exchange_fund 及
+    // build-win-desktop.cjs 的 applyRuntimeMigrations 同义。
+    version: "20261211_add_exchange_fund",
+    description: "Add EntryBusinessLink.exchangeFundTransactionId for exchange-traded fund transactions",
+    apply(db) {
+      if (!tableExists(db, "entry_business_links")) return;
+      addColumnIfMissing(db, "entry_business_links", "exchangeFundTransactionId", "TEXT");
+      db.exec('CREATE INDEX IF NOT EXISTS "entry_business_links_exchangeFundTransactionId_idx" ON "entry_business_links"("exchangeFundTransactionId")');
+    },
+  },
 ];
 
 // 到期日「周年 − 1 天」→ 周年；返回 null 表示不是旧口径。
