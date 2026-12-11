@@ -17,6 +17,8 @@ import { useCloseOnNavigation } from "@/lib/client/useCloseOnNavigation";
 import { EntryConvertHeaderAction } from "@/components/EntryConvertHeaderAction";
 import { EntryModalShell } from "@/components/EntryModalShell";
 import { dispatchFinanceDataChanged } from "@/lib/client/refresh";
+import { runBackgroundCommit } from "@/lib/client/background-commit";
+import { showToast } from "@/lib/client/confirm-dialog";
 import { isEntryConversionRequest } from "@/lib/client/entry-conversion";
 import { useI18n } from "@/lib/i18n";
 import { APP_PREFS_EVENT, getSidebarHideInitialDataPreference } from "@/lib/client/appPreferences";
@@ -1612,34 +1614,64 @@ export function DepositFormModal({
         fd.set("renewSourceLotId", renewSource.lotId);
         fd.set("renewMode", renewMode);
         if (renewSource.interest > 0) fd.set("interest", String(renewSource.interest));
-        const res = await renewAction(fd);
-        if (!res.ok) throw new Error(res.error ?? t("txForm.alert.saveFailed"));
       } else if (mode === "edit" && (entry?.id || editEntryId)) {
         fd.set("entryId", entry?.id || editEntryId || "");
-        const res = editAction ? await editAction(fd) : { ok: false as const, error: t("wealthForm.alert.missingEditAction") };
-        if (!res.ok) throw new Error(res.error ?? t("wealthForm.alert.saveFailed"));
-        window.dispatchEvent(new CustomEvent("mmh:deposit:edit:success", { detail: { requestId } }));
-      } else {
-        const res = await createAction(fd);
-        if (!res.ok) throw new Error(res.error ?? t("txForm.alert.saveFailed"));
-        // 「转换交易」靠 requestId 把这次新建和原记录串起来（见 lib/client/entry-conversion.ts）。
-        if (requestId) window.dispatchEvent(new CustomEvent("mmh:deposit:create:success", { detail: { requestId } }));
       }
 
-      if (keepAdding && mode === "create") {
-        resetAfterKeepAdding();
-      } else {
-        setOpen(false);
-        if (mode === "create") reset();
-      }
-      requestAnimationFrame(() => {
-        recordRecentAccounts([cashAccountId, depositAccountId]);
-        dispatchFinanceDataChanged({ reason: "deposit-save" });
+      const saveKind: "renew" | "edit" | "create" =
+        isRenew && renewSource && renewAction
+          ? "renew"
+          : mode === "edit" && (entry?.id || editEntryId) ? "edit" : "create";
+      // 本表校验全部过完：除了「继续添加」要留着窗口填下一笔，其余先把窗口关掉，
+      // 写库交给后台；失败再原样重开，草稿不清。
+      const keepOpen = keepAdding && mode === "create";
+      if (!keepOpen) setOpen(false);
+      setSubmitting(false);
+      runBackgroundCommit({
+        id: `deposit-save:${saveKind}:${entry?.id || editEntryId || renewSource?.lotId || "new"}`,
+        title: mode === "edit" ? t("depositForm.title.edit") : t("depositForm.title.create"),
+        steps: [
+          {
+            label: t("liabilityShell.saving"),
+            run: async () => {
+              const res = saveKind === "renew" && renewAction
+                ? await renewAction(fd)
+                : saveKind === "edit"
+                  ? (editAction ? await editAction(fd) : { ok: false as const, error: t("wealthForm.alert.missingEditAction") })
+                  : await createAction(fd);
+              return res.ok ? { ok: true } : { ok: false, error: res.error };
+            },
+          },
+        ],
+        successLabel: t("backgroundTask.done"),
+        onSuccess: () => {
+          setSubmitting(false);
+          if (saveKind === "edit") {
+            window.dispatchEvent(new CustomEvent("mmh:deposit:edit:success", { detail: { requestId } }));
+          } else if (saveKind === "create") {
+            // 「转换交易」靠 requestId 把这次新建和原记录串起来（见 lib/client/entry-conversion.ts）。
+            if (requestId) window.dispatchEvent(new CustomEvent("mmh:deposit:create:success", { detail: { requestId } }));
+          }
+          if (keepOpen) resetAfterKeepAdding();
+          else if (mode === "create") reset();
+          requestAnimationFrame(() => {
+            recordRecentAccounts([cashAccountId, depositAccountId]);
+            dispatchFinanceDataChanged({ reason: "deposit-save" });
+          });
+        },
+        onFailure: (errorCode) => {
+          setSubmitting(false);
+          if (!keepOpen) setOpen(true);
+          showToast({
+            message: `${t("wealthForm.alert.saveFailed")}：${errorCode || t("wealthForm.alert.saveFailed")}`,
+            tone: "error",
+            duration: 9000,
+          });
+        },
       });
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : t("wealthForm.alert.saveFailed"));
-    } finally {
       setSubmitting(false);
+      window.alert(err instanceof Error ? err.message : t("wealthForm.alert.saveFailed"));
     }
   }
 
@@ -1985,7 +2017,7 @@ export function DepositFormModal({
                 </div>
               ) : null}
 
-              <div className={isRedeem ? "space-y-3" : "grid grid-cols-2 gap-3"}>
+              <div className="space-y-3">
                 <div className="space-y-1">
                   <div className="form-label">
                     {isRenew ? t("deposit.renew.redeemDateLabel") : t("detail.column.date")}
@@ -2025,26 +2057,49 @@ export function DepositFormModal({
                     </div>
                   </div>
                 ) : (
-                  <div className="space-y-1">
-                    <div className="form-label">{t("depositForm.depositAccount")}</div>
-                    <SmartSelect
-                      mode="single"
-                      value={depositAccountId}
-                      onChange={setDepositAccountId}
-                      options={redeemDepositOptions}
-                      placeholder={t("depositForm.selectDepositAccountCreate")}
-                      behavior={{
-                        hierarchy: false,
-                        search: "auto",
-                        clearable: true,
-                        headerExtra: depositOwnerCycleButton,
-                        create: {
-                          type: "button",
-                          onClick: () => setNestedEntityType("deposit-account"),
-                          label: t("settings.accounts.add"),
-                        },
-                      }}
-                    />
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <div className="form-label">{t("wealthForm.sourceAccount")}</div>
+                      <SmartSelect
+                        mode="single"
+                        value={cashAccountId}
+                        onChange={(id) => { setCashAccountId(id); }}
+                        options={visibleCashOptions}
+                        placeholder={t("depositForm.selectCashAccount")}
+                        behavior={{
+                          hierarchy: "auto",
+                          search: "auto",
+                          clearable: false,
+                          headerExtra: cashOwnerCycleButton,
+                          create: {
+                            type: "button",
+                            onClick: () => setNestedEntityType("cash-account"),
+                            label: t("settings.accounts.add"),
+                          },
+                        }}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <div className="form-label">{t("depositForm.depositAccount")}</div>
+                      <SmartSelect
+                        mode="single"
+                        value={depositAccountId}
+                        onChange={setDepositAccountId}
+                        options={redeemDepositOptions}
+                        placeholder={t("depositForm.selectDepositAccountCreate")}
+                        behavior={{
+                          hierarchy: false,
+                          search: "auto",
+                          clearable: true,
+                          headerExtra: depositOwnerCycleButton,
+                          create: {
+                            type: "button",
+                            onClick: () => setNestedEntityType("deposit-account"),
+                            label: t("settings.accounts.add"),
+                          },
+                        }}
+                      />
+                    </div>
                   </div>
                 )}
               </div>
@@ -2345,30 +2400,7 @@ export function DepositFormModal({
               ) : null}
 
               {!isRedeem ? (
-                <div className={isRenewRollIn ? "grid grid-cols-1 gap-3" : "grid grid-cols-2 gap-3"}>
-                  {isRenewRollIn ? null : (
-                  <div className="space-y-1">
-                    <div className="form-label">{t("wealthForm.sourceAccount")}</div>
-                    <SmartSelect
-                      mode="single"
-                      value={cashAccountId}
-                      onChange={(id) => { setCashAccountId(id); }}
-                      options={visibleCashOptions}
-                      placeholder={t("depositForm.selectCashAccount")}
-                      behavior={{
-                        hierarchy: "auto",
-                        search: "auto",
-                        clearable: false,
-                        headerExtra: cashOwnerCycleButton,
-                        create: {
-                          type: "button",
-                          onClick: () => setNestedEntityType("cash-account"),
-                          label: t("settings.accounts.add"),
-                        },
-                      }}
-                    />
-                  </div>
-                  )}
+                <div className="grid grid-cols-1 gap-3">
                   <div className="space-y-1">
                     <div className="form-label">{depositCurrency ? t("depositForm.depositAmountWithCurrency", { currency: depositCurrency }) : t("depositForm.depositAmount")}</div>
                     <CalcInput

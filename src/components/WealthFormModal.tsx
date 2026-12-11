@@ -18,6 +18,8 @@ import { SmartSelect, type SmartSelectOption } from "./SmartSelect";
 import { useCloseOnNavigation } from "@/lib/client/useCloseOnNavigation";
 import { recordRecentAccounts, sortByAccountUsage } from "@/lib/client/recentAccounts";
 import { compactFinanceAccountIds, dispatchFinanceDataChanged } from "@/lib/client/refresh";
+import { runBackgroundCommit, type BackgroundCommitStep } from "@/lib/client/background-commit";
+import { showToast } from "@/lib/client/confirm-dialog";
 import { useI18n } from "@/lib/i18n";
 import { uploadEntryAttachmentFiles } from "./EntryAttachmentPanel";
 import { mergeProductOptions } from "@/lib/holding-entry/primitives";
@@ -547,49 +549,94 @@ export function WealthFormModal({
       }
       const cashEntryIdForEdit = entry?.cashEntryId ?? editEntryId;
       const businessTransactionIdForEdit = entry?.businessTransactionId ?? editBusinessTransactionId;
-      if (mode === "edit" && (cashEntryIdForEdit || businessTransactionIdForEdit)) {
+      const isEditSave = mode === "edit" && Boolean(cashEntryIdForEdit || businessTransactionIdForEdit);
+      if (isEditSave) {
         if (cashEntryIdForEdit) fd.set("entryId", cashEntryIdForEdit);
         if (businessTransactionIdForEdit) fd.set("businessTransactionId", businessTransactionIdForEdit);
-        fd.set("fundProductType", advisorMode ? "advisor" : "wealth");
-        const res = editAction ? await editAction(fd) : { ok: false as const, error: label("wealthForm.alert.missingEditAction") };
-        if (!res.ok) throw new Error(res.error ?? label("wealthForm.alert.saveFailed"));
-        if (cashEntryIdForEdit && pendingAttachmentFiles.length > 0) {
-          await uploadEntryAttachmentFiles(cashEntryIdForEdit, pendingAttachmentFiles);
-          setPendingAttachmentFiles([]);
-        }
-        window.dispatchEvent(new CustomEvent("mmh:wealth:edit:success", { detail: { requestId } }));
-      } else {
-        fd.set("fundProductType", advisorMode ? "advisor" : "wealth");
-        const res = await createAction(fd);
-        if (!res.ok) throw new Error(res.error ?? t("txForm.alert.saveFailed"));
-        const createdEntryId = res.data?.id ?? res.data?.cashEntryId ?? null;
-        if (createdEntryId && pendingAttachmentFiles.length > 0) {
-          await uploadEntryAttachmentFiles(createdEntryId, pendingAttachmentFiles);
-          setPendingAttachmentFiles([]);
-        }
-        // 「转换交易」靠 requestId 把这次新建和原记录串起来（见 lib/client/entry-conversion.ts）。
-        if (requestId) window.dispatchEvent(new CustomEvent("mmh:wealth:create:success", { detail: { requestId } }));
       }
-      if (keepAdding && mode === "create") {
-        resetAfterKeepAdding();
-      } else {
-        setOpen(false);
-        if (mode === "create") reset();
-      }
-      // 保存后立即重取可赎回持仓（连续新增/赎回时赎回页签与下一次赎回都要看到最新份额）。
-      reloadHoldingOptions();
-      requestAnimationFrame(() => {
-        const accountIds = compactFinanceAccountIds([toAccountId, cashAccountId]);
-        recordRecentAccounts(accountIds);
-        dispatchFinanceDataChanged({
-          reason: "wealth-save",
-          accountIds,
+      fd.set("fundProductType", advisorMode ? "advisor" : "wealth");
+
+      // 本地校验过完：除「继续添加」外先关窗，写库 / 附件交给后台，失败原样重开。
+      const keepOpen = keepAdding && mode === "create";
+      if (!keepOpen) setOpen(false);
+      setSubmitting(false);
+      let attachmentEntryId: string | null = isEditSave ? (cashEntryIdForEdit ?? null) : null;
+      const steps: BackgroundCommitStep[] = [
+        {
+          label: t("liabilityShell.saving"),
+          run: async () => {
+            if (isEditSave) {
+              const res = editAction ? await editAction(fd) : { ok: false as const, error: label("wealthForm.alert.missingEditAction") };
+              return res.ok ? { ok: true } : { ok: false, error: res.error };
+            }
+            const res = await createAction(fd);
+            if (!res.ok) return { ok: false, error: res.error ?? t("txForm.alert.saveFailed") };
+            attachmentEntryId = res.data?.id ?? res.data?.cashEntryId ?? null;
+            return { ok: true };
+          },
+        },
+      ];
+      const attachmentFiles = pendingAttachmentFiles;
+      if (attachmentFiles.length > 0) {
+        steps.push({
+          label: t("attachments.uploading"),
+          run: async () => {
+            if (!attachmentEntryId) return { ok: true };
+            try {
+              await uploadEntryAttachmentFiles(attachmentEntryId, attachmentFiles);
+              setPendingAttachmentFiles([]);
+            } catch (attachmentError) {
+              showToast({
+                message: t("attachments.saveAfterCreateFailed", {
+                  reason: attachmentError instanceof Error ? attachmentError.message : t("attachments.uploadFailed"),
+                }),
+                tone: "error",
+                duration: 9000,
+              });
+            }
+            return { ok: true };
+          },
         });
+      }
+      runBackgroundCommit({
+        id: `wealth-save:${isEditSave ? (cashEntryIdForEdit ?? businessTransactionIdForEdit) : "new"}`,
+        title: mode === "edit" ? t("wealthForm.title.edit") : t("wealthForm.title.create"),
+        steps,
+        successLabel: t("backgroundTask.done"),
+        onSuccess: () => {
+          setSubmitting(false);
+          if (isEditSave) {
+            window.dispatchEvent(new CustomEvent("mmh:wealth:edit:success", { detail: { requestId } }));
+          } else if (requestId) {
+            // 「转换交易」靠 requestId 把这次新建和原记录串起来（见 lib/client/entry-conversion.ts）。
+            window.dispatchEvent(new CustomEvent("mmh:wealth:create:success", { detail: { requestId } }));
+          }
+          if (keepOpen) resetAfterKeepAdding();
+          else if (mode === "create") reset();
+          // 保存后立即重取可赎回持仓（连续新增/赎回时赎回页签与下一次赎回都要看到最新份额）。
+          reloadHoldingOptions();
+          requestAnimationFrame(() => {
+            const accountIds = compactFinanceAccountIds([toAccountId, cashAccountId]);
+            recordRecentAccounts(accountIds);
+            dispatchFinanceDataChanged({
+              reason: "wealth-save",
+              accountIds,
+            });
+          });
+        },
+        onFailure: (errorCode) => {
+          setSubmitting(false);
+          if (!keepOpen) setOpen(true);
+          showToast({
+            message: `${label("wealthForm.alert.saveFailed")}：${errorCode || label("wealthForm.alert.saveFailed")}`,
+            tone: "error",
+            duration: 9000,
+          });
+        },
       });
     } catch (err) {
-      window.alert(err instanceof Error ? err.message : label("wealthForm.alert.saveFailed"));
-    } finally {
       setSubmitting(false);
+      window.alert(err instanceof Error ? err.message : label("wealthForm.alert.saveFailed"));
     }
   }
 

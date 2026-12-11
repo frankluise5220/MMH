@@ -9,6 +9,8 @@ import { ClearableNoteField } from "@/components/ClearableNoteField";
 import { DateStepper } from "@/components/DateStepper";
 import { SmartSelect, type SmartSelectOption } from "@/components/SmartSelect";
 import { dispatchFinanceDataChanged } from "@/lib/client/refresh";
+import { runBackgroundCommit } from "@/lib/client/background-commit";
+import { showToast } from "@/lib/client/confirm-dialog";
 import { REQUIRED_FIELD_CLASS } from "@/lib/client/required-field";
 import { useCloseOnNavigation } from "@/lib/client/useCloseOnNavigation";
 import { useI18n } from "@/lib/i18n";
@@ -556,27 +558,52 @@ export function PropertyFormModal({
         return;
       }
       setSubmitting(true);
-      try {
-        const res = await fetch("/api/v1/properties/valuations", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            propertyAssetId,
-            valuationDate: tradeDate,
-            marketValue,
-            note: note.trim() || undefined,
-          }),
-        });
-        const data = await res.json().catch(() => null) as { ok?: boolean; error?: string } | null;
-        if (!res.ok || !data?.ok) throw new Error(data?.error ?? t("propertyForm.alert.updateFailed"));
-        if (requestId) window.dispatchEvent(new CustomEvent("mmh:property:valuation:success", { detail: { requestId } }));
-        requestAnimationFrame(() => dispatchFinanceDataChanged({ reason: "property-valuation-save", accountIds: [propertyAccountId].filter(Boolean) }));
-        setOpen(false);
-      } catch (error) {
-        window.alert(error instanceof Error ? error.message : t("propertyForm.alert.updateFailed"));
-      } finally {
-        setSubmitting(false);
-      }
+      // 本地校验过完：先关窗，估值写库交给后台，失败再原样打开。
+      setOpen(false);
+      setSubmitting(false);
+      runBackgroundCommit({
+        id: `property-valuation-save:${propertyAssetId}:${tradeDate}`,
+        title: t("propertyForm.title.updateValuation"),
+        steps: [
+          {
+            label: t("liabilityShell.saving"),
+            run: async () => {
+              try {
+                const res = await fetch("/api/v1/properties/valuations", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    propertyAssetId,
+                    valuationDate: tradeDate,
+                    marketValue,
+                    note: note.trim() || undefined,
+                  }),
+                });
+                const data = await res.json().catch(() => null) as { ok?: boolean; error?: string } | null;
+                if (!res.ok || !data?.ok) return { ok: false, error: data?.error ?? t("propertyForm.alert.updateFailed") };
+                return { ok: true };
+              } catch (error) {
+                return { ok: false, error: error instanceof Error ? error.message : t("propertyForm.alert.updateFailed") };
+              }
+            },
+          },
+        ],
+        successLabel: t("backgroundTask.done"),
+        onSuccess: () => {
+          setSubmitting(false);
+          if (requestId) window.dispatchEvent(new CustomEvent("mmh:property:valuation:success", { detail: { requestId } }));
+          requestAnimationFrame(() => dispatchFinanceDataChanged({ reason: "property-valuation-save", accountIds: [propertyAccountId].filter(Boolean) }));
+        },
+        onFailure: (errorCode) => {
+          setSubmitting(false);
+          setOpen(true);
+          showToast({
+            message: `${t("propertyForm.alert.updateFailed")}：${errorCode || t("propertyForm.alert.updateFailed")}`,
+            tone: "error",
+            duration: 9000,
+          });
+        },
+      });
       return;
     }
 
@@ -647,59 +674,86 @@ export function PropertyFormModal({
       ? [t(`propertyForm.disposalReason.${disposalReason}`), note.trim()].filter(Boolean).join(" · ")
       : note.trim();
     setSubmitting(true);
-    try {
-      const res = await fetch("/api/v1/properties", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          accountId: propertyAccountId,
-          // 没金额就没有资金流水，别把资金账户挂上去。
-          cashAccountId: amountValue > 0 ? (cashAccountId || undefined) : undefined,
-          propertyAssetId: propertyAssetId || undefined,
-          action: resolvedAction,
-          name: purchaseName || undefined,
-          // 资产类型只在新购入时提交：已有资产改类型属于「编辑资产」，不混进记账。
-          assetType: isNewAsset ? assetType : undefined,
-          propertyType: isNewAsset && assetType === "property" ? propertyType.trim() || undefined : undefined,
-          address: isNewAsset && assetType === "property" ? address.trim() || undefined : undefined,
-          // 资产属性只在新购入时提交（已有资产改这些走「编辑资产」）。
-          productionDate: isNewAsset && productionDate ? productionDate : undefined,
-          // 房产、车辆不登记重量，改成它们之后不提交（与编辑窗同一份口径）。
-          weight: isNewAsset && weight.trim() && fixedAssetSupportsWeight(assetType) ? weight : undefined,
-          weightUnit: isNewAsset && weight.trim() && fixedAssetSupportsWeight(assetType) ? weightUnit : undefined,
-          // 本次折损/折旧（只在售出时用）：服务端把它加进累计折旧，损益按账面净值算。
-          // 处置不做「手填折旧」——报废类是完全没了，损耗类由折损率决定。
-          depreciation: isSaleTab && impairmentValue > 0 ? depreciation : undefined,
-          // 处置方式：报废 / 赠送 / 遗弃 = 全损；损耗带折损率（0<r<1）时服务端把剩余部分重新入库。
-          disposalReason: isDisposalTab ? disposalReason : undefined,
-          lossRatio: isLossDisposal && lossRatio > 0 && lossRatio < 1 ? lossRatio : undefined,
-          tradeDate,
-          settlementDate: settlementDate || undefined,
-          amount: amountValue > 0 ? amount : "0",
-          fee: fee || undefined,
-          tax: tax || undefined,
-          // 售出 / 处置不传产值：服务端按「金额 − 手续费 − 税费」作为回收净额写入产值。
-          marketValue: !isTerminalTab && marketValueFilled ? marketValue : undefined,
-          note: submissionNote || undefined,
-        }),
-      });
-      const data = await res.json().catch(() => null) as { ok?: boolean; error?: string; data?: { transaction?: { id?: string; cashEntryId?: string | null } | null } } | null;
-      if (!res.ok || !data?.ok) throw new Error(data?.error ?? t("propertyForm.alert.saveFailed"));
-      if (requestId) window.dispatchEvent(new CustomEvent("mmh:property:create:success", { detail: { requestId } }));
-      requestAnimationFrame(() => {
-        dispatchFinanceDataChanged({
-          reason: "property-transaction-save",
-          accountIds: Array.from(new Set([propertyAccountId, cashAccountId].filter(Boolean))),
-          entryIds: [data.data?.transaction?.cashEntryId ?? "", data.data?.transaction?.id ?? ""].filter(Boolean),
+    // 本地校验过完：先关窗，写库交给后台，失败再原样打开（草稿不清）。
+    setOpen(false);
+    setSubmitting(false);
+    let savedTransaction: { id?: string; cashEntryId?: string | null } | null = null;
+    runBackgroundCommit({
+      id: `property-transaction-save:${propertyAssetId || "new"}`,
+      title: t("propertyForm.title.transaction"),
+      steps: [
+        {
+          label: t("liabilityShell.saving"),
+          run: async () => {
+            try {
+              const res = await fetch("/api/v1/properties", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  accountId: propertyAccountId,
+                  // 没金额就没有资金流水，别把资金账户挂上去。
+                  cashAccountId: amountValue > 0 ? (cashAccountId || undefined) : undefined,
+                  propertyAssetId: propertyAssetId || undefined,
+                  action: resolvedAction,
+                  name: purchaseName || undefined,
+                  // 资产类型只在新购入时提交：已有资产改类型属于「编辑资产」，不混进记账。
+                  assetType: isNewAsset ? assetType : undefined,
+                  propertyType: isNewAsset && assetType === "property" ? propertyType.trim() || undefined : undefined,
+                  address: isNewAsset && assetType === "property" ? address.trim() || undefined : undefined,
+                  // 资产属性只在新购入时提交（已有资产改这些走「编辑资产」）。
+                  productionDate: isNewAsset && productionDate ? productionDate : undefined,
+                  // 房产、车辆不登记重量，改成它们之后不提交（与编辑窗同一份口径）。
+                  weight: isNewAsset && weight.trim() && fixedAssetSupportsWeight(assetType) ? weight : undefined,
+                  weightUnit: isNewAsset && weight.trim() && fixedAssetSupportsWeight(assetType) ? weightUnit : undefined,
+                  // 本次折损/折旧（只在售出时用）：服务端把它加进累计折旧，损益按账面净值算。
+                  // 处置不做「手填折旧」——报废类是完全没了，损耗类由折损率决定。
+                  depreciation: isSaleTab && impairmentValue > 0 ? depreciation : undefined,
+                  // 处置方式：报废 / 赠送 / 遗弃 = 全损；损耗带折损率（0<r<1）时服务端把剩余部分重新入库。
+                  disposalReason: isDisposalTab ? disposalReason : undefined,
+                  lossRatio: isLossDisposal && lossRatio > 0 && lossRatio < 1 ? lossRatio : undefined,
+                  tradeDate,
+                  settlementDate: settlementDate || undefined,
+                  amount: amountValue > 0 ? amount : "0",
+                  fee: fee || undefined,
+                  tax: tax || undefined,
+                  // 售出 / 处置不传产值：服务端按「金额 − 手续费 − 税费」作为回收净额写入产值。
+                  marketValue: !isTerminalTab && marketValueFilled ? marketValue : undefined,
+                  note: submissionNote || undefined,
+                }),
+              });
+              const data = await res.json().catch(() => null) as { ok?: boolean; error?: string; data?: { transaction?: { id?: string; cashEntryId?: string | null } | null } } | null;
+              if (!res.ok || !data?.ok) return { ok: false, error: data?.error ?? t("propertyForm.alert.saveFailed") };
+              savedTransaction = data.data?.transaction ?? null;
+              return { ok: true };
+            } catch (error) {
+              return { ok: false, error: error instanceof Error ? error.message : t("propertyForm.alert.saveFailed") };
+            }
+          },
+        },
+      ],
+      successLabel: t("backgroundTask.done"),
+      onSuccess: () => {
+        setSubmitting(false);
+        if (requestId) window.dispatchEvent(new CustomEvent("mmh:property:create:success", { detail: { requestId } }));
+        requestAnimationFrame(() => {
+          dispatchFinanceDataChanged({
+            reason: "property-transaction-save",
+            accountIds: Array.from(new Set([propertyAccountId, cashAccountId].filter(Boolean))),
+            entryIds: [savedTransaction?.cashEntryId ?? "", savedTransaction?.id ?? ""].filter(Boolean),
+          });
         });
-      });
-      setOpen(false);
-      resetTransactionDraft();
-    } catch (error) {
-      window.alert(error instanceof Error ? error.message : t("propertyForm.alert.saveFailed"));
-    } finally {
-      setSubmitting(false);
-    }
+        resetTransactionDraft();
+      },
+      onFailure: (errorCode) => {
+        setSubmitting(false);
+        setOpen(true);
+        showToast({
+          message: `${t("propertyForm.alert.saveFailed")}：${errorCode || t("propertyForm.alert.saveFailed")}`,
+          tone: "error",
+          duration: 9000,
+        });
+      },
+    });
   }
 
   if (!open || typeof document === "undefined") return null;

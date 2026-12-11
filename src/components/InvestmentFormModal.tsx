@@ -25,6 +25,8 @@ import { REQUIRED_FIELD_CLASS } from "@/lib/client/required-field";
 import { getColorSchemeFromCookie, pnlClassFromRedUp } from "@/lib/client/colors";
 import { showConfirmDialog } from "@/lib/client/confirm-dialog";
 import { compactFinanceAccountIds, dispatchFinanceDataChanged } from "@/lib/client/refresh";
+import { runBackgroundCommit } from "@/lib/client/background-commit";
+import { showToast } from "@/lib/client/confirm-dialog";
 import { isEntryConversionRequest } from "@/lib/client/entry-conversion";
 import { useResetEntryModalReconciledReadOnlyOnClose } from "@/lib/client/entryModalLock";
 import { useCloseOnNavigation } from "@/lib/client/useCloseOnNavigation";
@@ -3000,21 +3002,44 @@ export function InvestmentFormModal({
       if (!built) return;
       if (!built.ok) { window.alert(built.error); return; }
       setSubmitting(true);
-      try {
-        const res = await extractAction(built.formData);
-        if (!res.ok) { window.alert(res.message || t("txForm.alert.saveFailed")); return; }
-        setOpen(false);
-        if (mode === "create") resetForCreate();
-        requestAnimationFrame(() => {
-          const accountIds = compactFinanceAccountIds([toAccountId]);
-          recordRecentAccounts(accountIds);
-          dispatchFinanceDataChanged({ reason: "metal-extract", accountIds });
-        });
-      } catch (err) {
-        window.alert(err instanceof Error ? err.message : t("txForm.alert.saveFailed"));
-      } finally {
-        setSubmitting(false);
-      }
+      setOpen(false);
+      setSubmitting(false);
+      runBackgroundCommit({
+        id: `metal-extract-save:${entry?.id ?? "new"}`,
+        title,
+        steps: [
+          {
+            label: t("liabilityShell.saving"),
+            run: async () => {
+              try {
+                const res = await extractAction(built.formData);
+                return res.ok ? { ok: true } : { ok: false, error: res.message || t("txForm.alert.saveFailed") };
+              } catch (err) {
+                return { ok: false, error: err instanceof Error ? err.message : t("txForm.alert.saveFailed") };
+              }
+            },
+          },
+        ],
+        successLabel: t("backgroundTask.done"),
+        onSuccess: () => {
+          setSubmitting(false);
+          if (mode === "create") resetForCreate();
+          requestAnimationFrame(() => {
+            const accountIds = compactFinanceAccountIds([toAccountId]);
+            recordRecentAccounts(accountIds);
+            dispatchFinanceDataChanged({ reason: "metal-extract", accountIds });
+          });
+        },
+        onFailure: (errorCode) => {
+          setSubmitting(false);
+          setOpen(true);
+          showToast({
+            message: `${t("txForm.alert.saveFailed")}：${errorCode || t("txForm.alert.saveFailed")}`,
+            tone: "error",
+            duration: 9000,
+          });
+        },
+      });
       return;
     }
     const finalAmount = p(amount);
@@ -3350,21 +3375,68 @@ export function InvestmentFormModal({
     }
 
     setSubmitting(true);
-    try {
-      const res = mode === "edit" && editAction ? await editAction(formData) : await createAction(formData);
-      if (!res.ok) { window.alert(res.error); return; }
-      if (confirmRuleBody) {
-        fetch("/api/v1/fund/confirm-days", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(confirmRuleBody),
-        }).catch(() => {});
-      }
-      if (mode === "create" && requestIdRef.current) {
-        notifyAiSuccess(requestIdRef.current);
-        requestIdRef.current = null;
-      }
-      if (keepOpen) {
+    // 「保存并继续」要留着窗口填下一笔；其余先在本地校验通过后关窗，
+    // 写库交给后台，失败再原样打开（草稿不清）。
+    if (!keepOpen) {
+      setOpen(false);
+      setSubmitting(false);
+    }
+    runBackgroundCommit({
+      id: `investment-save:${mode === "edit" ? (entry?.id ?? "edit") : "new"}`,
+      title,
+      steps: [
+        {
+          label: t("liabilityShell.saving"),
+          run: async () => {
+            try {
+              const res = mode === "edit" && editAction ? await editAction(formData) : await createAction(formData);
+              return res.ok ? { ok: true } : { ok: false, error: res.error };
+            } catch (err) {
+              return { ok: false, error: err instanceof Error ? err.message : (mode === "edit" ? t("investForm.alert.saveFailed") : t("txForm.alert.saveFailed")) };
+            }
+          },
+        },
+      ],
+      successLabel: t("backgroundTask.done"),
+      onSuccess: () => {
+        setSubmitting(false);
+        if (confirmRuleBody) {
+          fetch("/api/v1/fund/confirm-days", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(confirmRuleBody),
+          }).catch(() => {});
+        }
+        if (mode === "create" && requestIdRef.current) {
+          notifyAiSuccess(requestIdRef.current);
+          requestIdRef.current = null;
+        }
+        if (keepOpen) {
+          advanceRepeatDraft();
+          return;
+        }
+        if (mode === "create") resetForCreate();
+        requestAnimationFrame(() => {
+          const accountIds = compactFinanceAccountIds([toAccountId, cashAccountId]);
+          recordRecentAccounts(accountIds);
+          dispatchFinanceDataChanged({
+            reason: "investment-save",
+            accountIds,
+          });
+        });
+      },
+      onFailure: (errorCode) => {
+        setSubmitting(false);
+        if (!keepOpen) setOpen(true);
+        const fallback = mode === "edit" ? t("investForm.alert.saveFailed") : t("txForm.alert.saveFailed");
+        showToast({
+          message: `${fallback}：${errorCode || fallback}`,
+          tone: "error",
+          duration: 9000,
+        });
+      },
+    });
+    function advanceRepeatDraft() {
         if (mode === "create") {
           // When saving and continuing, derive the next apply date from the previous save interval.
           const currentDate = applyDate;
@@ -3428,20 +3500,7 @@ export function InvestmentFormModal({
             accountIds,
           });
         });
-      } else {
-        setOpen(false);
-        if (mode === "create") resetForCreate();
-        requestAnimationFrame(() => {
-          const accountIds = compactFinanceAccountIds([toAccountId, cashAccountId]);
-          recordRecentAccounts(accountIds);
-          dispatchFinanceDataChanged({
-            reason: "investment-save",
-            accountIds,
-          });
-        });
-      }
-    } catch (err) { window.alert(err instanceof Error ? err.message : (mode === "edit" ? t("investForm.alert.saveFailed") : t("txForm.alert.saveFailed"))); }
-    finally { setSubmitting(false); }
+    }
   }
 
   async function onDelete() {

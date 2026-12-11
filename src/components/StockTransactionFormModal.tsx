@@ -13,6 +13,8 @@ import { SmartSelect, type SmartSelectOption } from "./SmartSelect";
 import { STOCK_HOLDING_COLLAPSED_GROUPS, buildStockHoldingSelectOptions } from "./stockHoldingSelect";
 import { useAccountSSFilter } from "./accountSSFilter";
 import { dispatchFinanceDataChanged } from "@/lib/client/refresh";
+import { runBackgroundCommit, type BackgroundCommitStep } from "@/lib/client/background-commit";
+import { showToast } from "@/lib/client/confirm-dialog";
 import { isEntryConversionRequest } from "@/lib/client/entry-conversion";
 import { useCloseOnNavigation } from "@/lib/client/useCloseOnNavigation";
 /** 记账弹窗整窗外壳：宽度/标题栏/表单/FT 页签卡片/固定页脚/高度锁定统一由它负责。 */
@@ -1856,77 +1858,123 @@ export function StockTransactionFormModal({
         }
         return data;
       };
+      // 「保存并再记一笔」要留着窗口填下一笔；其余先在本地校验通过后关窗，
+      // 两段请求（现金分红 + 送转股）与附件都放后台，失败再原样重开。
+      const keepOpen = submitModeRef.current === "repeat" && !editingId;
       let lastData: Awaited<ReturnType<typeof postTransaction>> | null = null;
-      if (isDividendCashShares && !editingId) {
-        // Split one "cash dividend + bonus/transferred shares" entry into two independent business records:
-        // 1) dividend: cash dividend (dividend amount + net arrival -> securities cash account)
-        lastData = await postTransaction({
-          ...commonPayload,
-          action: "dividend",
-          grossAmount: effectiveGrossAmount || undefined,
-          netAmount: netAmount || undefined,
-        });
-        // 2) bonus_share: bonus/transferred shares (only adds holding quantity, no cash flow)
-        await postTransaction({
-          ...commonPayload,
-          action: "bonus_share",
-          quantity: quantity || undefined,
-          grossAmount: 0,
-        });
-      } else {
-        lastData = await postTransaction({
-          ...commonPayload,
-          action: transactionAction,
-          ...feeOverrides,
-          quantity: showQuantityField ? quantity || undefined : undefined,
-          price: showPriceField ? price || undefined : undefined,
-          grossAmount: showAmountField ? effectiveGrossAmount || undefined : undefined,
-          // 「金额合计」手改过就是这笔的实际收付金额（后端 netAmount 优先于 成交额±费用）。
-          netAmount: showNetAmount ? netAmount || undefined : amountTotalOverride != null ? amountTotalValue : undefined,
-        });
-      }
-      if (requestId) {
-        window.dispatchEvent(new CustomEvent(editingId ? "mmh:stock:edit:success" : "mmh:stock:create:success", { detail: { requestId } }));
-      }
-      // 持仓已经变了：缓存作废并让持仓下拉重拉，「保存并再记一笔」时数量才是新的。
-      invalidateStockHoldingsCache(stockAccountId);
-      setHoldingsRefreshTick((prev) => prev + 1);
-      requestAnimationFrame(() => {
-        const accountIds = Array.from(new Set([stockAccountId, selectedCashAccount?.id].filter((id): id is string => Boolean(id))));
-        recordRecentAccounts(accountIds);
-        dispatchFinanceDataChanged({
-          reason: editingId ? "stock-transaction-update" : "stock-transaction-save",
-          accountIds,
-          entryIds: [lastData?.data?.transaction?.cashEntryId ?? "", lastData?.data?.transaction?.id ?? ""].filter(Boolean),
-        });
-      });
-      const nextAttachmentEntryId = lastData?.data?.transaction?.cashEntryId ?? attachmentEntryId ?? null;
-      if (nextAttachmentEntryId && pendingAttachmentFiles.length > 0) {
-        try {
-          await uploadEntryAttachmentFiles(nextAttachmentEntryId, pendingAttachmentFiles);
-          setPendingAttachmentFiles([]);
-        } catch (attachmentError) {
-          window.alert(t("attachments.saveAfterCreateFailed", {
-            reason: attachmentError instanceof Error ? attachmentError.message : t("attachments.uploadFailed"),
-          }));
-        }
-      }
-      if (submitModeRef.current === "repeat" && !editingId) {
-        repeatDraft();
-      } else {
+      if (!keepOpen) {
         setOpen(false);
-        if (editingId) {
-          setEditingId(null);
-          resetDraft();
-        } else {
-          resetDraft();
-        }
+        setSubmitting(false);
+        submitModeRef.current = "close";
       }
+      const steps: BackgroundCommitStep[] = [
+        {
+          label: t("liabilityShell.saving"),
+          run: async () => {
+            try {
+              if (isDividendCashShares && !editingId) {
+                // Split one "cash dividend + bonus/transferred shares" entry into two independent business records:
+                // 1) dividend: cash dividend (dividend amount + net arrival -> securities cash account)
+                lastData = await postTransaction({
+                  ...commonPayload,
+                  action: "dividend",
+                  grossAmount: effectiveGrossAmount || undefined,
+                  netAmount: netAmount || undefined,
+                });
+                // 2) bonus_share: bonus/transferred shares (only adds holding quantity, no cash flow)
+                await postTransaction({
+                  ...commonPayload,
+                  action: "bonus_share",
+                  quantity: quantity || undefined,
+                  grossAmount: 0,
+                });
+              } else {
+                lastData = await postTransaction({
+                  ...commonPayload,
+                  action: transactionAction,
+                  ...feeOverrides,
+                  quantity: showQuantityField ? quantity || undefined : undefined,
+                  price: showPriceField ? price || undefined : undefined,
+                  grossAmount: showAmountField ? effectiveGrossAmount || undefined : undefined,
+                  // 「金额合计」手改过就是这笔的实际收付金额（后端 netAmount 优先于 成交额±费用）。
+                  netAmount: showNetAmount ? netAmount || undefined : amountTotalOverride != null ? amountTotalValue : undefined,
+                });
+              }
+              return { ok: true };
+            } catch (error) {
+              return { ok: false, error: error instanceof Error ? error.message : t("stockTx.error.saveFailed") };
+            }
+          },
+        },
+      ];
+      const attachmentFiles = pendingAttachmentFiles;
+      if (attachmentFiles.length > 0) {
+        steps.push({
+          label: t("attachments.uploading"),
+          run: async () => {
+            const targetId = lastData?.data?.transaction?.cashEntryId ?? attachmentEntryId ?? null;
+            if (!targetId) return { ok: true };
+            try {
+              await uploadEntryAttachmentFiles(targetId, attachmentFiles);
+              setPendingAttachmentFiles([]);
+            } catch (attachmentError) {
+              showToast({
+                message: t("attachments.saveAfterCreateFailed", {
+                  reason: attachmentError instanceof Error ? attachmentError.message : t("attachments.uploadFailed"),
+                }),
+                tone: "error",
+                duration: 9000,
+              });
+            }
+            return { ok: true };
+          },
+        });
+      }
+      runBackgroundCommit({
+        id: `stock-save:${editingId ?? "new"}`,
+        title: t("stockTx.title"),
+        steps,
+        successLabel: t("backgroundTask.done"),
+        onSuccess: () => {
+          setSubmitting(false);
+          submitModeRef.current = "close";
+          if (requestId) {
+            window.dispatchEvent(new CustomEvent(editingId ? "mmh:stock:edit:success" : "mmh:stock:create:success", { detail: { requestId } }));
+          }
+          // 持仓已经变了：缓存作废并让持仓下拉重拉，「保存并再记一笔」时数量才是新的。
+          invalidateStockHoldingsCache(stockAccountId);
+          setHoldingsRefreshTick((prev) => prev + 1);
+          requestAnimationFrame(() => {
+            const accountIds = Array.from(new Set([stockAccountId, selectedCashAccount?.id].filter((id): id is string => Boolean(id))));
+            recordRecentAccounts(accountIds);
+            dispatchFinanceDataChanged({
+              reason: editingId ? "stock-transaction-update" : "stock-transaction-save",
+              accountIds,
+              entryIds: [lastData?.data?.transaction?.cashEntryId ?? "", lastData?.data?.transaction?.id ?? ""].filter(Boolean),
+            });
+          });
+          if (keepOpen) {
+            repeatDraft();
+            return;
+          }
+          if (editingId) setEditingId(null);
+          resetDraft();
+        },
+        onFailure: (errorCode) => {
+          setSubmitting(false);
+          submitModeRef.current = "close";
+          if (!keepOpen) setOpen(true);
+          showToast({
+            message: `${t("stockTx.error.saveFailed")}：${errorCode || t("stockTx.error.saveFailed")}`,
+            tone: "error",
+            duration: 9000,
+          });
+        },
+      });
     } catch (error) {
-      window.alert(error instanceof Error ? error.message : t("stockTx.error.saveFailed"));
-    } finally {
       submitModeRef.current = "close";
       setSubmitting(false);
+      window.alert(error instanceof Error ? error.message : t("stockTx.error.saveFailed"));
     }
   }
 
@@ -2071,6 +2119,38 @@ export function StockTransactionFormModal({
           <>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="space-y-1">
+                  <div className="form-label">{t("stockTx.tradeDateLabel")}</div>
+                  <DateStepper value={tradeDate} onChange={handleTradeDateChange} />
+                </div>
+                <div className="space-y-1">
+                  <div className="form-label">{t("txForm.cashAccount")}</div>
+                  <SmartSelect
+                    mode="single"
+                    value={selectedCashAccount?.id ?? cashAccountId}
+                    onChange={(value) => {
+                      cashAccountTouchedRef.current = true;
+                      setCashAccountId(value);
+                    }}
+                    options={sortByAccountUsage(eligibleCashAccountOptions, accountUsage)}
+                    placeholder={eligibleCashAccountOptions.length > 0 ? t("stockTx.selectCashAccount") : t("stockTx.addCashAccount")}
+                    onCreateClick={openNestedCashAccountCreate}
+                    createLabel={t("stockTx.addCashAccount")}
+                    behavior={{ search: true, minDropdownWidth: 260 }}
+                  />
+                  {cashAccountCurrencyMismatch ? (
+                    <div className="text-[11px] text-rose-600">
+                      {t("stockTx.marketCurrencyCashMismatch", {
+                        market,
+                        currency: displayCurrency,
+                        actual: selectedCashAccount?.currency ?? "",
+                      })}
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3">
+                <div className="space-y-1">
                   <div className="form-label">{t("stockPanel.stockAccountTitle")}</div>
                   <SmartSelect
                     mode="single"
@@ -2100,31 +2180,6 @@ export function StockTransactionFormModal({
                         market,
                         currency: displayCurrency,
                         actual: selectedAccount?.currency ?? "",
-                      })}
-                    </div>
-                  ) : null}
-                </div>
-                <div className="space-y-1">
-                  <div className="form-label">{t("txForm.cashAccount")}</div>
-                  <SmartSelect
-                    mode="single"
-                    value={selectedCashAccount?.id ?? cashAccountId}
-                    onChange={(value) => {
-                      cashAccountTouchedRef.current = true;
-                      setCashAccountId(value);
-                    }}
-                    options={sortByAccountUsage(eligibleCashAccountOptions, accountUsage)}
-                    placeholder={eligibleCashAccountOptions.length > 0 ? t("stockTx.selectCashAccount") : t("stockTx.addCashAccount")}
-                    onCreateClick={openNestedCashAccountCreate}
-                    createLabel={t("stockTx.addCashAccount")}
-                    behavior={{ search: true, minDropdownWidth: 260 }}
-                  />
-                  {cashAccountCurrencyMismatch ? (
-                    <div className="text-[11px] text-rose-600">
-                      {t("stockTx.marketCurrencyCashMismatch", {
-                        market,
-                        currency: displayCurrency,
-                        actual: selectedCashAccount?.currency ?? "",
                       })}
                     </div>
                   ) : null}
@@ -2188,24 +2243,18 @@ export function StockTransactionFormModal({
                 )}
               </div>
 
-              <div className={`grid grid-cols-1 gap-3 ${isBuySell ? "sm:grid-cols-3" : "sm:grid-cols-1"}`}>
-                <div className="space-y-1">
-                  <div className="form-label">{t("stockTx.tradeDateLabel")}</div>
-                  <DateStepper value={tradeDate} onChange={handleTradeDateChange} />
-                </div>
-                {isBuySell ? (
+              {isBuySell ? (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div className="space-y-1">
                     <div className="form-label">{quantityFieldLabel}</div>
                     <CalcInput value={quantity} onChange={handleQuantityInput} placeholder={t("stockTx.quantityPlaceholder")} label={quantityFieldLabel} precision={4} />
                   </div>
-                ) : null}
-                {isBuySell ? (
                   <div className="space-y-1">
                     <div className="form-label">{t("stockTx.priceLabel")}</div>
                     <CalcInput value={price} onChange={handlePriceInput} placeholder={t("stockTx.pricePlaceholder")} label={t("stockTx.priceLabel")} precision={4} />
                   </div>
-                ) : null}
-              </div>
+                </div>
+              ) : null}
 
               {isBuySell ? (
                 <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-3">

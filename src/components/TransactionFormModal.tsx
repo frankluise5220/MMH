@@ -26,6 +26,7 @@ import { recordRecentAccounts, sortByAccountUsage, useAccountUsage } from "@/lib
 import { useResetEntryModalReconciledReadOnlyOnClose } from "@/lib/client/entryModalLock";
 import { dispatchFinanceDataChanged, type FinanceDataChangedDetail } from "@/lib/client/refresh";
 import { runDetailMutation } from "@/lib/client/detail-mutation";
+import { runBackgroundCommit, type BackgroundCommitStep } from "@/lib/client/background-commit";
 import {
   classifyTransactionEditImpact,
   isTransferCounterpartyOnlyBalanceChange,
@@ -48,7 +49,7 @@ import {
 } from "@/lib/client/settingsCache";
 import { useCloseOnNavigation } from "@/lib/client/useCloseOnNavigation";
 import { fetchScopedAccountBalances } from "@/lib/client/account-balances-fetch";
-import { showConfirmDialog } from "@/lib/client/confirm-dialog";
+import { showConfirmDialog, showToast } from "@/lib/client/confirm-dialog";
 import { parseDateInputToUtc as dateInputToUtcDate, todayDateBusinessYmd, todayDateLocalYmd } from "@/lib/date-utils";
 import {
   FIXED_ASSET_EXPENSE_CATEGORY_NAME,
@@ -2623,8 +2624,8 @@ export function TransactionFormModal({
 
     // A save only skips the heavy refresh when editing an existing record and
     // every balance-affecting field (type, amount, date, accounts) is unchanged.
-    const currentStoredAmount = dialogAmountToStoredAmount(txType, amount)
-      + (txType === "expense" ? Math.abs(parseMoneyDraft(voucherAmount)) : 0);
+    // 金额格 = 实付 = 落库 amount，券包另记 voucherAmount、不进这条比较。
+    const currentStoredAmount = dialogAmountToStoredAmount(txType, amount);
     const beforeImpact = original
       ? {
           date: dateInputToUtcDate(original.date),
@@ -2664,9 +2665,18 @@ export function TransactionFormModal({
   function optimisticRowUpdate() {
     if (!editEntryId || !editOriginalRef.current) return null;
     const original = editOriginalRef.current;
-    if (!["expense", "income", "advance", "transfer"].includes(txType) || original.type !== txType) return null;
-    const currentAmount = dialogAmountToStoredAmount(txType, amount)
-      + (txType === "expense" ? Math.abs(parseMoneyDraft(voucherAmount)) : 0);
+    // 收入 ↔ 支出互换仍是同一条流水：只改 type 与金额符号，行位置、所属账户、
+    // 结果集成员都没变，必须照常走「先改界面、后台写库」。以前这里一刀切
+    // `original.type !== txType` 就 return null，于是改一个类型既不乐观补丁、
+    // 也不上报 editFields，前端退化成「等服务端 + 整份重取」——「全部收支」
+    // 两万行按 5000 一块重拉，用户点一次保存要等二十几秒。
+    const incomeExpenseSwap = (original.type === "income" || original.type === "expense")
+      && (txType === "income" || txType === "expense");
+    if (!["expense", "income", "advance", "transfer"].includes(txType)
+      || (original.type !== txType && !incomeExpenseSwap)) return null;
+    // 金额格填的是实付，落库 amount 也是实付；券包单独一格，不参与金额比较
+    // （这里以前把券包加回来，带券包的支出改个备注都会被误判成「改金额」）。
+    const currentAmount = dialogAmountToStoredAmount(txType, amount);
     const dateChanged = original.date !== date;
     const amountChanged = txType === "transfer"
       ? Math.abs(Math.abs(original.amountStored) - Math.abs(currentAmount)) >= 0.005
@@ -2729,6 +2739,8 @@ export function TransactionFormModal({
       date: dateInputToUtcDate(date)?.toISOString() ?? null,
       postedAt: dateInputToUtcDate(postedAt || date)?.toISOString() ?? null,
     };
+    // 类型翻转必须一起补到行上：收入/支出的标签、金额符号、颜色都读它。
+    if (original.type !== txType) patch.type = txType;
     if (txType === "transfer") {
       if (editNoteScopeRef.current === "toNote") patch.toNote = note || null;
       else patch.note = note || null;
@@ -2764,6 +2776,9 @@ export function TransactionFormModal({
       patch.locationName = (merchant as { name?: string; shortName?: string | null } | undefined)?.shortName?.trim()
         || merchant?.name
         || null;
+    } else if (txType === "income") {
+      // 支出→收入：券包只属于支出，服务端会清零，界面这一行也同步清掉。
+      patch.voucherAmount = null;
     }
     patch.entryTags = selectedTagIds.map((tagId) => {
       const tag = tagList.find((item) => item.id === tagId);
@@ -2797,6 +2812,7 @@ export function TransactionFormModal({
     // 这次编辑到底动了哪些维度：交给明细页用同一张表判断要不要重取，
     // 不再用「有没有动余额」一刀切（金额只动余额，不动行集合与顺序）。
     const changedFields: EntryEditField[] = [];
+    if (original.type !== txType) changedFields.push("type");
     if (amountChanged) changedFields.push("amount");
     if (dateChanged) changedFields.push("date");
     else if (original.postedAt && postedAt
@@ -3077,62 +3093,92 @@ export function TransactionFormModal({
         window.alert(t("txForm.alert.feePositiveOrEmpty"));
         return;
       }
+      const keepOpenForRepeatFx = submitModeRef.current === "repeat" && !editEntryId;
       setSubmitting(true);
-      try {
-        const res = await fetch("/api/v1/fx-conversions", {
-          method: editEntryId ? "PATCH" : "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            entryId: editEntryId,
-            date,
-            fromAccountId,
-            toAccountId,
-            toCurrency: fxToCurrencyDraft,
-            fromAmount: fromValue,
-            toAmount: toValue,
-            exchangeRate: fxComputedRate,
-            feeAmount: feeValue,
-            note,
-          }),
+      if (!keepOpenForRepeatFx) setOpen(false);
+      let fxAttachmentEntryId: string | null = null;
+      const fxSteps: BackgroundCommitStep[] = [
+        {
+          label: t("liabilityShell.saving"),
+          run: async () => {
+            const res = await fetch("/api/v1/fx-conversions", {
+              method: editEntryId ? "PATCH" : "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                entryId: editEntryId,
+                date,
+                fromAccountId,
+                toAccountId,
+                toCurrency: fxToCurrencyDraft,
+                fromAmount: fromValue,
+                toAmount: toValue,
+                exchangeRate: fxComputedRate,
+                feeAmount: feeValue,
+                note,
+              }),
+            });
+            const data = await res.json().catch(() => null);
+            if (!res.ok || !data?.ok) {
+              return { ok: false, error: data?.error ?? t("txForm.alert.fxSaveFailed") };
+            }
+            fxAttachmentEntryId = editEntryId || data?.entries?.fromEntry?.id || data?.conversion?.fromEntryId || null;
+            return { ok: true };
+          },
+        },
+      ];
+      const fxAttachmentFiles = pendingAttachmentFiles;
+      if (fxAttachmentFiles.length > 0) {
+        fxSteps.push({
+          label: t("attachments.uploading"),
+          run: async () => {
+            if (!fxAttachmentEntryId) return { ok: true };
+            try {
+              await uploadEntryAttachmentFiles(fxAttachmentEntryId, fxAttachmentFiles);
+              setPendingAttachmentFiles([]);
+            } catch (attachmentError) {
+              showToast({
+                message: t("attachments.saveAfterCreateFailed", {
+                  reason: attachmentError instanceof Error ? attachmentError.message : t("attachments.uploadFailed"),
+                }),
+                tone: "error",
+                duration: 9000,
+              });
+            }
+            return { ok: true };
+          },
         });
-        const data = await res.json().catch(() => null);
-        if (!res.ok || !data?.ok) {
-          window.alert(data?.error ?? t("txForm.alert.fxSaveFailed"));
-          return;
-        }
-        const fxEntryId = editEntryId || data?.entries?.fromEntry?.id || data?.conversion?.fromEntryId || null;
-        if (fxEntryId && pendingAttachmentFiles.length > 0) {
-          try {
-            await uploadEntryAttachmentFiles(fxEntryId, pendingAttachmentFiles);
-            setPendingAttachmentFiles([]);
-          } catch (attachmentError) {
-            window.alert(t("attachments.saveAfterCreateFailed", {
-              reason: attachmentError instanceof Error ? attachmentError.message : t("attachments.uploadFailed"),
-            }));
-          }
-        }
-        if (requestId) {
-          window.dispatchEvent(new CustomEvent(editEntryId ? "mmh:transaction:edit:success" : "mmh:create-transaction:success", { detail: { requestId } }));
-        }
-        void notifySettingsDataChanged({ scope: "accounts", reason: "fx:auto-account", prefetch: true });
-        requestAnimationFrame(() => {
-          const refreshDetail = currentFinanceRefreshDetail();
-          recordRecentAccounts(refreshDetail.accountIds ?? []);
-          dispatchFinanceDataChanged(refreshDetail);
-        });
-        if (submitModeRef.current === "repeat" && !editEntryId) {
-          repeatDraft();
-        } else {
-          setOpen(false);
-          resetDraft();
-        }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : t("txForm.alert.fxSaveFailed");
-        window.alert(msg);
-      } finally {
-        submitModeRef.current = "close";
-        setSubmitting(false);
       }
+      runBackgroundCommit({
+        id: `transaction-fx-save:${editEntryId ?? "new"}`,
+        title: t("entry.kind.fx"),
+        steps: fxSteps,
+        successLabel: t("backgroundTask.done"),
+        onSuccess: () => {
+          submitModeRef.current = "close";
+          setSubmitting(false);
+          if (requestId) {
+            window.dispatchEvent(new CustomEvent(editEntryId ? "mmh:transaction:edit:success" : "mmh:create-transaction:success", { detail: { requestId } }));
+          }
+          void notifySettingsDataChanged({ scope: "accounts", reason: "fx:auto-account", prefetch: true });
+          requestAnimationFrame(() => {
+            const refreshDetail = currentFinanceRefreshDetail();
+            recordRecentAccounts(refreshDetail.accountIds ?? []);
+            dispatchFinanceDataChanged(refreshDetail);
+          });
+          if (keepOpenForRepeatFx) repeatDraft();
+          else resetDraft();
+        },
+        onFailure: (errorCode) => {
+          submitModeRef.current = "close";
+          setSubmitting(false);
+          if (!keepOpenForRepeatFx) setOpen(true);
+          showToast({
+            message: `${t("txForm.alert.fxSaveFailed")}：${errorCode || t("txForm.alert.fxSaveFailed")}`,
+            tone: "error",
+            duration: 9000,
+          });
+        },
+      });
       return;
     }
 
@@ -3252,74 +3298,98 @@ export function TransactionFormModal({
     // 「最近使用」按这次保存用到的分类记：编辑旧记录时入账日期不会前移，只靠服务端
     // 按 TxRecord.date 的聚合永远进不了第一排，所以保存成功后本地再记一份。
     const savedCategoryId = String(formData.get("categoryId") ?? "").trim();
+    // 本地校验已经全部过完，剩下的只是写库。窗口先关：编辑的行靠乐观补丁立即变样，
+    // 新建的直接回到列表；落库 / 附件都在后台跑，失败再把弹窗原样打开（草稿一直没清）。
+    // 例外是「保存并再记一笔」——用户还要接着填，窗口不能消失。
+    const keepOpenForRepeat = submitModeRef.current === "repeat" && !editEntryId;
     setSubmitting(true);
-    // 乐观补丁命中时先关窗、让用户马上看到行已改好；落库被拒 / 抛错再把弹窗
-    // 原样打开，草稿不清 —— 关窗只是视觉上的，不能连用户输入一起丢。
-    let earlyClosed = false;
-    try {
-      const optimisticUpdate = editEntryId ? optimisticRowUpdate() : null;
-      const refreshDetail = editEntryId ? currentFinanceRefreshDetail() : null;
-      if (refreshDetail && optimisticUpdate) {
-        refreshDetail.editFields = optimisticUpdate.changedFields;
-        refreshDetail.rowEditPatch = optimisticUpdate.patch;
-      }
-      const savePromise = editEntryId
-        ? runDetailMutation({
-            entryId: editEntryId,
-            optimisticPatch: optimisticUpdate?.patch,
-            balanceContext: optimisticUpdate?.balanceContext,
-            persist: () => (editAction ?? action)(formData),
-          })
-        : action(formData);
-      // runDetailMutation applies its cache patch synchronously before returning
-      // the persistence promise, so safe edits can leave the dialog immediately.
-      if (refreshDetail && optimisticUpdate) {
-        setOpen(false);
-        earlyClosed = true;
-      }
-      const res = await savePromise;
-      if (!res.ok) {
-        if (earlyClosed) setOpen(true);
-        window.alert(res.error);
-        return;
-      }
-      const attachmentEntryId = editEntryId || res.data?.id || res.data?.cashEntryId || null;
-      if (attachmentEntryId && pendingAttachmentFiles.length > 0) {
-        try {
-          await uploadEntryAttachmentFiles(attachmentEntryId, pendingAttachmentFiles);
-          setPendingAttachmentFiles([]);
-        } catch (attachmentError) {
-          window.alert(t("attachments.saveAfterCreateFailed", {
-            reason: attachmentError instanceof Error ? attachmentError.message : t("attachments.uploadFailed"),
-          }));
-        }
-      }
-      if (requestId) {
-        window.dispatchEvent(
-          new CustomEvent(editEntryId ? "mmh:transaction:edit:success" : "mmh:create-transaction:success", { detail: { requestId } }),
-        );
-      }
-      recordRecentCategory(savedCategoryId);
-      invalidateCategoryUsage();
-      requestAnimationFrame(() => {
-        const detail = refreshDetail ?? currentFinanceRefreshDetail();
-        recordRecentAccounts(detail.accountIds ?? []);
-        dispatchFinanceDataChanged(detail);
-      });
-      if (submitModeRef.current === "repeat" && !editEntryId) {
-        repeatDraft();
-      } else {
-        setOpen(false);
-        resetDraft();
-      }
-    } catch (err) {
-      if (earlyClosed) setOpen(true);
-      const msg = err instanceof Error ? err.message : t("txForm.alert.saveFailed");
-      window.alert(msg);
-    } finally {
-      submitModeRef.current = "close";
-      setSubmitting(false);
+    if (!keepOpenForRepeat) setOpen(false);
+
+    const optimisticUpdate = editEntryId ? optimisticRowUpdate() : null;
+    const refreshDetail = editEntryId ? currentFinanceRefreshDetail() : null;
+    if (refreshDetail && optimisticUpdate) {
+      refreshDetail.editFields = optimisticUpdate.changedFields;
+      refreshDetail.rowEditPatch = optimisticUpdate.patch;
     }
+
+    let attachmentEntryId: string | null = null;
+    const steps: BackgroundCommitStep[] = [
+      {
+        label: t("liabilityShell.saving"),
+        run: async () => {
+          // runDetailMutation 同步打缓存补丁再返回落库 Promise，所以关窗时行已经是新的。
+          const res = editEntryId
+            ? await runDetailMutation({
+                entryId: editEntryId,
+                optimisticPatch: optimisticUpdate?.patch,
+                balanceContext: optimisticUpdate?.balanceContext,
+                persist: () => (editAction ?? action)(formData),
+              })
+            : await action(formData);
+          if (!res.ok) return { ok: false, error: res.error };
+          attachmentEntryId = editEntryId || res.data?.id || res.data?.cashEntryId || null;
+          return { ok: true };
+        },
+      },
+    ];
+    const attachmentFiles = pendingAttachmentFiles;
+    if (attachmentFiles.length > 0) {
+      steps.push({
+        label: t("attachments.uploading"),
+        run: async () => {
+          if (!attachmentEntryId) return { ok: true };
+          try {
+            await uploadEntryAttachmentFiles(attachmentEntryId, attachmentFiles);
+            setPendingAttachmentFiles([]);
+          } catch (attachmentError) {
+            // 记录已经落库了，附件失败只提示，不把整笔保存判成失败、也不重开弹窗。
+            showToast({
+              message: t("attachments.saveAfterCreateFailed", {
+                reason: attachmentError instanceof Error ? attachmentError.message : t("attachments.uploadFailed"),
+              }),
+              tone: "error",
+              duration: 9000,
+            });
+          }
+          return { ok: true };
+        },
+      });
+    }
+
+    runBackgroundCommit({
+      id: `transaction-save:${editEntryId ?? "new"}`,
+      title: editEntryId ? t("txForm.editEntry") : t("txForm.record"),
+      steps,
+      successLabel: t("backgroundTask.done"),
+      onSuccess: () => {
+        submitModeRef.current = "close";
+        setSubmitting(false);
+        if (requestId) {
+          window.dispatchEvent(
+            new CustomEvent(editEntryId ? "mmh:transaction:edit:success" : "mmh:create-transaction:success", { detail: { requestId } }),
+          );
+        }
+        recordRecentCategory(savedCategoryId);
+        invalidateCategoryUsage();
+        requestAnimationFrame(() => {
+          const detail = refreshDetail ?? currentFinanceRefreshDetail();
+          recordRecentAccounts(detail.accountIds ?? []);
+          dispatchFinanceDataChanged(detail);
+        });
+        if (keepOpenForRepeat) repeatDraft();
+        else resetDraft();
+      },
+      onFailure: (errorCode) => {
+        submitModeRef.current = "close";
+        setSubmitting(false);
+        if (!keepOpenForRepeat) setOpen(true);
+        showToast({
+          message: `${t("txForm.alert.saveFailed")}：${errorCode || t("txForm.alert.saveFailed")}`,
+          tone: "error",
+          duration: 9000,
+        });
+      },
+    });
   }
 
   return (
