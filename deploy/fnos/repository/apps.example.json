@@ -2,7 +2,7 @@
   "apps": [
     {
       "id": "mmh",
-      "name": "MMH",
+      "name": "MMH 记账",
       "display_name": "MMH 记账",
       "version": "0.1.96",
       "platform": "x86",
