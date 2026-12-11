@@ -1213,7 +1213,7 @@ export function BasicDetailPanel({
    * 范围怎么改都在本地裁、翻到第几页都在本地切，一次请求都不发。
    * 只有当窗口内的行还没到齐（刚进页面那一两秒）时才退回按页取一次。
    */
-  const readCachedDetailPage = useCallback((pageNo: number, size: number): DetailPagePayload | null => {
+  const readCachedDetailPage = useCallback((pageNo: number, size: number): (DetailPagePayload & { complete: boolean }) | null => {
     const snapshot = peekDetailAll<DetailEntry>(detailAllKey);
     if (!snapshot || snapshot.entries.length === 0) return null;
     if (!detailCacheCoversWindow(snapshot, detailAllRangeKey)) return null;
@@ -1223,7 +1223,7 @@ export function BasicDetailPanel({
     const start = (pageNo - 1) * size;
     // 页码落在还没拉回来的那一段：交给按页取数兜底，别显示空页。
     if (start >= windowed.length && windowed.length > 0) return null;
-    return { entries: windowed.slice(start, start + size), totalCount: windowed.length };
+    return { entries: windowed.slice(start, start + size), totalCount: windowed.length, complete: snapshot.done };
   }, [detailAllKey, detailAllRangeKey, openingBalancePending, scopeEntriesOf]);
 
   /**
@@ -1321,7 +1321,11 @@ export function BasicDetailPanel({
       }
       locatingDateRef.current = false;
       setIsPageLoading(false);
-      if (!revalidateCached) return;
+      // 整份缓存已经到齐：这一页就是从「本视图的全部行」里切出来的，没有任何东西
+      // 需要向服务端校正。再打一次同一口径的分页查询，等于把刚省下的整表 CTE
+      // 原样补回去（实测切回「全部收支」会连发 3 次），而这正是「复用缓存」要避免的。
+      // 没到齐（只有前几块）时才照旧 revalidate，缺的那段仍由服务端补。
+      if (!revalidateCached || cached.complete) return;
     }
     const params = new URLSearchParams({
       accountId,
@@ -1998,8 +2002,8 @@ export function BasicDetailPanel({
       }
 
       // 保存前已经把可见行与各作用域缓存就地改过。要不要再取数，只看判定表：
-      //   - 行没换位置、没可能进出结果集 → 一行都不用取（改金额 / 改备注 / 改分类…）；
-      //   - 改日期 / 改账户 / 改类型 → 结构档，按影响域作废缓存重取；
+      //   - 行没换位置、没可能进出结果集 → 一行都不用取（改金额 / 改类型 / 改备注 / 改分类…）；
+      //   - 改日期 / 改账户 → 结构档，按影响域作废缓存重取；
       //   - 转账只改对方账户 → 当前视图留补丁，丢掉对方账户那份旧列表。
       // 判定表在 src/lib/entry-edit-refresh.ts，与编辑窗共用同一份口径。
       const patchedLocally = editPlan !== null && editPlan.refetch === "none";

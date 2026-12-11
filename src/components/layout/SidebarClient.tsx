@@ -71,7 +71,8 @@ import { sortByAccountUsage, useAccountUsage } from "@/lib/client/recentAccounts
 import { accountUsageScore } from "@/lib/account-usage-score";
 import { UndoLastOperationButton } from "@/components/UndoLastOperationButton";
 import { getInvestmentAccountView, resolveLoanType } from "@/lib/account-kind-utils";
-import { hasCompletedAccountDetailCache } from "@/lib/client/detail-all-store";
+import { hasCompletedDetailCacheForScope } from "@/lib/client/detail-all-store";
+import { ALL_CASH_DETAIL_SCOPE_ID } from "@/lib/all-cash-entries";
 import { FIXED_ASSET_TYPES } from "@/lib/fixed-asset";
 import { LOAN_TYPES, type LoanTypeValue } from "@/lib/loan-type";
 import { dispatchFirstUseGuideOpen } from "@/lib/client/onboardingGuide";
@@ -1507,11 +1508,37 @@ export function SidebarClient({
       || event.altKey
       || !item.id
       || item.id === selectedAccountId
-      || item.kind === "ewallet"
     ) return;
 
     const target = new URL(href, window.location.href);
-    if (target.searchParams.get("view") !== "detail" || !hasCompletedAccountDetailCache(item.id)) return;
+    // 认显示口径后缀：绑货基的钱包默认关「收益」，缓存 key 是 `<id>:hideIncome`，
+    // 按裸 id 查会永远判成没缓存 —— 那正是这条快路径以前把 ewallet 整个排除掉的原因。
+    if (target.searchParams.get("view") !== "detail" || !hasCompletedDetailCacheForScope(item.id)) return;
+    target.searchParams.set("_detailCache", "1");
+    event.preventDefault();
+    router.push(withoutBasePath(`${target.pathname}${target.search}${target.hash}`), { scroll: false });
+  }
+
+  /**
+   * 「全部收支记录」也走同一套缓存快路径。
+   *
+   * 这份视图的首屏要服务端在几万行的账本上重算一遍分页 CTE（实测 2.7s），而客户端
+   * 模块缓存里往往已经握着整份（用户刚从这份视图切走）——那次 RSC 查询纯粹是白等：
+   * 路由切过去以后表格立刻就被缓存快照替换掉。所以整份到齐时带上 `_detailCache=1`，
+   * 让 RSC 跳过明细查询，切视图立刻完成；数据由客户端缓存直接铺，再后台校正。
+   */
+  function handleAllCashClick(event: ReactMouseEvent<HTMLAnchorElement>, href: string) {
+    if (
+      event.defaultPrevented
+      || event.button !== 0
+      || event.metaKey
+      || event.ctrlKey
+      || event.shiftKey
+      || event.altKey
+      || selectedView === "allcash"
+    ) return;
+    if (!hasCompletedDetailCacheForScope(ALL_CASH_DETAIL_SCOPE_ID)) return;
+    const target = new URL(href, window.location.href);
     target.searchParams.set("_detailCache", "1");
     event.preventDefault();
     router.push(withoutBasePath(`${target.pathname}${target.search}${target.hash}`), { scroll: false });
@@ -1744,7 +1771,7 @@ export function SidebarClient({
             <LayoutDashboard size={18} />
           </Link>
           {showAllCashEntries ? (
-            <Link href="/?view=allcash" className={collapsedNavCls(pathname === "/" && selectedView === "allcash")} {...hintProps("sidebar:collapsed-allcash", t("nav.allCashEntries"))}>
+            <Link href="/?view=allcash" onClick={(event) => handleAllCashClick(event, "/?view=allcash")} className={collapsedNavCls(pathname === "/" && selectedView === "allcash")} {...hintProps("sidebar:collapsed-allcash", t("nav.allCashEntries"))}>
               <List size={18} />
             </Link>
           ) : null}
@@ -1873,7 +1900,7 @@ export function SidebarClient({
               <span className="font-medium">{t("nav.overview")}</span>
             </Link>
             {showAllCashEntries ? (
-              <Link href="/?view=allcash" className={navItemCls("/?view=allcash", pathname === "/" && selectedView === "allcash")}>
+              <Link href="/?view=allcash" onClick={(event) => handleAllCashClick(event, "/?view=allcash")} className={navItemCls("/?view=allcash", pathname === "/" && selectedView === "allcash")}>
                 <List size={18} />
                 <span className="font-medium">{t("nav.allCashEntries")}</span>
               </Link>

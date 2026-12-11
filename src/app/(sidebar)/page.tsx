@@ -765,11 +765,17 @@ export default async function Home({
   const canServerLoadDetailExport =
     needsDetailEntries &&
     ((view === "detail" && !!accountId) || (isAllCashView && cashLedgerAccountIds.length > 0));
-  // Sidebar may opt into the browser's completed account snapshot. In that case
+  // Sidebar may opt into the browser's completed snapshot. In that case
   // the client will render cached rows and revalidate them, so repeating the
   // full-ledger page query here only delays the route transition.
+  // 「全部收支记录」同理：那份整份缓存在模块仓库里，RSC 再跑一遍几万行的分页
+  // CTE 只是让路由切换多等 2-3 秒（实测 2.7s），客户端随后就用缓存把表格换掉了。
+  // 「全部」模式也认这个提示：行本来就不从 RSC 取（由客户端分块补齐），
+  // 服务端那页查询对它是纯浪费。
   const useClientDetailCache =
-    params?._detailCache === "1" && view === "detail" && !!accountId && usePagedDetailEntries && !detailAll;
+    params?._detailCache === "1" &&
+    ((view === "detail" && !!accountId) || (isAllCashView && cashLedgerAccountIds.length > 0)) &&
+    usePagedDetailEntries;
   // 明细的默认观测窗口：`设置 → 显示 → 明细默认观测窗口`（年，0 = 不限）。
   // 这不是 URL 筛选，但必须**在服务端就算进查询**：首屏那一页、`共 N 条`、页码
   // 总数都要是范围口径，否则 chip 说「近 3 年」、表头却报全量 4 万多条，进「全部」
