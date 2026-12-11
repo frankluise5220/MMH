@@ -48,6 +48,10 @@ import { readAccountDisplaySettings } from "@/lib/client/account-display-setting
 import { getAccountDropdownGroupByPreference } from "@/lib/client/appPreferences";
 import { restrictAccountsByType } from "@/lib/client/account-dropdown-filter";
 
+/** 净值回填轮询间隔与上限：3s 一次、最多 8 次（~24s）覆盖服务端 20s 后台抓取预算。 */
+const NAV_BACKFILL_RETRY_MS = NAV_BACKFILL_DELAYS_MS[0];
+const NAV_BACKFILL_MAX_POLLS = 8;
+
 export type FundImportDialogContext = {
   fundAccountId?: string;
   fundAccount?: string;
@@ -736,6 +740,8 @@ export function FundImportPreviewDialog({ open, file, context, tabs = null, sour
   const [bookAccounts, setBookAccounts] = useState<FundPreviewAccount[]>([]);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [uploading, setUploading] = useState(false);
+  /** 本地无净值、后台正从公开净值 API 批量抓取中：顶部提示用户，抓完自动收起。 */
+  const [navFetching, setNavFetching] = useState(false);
   // 局部行重算进行中：不整表刷新，仅禁用编辑，保持表格渲染不动
   const [rowPatching, setRowPatching] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -966,9 +972,12 @@ export function FundImportPreviewDialog({ open, file, context, tabs = null, sour
 
   // —— 净值异步回填 ——
   // 服务端预览最多等 1.2s 抓净值就先返回明细，剩下的继续后台抓（用户 2026-10-30：
-  // 「明细要 1 秒内出来」）。这里在 3s / 9s 各静默问一次，只补「还没有净值」的行：
-  // 不动勾选、不动用户已经改过的行、不改用户手填的净值/份额。
+  // 「明细要 1 秒内出来」）。本地没有净值时服务端会按基金一次性从网络公开服务 API
+  // 批量抓取、写回本地库；这段时间顶部用 navFetching 明确提示用户（用户 2026-12-10）。
+  // 回填只补「还没有净值」的行：不动勾选、不动用户已经改过的行、不改用户手填的净值/份额。
   const navBackfillTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  /** 已续轮询次数：服务端后台抓取预算 20s，封顶避免接口异常时无限轮询。 */
+  const navFetchPollsRef = useRef(0);
   const lastPreviewRequestRef = useRef<FundImportUploadItem[] | null>(null);
   // 回填要按「用户此刻的输入」重算：单元格编辑只更新 uploadItems（局部重预览），
   // lastPreviewRequestRef 停在上一次整表预览的原始数据上，拿它回填会把用户刚改的
@@ -979,13 +988,17 @@ export function FundImportPreviewDialog({ open, file, context, tabs = null, sour
   const clearNavBackfillTimers = useCallback(() => {
     for (const timer of navBackfillTimersRef.current) clearTimeout(timer);
     navBackfillTimersRef.current = [];
+    navFetchPollsRef.current = 0;
   }, []);
 
   const runNavBackfill = useCallback(async () => {
     const sourceItems = uploadItemsRef.current.length > 0
       ? uploadItemsRef.current
       : lastPreviewRequestRef.current;
-    if (!open || !sourceItems || sourceItems.length === 0) return;
+    if (!open || !sourceItems || sourceItems.length === 0) {
+      setNavFetching(false);
+      return;
+    }
     try {
       const res = await fetch("/api/v1/fund/import", {
         method: "POST",
@@ -997,11 +1010,26 @@ export function FundImportPreviewDialog({ open, file, context, tabs = null, sour
           ...(autoCreateInstitutionAccounts ? { createInstitutionAccounts: true } : {}),
         }),
       });
-      const data = await res.json().catch(() => null) as { ok?: boolean; items?: FundImportPreviewItem[] } | null;
-      if (!res.ok || !data?.ok || !Array.isArray(data.items)) return;
+      const data = await res.json().catch(() => null) as {
+        ok?: boolean; items?: FundImportPreviewItem[]; navPending?: boolean; navMissingCount?: number;
+      } | null;
+      if (!res.ok || !data?.ok || !Array.isArray(data.items)) {
+        setNavFetching(false);
+        return;
+      }
       setPreviewItems((prev) => mergeNavBackfillRows(prev, data.items!));
+      // 后台还在抓净值就保持提示并续问；抓完（或只是当天确实没有净值）就收起提示。
+      if (data.navPending === true && navFetchPollsRef.current < NAV_BACKFILL_MAX_POLLS) {
+        navFetchPollsRef.current += 1;
+        navBackfillTimersRef.current.push(
+          setTimeout(() => { void runNavBackfill(); }, NAV_BACKFILL_RETRY_MS),
+        );
+      } else {
+        setNavFetching(false);
+      }
     } catch {
-      // 回填是静默优化：失败就保持空白，用户仍可手填
+      // 回填是静默优化：失败就收起提示、保持空白，用户仍可手填
+      setNavFetching(false);
     }
   }, [autoCreateInstitutionAccounts, open, requestContext]);
 
@@ -1032,18 +1060,22 @@ export function FundImportPreviewDialog({ open, file, context, tabs = null, sour
         : selectableIndexes(data.items!));
       setDebugMessage(null);
       setMessage(null);
-      // 明细已经出来了；还有净值在路上就排两次静默回填。
+      // 明细已经出来了；还有净值在路上就亮提示并排回填（后台仍在批量抓取）。
       lastPreviewRequestRef.current = sourceItems;
       clearNavBackfillTimers();
+      const navPending = data.navPending === true;
+      setNavFetching(navPending);
       if (shouldBackfillNav(data.navMissingCount)) {
-        for (const delay of NAV_BACKFILL_DELAYS_MS) {
-          navBackfillTimersRef.current.push(setTimeout(() => { void runNavBackfill(); }, delay));
-        }
+        // 单链轮询：首轮尽早补，之后由 navPending 决定是否续问，避免多条定时器叠加放大请求。
+        navBackfillTimersRef.current.push(
+          setTimeout(() => { void runNavBackfill(); }, NAV_BACKFILL_DELAYS_MS[0]),
+        );
       }
       return true;
     } catch (error) {
       setPreviewItems([]);
       setSelected(new Set());
+      setNavFetching(false);
       const reason = error instanceof Error ? error.message : String(error);
       setDebugMessage(formatText(t, "batchImport.readFailedDebug", { reason: reason || t("batchImport.unknownError"), fileInfo: fileInfo || "" }));
       setMessage(formatText(t, "batchImport.readFailedMessage", { reason: reason || t("batchImport.unknownError") }));
@@ -1241,6 +1273,7 @@ export function FundImportPreviewDialog({ open, file, context, tabs = null, sour
       setSelected(new Set());
       setUploading(false);
       setImporting(false);
+      setNavFetching(false);
       setMessage(null);
       setDebugMessage(null);
       setEditingCell(null);
@@ -1826,6 +1859,12 @@ export function FundImportPreviewDialog({ open, file, context, tabs = null, sour
         {message ? (
           <div className="shrink-0 border-b border-blue-100 bg-blue-50 px-4 py-2 text-sm text-blue-700">
             {message}
+          </div>
+        ) : null}
+        {navFetching ? (
+          <div className="flex shrink-0 items-center gap-2 border-b border-sky-100 bg-sky-50 px-4 py-2 text-sm text-sky-800">
+            <span className="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-sky-300 border-t-sky-600" aria-hidden="true" />
+            <span>{t("batchImport.fundNavFetching")}</span>
           </div>
         ) : null}
         {importProgress && importProgress.total > 0 ? (
