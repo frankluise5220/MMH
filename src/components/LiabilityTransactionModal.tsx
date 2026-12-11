@@ -22,8 +22,9 @@ import { EntryModalShell } from "@/components/EntryModalShell";
 import { EntryConvertHeaderAction } from "@/components/EntryConvertHeaderAction";
 import type { FolderTabsCardItem } from "@/components/FolderTabsCard";
 import { dispatchFinanceDataChanged } from "@/lib/client/refresh";
+import { runBackgroundCommit } from "@/lib/client/background-commit";
 import { isEntryConversionRequest } from "@/lib/client/entry-conversion";
-import { showConfirmDialog } from "@/lib/client/confirm-dialog";
+import { showConfirmDialog, showToast } from "@/lib/client/confirm-dialog";
 import { formatDateUtc as formatDateInput, parseDateInputToUtc as dateInputToUtcDate } from "@/lib/date-utils";
 import { formatAmountDraft } from "@/lib/format";
 import {
@@ -1602,78 +1603,109 @@ export function LiabilityTransactionModal({
     }
 
     setSubmitting(true);
-    try {
-      const res = await action(formData);
-      if (!res.ok) {
-        window.alert(getLiabilityActionErrorMessage(res.error));
-        return;
-      }
-      if (res.warning) {
-        window.alert(res.warning);
-      }
-      if (res.recalculateAfterSave) {
-        const recalcResponse = await fetch("/api/v1/loan-repayment/recalculate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(res.recalculateAfterSave),
-        });
-        const recalcData = await recalcResponse.json().catch(() => null);
-        if (!recalcResponse.ok || !recalcData?.ok) {
-          window.alert(recalcData?.error || t("liabilityTx.alert.recalcFailedPrepay"));
-        } else {
-          window.alert(formatLoanRecalculateSuccessMessage(recalcData.data));
-        }
-      }
-      if (shouldPromptPrincipalRecalculation) {
-        const accepted = await showConfirmDialog({
-          title: t("liabilityTx.principalEdit.title"),
-          message: [
-            t("liabilityTx.principalEdit.message1"),
-            t("liabilityTx.principalEdit.message2", { date: editRecalculateStartDate }),
-            t("liabilityTx.principalEdit.message3"),
-          ].join("\n"),
-        });
-        if (accepted) {
-          const recalcResponse = await fetch("/api/v1/loan-repayment/recalculate", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              accountId: liabilityAccountId,
-              startDate: editRecalculateStartDate,
-            }),
-          });
-          const recalcData = await recalcResponse.json().catch(() => null);
-          if (!recalcResponse.ok || !recalcData?.ok) {
-            window.alert(recalcData?.error || t("liabilityTx.alert.recalcFailedPrincipal"));
-          } else {
-            window.alert(formatLoanRecalculateSuccessMessage(recalcData.data));
-          }
-        }
-      }
-      recordRecentAccounts([cashAccountId, fixedAssetAccountId]);
-      dispatchFinanceDataChanged({ reason: "liability-save" });
-      // 「转换交易」靠 requestId 把这次新建和原记录串起来（见 lib/client/entry-conversion.ts）。
-      if (!editingEntryId && requestId) {
-        window.dispatchEvent(new CustomEvent("mmh:settlement:create:success", { detail: { requestId } }));
-        setRequestId(null);
-        setConversionEntry(false);
-      }
-      if (keepAdding) {
-        // 保存并再记一笔：账户、利率、还款方式、日期保留，只清本笔金额类字段
-        setPrincipal("");
-        setInterest("");
-        setPenalty("");
-        setPrepayTotal("");
-      } else {
-        setOpen(false);
-        setHistoryConfirmOpen(false);
-        resetDraft();
-      }
-    } catch (error) {
-      window.alert(error instanceof Error ? error.message : t("liabilityTx.alert.saveFailed"));
-    } finally {
+    // 「保存并再记一笔」留着窗口；其余先在本地校验通过后关窗，写库 / 重算 / 附件都在后台，
+    // 失败再原样重开（草稿不清）。
+    if (!keepAdding) {
+      setOpen(false);
       setSubmitting(false);
     }
+    let savedResult: Extract<Awaited<ReturnType<typeof action>>, { ok: true }> | null = null;
+    runBackgroundCommit({
+      id: `liability-save:${editingEntryId ?? "new"}`,
+      title: editingEntryId
+        ? (isLoanDialog ? t("liabilityTx.editLoan") : t("liabilityTx.editRepayment"))
+        : isLoanDialog ? t("liabilityTx.loanTitle") : t("liabilityTx.title"),
+      steps: [
+        {
+          label: t("liabilityShell.saving"),
+          run: async () => {
+            const res = await action(formData);
+            if (!res.ok) return { ok: false, error: getLiabilityActionErrorMessage(res.error) };
+            savedResult = res;
+            return { ok: true };
+          },
+        },
+      ],
+      successLabel: t("backgroundTask.done"),
+      onSuccess: () => {
+        setSubmitting(false);
+        if (savedResult?.warning) {
+          showToast({ message: savedResult.warning, tone: "error", duration: 9000 });
+        }
+        const recalculateAfterSave = savedResult?.recalculateAfterSave;
+        if (recalculateAfterSave) {
+          void (async () => {
+            const recalcResponse = await fetch("/api/v1/loan-repayment/recalculate", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(recalculateAfterSave),
+            });
+            const recalcData = await recalcResponse.json().catch(() => null);
+            if (!recalcResponse.ok || !recalcData?.ok) {
+              showToast({ message: recalcData?.error || t("liabilityTx.alert.recalcFailedPrepay"), tone: "error", duration: 9000 });
+            } else {
+              showToast({ message: formatLoanRecalculateSuccessMessage(recalcData.data) });
+            }
+            dispatchFinanceDataChanged({ reason: "liability-recalculate" });
+          })();
+        }
+        if (shouldPromptPrincipalRecalculation) {
+          void (async () => {
+            const accepted = await showConfirmDialog({
+              title: t("liabilityTx.principalEdit.title"),
+              message: [
+                t("liabilityTx.principalEdit.message1"),
+                t("liabilityTx.principalEdit.message2", { date: editRecalculateStartDate }),
+                t("liabilityTx.principalEdit.message3"),
+              ].join("\n"),
+            });
+            if (!accepted) return;
+            const recalcResponse = await fetch("/api/v1/loan-repayment/recalculate", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                accountId: liabilityAccountId,
+                startDate: editRecalculateStartDate,
+              }),
+            });
+            const recalcData = await recalcResponse.json().catch(() => null);
+            if (!recalcResponse.ok || !recalcData?.ok) {
+              showToast({ message: recalcData?.error || t("liabilityTx.alert.recalcFailedPrincipal"), tone: "error", duration: 9000 });
+            } else {
+              showToast({ message: formatLoanRecalculateSuccessMessage(recalcData.data) });
+            }
+            dispatchFinanceDataChanged({ reason: "liability-recalculate" });
+          })();
+        }
+        recordRecentAccounts([cashAccountId, fixedAssetAccountId]);
+        dispatchFinanceDataChanged({ reason: "liability-save" });
+        // 「转换交易」靠 requestId 把这次新建和原记录串起来（见 lib/client/entry-conversion.ts）。
+        if (!editingEntryId && requestId) {
+          window.dispatchEvent(new CustomEvent("mmh:settlement:create:success", { detail: { requestId } }));
+          setRequestId(null);
+          setConversionEntry(false);
+        }
+        if (keepAdding) {
+          // 保存并再记一笔：账户、利率、还款方式、日期保留，只清本笔金额类字段
+          setPrincipal("");
+          setInterest("");
+          setPenalty("");
+          setPrepayTotal("");
+        } else {
+          setHistoryConfirmOpen(false);
+          resetDraft();
+        }
+      },
+      onFailure: (errorCode) => {
+        setSubmitting(false);
+        if (!keepAdding) setOpen(true);
+        showToast({
+          message: `${t("liabilityTx.alert.saveFailed")}：${errorCode || t("liabilityTx.alert.saveFailed")}`,
+          tone: "error",
+          duration: 9000,
+        });
+      },
+    });
   }
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {

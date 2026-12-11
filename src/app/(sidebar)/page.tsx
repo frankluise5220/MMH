@@ -58,6 +58,7 @@ import { computeDepositCashValueByAccount } from "@/lib/server/deposit-lot-balan
 import { computeDepositNonCertificateBalances, getMaintainedAccountBalances } from "@/lib/server/account-balance";
 import { resolveStockFundingAccount } from "@/lib/server/brokerage-cash-account";
 import { computeLiabilityDisplaySummary } from "@/lib/server/liability-display-summary";
+import { loadLiabilityDbChain, type LiabilityDbChain } from "@/lib/server/liability-db-chain";
 import {
   applyLiabilityRowEntryMetrics,
   buildLiabilityDetailEntriesViewData,
@@ -187,20 +188,12 @@ const INVEST_FAMILY_VIEWS = new Set<string>([
   "investwealth",
   "investbond",
   "investstock",
+  "investexchange",
   "investproperty",
 ]);
 
 
 
-
-function parseMortgageLprDiscountFromText(value?: string | null) {
-  const text = String(value ?? "").trim();
-  if (!text) return null;
-  const match = text.match(/LPR\s*折扣\s*[：:]\s*([0-9]+(?:\.[0-9]+)?)/i);
-  if (!match?.[1]) return null;
-  const discount = Number(match[1]);
-  return Number.isFinite(discount) && discount > 0 ? discount : null;
-}
 
 type AccountQuickEditSource = {
   id: string;
@@ -702,6 +695,17 @@ export default async function Home({
       : EMPTY_CREDIT_BILL_ENTRY_CHANNEL;
 
   const hid = { householdId };
+
+  // 往来款/贷款视图的 DB 链（还款计划、LPR 折扣流水、全部负债流水、标签、报销关联）
+  // 只依赖 accounts + householdId，与余额计算互不依赖。提前并发启动，让这几段查询与
+  // getMaintainedAccountBalances 等并行执行——此前它们全部串行叠在余额之后，是切换
+  // 往来对象时服务端耗时的大头；在负债段（liabilityAccounts 附近）await 回来。
+  // 查询本体在 src/lib/server/liability-db-chain.ts，与 /api/v1/liability/detail 共用同一口径。
+  const liabilityDbChainPromise: Promise<LiabilityDbChain | null> =
+    view === "liability" ? loadLiabilityDbChain({ householdId, accounts }) : Promise.resolve(null);
+  // 链在后台并发执行；若中途失败而主流程尚未 await 到它，先标记已处理，避免误报 unhandledRejection。
+  liabilityDbChainPromise.catch(() => {});
+
   const where = isAllCashView
     ? cashLedgerAccountIds.length > 0
       ? {
@@ -1781,67 +1785,15 @@ export default async function Home({
 
   const liabilityAccounts = accounts.filter((account) => isLoanOrSettlementAccountKind(account.kind) && account.isActive);
   const liabilityAccountEditData = liabilityAccounts.map(toAccountQuickEditValue);
-  const loanRepaymentPlans =
-    view === "liability" && liabilityAccounts.length > 0
-      ? await prisma.regularInvestPlan.findMany({
-          where: {
-            ...hid,
-            accountId: { in: liabilityAccounts.map((account) => account.id) },
-            fundCode: "loan_repayment",
-            status: { in: [RegularInvestStatus.active, RegularInvestStatus.paused] },
-          },
-          select: {
-            id: true,
-            accountId: true,
-            amount: true,
-            intervalUnit: true,
-            intervalValue: true,
-            executionDay: true,
-            memo: true,
-            startDate: true,
-            nextRunDate: true,
-            lastRunDate: true,
-            cashAccountId: true,
-            totalRuns: true,
-            executedRuns: true,
-            status: true,
-          },
-          orderBy: [{ status: "asc" }, { nextRunDate: "asc" }],
-        })
-      : [];
+  const liabilityDbChain = await liabilityDbChainPromise;
+  const loanRepaymentPlans = liabilityDbChain?.loanRepaymentPlans ?? [];
   const loanRateAdjustmentsByAccountId =
-    view === "liability" && loanRepaymentPlans.length > 0
-      ? await listLoanRateAdjustmentsByAccountIds({
-          householdId,
-          accountIds: loanRepaymentPlans.map((plan) => plan.accountId),
-        })
-      : new Map<string, Array<{ effectiveDate: string; annualRate: number }>>();
-  const liabilityBorrowLprDiscountEntries =
-    view === "liability" && liabilityAccounts.length > 0
-      ? await prisma.txRecord.findMany({
-          where: {
-            deletedAt: null,
-            ...hid,
-            source: { in: ["liability_borrow_in", "liability_financed_purchase"] },
-            accountId: { in: liabilityAccounts.map((account) => account.id) },
-          },
-          select: { accountId: true, date: true, note: true, toNote: true },
-          orderBy: [{ date: "desc" }, { createdAt: "desc" }],
-        })
-      : [];
-  const liabilityBorrowLprDiscountByAccountId = new Map<string, number>();
-  const liabilityBorrowStartDateByAccountId = new Map<string, string>();
-  for (const entry of liabilityBorrowLprDiscountEntries) {
-    const discount = parseMortgageLprDiscountFromText(entry.note) ?? parseMortgageLprDiscountFromText(entry.toNote);
-    if (discount != null && !liabilityBorrowLprDiscountByAccountId.has(entry.accountId)) {
-      liabilityBorrowLprDiscountByAccountId.set(entry.accountId, discount);
-    }
-    const dateKey = formatDateUtc(entry.date);
-    const existingDate = liabilityBorrowStartDateByAccountId.get(entry.accountId);
-    if (!existingDate || dateKey < existingDate) {
-      liabilityBorrowStartDateByAccountId.set(entry.accountId, dateKey);
-    }
-  }
+    liabilityDbChain?.loanRateAdjustmentsByAccountId
+    ?? new Map<string, Array<{ effectiveDate: string; annualRate: number }>>();
+  const liabilityBorrowLprDiscountByAccountId =
+    liabilityDbChain?.liabilityBorrowLprDiscountByAccountId ?? new Map<string, number>();
+  const liabilityBorrowStartDateByAccountId =
+    liabilityDbChain?.liabilityBorrowStartDateByAccountId ?? new Map<string, string>();
   const loanRepaymentPlanByAccountId = new Map<string, (typeof loanRepaymentPlans)[number]>();
   const loanAutoDebitPlanByAccountId = new Map<string, (typeof loanRepaymentPlans)[number]>();
   for (const plan of loanRepaymentPlans) {
@@ -1923,92 +1875,27 @@ export default async function Home({
     timeZone: await getRequestTimeZone(),
   });
 
-  const loanRepaymentPlanIds = loanRepaymentPlans.map((plan) => plan.id);
-  const liabilityEntriesRaw =
-    view === "liability" && liabilityAccounts.length > 0
-      ? await prisma.txRecord.findMany({
-          where: {
-            deletedAt: null,
-            ...hid,
-            OR: [
-              { accountId: { in: liabilityAccounts.map((account) => account.id) } },
-              { toAccountId: { in: liabilityAccounts.map((account) => account.id) } },
-              ...(loanRepaymentPlanIds.length > 0 ? [{ regularInvestPlanId: { in: loanRepaymentPlanIds } }] : []),
-            ],
-          },
-          select: {
-            id: true,
-            // 合并还款批次：同一次还款的几笔转账在「往来款 / 贷款」明细里折叠成一行。
-            transferGroupId: true,
-            date: true,
-            createdAt: true,
-            dayOrder: true,
-            type: true,
-            amount: true,
-            accountId: true,
-            toAccountId: true,
-            source: true,
-            categoryId: true,
-            categoryName: true,
-            counterpartyInstitutionId: true,
-            postedAt: true,
-            note: true,
-            toNote: true,
-            principalAmount: true,
-            interestAmount: true,
-            feeAmount: true,
-            voucherAmount: true,
-            reconciledBalance: true,
-            regularInvestPlanId: true,
-            installmentNo: true,
-            fundSubtype: true,
-            fundConfirmDate: true,
-            fundArrivalDate: true,
-            EntryTag: { select: { tagId: true } },
-          },
-          // 末位补 id：同一天、且 createdAt 相同的流水（批量导入/批量建账常见）
-          // 若不给出稳定的 tie-break，Postgres 的返回顺序会随执行计划变化，明细行序
-          // 就会和余额折叠顺序（compareDetailEntriesAsc）打架。口径与
-          // detail-entry-order 的降序比较器一致。
-          orderBy: [{ date: "desc" }, { createdAt: "desc" }, { id: "desc" }],
-          // 负债流水随自动扣款/账单逐月增长（默认账本已 4500+ 条），上限过低会按日期截断最老历史，
-          // 导致还款计划表早期期次「消失」（2026-09-14 实证：3000 条只覆盖到 2018-12，期次 1-19 不显示）。
-          take: 50000,
-        })
-      : [];
+  const liabilityEntriesRaw = liabilityDbChain?.liabilityEntriesRaw ?? [];
   // 往来明细的「标签」列与批量改标签要显示同一个名字：Tag 表很小，按账本一次取全。
   const liabilityTagNameById = new Map<string, string>();
-  if (liabilityEntriesRaw.length > 0) {
-    const liabilityTags = await prisma.tag.findMany({
-      where: readableTagWhere(householdId),
-      select: { id: true, name: true },
-    });
-    for (const tag of liabilityTags) liabilityTagNameById.set(tag.id, tag.name);
+  for (const tag of liabilityDbChain?.liabilityTags ?? []) {
+    liabilityTagNameById.set(tag.id, tag.name);
   }
   // 往来款明细要标出「这笔已被报销单关联」：关联表本身很小，按账本一次取全，
   // 避免拿 5 万条流水 id 去拼 IN 查询。
   const reimbursementLinkByEntryId = new Map<string, { id: string; title: string; stage: "submitted" | "approved" | "paid" }>();
-  if (liabilityEntriesRaw.length > 0) {
-    const reimbursementLinks = await prisma.reimbursementTransaction.findMany({
-      where: { Reimbursement: { ...hid, deletedAt: null } },
-      select: {
-        txRecordId: true,
-        Reimbursement: { select: { id: true, title: true, approvedAmount: true, paymentTxRecordId: true } },
-      },
+  for (const link of liabilityDbChain?.reimbursementLinks ?? []) {
+    // 三步进度与报销单生命周期一致：建单即「已填报」，审批金额确认即「已审核」，打款流水生成即「已回款」。
+    const stage = link.Reimbursement.paymentTxRecordId
+      ? "paid"
+      : link.Reimbursement.approvedAmount != null
+      ? "approved"
+      : "submitted";
+    reimbursementLinkByEntryId.set(link.txRecordId, {
+      id: link.Reimbursement.id,
+      title: link.Reimbursement.title,
+      stage,
     });
-    for (const link of reimbursementLinks) {
-      // 三步进度与报销单生命周期一致：建单即「已填报」，审批金额确认即「已审核」，打款流水生成即「已回款」。
-      const stage = link.Reimbursement.paymentTxRecordId
-        ? "paid"
-        : link.Reimbursement.approvedAmount != null
-        ? "approved"
-        : "submitted";
-      reimbursementLinkByEntryId.set(link.txRecordId, {
-        id: link.Reimbursement.id,
-        title: link.Reimbursement.title,
-        stage,
-      });
-    }
   }
   applyLiabilityRowEntryMetrics({
     liabilityRows,
@@ -3995,6 +3882,7 @@ export default async function Home({
                 objectName: row.objectName,
                 itemName: row.itemName,
                 accountId: row.accountId,
+                accountIds: row.accountIds,
                 institutionId: row.institutionId,
                 counterpartyId: row.counterpartyId,
                 counterpartyReimbursementEnabled: row.counterpartyReimbursementEnabled,
