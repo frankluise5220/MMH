@@ -10,6 +10,7 @@
  * database, so an agent and the Web UI always produce the same number.
  */
 import { NextRequest } from "next/server";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db/prisma";
 import { GET as accountsGET } from "@/app/api/v1/accounts/route";
 import { GET as categoryGET } from "@/app/api/v1/category/route";
@@ -17,6 +18,12 @@ import { GET as depositLotsGET } from "@/app/api/v1/deposit/lots/route";
 import { GET as bondLotsGET } from "@/app/api/v1/bond/lots/route";
 import { GET as shellDataGET } from "@/app/api/v1/fund/shell-data/route";
 import { GET as statisticsGET } from "@/app/api/v1/statistics/route";
+import { GET as overviewSummaryGET } from "@/app/api/v1/overview/summary/route";
+import { GET as stockHoldingsGET } from "@/app/api/v1/stocks/holdings/route";
+import {
+  DELETE as stockTransactionsDELETE,
+  POST as stockTransactionsPOST,
+} from "@/app/api/v1/stocks/transactions/route";
 import {
   DELETE as txDetailDELETE,
   GET as txDetailGET,
@@ -113,6 +120,37 @@ function idList(args: Record<string, unknown>, key: string): string[] | undefine
 }
 
 /**
+ * Allowed stock actions. The underlying handler silently falls back to `buy`
+ * for an unknown value, which would turn a typo into a purchase, so the MCP
+ * layer rejects anything outside this set before calling it.
+ */
+const STOCK_TRADE_ACTIONS = new Set([
+  "buy",
+  "sell",
+  "dividend",
+  "bonus_share",
+  "split_share",
+  "merge_share",
+  "fee_adjustment",
+  "tax_adjustment",
+  "tax_refund",
+]);
+
+/**
+ * Agent-facing action names mapped to the ledger's fund subtypes. `sell` is the
+ * agent-facing name for a redemption; the route only knows `redeem`.
+ */
+const FUND_ACTION_TO_SUBTYPE: Record<string, string> = {
+  buy: "buy",
+  sell: "redeem",
+  dividend_cash: "dividend_cash",
+  dividend_reinvest: "dividend_reinvest",
+  switch_in: "switch_in",
+  switch_out: "switch_out",
+  buy_failed: "buy_failed",
+};
+
+/**
  * Translate a user-facing name into the id the route handler requires.
  *
  * The underlying `POST /api/v1/transactions/detail` only accepts ids, but agents
@@ -157,6 +195,96 @@ async function resolveCategoryIdByName(
     throw new Error(`More than one category is named "${name}". Pass categoryId instead.`);
   }
   return rows[0].id;
+}
+
+type ResolvedAccount = { id: string; name: string };
+
+const ACCOUNT_CHOICE_SELECT = {
+  id: true,
+  name: true,
+  investProductType: true,
+  Institution: { select: { name: true } },
+} satisfies Prisma.AccountSelect;
+
+/**
+ * Resolve the account an investment tool should write to.
+ *
+ * Investment records must never land in a guessed account, so the rule is
+ * deterministic instead of prompt-dependent:
+ * - an explicit id wins, but must still match the expected account domain;
+ * - an explicit name must match exactly one account, otherwise the caller gets
+ *   AMBIGUOUS_ACCOUNT with the candidates to ask the user about;
+ * - with neither, a single matching account is used automatically and two or
+ *   more produce ACCOUNT_REQUIRED — the first one is never picked silently.
+ */
+async function resolveMcpAccount(params: {
+  ctx: McpToolContext;
+  id?: string;
+  name?: string;
+  label: string;
+  where: Prisma.AccountWhereInput;
+}): Promise<ResolvedAccount> {
+  const { ctx, label } = params;
+
+  if (params.id) {
+    const row = await prisma.account.findFirst({
+      where: { id: params.id, householdId: ctx.householdId, ...params.where },
+      select: { id: true, name: true },
+    });
+    if (!row) {
+      throw new Error(
+        `ACCOUNT_NOT_FOUND: no ${label} has id "${params.id}" in this ledger. Call mmh_list_accounts to check.`,
+      );
+    }
+    return row;
+  }
+
+  const candidates = await prisma.account.findMany({
+    where: {
+      householdId: ctx.householdId,
+      isActive: true,
+      isPlaceholder: { not: true },
+      isAggregate: false,
+      ...params.where,
+    },
+    select: ACCOUNT_CHOICE_SELECT,
+    orderBy: { name: "asc" },
+  });
+
+  const matches = params.name ? candidates.filter((row) => row.name === params.name) : candidates;
+  // Keep error payloads readable: a household can hold a hundred cash accounts,
+  // and the full list would crowd out the actual instruction.
+  const MAX_LISTED_CANDIDATES = 12;
+  const describe = (rows: typeof candidates) => {
+    const shown = rows.slice(0, MAX_LISTED_CANDIDATES);
+    const listed = shown
+      .map((row) => `${row.name} (id=${row.id}${row.Institution?.name ? `, ${row.Institution.name}` : ""})`)
+      .join("; ");
+    const rest = rows.length - shown.length;
+    return rest > 0 ? `${listed}; +${rest} more, call mmh_list_accounts` : listed;
+  };
+
+  if (params.name) {
+    if (matches.length === 1) return { id: matches[0].id, name: matches[0].name };
+    if (matches.length === 0) {
+      throw new Error(
+        `ACCOUNT_NOT_FOUND: no ${label} is named "${params.name}". Candidates: ${describe(candidates) || "none"}.`,
+      );
+    }
+    throw new Error(
+      `AMBIGUOUS_ACCOUNT: ${matches.length} ${label}s are named "${params.name}". ` +
+        `Ask the user which one, then pass accountId. Candidates: ${describe(matches)}.`,
+    );
+  }
+
+  if (matches.length === 1) return { id: matches[0].id, name: matches[0].name };
+  if (matches.length === 0) {
+    throw new Error(`ACCOUNT_REQUIRED: this ledger has no ${label}. Create one in the Web UI first.`);
+  }
+  throw new Error(
+    `ACCOUNT_REQUIRED: ${matches.length} ${label}s match. Ask the user which one, then pass accountId or accountName. ` +
+      `Candidates: ${describe(matches)}.`,
+  );
 }
 
 export const MCP_TOOLS: McpTool[] = [
@@ -616,6 +744,350 @@ export const MCP_TOOLS: McpTool[] = [
         method: "DELETE",
         query: { id: str(args, "id") },
       });
+    },
+  },
+  {
+    name: "mmh_get_net_worth",
+    title: "Net worth overview",
+    write: false,
+    description: [
+      "Dashboard overview of the whole ledger, computed server-side and identical to the Web home page.",
+      "Every total is converted to the household base currency; accounts whose currency has no rate are",
+      "left out of the totals and listed in missingFxCurrencies instead of being counted 1:1.",
+      "netWorth = daily accounts + investment market value + fixed assets + insurance assets.",
+      "Also returns this month's income / expense, credit-card used and limit totals, asset distribution,",
+      "top investment positions and the investment cost / floating P&L.",
+      "Per-account balances are not repeated here; use mmh_list_accounts for the row-level list.",
+    ].join("\n"),
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+    async invoke(_args, ctx) {
+      const result = (await callRoute(overviewSummaryGET, ctx, "/api/v1/overview/summary")) as {
+        data?: Record<string, unknown>;
+      };
+      const data = result.data ?? {};
+      return {
+        ok: true,
+        data: {
+          netWorth: data.netWorth,
+          dailyNetWorth: data.dailyNetWorth,
+          investmentMarketValue: data.investmentMarketValue,
+          investmentCost: data.investmentCost,
+          investmentFloatingPnL: data.investmentFloatingPnL,
+          investmentFloatingPnLRate: data.investmentFloatingPnLRate,
+          fixedAssetMarketValue: data.fixedAssetMarketValue,
+          fixedAssetCost: data.fixedAssetCost,
+          fixedAssetFloatingPnL: data.fixedAssetFloatingPnL,
+          insuranceAsset: data.insuranceAsset,
+          monthIncome: data.monthIncome,
+          monthExpense: data.monthExpense,
+          creditUsedTotal: data.creditUsedTotal,
+          creditLimitTotal: data.creditLimitTotal,
+          creditAvailableTotal: data.creditAvailableTotal,
+          creditCurrentBillTotal: data.creditCurrentBillTotal,
+          dailyAssetDistribution: data.dailyAssetDistribution,
+          topPositions: data.topPositions,
+          baseCurrency: data.baseCurrency,
+          missingFxCurrencies: data.missingFxCurrencies,
+        },
+      };
+    },
+  },
+
+  {
+    name: "mmh_list_stock_holdings",
+    title: "Stock holdings",
+    write: false,
+    description: [
+      "List holdings of one stock account with quantity, cost and floating profit / loss, computed",
+      "server-side from the account's transactions. Never rebuild a position from raw trades yourself.",
+      "includeZero also returns positions already sold out (all zero rows), which is what dividend and",
+      "dividend-tax entry needs. tradeDate returns the position as of that date instead of today.",
+      "Rows carry security id, market, stock code, name, quantity, cost, market price, market value and",
+      "floating P&L; the response also carries totalMarketValue, totalCost and floatingPnL for the account.",
+      "Account selection: pass accountId or accountName. With neither, a single stock account is used;",
+      "two or more return ACCOUNT_REQUIRED with the candidates instead of picking one silently.",
+    ].join("\n"),
+    inputSchema: {
+      type: "object",
+      properties: {
+        accountId: { type: "string", description: "Stock investment account id" },
+        accountName: { type: "string", description: "Exact stock account name; alternative to accountId" },
+        includeZero: { type: "boolean", default: false, description: "Include positions already reduced to zero" },
+        tradeDate: { type: "string", description: "YYYY-MM-DD; return holdings as of this date" },
+      },
+      additionalProperties: false,
+    },
+    async invoke(args, ctx) {
+      const account = await resolveMcpAccount({
+        ctx,
+        id: str(args, "accountId"),
+        name: str(args, "accountName"),
+        label: "stock account",
+        where: { kind: "investment", investProductType: "stock" },
+      });
+      const result = await callRoute(stockHoldingsGET, ctx, "/api/v1/stocks/holdings", {
+        query: {
+          accountId: account.id,
+          includeZero: bool(args, "includeZero") === true ? "1" : undefined,
+          tradeDate: str(args, "tradeDate"),
+        },
+      });
+      return { ...(result as Record<string, unknown>), resolvedAccount: account };
+    },
+  },
+
+  {
+    name: "mmh_record_stock_trade",
+    title: "Record a stock trade",
+    write: true,
+    description: [
+      "Record one stock transaction in a stock account. The server writes the linked cash row, updates the",
+      "position and applies the account's fee rules, so never compute fees or balances yourself.",
+      "action:",
+      "- buy / sell: quantity and price are required; gross amount is quantity x price.",
+      "- dividend: grossAmount is the cash dividend before tax; netAmount is the amount actually received.",
+      "- bonus_share / split_share / merge_share: quantity is required, there is no cash movement.",
+      "- fee_adjustment / tax_adjustment / tax_refund: grossAmount is required.",
+      "securityId or stockCode identifies the security; a missing security row is created from",
+      "stockCode / stockName / market. market is inferred from the code when omitted.",
+      "cashAccountId is the funding / receiving cash account; omit it to use the stock account's brokerage",
+      "cash account. cashAccountId / cashAccountName are resolved with the same uniqueness rule.",
+      "Fee fields may be omitted (calculated from rules) or given explicitly.",
+      "externalLinkId makes the call idempotent for an imported broker trade: the same id returns the",
+      "existing row with duplicate=true instead of creating a second one.",
+      "Account selection: pass accountId or accountName. With neither, a single stock account is used;",
+      "two or more return ACCOUNT_REQUIRED with the candidates, so ask the user instead of guessing.",
+      "The response carries resolvedAccount / resolvedCashAccount and the row's stockAccountName /",
+      "cashAccountName; repeat them back to the user so the booked account is visible.",
+      "Read the result back with mmh_list_stock_holdings or /stocks/transactions.",
+    ].join("\n"),
+    inputSchema: {
+      type: "object",
+      properties: {
+        accountId: { type: "string", description: "Stock investment account id" },
+        action: {
+          type: "string",
+          enum: ["buy", "sell", "dividend", "bonus_share", "split_share", "merge_share", "fee_adjustment", "tax_adjustment", "tax_refund"],
+        },
+        tradeDate: { type: "string", description: "Trade date YYYY-MM-DD" },
+        securityId: { type: "string", description: "Existing security id; alternative to stockCode" },
+        stockCode: { type: "string", description: "Stock code; used when securityId is omitted" },
+        stockName: { type: "string", description: "Display name for a newly created security" },
+        market: { type: "string", description: "Market such as CN / HK / US; inferred from the code when omitted" },
+        quantity: { type: "number", description: "Shares; required for buy / sell / share actions" },
+        price: { type: "number", description: "Price per share; required for buy / sell" },
+        grossAmount: { type: "number", description: "Amount before fees for cash-only actions" },
+        netAmount: { type: "number", description: "Cash amount actually settled" },
+        cashAccountId: { type: "string", description: "Funding / receiving cash account; omit for the brokerage default" },
+        cashAccountName: { type: "string", description: "Exact cash account name; alternative to cashAccountId" },
+        settleDate: { type: "string", description: "Settlement date YYYY-MM-DD" },
+        fee: { type: "number" },
+        commission: { type: "number" },
+        stampTax: { type: "number" },
+        transferFee: { type: "number" },
+        exchangeFee: { type: "number" },
+        regulatoryFee: { type: "number" },
+        otherFee: { type: "number" },
+        externalLinkId: { type: "string", description: "Broker / import id; same id returns the existing row" },
+        brokerTradeId: { type: "string" },
+        note: { type: "string" },
+        accountName: { type: "string", description: "Exact stock account name; alternative to accountId" },
+      },
+      required: ["action", "tradeDate"],
+      additionalProperties: false,
+    },
+    async invoke(args, ctx) {
+      const action = str(args, "action");
+      if (!action || !STOCK_TRADE_ACTIONS.has(action)) {
+        throw new Error(`INVALID_ACTION: action must be one of ${[...STOCK_TRADE_ACTIONS].join(", ")}.`);
+      }
+      const account = await resolveMcpAccount({
+        ctx,
+        id: str(args, "accountId"),
+        name: str(args, "accountName"),
+        label: "stock account",
+        where: { kind: "investment", investProductType: "stock" },
+      });
+      const cashId = str(args, "cashAccountId");
+      const cashName = str(args, "cashAccountName");
+      const cashAccount =
+        cashId || cashName
+          ? await resolveMcpAccount({
+              ctx,
+              id: cashId,
+              name: cashName,
+              label: "cash account",
+              where: { kind: { in: ["cash", "bank_debit", "bank_credit", "ewallet", "other"] } },
+            })
+          : undefined;
+      const result = await callRoute(stockTransactionsPOST, ctx, "/api/v1/stocks/transactions", {
+        method: "POST",
+        body: {
+          accountId: account.id,
+          action,
+          tradeDate: str(args, "tradeDate"),
+          settleDate: str(args, "settleDate"),
+          securityId: str(args, "securityId"),
+          stockCode: str(args, "stockCode"),
+          stockName: str(args, "stockName"),
+          market: str(args, "market"),
+          quantity: num(args, "quantity"),
+          price: num(args, "price"),
+          grossAmount: num(args, "grossAmount"),
+          netAmount: num(args, "netAmount"),
+          cashAccountId: cashAccount?.id,
+          fee: num(args, "fee"),
+          commission: num(args, "commission"),
+          stampTax: num(args, "stampTax"),
+          transferFee: num(args, "transferFee"),
+          exchangeFee: num(args, "exchangeFee"),
+          regulatoryFee: num(args, "regulatoryFee"),
+          otherFee: num(args, "otherFee"),
+          externalLinkId: str(args, "externalLinkId"),
+          brokerTradeId: str(args, "brokerTradeId"),
+          note: str(args, "note"),
+        },
+      });
+      return { ...(result as Record<string, unknown>), resolvedAccount: account, resolvedCashAccount: cashAccount ?? null };
+    },
+  },
+
+  {
+    name: "mmh_delete_stock_trade",
+    title: "Delete a stock trade",
+    write: true,
+    description: [
+      "Delete one stock transaction by its transaction id (a cash ledger row id is also accepted).",
+      "The server removes the linked cash row, recalculates the position and keeps the deletion undoable.",
+      "Read the trade back first to confirm the target.",
+    ].join("\n"),
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Stock transaction id or its linked cash ledger row id" },
+      },
+      required: ["id"],
+      additionalProperties: false,
+    },
+    async invoke(args, ctx) {
+      return callRoute(stockTransactionsDELETE, ctx, "/api/v1/stocks/transactions", {
+        method: "DELETE",
+        query: { id: str(args, "id") },
+      });
+    },
+  },
+
+  {
+    name: "mmh_record_fund_trade",
+    title: "Record a fund purchase or redemption",
+    write: true,
+    description: [
+      "Record one fund or money-market fund movement in an investment account. The server resolves the",
+      "fund, writes the cash-side row, recalculates the position and derives T+N confirmation / arrival",
+      "dates from the confirmation calendar when fundCode is given.",
+      "action: buy / sell (redemption) / dividend_cash / dividend_reinvest / switch_in / switch_out /",
+      "buy_failed. For buy, cashAccountId is the paying account and amount is the subscription amount",
+      "(fees included). For sell, units is the redeemed shares and amount the gross redemption amount;",
+      "arrivalAmount is what actually reached the cash account. cashAccountId is required for buy, sell",
+      "and dividend_cash so the cash side is always recorded; switch_in / switch_out / dividend_reinvest",
+      "and buy_failed do not need it.",
+      "dividend_reinvest adds units without any cash movement, so amount may be 0 when units is given.",
+      "fundCode is required; fundName is only a display fallback. Units, NAV and fee can be omitted when",
+      "the caller does not know them, but then the position is recorded from the given amount only.",
+      "Account selection: pass accountId or accountName. With neither, a single fund / money account is",
+      "used; two or more return ACCOUNT_REQUIRED with the candidates instead of picking one silently.",
+      "The cash side follows the same rule (cashAccountId / cashAccountName, single account auto-used).",
+      "This tool covers fund / money only; wealth, deposit, bond and precious metal have their own",
+      "business tables and are not supported here.",
+    ].join("\n"),
+    inputSchema: {
+      type: "object",
+      properties: {
+        accountId: { type: "string", description: "Fund / money-market investment account id" },
+        accountName: { type: "string", description: "Exact fund account name; alternative to accountId" },
+        cashAccountId: { type: "string", description: "Funding or receiving cash account id" },
+        cashAccountName: { type: "string", description: "Exact cash account name; alternative to cashAccountId" },
+        action: {
+          type: "string",
+          enum: ["buy", "sell", "dividend_cash", "dividend_reinvest", "switch_in", "switch_out", "buy_failed"],
+        },
+        productType: { type: "string", enum: ["fund", "money"], default: "fund" },
+        date: { type: "string", description: "Application date YYYY-MM-DD; defaults to today" },
+        amount: { type: "number", description: "Subscription / redemption amount; absolute value" },
+        fundCode: { type: "string", description: "Fund code, e.g. 000001" },
+        fundName: { type: "string", description: "Display name; the server resolves the official name from the code" },
+        units: { type: "number", description: "Shares (fundUnits)" },
+        nav: { type: "number", description: "NAV per share" },
+        fee: { type: "number", description: "Fee amount" },
+        confirmDate: { type: "string", description: "Confirmation date YYYY-MM-DD; derived when omitted" },
+        arrivalDate: { type: "string", description: "Arrival date YYYY-MM-DD; derived when omitted" },
+        arrivalAmount: { type: "number", description: "Cash actually received / paid" },
+        note: { type: "string" },
+      },
+      required: ["action", "fundCode"],
+      additionalProperties: false,
+    },
+    async invoke(args, ctx) {
+      const action = str(args, "action");
+      const subtype = action ? FUND_ACTION_TO_SUBTYPE[action] : undefined;
+      if (!action || !subtype) {
+        throw new Error(`INVALID_ACTION: action must be one of ${Object.keys(FUND_ACTION_TO_SUBTYPE).join(", ")}.`);
+      }
+      const productType = str(args, "productType");
+      const account = await resolveMcpAccount({
+        ctx,
+        id: str(args, "accountId"),
+        name: str(args, "accountName"),
+        label: productType === "money" ? "money-market account" : "fund account",
+        where: {
+          kind: "investment",
+          investProductType: { in: productType === "money" ? ["money"] : productType === "fund" ? ["fund"] : ["fund", "money"] },
+        },
+      });
+
+      const cashId = str(args, "cashAccountId");
+      const cashName = str(args, "cashAccountName");
+      const needsCash = action === "buy" || action === "sell" || action === "dividend_cash";
+      const cashAccount =
+        cashId || cashName || needsCash
+          ? await resolveMcpAccount({
+              ctx,
+              id: cashId,
+              name: cashName,
+              label: "cash account",
+              where: { kind: { in: ["cash", "bank_debit", "bank_credit", "ewallet", "other"] } },
+            })
+          : undefined;
+
+      const result = await callRoute(txDetailPOST, ctx, "/api/v1/transactions/detail", {
+        method: "POST",
+        body: {
+          type: "investment",
+          date: str(args, "date"),
+          amount: num(args, "amount"),
+          accountId: account.id,
+          cashAccountId: cashAccount?.id,
+          fundProductType: productType ?? "fund",
+          fundSubtype: subtype,
+          fundCode: str(args, "fundCode"),
+          fundName: str(args, "fundName"),
+          fundUnits: num(args, "units"),
+          fundNav: num(args, "nav"),
+          fundFee: num(args, "fee"),
+          fundConfirmDate: str(args, "confirmDate"),
+          fundArrivalDate: str(args, "arrivalDate"),
+          fundArrivalAmount: num(args, "arrivalAmount"),
+          note: str(args, "note"),
+        },
+      });
+      return {
+        ...(result as Record<string, unknown>),
+        resolvedAccounts: { account, cashAccount: cashAccount ?? null },
+      };
     },
   },
 ];

@@ -43,6 +43,8 @@ const ALLOWED_PATH_METHODS: Record<string, readonly HttpMethod[]> = {
   "/api/v1/transactions": ["GET"],
   "/api/v1/transactions/detail": ["GET", "POST", "PUT", "DELETE"],
   "/api/v1/statistics": ["GET"],
+  // Dashboard summary (net worth, monthly totals, credit-card usage).
+  "/api/v1/overview/summary": ["GET"],
 
   // Investment views
   "/api/v1/fund/shell-data": ["GET"],
