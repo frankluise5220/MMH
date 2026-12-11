@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { Readable } from "node:stream";
+import { Readable, Writable } from "node:stream";
 import { Client } from "basic-ftp";
 import { createClient, type FileStat } from "webdav";
 
@@ -73,7 +73,30 @@ export type DiskInfo = {
 export type BackupFileInfo = {
   name: string;
   mtimeMs: number;
+  /**
+   * 文件大小。列目录时顺手拿到（各协议都有），供体检在下载前就判断
+   * 「这个包太大不值当拉」，省掉一次几百 MB 的无效传输。
+   * 拿不到时留空，不代表 0。
+   */
+  sizeBytes?: number;
 };
+
+/**
+ * 体检要读整包字节才能判断容器类型/加密/账簿归属，但备份包动辄几百 MB。
+ * 超过上限时抛这个错，让调用方把该文件降级成「只报元信息」，而不是
+ * 让整页扫描失败——一个超大包不该拖垮整次体检。
+ */
+export class BackupFileTooLargeError extends Error {
+  readonly sizeBytes: number | null;
+
+  constructor(sizeBytes: number | null, maxBytes: number) {
+    super(
+      `文件${sizeBytes == null ? "大小未知" : ` ${sizeBytes} 字节`}，超过解析上限 ${maxBytes} 字节`,
+    );
+    this.name = "BackupFileTooLargeError";
+    this.sizeBytes = sizeBytes;
+  }
+}
 
 export type BackupTarget = {
   /** Human-readable location, also used in error messages. Never contains a password. */
@@ -81,6 +104,11 @@ export type BackupTarget = {
   probe(): Promise<void>;
   write(fileName: string, bytes: Buffer): Promise<void>;
   list(): Promise<BackupFileInfo[]>;
+  /**
+   * 只读取回整包字节，供体检解析用。写侧的 write 只能正向，恢复流程不走这里。
+   * 超过 maxBytes 抛 BackupFileTooLargeError（带可得的大小）。
+   */
+  read(fileName: string, maxBytes: number): Promise<Buffer>;
   remove(fileName: string): Promise<void>;
   disk(): Promise<DiskInfo | null>;
 };
@@ -109,8 +137,16 @@ function backupPathFailureCode(error: unknown): BackupPathFailureCode {
  * `EACCES: mkdir ...` or an opaque FTP/WebDAV status line.
  */
 export function asBackupPathFailure(dir: string, error: unknown): BackupPathFailure {
-  const message = error instanceof Error ? error.message : String(error);
-  return Object.assign(new Error(message), { code: backupPathFailureCode(error), dir });
+  // 在原错误上打标签，而不是 new Error(message) 再造一个：
+  // 克隆会丢掉子类，而 BackupFileTooLargeError 的 sizeBytes 就是靠 instanceof
+  // 读出来的——被克隆一次，体检就再也认不出「这只是太大」，只能报成读取失败。
+  const failure =
+    error instanceof Error
+      ? (error as BackupPathFailure)
+      : (new Error(String(error)) as BackupPathFailure);
+  failure.code = backupPathFailureCode(error);
+  failure.dir = dir;
+  return failure;
 }
 
 async function guarded<T>(location: string, fn: () => Promise<T>): Promise<T> {
@@ -376,12 +412,19 @@ function localTarget(dir: string): BackupTarget {
           if (!entry.isFile()) continue;
           try {
             const stat = await fs.promises.stat(path.join(location, entry.name));
-            files.push({ name: entry.name, mtimeMs: stat.mtimeMs });
+            files.push({ name: entry.name, mtimeMs: stat.mtimeMs, sizeBytes: stat.size });
           } catch {
             files.push({ name: entry.name, mtimeMs: 0 });
           }
         }
         return files;
+      }),
+    read: (fileName, maxBytes) =>
+      guarded(location, async () => {
+        const fullPath = path.join(location, safeRemoteFileName(fileName));
+        const stat = await fs.promises.stat(fullPath);
+        if (stat.size > maxBytes) throw new BackupFileTooLargeError(stat.size, maxBytes);
+        return fs.promises.readFile(fullPath);
       }),
     remove: (fileName) => guarded(location, () => fs.promises.rm(path.join(location, safeRemoteFileName(fileName)))),
     disk: () => getPathDiskInfo(location),
@@ -431,7 +474,25 @@ function webDavTarget(remote: RemoteBackupSettings): BackupTarget {
         const items = (await client.getDirectoryContents(dirPath)) as FileStat[];
         return items
           .filter((item) => item.type === "file")
-          .map((item) => ({ name: item.basename, mtimeMs: Date.parse(item.lastmod) || 0 }));
+          .map((item) => ({
+            name: item.basename,
+            mtimeMs: Date.parse(item.lastmod) || 0,
+            sizeBytes: Number(item.size ?? 0),
+          }));
+      }),
+    read: (fileName, maxBytes) =>
+      guarded(location, async () => {
+        const target = filePath(fileName);
+        // 先 stat 再拉内容：WebDAV 没有 Range 语义保证，硬拉一个 500MB 的包
+        // 会把内存和带宽一起吃掉。
+        const stat = (await client.stat(target)) as FileStat;
+        const size = Number(stat.size ?? 0);
+        if (size > maxBytes) throw new BackupFileTooLargeError(size, maxBytes);
+        const data = (await client.getFileContents(target, { format: "binary" })) as
+          | Buffer
+          | ArrayBuffer
+          | Uint8Array;
+        return Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
       }),
     remove: (fileName) => guarded(location, () => client.deleteFile(filePath(fileName))),
     disk: () => Promise.resolve(null),
@@ -496,7 +557,46 @@ function ftpTarget(remote: RemoteBackupSettings): BackupTarget {
             .map((item) => ({
               name: item.name,
               mtimeMs: item.modifiedAt instanceof Date ? item.modifiedAt.getTime() : 0,
+              sizeBytes: item.size,
             }));
+        }),
+      ),
+    read: (fileName, maxBytes) =>
+      guarded(location, () =>
+        withFtp(async (client) => {
+          const name = safeRemoteFileName(fileName);
+          // SIZE 不是所有 FTP 服务器都支持（老服务、部分 NAS 会直接 502）。
+          // 拿不到就往下走，真正的闸门是下面按字节累计的那道。
+          const size = await client.size(name).catch(() => null);
+          if (size != null && size > maxBytes) {
+            throw new BackupFileTooLargeError(size, maxBytes);
+          }
+          const chunks: Buffer[] = [];
+          let total = 0;
+          const sink = new Writable({
+            write(chunk, _encoding, callback) {
+              const buffer = Buffer.from(chunk as Buffer);
+              total += buffer.length;
+              if (total > maxBytes) {
+                // 主动中断下载：已经超了还接着收，只会把内存吃光。
+                chunks.length = 0;
+                callback(new BackupFileTooLargeError(total, maxBytes));
+                return;
+              }
+              chunks.push(buffer);
+              callback();
+            },
+          });
+          try {
+            await client.downloadTo(sink, name);
+          } catch (error) {
+            // downloadTo 会把 sink 的错误包一层，原始类型藏在 cause 里。
+            const cause = (error as { cause?: unknown } | null)?.cause;
+            if (error instanceof BackupFileTooLargeError) throw error;
+            if (cause instanceof BackupFileTooLargeError) throw cause;
+            throw error;
+          }
+          return Buffer.concat(chunks);
         }),
       ),
     remove: (fileName) =>
@@ -605,12 +705,26 @@ function smbTarget(remote: RemoteBackupSettings): BackupTarget {
             if (!entry.isFile()) continue;
             try {
               const stat = await client.stat(`${dir}/${entry.name}`);
-              files.push({ name: entry.name, mtimeMs: stat.mtime instanceof Date ? stat.mtime.getTime() : 0 });
+              files.push({
+                name: entry.name,
+                mtimeMs: stat.mtime instanceof Date ? stat.mtime.getTime() : 0,
+                sizeBytes: Number(stat.size ?? 0),
+              });
             } catch {
               files.push({ name: entry.name, mtimeMs: 0 });
             }
           }
           return files;
+        }),
+      ),
+    read: (fileName, maxBytes) =>
+      guarded(location, () =>
+        withSmb(async (client) => {
+          const target = filePath(fileName);
+          const stat = await client.stat(target);
+          const size = Number(stat.size ?? 0);
+          if (size > maxBytes) throw new BackupFileTooLargeError(size, maxBytes);
+          return Buffer.from(await client.readFile(target));
         }),
       ),
     remove: (fileName) => guarded(location, () => withSmb((client) => client.rm(filePath(fileName)))),
