@@ -2,6 +2,15 @@
   "name": "mmh",
   "version": "0.1.96",
   "private": true,
+  "mmhAppIdentity": {
+    "id": "mmh",
+    "displayName": {
+      "zh-CN": "MMH 记账",
+      "zh-TW": "MMH 記賬",
+      "en-US": "MMH Bookkeeping",
+      "ja-JP": "MMH 家計簿"
+    }
+  },
   "mmhFnosManifestChangelog": "计划任务列表与执行记录改为可拖拽上下分屏，余额不足失败可重新开始；移动端投资页新增基金详情与净值走势；移动端明细不再分页、分组头吸顶、明细可就地收起；优化投资页首屏与移动端路由切换；修复信用卡账单分栏空白/明细高度为0及fnOS网关监听0.0.0.0不符合审核；修复股票表头市值不一致、导出下拉被裁切、删逆回购连带回款与标签误显示；修复批量改费率遇非费用行整批失败；修复系统更新页重复查远端导致打开慢；连接池扩至16并加快回收、健康接口新增池占用指标、自检失败指数退避；修复货基收益结转按UTC取昨天导致凌晨退到前天，改按账簿时区取当天并自动补未披露；修复飞牛应用中心安装版个性化设置保存被网关502打回（PUT响应头4.7KB超过nginx缓冲），保存接口不再批量回写cookie；群晖SPK改为精简包，声明依赖Node.js_v22，需套件中心可安装Node 22或改用整十版本完整包。完整说明见 GitHub Release v0.1.96",
   "mmhReleaseNotes": "## 本次更新\n\n### 功能改进\n- 计划任务的列表与执行记录改为可拖拽上下分屏：点中一条计划后列表在上、执行记录在下，中间分隔条可调整高度（与基金持仓/交易明细同款）；余额不足失败的计划可直接「重新开始」从今天进入待执行队列。\n- 移动端投资页新增基金详情：点基金进入详情页，可查看净值走势（近1月/3月/6月/1年/3年）、持仓信息（持有份额、成本单价、在途金额）与清仓信息；净值数据获取失败时回退本地已有数据。\n- 移动端明细列表不再分页，整份列表滚动浏览；账户分组头滚动时吸顶，展开的交易明细末尾可就地收起。\n- 优化投资页首屏加载与移动端路由切换：请求并发发出并显示卡片骨架屏，跨页切换更快、不再停在旧页面。\n\n### Bug 修复\n- 修复信用卡账单视图上格空白、账单表掉出分栏、明细高度为 0：分栏上下格改用调用方首尾子元素定位，不再被框架注入的预加载组件摊平错位。\n- 修复 fnOS 统一网关应用默认监听 0.0.0.0:7777 不符合应用中心审核要求：本地兼容端口改为只绑定 127.0.0.1，需局域网直连时显式设置 MMH_LOCAL_TCP_HOST=0.0.0.0。\n- 修复股票视图持仓表头市值与表格数据不一致、持仓工具栏「导出/入」下拉被裁切；删除逆回购存单时一并清掉连带回款流水，关联标签不再误显示债券交易。\n- 修复批量改费率遇到分红/理财等非费用行时整批失败的问题：改为跳过不支持的行并返回提示。\n- 修复系统更新页每次进入都重复查询远端版本导致打开慢：复用通知栏的版本判定缓存，更新完成后强制重查。\n- 生产连接池扩至 16 并加快空闲连接回收，健康接口新增连接池占用指标；开机自检失败改为指数退避重试，避免多标签页同时重试占满连接。\n- 修复货基每日收益结转按 UTC 取「昨天」导致北京时间凌晨退到前天的问题：改为按账簿业务时区取当天，当日万份收益未披露时自动跳过、下一轮补上。\n- 修复飞牛应用中心安装版「个性化设置」所有项点完又跳回原值：偏好设置保存时一次回写 30 多个 cookie，响应头约 4.7KB，超过飞牛统一网关 nginx 的 4k 响应头缓冲，网关直接返回 502；改为保存接口不再批量回写 cookie（页面在保存前已写镜像，下次加载也会按数据库校准）。\n\n## 手机上的使用建议\n\n日常记账与查看可继续使用手机浏览器或 Android App；需要批量查看账户明细、统计或调整计划时，建议使用电脑端 Web。\n\n## 安装 / 更新说明\n\n- Docker / GHCR：镜像 `ghcr.io/frankluise5220/mmh`，本版标签 `0.1.96`；正式发布后与 `latest` 同步。升级前请先备份。\n  - 安装：按 [NAS 安装手册](https://github.com/frankluise5220/MMH/blob/main/deploy/nas-install-manual.md) 的 Docker 图形界面或命令行流程部署。容器内端口固定 `7777`，宿主机端口由 `.env` 的 `MMH_HOST_PORT` 决定；数据库与上传数据在命名卷里，只要不删卷，重装和换镜像都不会丢账本。\n  - 更新：优先在 MMH 里打开「系统设置 → 系统更新 → 刷新远端版本 → 更新」，也可以在 NAS 的 Docker 图形界面重新部署整个 Compose 项目。网页打不开时进安装目录执行 `sudo docker compose -p mmh pull app updater`，再执行 `sudo docker compose -p mmh up -d app updater`；改过 `MMH_HOST_PORT` 或遇到端口冲突时，执行 `sudo docker compose -p mmh up -d --force-recreate`。这些操作都不会删除数据库卷。\n  - 若当前停在 0.1.90–0.1.92 且应用内更新一直提示「更新执行器响应超时」，请先在安装目录执行 `sudo docker compose -p mmh pull app updater` 和 `sudo docker compose -p mmh up -d app updater` 升到 0.1.93 或更新版本；之后的版本应用内更新恢复正常。\n- 飞牛 fnOS：以下三种安装方式任选其一，均可安装或覆盖升级 MMH。\n  - 官方应用中心：目前 0.1.93 已上架，可直接查询安装；官方应用中心版本落后大概2个版本号，如需安装最新版，请参考软仓和fnDepot安装渠道。\n  - FN 软仓：安装 [FN 软仓客户端 2.11.1](https://gitee.com/hhxs2025/fn-appstores-client/releases/download/2.11.1/fn-appstores-client-2.11.1-all.fpk) 后可查询、安装或覆盖升级 MMH。也可在软仓「源管理」中添加 [MMH 专用源](http://fnapp.floatingice.win:5660/)；发布后通常 1 小时内可查看更新。\n  - FnDepot：安装 [FnDepot 0.8.48]（在下方release) 后可查询安装或覆盖升级 MMH。\n- 群晖 DSM：可在「套件中心 → 设置 → 套件来源」添加自定义源 https://synology.floatingice.win 后查询安装或覆盖升级；也可从本次 GitHub Release 下载对应架构的 x86_64 / arm64 SPK。升级前请先备份套件数据。\n  - **Node.js 依赖**：本版属于精简包，SPK 不再内置 Node 运行时，而是声明依赖 `Node.js_v22`，由套件中心做依赖检查。安装前请确认套件中心能装 Node.js v22（没有就添加 SynoCommunity 源安装）；如果机型/DSM 版本里没有 Node.js v22，请改用最近一个整十版本（如 0.1.90）的内置 Node 完整包，或在 `mmh.env` 里用 `MMH_NODE_BIN` 指向任意 Node 22+。今后只有补丁号能被 10 整除的版本才发内置 Node 的完整包，其余版本都发精简包。\n- Windows：桌面端会提示更新，也可在「设置 → 系统更新」中检查更新。\n- Android：本次未更新，不发布 APK；Android 用户保持 0.1.74。",
   "mmhReleaseNotesI18n": {
@@ -66,11 +75,13 @@
     "check:win": "node scripts/verify-win-desktop.cjs && node scripts/verify-win-sqlite-runtime.cjs && node scripts/verify-win-upgrade-path.cjs && node scripts/verify-app-updater-swap.cjs",
     "check:synology": "node scripts/verify-synology-package.cjs",
     "check:migration-coverage": "node scripts/check-schema-migration-coverage.cjs",
-    "check:release-version": "node scripts/check-release-version.cjs",
+    "check:release-version": "node scripts/check-release-version.cjs && node scripts/sync-app-name.cjs --check",
     "check:channels": "node scripts/check-channels.cjs",
     "check:draft-ready": "node scripts/check-draft-ready.cjs",
     "sync:store-desc": "node scripts/store-changelog.cjs --write",
     "check:store-desc": "node scripts/store-changelog.cjs --check",
+    "sync:app-name": "node scripts/sync-app-name.cjs --write",
+    "check:app-name": "node scripts/sync-app-name.cjs --check",
     "release:notes": "node scripts/release-notes.cjs",
     "release:version": "node scripts/bump-release-version.cjs",
     "codex:git": "node scripts/codex-git.cjs",

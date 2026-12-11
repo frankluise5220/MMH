@@ -6,9 +6,13 @@ const path = require("node:path");
 const zlib = require("node:zlib");
 const { spawnSync } = require("node:child_process");
 
+const { readAppIdentity, displayNameFor } = require("./app-identity.cjs");
+
 const root = path.resolve(__dirname, "..");
 const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 const appName = "mmh";
+// 套件中心显示名：与 fnOS 应用中心 / 软仓 / FnDepot 同源（package.json 的 mmhAppIdentity）。
+const displayName = displayNameFor(readAppIdentity());
 const rawVersion = process.env.SYNOLOGY_PACKAGE_VERSION || process.env.SYNOPKG_PACKAGE_VERSION || pkg.version || "0.1.0";
 const version = normalizeVersion(rawVersion);
 const target = normalizeTarget(process.env.SYNOLOGY_TARGET_ARCH || process.env.SYNOPKG_TARGET_ARCH || "x86_64");
@@ -494,7 +498,7 @@ function writeInfoFile(options = {}) {
   const dependencyLine = externalNode ? 'install_dep_packages="Node.js_v22"\n' : "";
   write(path.join(stageDir, "INFO"), `package="${appName}"
 version="${version}"
-displayname="MMH 记账"
+displayname="${displayName}"
 description="MMH 家庭记账与全资产管理，本地优先，程序和账本数据只保存在你自己的设备或 NAS 上，不经过第三方云端。记账：支出、收入、转账、代付、借贷与还款，多账本、多币种、分类标签与成员。资产：信用卡分期、房贷重算、基金定投、股票盈亏、存款理财、房产保险。功能：报表对账、周期自动记账、导入导出、AI 识别、附件、撤销恢复与备份。多端：PC 与手机浏览器、Windows 桌面端、Android App 与开放 API。安装形态：飞牛 fnOS、群晖 DSM、Docker。"
 maintainer="frankluise5220"
 support_url="https://github.com/frankluise5220/MMH"
@@ -2202,7 +2206,7 @@ function writeDsmAppConfig() {
   const config = JSON.stringify({
     ".url": {
       [dsmAppName]: {
-        title: "MMH 记账",
+        title: displayName,
         desc: "本地优先的家庭记账与全资产管理工具",
         icon: "images/mmh-{0}.png",
         type: "url",

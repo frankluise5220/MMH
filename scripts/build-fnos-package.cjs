@@ -5,6 +5,8 @@ const path = require("node:path");
 const zlib = require("node:zlib");
 const { spawnSync } = require("node:child_process");
 
+const { readAppIdentity, displayNameFor } = require("./app-identity.cjs");
+
 const root = path.resolve(__dirname, "..");
 const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 const rawVersion = process.env.FNOS_PACKAGE_VERSION || pkg.version || "0.1.0";
@@ -49,7 +51,9 @@ const externalNode = process.env.FNOS_EXTERNAL_NODE === "1";
 // 2026-11-14 用户明确：显示名不得按变体加后缀（「（外部 Node.js）」这类）——bundled
 // 与 external-node 是同一个应用的两个包，不是两个软件，装哪个都应该只显示「MMH 记账」。
 // 变体信息只出现在 fpk 文件名与 desc 里。
-const displayName = "MMH 记账";
+// 2026-12-11 用户明确：所有渠道只取一个变量——正典是 package.json 的
+// mmhAppIdentity，构建脚本与软仓/fnDepot 数据都从它派生（见 scripts/app-identity.cjs）。
+const displayName = displayNameFor(readAppIdentity());
 // fnOS 包的默认服务端口。2026-11-14 用户裁定：默认沿用历史值 7777，与本产品其它
 // 渠道（Docker / 群晖 SPK / 桌面）一致，不为了某台机器上的一次端口占用就整体改默认值。
 // 冲突靠探测解决：全新安装从这个值开始找第一个空闲端口（被占则 +1，最多 20 次），
@@ -1451,7 +1455,7 @@ prepare_install_port() {
         if [ -n "$probe" ] && [ "$probe" != "$port" ]; then
             port="$probe"
             printf '%s\\n' "$port" > "$port_file"
-            echo "MMH: this install will use port $port instead (change it in App Center > MMH 记账 > Settings)" >&2
+            echo "MMH: this install will use port $port instead (change it in App Center > ${displayName} > Settings)" >&2
         fi
     fi
     printf '%s\\n' "$port"
