@@ -1251,6 +1251,11 @@ export function DetailViewClient({
    * 金额取合计、`readOnly`（没有对应 TxRecord，不能编辑 / 拖拽 / 勾选 / 对账），
    * `groupEntryCount` 是笔数；展开后才把每一条真实的转账记录按原顺序插回来。
    *
+   * 只在「被还款账户」的明细里（信用卡账单明细）折叠。「全部收支记录」里每一行都是
+   * 某个资金账户自己的流出腿，同组几笔的账户各不相同，折成一行会把
+   * 「A→B 200 + C→B 200」显示成「A→B 400」——两边账户都记的是 A 出到 B，
+   * 这笔钱实际从哪出就显示在哪一行，不折叠。
+   *
    * 本地筛选（「全部」模式）下不折叠：表头漏斗按单行匹配，汇总行只带第一条腿的
    * 账户 / 备注，勾一个只命中其他腿的值时整组会凭空消失。分页模式的行已经是服务端
    * 按同一份筛选条件挑出来的，折叠不会漏行。
@@ -1286,7 +1291,8 @@ export function DetailViewClient({
     }
     return { legsByGroupId, groupIdByEntryId };
   }, [visibleEntries]);
-  const foldRepayGroups = remoteTableFilters || !headerFiltersActive;
+  const foldRepayGroups = !isAllCashDetailScope(accountId)
+    && (remoteTableFilters || !headerFiltersActive);
   const { displayEntries, repayGroupLegsById } = useMemo(() => {
     const legsById = new Map<string, DetailEntry[]>();
     if (!foldRepayGroups || repayGrouping.legsByGroupId.size === 0) {
