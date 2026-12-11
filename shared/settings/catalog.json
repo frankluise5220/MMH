@@ -185,6 +185,15 @@
           "apiRefs": ["/api/v1/settings/backup"]
         },
         {
+          "id": "backup-inspect",
+          "label": "备份包体检",
+          "description": "检查自动备份目录里每个包的类型、加密状态和能否恢复到当前部署",
+          "icon": "shield-check",
+          "surfaces": ["web"],
+          "webHref": "/settings/backup-inspect",
+          "apiRefs": ["/api/v1/settings/backup/inspect"]
+        },
+        {
           "id": "system-update",
           "label": "系统更新",
           "description": "Docker、飞牛、群晖等部署形态的版本检查与更新",
