@@ -142,5 +142,8 @@ updateFnosRepositoryJson(version, path.join("deploy", "fnos", "repository", "api
 // deploy/fnos/repository/fnpack.json 不在这里更新（见上方 NOTE）：
 // 它的 release 条目由 release: published 的 sync workflow 创建并回填。
 updateLegacyFnosAppstore(version, manifestChangelog);
+// 渠道显示名是 package.json 里的单一变量（mmhAppIdentity），顺手把各落地文件对齐：
+// 新建条目、改过名、或有人手改了某个渠道都能在这里纠回来。
+require("./sync-app-name.cjs").run({ write: true });
 
 console.log(`MMH release version bumped to ${version}.`);
