@@ -1,6 +1,7 @@
 "use client";
 
 import { isAbortError, loadAllDetailEntries } from "@/lib/client/detail-all-entries";
+import { ALL_CASH_DETAIL_SCOPE_ID } from "@/lib/all-cash-entries";
 import { todayDateBusinessYmd } from "@/lib/date-utils";
 import { recalculateLoadedRunningBalancesFromSnapshot } from "@/lib/detail-running-balance";
 
@@ -267,9 +268,35 @@ export function peekDetailAll<T>(key: string): DetailAllSnapshot<T> | null {
   };
 }
 
-/** A completed account snapshot can let the detail route skip its duplicate first-page query. */
-export function hasCompletedAccountDetailCache(accountId: string): boolean {
-  return peekDetailAll(accountId)?.done === true;
+/**
+ * 这个作用域下有没有「整份到齐」的未筛缓存（任意显示口径后缀）。
+ *
+ * 缓存 key 会带 `:hideIncome` / `:hideBalanceReconcile` 后缀（「收益」开关、
+ * 「全部记录」隐藏余额校准行），按裸 scopeId 去查会漏掉真正在用的那一份 ——
+ * 「全部收支」的 key 恒带 `:hideBalanceReconcile`，裸 key 根本不存在，于是
+ * 侧栏永远判成「没有缓存」，切回去还是让 RSC 重跑一遍几万行的分页查询。
+ *
+ * `:f:` 是第三层筛选的结果集桶：换了筛选条件就用不上，不能当成「整份已到齐」。
+ */
+/**
+ * 这个 key 是否属于某个作用域的「整份」缓存（含显示口径后缀，不含筛选结果集桶）。
+ *
+ * 拆成纯函数是为了让 `check:detail-all-cache` 能直接验证匹配规则：作用域前缀必须
+ * 以 `:` 结尾再比，否则 `abc` 会误命中邻居 `abc-other`。
+ */
+export function isScopeDetailCacheKey(key: string, scopeId: string): boolean {
+  if (key !== scopeId && !key.startsWith(`${scopeId}:`)) return false;
+  return !key.includes(":f:");
+}
+
+export function hasCompletedDetailCacheForScope(scopeId: string): boolean {
+  for (const [key, job] of jobs) {
+    if (!isScopeDetailCacheKey(key, scopeId)) continue;
+    if (!job.done) continue;
+    if (detailAllCacheExpired(key, job.finishedAt)) continue;
+    return true;
+  }
+  return false;
 }
 
 /** 订阅某个 key 的加载进度；任务还没建时先登记，`ensure` 启动后会照样收到。 */
@@ -289,19 +316,36 @@ export function subscribeDetailAll<T>(key: string, listener: Listener<T>) {
 }
 
 /**
+ * 「全部收支」那一份不参与淘汰。
+ *
+ * 它是这个仓库里最贵的一份：整本两万行、几十 MB，重拉要二十多秒。而用户最常见的
+ * 动作就是「全部收支 ↔ 某个账户」来回切 —— 按 `finishedAt` 排队时它总是最先加载、
+ * 最先出局的那个，切过三个账户再回来，刚才那二十秒就白拉了。
+ * 账户那几份重拉只要一页（0.5–1.5s），额度留给账户，全部收支常驻。
+ * 只保基础那份（不带 `:f:`）：带筛选的派生桶仍按自己的额度淘汰。
+ */
+export function isRetainedSharedKey(key: string) {
+  if (key.includes(":f:")) return false;
+  return key === ALL_CASH_DETAIL_SCOPE_ID || key.startsWith(`${ALL_CASH_DETAIL_SCOPE_ID}:`);
+}
+
+/**
  * 淘汰已完成的任务：**先动筛选派生桶，别挤掉未筛的整份**。
  *
  * 未筛的整份（key 不带 `:f:`）是视图的基础数据 —— 取消筛选、切回按页、漏斗备料全靠它。
  * 以前所有 key 放在一个池子里按 `finishedAt` 淘汰，勾几次筛选就能把基础那份挤出去，
  * 用户一取消筛选又看到「正在加载全部 N 条」。现在两组各有一份额度，派生桶只在自己
  * 的额度内互相淘汰。
+ *
+ * 「全部收支」那一份不参与淘汰（见 `isRetainedSharedKey`）。
  */
 function pruneCache() {
   // 钉住的 key 是用户正看着的，淘汰它等于让下一次筛选变化重拉整份。
   const settled = [...jobs.entries()].filter(([key, job]) => job.done && !isPinned(key));
+  const evictable = settled.filter(([key]) => !isRetainedSharedKey(key));
   const groups: Array<[Array<[string, Job<unknown>]>, number]> = [
-    [settled.filter(([key]) => key.includes(":f:")), MAX_CACHED_JOBS],
-    [settled.filter(([key]) => !key.includes(":f:")), MAX_CACHED_JOBS],
+    [evictable.filter(([key]) => key.includes(":f:")), MAX_CACHED_JOBS],
+    [evictable.filter(([key]) => !key.includes(":f:")), MAX_CACHED_JOBS],
   ];
   let changed = false;
   for (const [group, limit] of groups) {

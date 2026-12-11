@@ -233,6 +233,36 @@ async function main() {
   });
   assert.equal(amountInHiddenSubset.refetch, "scopes", "子集缓存缺行推不出余额链，有余额列时必须重取");
 
+  // 收入 ↔ 支出互换：与改金额同档（只改标签与符号），不得整份重拉。
+  // 2026-12-11 实测：改类型落进「结构档」→「全部收支」两万行按 5000 一块重读，
+  // 保存要等 20 秒；这几条断言就是防止再退回去。
+  const typeSwap = planEntryEditRefresh(["type"], { showsRunningBalance: false });
+  assert.equal(typeSwap.refetch, "none", "无类型筛选时改类型不该重取任何一行");
+  assert.equal(typeSwap.patchRow, true, "改类型要就地补丁本行");
+  assert.equal(typeSwap.recalcRunningBalance, true, "改类型要重算逐笔余额链");
+  assert.equal(typeSwap.invalidateOpeningBalance, true, "改类型要让期初余额失效");
+  assert.equal(typeSwap.windowCountMayChange, false, "改类型不改窗口行数");
+  assert.equal(typeSwap.orderMayChange, false, "改类型不改行位置");
+
+  const typeSwapWithTypeFilter = planEntryEditRefresh(["type"], {
+    activeFilterKeys: ["type"],
+    showsRunningBalance: false,
+  });
+  assert.equal(typeSwapWithTypeFilter.refetch, "scopes", "按类型筛选在用：改类型可能让行进出结果集");
+  assert.equal(typeSwapWithTypeFilter.resultSetMayChange, true);
+
+  const typeSwapInAccountView = planEntryEditRefresh(["type"], {
+    showsRunningBalance: true,
+    partialCache: false,
+  });
+  assert.equal(typeSwapInAccountView.refetch, "none", "完整账户视图可以就地补丁 + 本地重算余额链");
+
+  const typeSwapInHiddenSubset = planEntryEditRefresh(["type"], {
+    showsRunningBalance: true,
+    partialCache: true,
+  });
+  assert.equal(typeSwapInHiddenSubset.refetch, "scopes", "子集缓存缺行推不出余额链，有余额列时必须重取");
+
   const noteOnly = planEntryEditRefresh(["note"], { activeFilterKeys: ["category"] });
   assert.equal(noteOnly.refetch, "none", "改备注而当前只筛了分类：行不可能进出结果集");
   assert.equal(noteOnly.recalcRunningBalance, false, "改备注不动余额链");
