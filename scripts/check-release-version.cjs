@@ -2,6 +2,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { execFileSync } = require("node:child_process");
 const storeChangelog = require("./store-changelog.cjs");
 
 const root = path.resolve(__dirname, "..");
@@ -119,6 +120,38 @@ if (releaseNotesI18n !== undefined) {
   }
 }
 
+
+// 应用内「历史更新」是构建期内置常量（src/lib/release-notes-history.ts），不是联网拉取。
+// 2026-11-24 之后连续 8 个版本没重跑生成器，exe 里翻历史只看到 0.1.90。
+// 这里挡住两种情况：最新版本没补进列表、最近带说明的 tag 在列表里缺失。
+const historySource = read("src/lib/release-notes-history.ts");
+const historyVersions = [...historySource.matchAll(/"version":\s*"([^"]+)"/g)].map((m) => m[1]);
+const historyRegenHint = "node scripts/gen-release-history.cjs \"$(git tag --list 'v0.1.*' | wc -l)\"";
+expect(historyVersions.length > 0,
+  `src/lib/release-notes-history.ts must contain RELEASE_HISTORY entries; regenerate with: ${historyRegenHint}`);
+expect(historyVersions[0] === version,
+  `src/lib/release-notes-history.ts must start with current version ${version} (got ${historyVersions[0] || "(none)"}); regenerate with: ${historyRegenHint}`);
+for (let i = 1; i < historyVersions.length; i++) {
+  expect(compareVersions(historyVersions[i - 1], historyVersions[i]) > 0,
+    `src/lib/release-notes-history.ts versions must be newest-first; ${historyVersions[i - 1]} is followed by ${historyVersions[i]}.`);
+}
+// 浅克隆 / 打包环境没有 tag 时跳过覆盖检查，只保留上面两条版本断言。
+try {
+  const tags = execFileSync("git", ["tag", "--list", "v0.1.*", "--sort=-v:refname"],
+    { encoding: "utf8", cwd: root }).trim().split(/\r?\n/).filter(Boolean).slice(0, 20);
+  for (const tag of tags) {
+    const taggedPkg = JSON.parse(execFileSync("git", ["show", `${tag}:package.json`],
+      { encoding: "utf8", cwd: root }));
+    const notes = taggedPkg.mmhReleaseNotesI18n || {};
+    const hasNotes = Object.values(notes).some((v) => typeof v === "string" && v.trim().length > 0);
+    if (!hasNotes) continue;
+    const taggedVersion = String(taggedPkg.version || tag.replace(/^v/, ""));
+    expect(historyVersions.includes(taggedVersion),
+      `src/lib/release-notes-history.ts is missing recent version ${taggedVersion} from tag ${tag}; regenerate with: ${historyRegenHint}`);
+  }
+} catch {
+  // 没有 git 或 tag 不可见：上面的版本号断言仍然生效，不误报。
+}
 
 const lock = readJson("package-lock.json");
 expect(lock.version === version, "package-lock.json top-level version must match package.json.");
