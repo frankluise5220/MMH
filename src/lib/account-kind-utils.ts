@@ -179,30 +179,22 @@ export function isSpendableAccount(account: AccountKindLike | null | undefined) 
     isConsumerLoanAccount(account);
 }
 
-const INVESTMENT_FUNDING_INSTITUTION_TYPES = new Set(["brokerage", "fund_company"]);
-
-function accountInstitutionType(account: AccountKindLike | null | undefined) {
-  return account?.institutionType ?? account?.Institution?.type ?? null;
-}
-
 /**
- * 基金资金 / 股票资金：挂在证券或基金公司名下的现金、借记卡、电子钱包。
- * 这类账户只走银证转账/申赎资金，不参与普通收支记账。
+ * 账户能不能记账只看**账户类型**，不看所属机构（2026-12-13 用户裁定）。
+ *
+ * 券商/基金公司名下的现金、借记卡、电子钱包就是结算资金账户（券商的资金账户），
+ * 它照样会结息、收分红、被扣费用，和银行借记卡在记账资格上没有差别；
+ * 反过来，挂在银行名下的基金/股票持仓仍然是持仓账户，不能拿来做普通收支。
+ *
+ * 普通收入/支出（含明细改账户）允许落到的账户：现金、借记卡、电子钱包、信用卡。
+ * 贷款、定期存款、基金/股票/理财持仓账户仍不算。
  */
-function isInvestmentFundingAccount(account: AccountKindLike | null | undefined) {
-  if (!account) return false;
-  const kind = account.kind;
-  if (kind !== "cash" && kind !== "bank_debit" && kind !== "ewallet") return false;
-  return INVESTMENT_FUNDING_INSTITUTION_TYPES.has(String(accountInstitutionType(account) ?? "").trim());
-}
-
-/** 普通收入/支出（含明细改账户）允许落到的账户。贷款、定期存款、基金/股票资金、基金持仓账户都不算。 */
 export function isIncomeExpensePostingAccount(account: AccountKindLike | null | undefined) {
   if (!account) return false;
   // 多币种父账户（聚合账户）自身没有明细、不能记账：明细只能落到它的子账户上。
   if (account.isAggregate === true) return false;
   if (account.kind === "loan") return false;
-  if (isDepositAccount(account) || isPureInvestmentAccount(account) || isInvestmentFundingAccount(account)) return false;
+  if (isDepositAccount(account) || isPureInvestmentAccount(account)) return false;
   return true;
 }
 
@@ -232,17 +224,17 @@ export function isDepositPostingCategoryAllowed(categoryName: string | null | un
 }
 
 /**
- * 资金类账户（含信用卡）：现金、借记卡、电子钱包，以及信用卡。
- * 不含贷款、往来款、存款、保险、基金/股票资金和持仓。
+ * 「全部收支」的现金账户（含信用卡）：现金、借记卡、电子钱包，以及信用卡。
+ * 同样只看**账户类型**，不看机构——证券/基金公司的资金账户与银行借记卡一视同仁。
+ * 不含贷款、往来款、存款、保险和持仓（kind=investment）。
  */
 export function isCashLedgerAccount(account: AccountKindLike | null | undefined) {
   if (!account) return false;
   if (account.kind === "bank_credit") return true;
-  if (account.kind !== "cash" && account.kind !== "bank_debit" && account.kind !== "ewallet") return false;
-  return !isInvestmentFundingAccount(account);
+  return account.kind === "cash" || account.kind === "bank_debit" || account.kind === "ewallet";
 }
 
-/** 代付资金侧：普通资金账户。贷款、往来款、存款、基金/股票资金、持仓都不算。 */
+/** 代付资金侧：普通资金账户（同样按类型）。贷款、往来款、存款、持仓都不算。 */
 export function isAdvanceFundingAccount(account: AccountKindLike | null | undefined) {
   if (!isIncomeExpensePostingAccount(account)) return false;
   return !isLoanOrSettlementAccountKind(account?.kind);

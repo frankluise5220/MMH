@@ -2581,7 +2581,7 @@ export async function POST(req: Request) {
           resolveCategorySnapshot(tx, householdId, { categoryId, categoryName, type: "advance" }),
         ]);
         if (!acc) throw new Error("账户不存在");
-        if (!isAdvanceFundingAccount(acc)) throw new Error("贷款、定期存款、基金资金、股票资金和基金/理财账户不参与代付记账");
+        if (!isAdvanceFundingAccount(acc)) throw new Error("贷款、定期存款、基金/股票持仓和理财账户不能用于代付记账");
         const resolvedAdvance = await resolveOrCreateAdvanceAccount(tx, {
           householdId,
           cashAccountId: acc.id,
@@ -2728,7 +2728,7 @@ export async function POST(req: Request) {
         if (!isIncomeExpensePostingAccount(acc)) {
           // 存款账户参与收支（2026-09-18）：分类白名单内放行（支出=存款手续费/利息支出）。
           if (!isDepositAccount(acc) || !isDepositPostingCategoryAllowed(cat?.name ?? null, "expense")) {
-            throw new Error("贷款、定期存款、基金资金、股票资金和基金/理财账户不参与收支记账");
+            throw new Error("贷款、定期存款、基金/股票持仓和理财账户不能用于普通收支记账");
           }
         }
 
@@ -2829,7 +2829,7 @@ export async function POST(req: Request) {
         if (acc && !isIncomeExpensePostingAccount(acc)) {
           // 存款账户参与收支（2026-09-18）：分类白名单内放行（收入=存款利息）。
           if (!isDepositAccount(acc) || !isDepositPostingCategoryAllowed(cat?.name ?? null, "income")) {
-            throw new Error("贷款、定期存款、基金资金、股票资金和基金/理财账户不参与收支记账");
+            throw new Error("贷款、定期存款、基金/股票持仓和理财账户不能用于普通收支记账");
           }
         }
         if (acc) {
@@ -4652,7 +4652,7 @@ return;
           resolveCategorySnapshot(tx, householdId, { categoryId, type: "advance" }),
         ]);
         if (!acc) throw new Error("账户不存在");
-        if (!isAdvanceFundingAccount(acc)) throw new Error("贷款、定期存款、基金资金、股票资金和基金/理财账户不参与代付记账");
+        if (!isAdvanceFundingAccount(acc)) throw new Error("贷款、定期存款、基金/股票持仓和理财账户不能用于代付记账");
         const resolvedAdvance = await resolveOrCreateAdvanceAccount(tx, {
           householdId,
           cashAccountId: acc.id,
@@ -4728,7 +4728,7 @@ return;
         const catName = cat?.name ?? categoryName ?? null;
         const sameAccount = accountId === entry.accountId;
         if (!isDepositAccount(acc) || (!isDepositPostingCategoryAllowed(catName, type === "income" ? "income" : "expense") && !sameAccount)) {
-          throw new Error("贷款、定期存款、基金资金、股票资金和基金/理财账户不参与收支记账");
+          throw new Error("贷款、定期存款、基金/股票持仓和理财账户不能用于普通收支记账");
         }
       }
 
