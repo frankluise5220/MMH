@@ -638,6 +638,14 @@ expect(
   buildScript.includes('field: "wizard_lan_bind"') && buildScript.includes("NEW_LAN_HOST") && buildScript.includes('"$NEW_LAN_HOST"'),
   "fnOS App Center settings must expose the 局域网直连 switch (wizard/config wizard_lan_bind) and pass it through config_callback into write_env_file, so MCP/API clients can opt into direct LAN access without editing mmh.env.",
 );
+expect(
+  /version_lt/.test(buildScript) && buildScript.includes('"0.1.95"') && buildScript.includes(".lan-direct-inherit"),
+  "fnOS upgrade_init must record a LAN-direct inheritance marker for installs older than 0.1.95 (which were exposed on 0.0.0.0), so an upgrade does not silently cut off existing MCP/API/LAN clients.",
+);
+expect(
+  buildScript.includes('inherit_file="\\${pkgvar}/.lan-direct-inherit"') && buildScript.includes('if [ -z "$lan_host" ] && [ -f "$inherit_file" ]'),
+  "fnOS write_env_file must consume the inheritance marker (0.0.0.0) and delete it, while fresh installs and explicit choices keep the loopback default.",
+);
 expect(/checkport=true/.test(buildScript), "fnOS manifest must enable service-port checking.");
 expect(/gatewayPrefix:\s*"\/app\/mmh"/.test(buildScript) && /gatewaySocket:\s*"app\.sock"/.test(buildScript) && /type:\s*"url"/.test(buildScript), "fnOS entry must register the unified-gateway URL /app/mmh on the app.sock socket.");
 expect(/url:\s*"\/app\/mmh"/.test(buildScript), "fnOS entry must open the unified-gateway root path /app/mmh.");
