@@ -20,7 +20,7 @@ import {
   useCategoryUsage,
 } from "@/lib/client/category-usage";
 import { dispatchFinanceDataChanged } from "@/lib/client/refresh";
-import { recordRecentAccounts } from "@/lib/client/recentAccounts";
+import { recordRecentAccounts, sortByAccountUsage, useAccountUsage } from "@/lib/client/recentAccounts";
 import { REQUIRED_FIELD_CLASS } from "@/lib/client/required-field";
 import { useI18n } from "@/lib/i18n";
 import { readAccountDisplaySettings } from "@/lib/client/account-display-settings";
@@ -67,6 +67,7 @@ export function MobileTransactionForm({ accounts, categories, defaultAccountId =
   const [pendingAttachmentFiles, setPendingAttachmentFiles] = useState<File[]>([]);
   const scrollYRef = useRef(0);
   const { t } = useI18n();
+  const accountUsage = useAccountUsage();
 
   const availableCategories = useMemo(
     () => categories.filter((category) => category.type === draft.type),
@@ -96,22 +97,23 @@ export function MobileTransactionForm({ accounts, categories, defaultAccountId =
     [accounts, draft.type, postingAccountOptions],
   );
   /**
-   * 快捷记账的预填账户：优先当前账户（列表页 / 明细页），否则落到第一个「可记账」
-   * 账户。不能用 accounts[0] —— 传入的账户列表含汇总账户/投资账户，它们不在
-   * 下拉选项里，直接提交会被服务端拒绝（表现为「记一笔失败」）。
+   * 快捷记账的预填账户：优先当前账户（列表页 / 明细页）；没有上下文时落到
+   * **使用频率最高的资金账户**（2026-12-13 用户口径）。不能直接取 accounts[0]——
+   * 传入列表含汇总/投资账户，它们不在下拉里；也不能取「第一个」，那往往是往来款。
+   * 排序复用账户下拉的同一套评分（长期习惯 + 近 30 天衰减 + 最近使用），
+   * 设置里关掉「按使用频率调整账户顺序」时保持原顺序。信用卡仍排在最后。
    */
   const quickEntryAccountId = useMemo(() => {
     const selectable = postingAccountOptions.filter((option) => !option.isHeader);
     const selectableIds = new Set(selectable.map((option) => option.id));
     if (defaultAccountId && selectableIds.has(defaultAccountId)) return defaultAccountId;
-    // 无默认账户（全部收支记录）时优先资金账户：按名称排序的第一个可记账账户
-    // 往往是往来款，静默落到那儿会记错账。信用卡排在借记卡/现金之后。
     const selectableAccounts = accounts.filter((account) => selectableIds.has(account.id));
-    const firstCashAccount = selectableAccounts.find(
+    const ranked = sortByAccountUsage(selectableAccounts, accountUsage);
+    const firstCashAccount = ranked.find(
       (account) => isCashLedgerAccount(account) && account.kind !== "bank_credit",
-    ) ?? selectableAccounts.find((account) => isCashLedgerAccount(account));
+    ) ?? ranked.find((account) => isCashLedgerAccount(account));
     return firstCashAccount?.id ?? selectable[0]?.id ?? "";
-  }, [accounts, defaultAccountId, postingAccountOptions]);
+  }, [accountUsage, accounts, defaultAccountId, postingAccountOptions]);
   const transferAccountOptions = useMemo(
     () => accountOptions.filter((option) => option.isHeader || option.id !== draft.accountId),
     [accountOptions, draft.accountId],
