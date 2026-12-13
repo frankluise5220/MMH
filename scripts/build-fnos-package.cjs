@@ -1019,6 +1019,30 @@ EOF
     echo ""
 }
 
+# 点分数字版本比较：version_lt A B 在 A < B 时返回 0。只用于升级前的
+# 「旧载荷是否早于某个口径变更」判断，不解析 1.0.0-beta 这类后缀。
+version_lt() {
+    local IFS=.
+    local -a left=($1) right=($2)
+    local i n x y
+    n=\${#left[@]}
+    [ \${#right[@]} -gt "$n" ] && n=\${#right[@]}
+    for ((i = 0; i < n; i += 1)); do
+        x="\${left[i]:-0}"
+        y="\${right[i]:-0}"
+        case "$x$y" in
+            *[!0-9]*) return 1 ;;
+        esac
+        if [ "$x" -lt "$y" ]; then
+            return 0
+        fi
+        if [ "$x" -gt "$y" ]; then
+            return 1
+        fi
+    done
+    return 1
+}
+
 resolve_runtime_paths() {
     local pkgvar
     pkgvar="$(resolve_pkgvar)"
@@ -1478,7 +1502,7 @@ write_env_file() {
     local requested_port="$1"
     local requested_node_bin="\${2:-}"
     local requested_lan_host="\${3:-}"
-    local port pkgvar system_password session_secret node_max_old_space node_bin reg_url reg_token reg_disabled password_file session_secret_file port_file env_lan_host lan_host
+    local port pkgvar system_password session_secret node_max_old_space node_bin reg_url reg_token reg_disabled password_file session_secret_file port_file env_lan_host lan_host inherit_file
     if [ -n "$requested_port" ]; then
         port="$(printf '%s' "$requested_port" | tr -d '[:space:]')"
     else
@@ -1502,6 +1526,13 @@ write_env_file() {
     # 否则用户开过局域网直连后只要改一次端口就会被静默退回 127.0.0.1。
     env_lan_host="$(read_env_value MMH_LOCAL_TCP_HOST 2>/dev/null || true)"
     lan_host="$(printf '%s' "\${requested_lan_host:-\${env_lan_host}}" | tr -d '[:space:]')"
+    inherit_file="\${pkgvar}/.lan-direct-inherit"
+    # 升级自 0.1.94 及更早：延续升级前一直开着的局域网直连，不让审核改动
+    # 悄悄切断 MCP / API 客户端。标记由 upgrade_init 写入，用过即删。
+    if [ -z "$lan_host" ] && [ -f "$inherit_file" ]; then
+        lan_host="0.0.0.0"
+    fi
+    rm -f "$inherit_file"
     case "$lan_host" in
         0.0.0.0) lan_host="0.0.0.0" ;;
         *) lan_host="127.0.0.1" ;;
@@ -1848,7 +1879,14 @@ ensure_runtime_settings () {
   # 重写 mmh.env，所以必须在这里读回并原样写回，否则用户写进 env 的开关会在
   # 重启时被抹掉。
   env_local_tcp_host="$(read_env_value MMH_LOCAL_TCP_HOST 2>/dev/null || true)"
-  local_tcp_host="\${MMH_LOCAL_TCP_HOST:-\${env_local_tcp_host:-127.0.0.1}}"
+  local_tcp_host="\${MMH_LOCAL_TCP_HOST:-\${env_local_tcp_host}}"
+  # upgrade_init 留下的「沿用直连」标记：正常情况 upgrade_callback 已经把它写进
+  # mmh.env 并删掉标记，这里只是回调没跑到时的兜底。
+  if [ -z "$local_tcp_host" ] && [ -f "$DATA_ROOT/.lan-direct-inherit" ]; then
+    local_tcp_host="0.0.0.0"
+    rm -f "$DATA_ROOT/.lan-direct-inherit"
+  fi
+  local_tcp_host="\${local_tcp_host:-127.0.0.1}"
   case "$local_tcp_host" in
     0.0.0.0) local_tcp_host="0.0.0.0" ;;
     *) local_tcp_host="127.0.0.1" ;;
@@ -2338,6 +2376,35 @@ write_env_file "$NEW_PORT" "${externalNode ? '$NEW_NODE_BIN' : ''}" "$NEW_LAN_HO
 exit 0
 `;
 
+// 0.1.95 起兼容端口默认只绑回环（飞牛审核要求）。0.1.94 及更早的安装默认对
+// 局域网开放，升级不该悄悄切断既有客户端（MCP / API / 手机）。upgrade_init 在
+// 新 payload 铺开之前运行，这时读到的载荷版本还是旧的；据此记一个「沿用直连」
+// 标记，由 upgrade_callback 的 write_env_file 写进 mmh.env。全新安装和
+// 0.1.95+ 的安装都不会命中，审核看到的默认行为仍是仅回环。
+const lanDirectInheritLifecycle = `
+record_lan_direct_inherit() {
+    local old_version="" manifest
+    [ -f "$data_root/data/mmh.db" ] || return 0
+    if [ -f "$data_root/mmh.env" ] && grep -q '^MMH_LOCAL_TCP_HOST=' "$data_root/mmh.env" 2>/dev/null; then
+        return 0
+    fi
+    if command -v payload_version_of >/dev/null 2>&1; then
+        old_version="$(payload_version_of 2>/dev/null || true)"
+    fi
+    if [ -z "$old_version" ]; then
+        manifest="$(resolve_app_dest 2>/dev/null || true)/manifest"
+        if [ -f "$manifest" ]; then
+            old_version="$(sed -n 's/^version=//p' "$manifest" | head -n 1 | tr -d '[:space:]')"
+        fi
+    fi
+    if [ -n "$old_version" ] && command -v version_lt >/dev/null 2>&1 && version_lt "$old_version" "0.1.95"; then
+        : > "$data_root/.lan-direct-inherit" 2>/dev/null || true
+        echo "MMH: upgrading from $old_version keeps the LAN-direct compatibility port (0.0.0.0); change it in App Center > ${displayName} > Settings." >&2
+    fi
+}
+record_lan_direct_inherit
+`;
+
 const backupLifecycle = (reason) => `#!/bin/bash
 set -e
 
@@ -2375,7 +2442,7 @@ data_root="$(resolve_data_root 2>/dev/null || true)"
 [ -n "$data_root" ] || exit 0
 [ -d "$data_root" ] || exit 0
 [ -f "$data_root/data/mmh.db" ] || exit 0
-
+${reason === "upgrade" ? lanDirectInheritLifecycle : ""}
 parent_dir="$(dirname "$data_root")"
 backup_root=""
 if command -v ensure_out_of_tree_backup_root >/dev/null 2>&1; then
