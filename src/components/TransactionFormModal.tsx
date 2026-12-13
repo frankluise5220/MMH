@@ -1358,7 +1358,8 @@ export function TransactionFormModal({
     if (accountVisibleOptionIds) {
       base = base.filter((option) => accountVisibleOptionIds.has(option.id));
     }
-    // 贷款 / 基金资金 / 股票资金 / 基金持仓是硬排除，不受「账户下拉限制类型」开关影响。
+    // 贷款 / 基金持仓 / 投顾与理财持仓是硬排除，不受「账户下拉限制类型」开关影响；
+    // 券商/基金公司名下的结算资金账户（资金账户）照常可选——它会结息、也有分红与费用。
     // 存款账户（2026-09-18 用户口径）：也放行——分类在提交时校验白名单（利息收入/
     // 利息支出、手续费）。
     const filtered = base.filter((option) => option.isHeader || option.isGroup || isIncomeExpensePostingOrDepositAccount(option));
