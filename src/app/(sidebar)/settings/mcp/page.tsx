@@ -1,7 +1,7 @@
 import McpGuideClient from "./client";
 
 // 部署形态决定 MCP 地址怎么生成：飞牛走统一网关（要登录/访问码），MCP 客户端
-// 只能连局域网直连端口；端口和「是否已开启直连」只有服务端知道。
+// 只能连本机兼容端口；端口和「监听方式是否已放开到所有网卡」只有服务端知道。
 export const dynamic = "force-dynamic";
 
 export default function McpGuidePage() {

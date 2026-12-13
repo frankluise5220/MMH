@@ -907,15 +907,15 @@ write(path.join(stageDir, "wizard", "config"), JSON.stringify([
       {
         type: "radio",
         field: "wizard_lan_bind",
-        label: "局域网直连",
+        label: "监听方式",
         initValue: "keep",
         options: [
           { label: "保持当前设置", value: "keep" },
-          { label: "仅网关（兼容端口只对本机开放）", value: "loopback" },
-          { label: "局域网直连（MCP / API 客户端、局域网设备）", value: "lan" },
+          { label: "仅本机（127.0.0.1，兼容端口只对本机开放）", value: "loopback" },
+          { label: "所有网卡（0.0.0.0，MCP / API 客户端、局域网设备可访问）", value: "lan" },
         ],
         helpText:
-          "MMH 的默认入口是飞牛统一网关 /app/mmh，本地兼容端口只绑定 127.0.0.1。飞牛网关要求访问码/登录，MCP、API 客户端（Claude Desktop、Cursor、CodeBuddy 等）与局域网设备无法通过网关认证，需要在局域网内直连 MMH 端口，这时选「局域网直连」；它会让 MMH 监听 0.0.0.0，请确认已了解风险。选「保持当前设置」不会改动现有配置。保存后会重启 MMH 服务。",
+          "这里决定本地兼容端口的监听地址。MMH 的默认入口是飞牛统一网关 /app/mmh，本地兼容端口默认只监听 127.0.0.1。飞牛网关要求访问码/登录，MCP、API 客户端（Claude Desktop、Cursor、CodeBuddy 等）与局域网设备无法通过网关认证，需要让 MMH 监听 0.0.0.0 时选「所有网卡」，请确认已了解风险。选「保持当前设置」不会改动现有配置。保存后会重启 MMH 服务。",
       },
       ...(externalNode ? [{
         type: "text",
@@ -1523,11 +1523,11 @@ write_env_file() {
     reg_disabled="$(read_env_value MMH_REGISTRATION_DISABLED 2>/dev/null || true)"
     # 本地兼容端口的绑定地址：设置页显式选择优先，其次沿用已有环境，最后才是
     # 审核要求的仅回环。这里是「改服务端口」的落盘入口，必须把这项一起写回去，
-    # 否则用户开过局域网直连后只要改一次端口就会被静默退回 127.0.0.1。
+    # 否则用户把监听方式设为所有网卡后只要改一次端口就会被静默退回 127.0.0.1。
     env_lan_host="$(read_env_value MMH_LOCAL_TCP_HOST 2>/dev/null || true)"
     lan_host="$(printf '%s' "\${requested_lan_host:-\${env_lan_host}}" | tr -d '[:space:]')"
     inherit_file="\${pkgvar}/.lan-direct-inherit"
-    # 升级自 0.1.94 及更早：延续升级前一直开着的局域网直连，不让审核改动
+    # 升级自 0.1.94 及更早：延续升级前一直开着的监听方式，不让审核改动
     # 悄悄切断 MCP / API 客户端。标记由 upgrade_init 写入，用过即删。
     if [ -z "$lan_host" ] && [ -f "$inherit_file" ]; then
         lan_host="0.0.0.0"
@@ -1875,7 +1875,7 @@ ensure_runtime_settings () {
   [ -n "$reg_disabled" ] && export MMH_REGISTRATION_DISABLED="$reg_disabled"
 
   # 本地兼容端口绑定地址：默认仅回环（飞牛审核要求统一网关应用不得对外监听
-  # 端口），设置页选过「局域网直连」后持久化成 0.0.0.0。这个函数每次 start 都会
+  # 端口），设置页把「监听方式」设为所有网卡后持久化成 0.0.0.0。这个函数每次 start 都会
   # 重写 mmh.env，所以必须在这里读回并原样写回，否则用户写进 env 的开关会在
   # 重启时被抹掉。
   env_local_tcp_host="$(read_env_value MMH_LOCAL_TCP_HOST 2>/dev/null || true)"
@@ -2152,7 +2152,7 @@ ${externalNodeStartup}
     export MMH_LOCAL_TCP_PORT="\${MMH_LOCAL_TCP_PORT:-\${PORT:-${fnosDefaultPort}}}"
     # fnOS app-center review (v0.1.94 rejection): a unified-gateway app must not
     # bind a TCP port on all interfaces. Default the compatibility port to
-    # loopback only; the App Center settings page ("局域网直连") or an explicit
+    # loopback only; the App Center settings page ("监听方式") or an explicit
     # MMH_LOCAL_TCP_HOST=0.0.0.0 opt-in restores LAN access for MCP/API clients.
     export MMH_LOCAL_TCP_HOST="\${MMH_LOCAL_TCP_HOST:-127.0.0.1}"
     # The fnOS build bakes Next's basePath to /app/mmh; the launcher reads this
@@ -2347,8 +2347,8 @@ fi
 LOG_TARGET="\${TRIM_TEMP_LOGFILE:-/dev/null}"
 NEW_PORT="$(printf '%s' "\${wizard_port:-}" | tr -d '[:space:]')"
 NEW_NODE_BIN="$(printf '%s' "\${wizard_node_bin:-}" | tr -d '[:space:]')"
-# 局域网直连：keep 表示不动已有配置（app 设置页每次打开都回填 keep，不能
-# 把它当成「关闭」），loopback / lan 才是显式选择。
+# 监听方式：keep 表示不动已有配置（app 设置页每次打开都回填 keep，不能
+# 把它当成「仅本机」），loopback / lan 才是显式选择。
 NEW_LAN_BIND="$(printf '%s' "\${wizard_lan_bind:-}" | tr -d '[:space:]')"
 NEW_LAN_HOST=""
 case "$NEW_LAN_BIND" in

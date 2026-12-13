@@ -636,7 +636,7 @@ expect(
 );
 expect(
   buildScript.includes('field: "wizard_lan_bind"') && buildScript.includes("NEW_LAN_HOST") && buildScript.includes('"$NEW_LAN_HOST"'),
-  "fnOS App Center settings must expose the 局域网直连 switch (wizard/config wizard_lan_bind) and pass it through config_callback into write_env_file, so MCP/API clients can opt into direct LAN access without editing mmh.env.",
+  "fnOS App Center settings must expose the 监听方式 switch (wizard/config wizard_lan_bind) and pass it through config_callback into write_env_file, so MCP/API clients can opt into LAN access without editing mmh.env.",
 );
 expect(
   /version_lt/.test(buildScript) && buildScript.includes('"0.1.95"') && buildScript.includes(".lan-direct-inherit"),
