@@ -102,7 +102,7 @@ export default function McpGuideClient({
   }, []);
 
   // 飞牛：浏览器走统一网关（要登录/访问码），MCP 客户端走不了网关，只能连
-  // 局域网直连端口。所以配置里的地址按「当前主机名 + 兼容端口」生成，而不是
+  // 本机兼容端口。所以配置里的地址按「当前主机名 + 兼容端口」生成，而不是
   // 复制浏览器地址——后者在客户端那边永远 401/连不上。
   const isFnos = deployTarget === "fnos";
   const endpointBase = isFnos && hostname && localPort > 0 ? `http://${hostname}:${localPort}` : origin;
@@ -133,11 +133,11 @@ export default function McpGuideClient({
     [endpoint],
   );
   // 飞牛安装的提示词要把连接情况一起说清楚：agent 连不上时才能直接告诉用户
-  // 「去应用中心开局域网直连」，而不是让用户以为 Key 失效或反复重试。
+  // 「去应用中心把监听方式设为所有网卡」，而不是让用户以为 Key 失效或反复重试。
   const prompt = [
     ...PROMPT_KEYS.map((key) => t(key)),
     ...(isFnos
-      ? [t("settings.mcp.prompt.fnosLine", { endpoint })]
+      ? [t("settings.mcp.prompt.fnosLine", { endpoint }), t("settings.mcp.fnosLanGuide")]
       : []),
     ...(isFnos && !lanDirectEnabled ? [t("settings.mcp.prompt.fnosLanOffLine")] : []),
   ].join("\n");
@@ -150,6 +150,12 @@ export default function McpGuideClient({
         <div className="rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-900">
           <p className="font-semibold">{t("settings.mcp.fnosLanOffTitle")}</p>
           <p className="mt-1">{t("settings.mcp.fnosLanOffBody", { port: localPort > 0 ? localPort : 7777 })}</p>
+        </div>
+      ) : null}
+
+      {isFnos ? (
+        <div className="rounded-md border border-blue-200 bg-blue-50 px-4 py-3 text-xs leading-5 text-blue-900">
+          <p>{t("settings.mcp.fnosLanGuide")}</p>
         </div>
       ) : null}
 
