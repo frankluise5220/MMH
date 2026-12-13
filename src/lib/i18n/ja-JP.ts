@@ -210,6 +210,7 @@ const MESSAGES = {
     "settings.mcp.note2": "記帳には既存の第 3 階層のカテゴリ名が必要です。第 2 階層の親カテゴリは失敗するため、先に mmh_list_categories を呼びます。",
     "settings.mcp.note3": "認証エラー：Bearer 接頭辞がないと未ログイン扱い、一覧のマスク済み Key や末尾の空白があると API Key 無効になります。",
     "settings.mcp.note4": "日付は YYYY-MM-DD、金額の通貨換算は行いません。ツールのエラーはそのまま伝え、適当なパラメータで再試行しないでください。",
+    "settings.mcp.note5": "fnOS 版：MCP クライアントは fnOS 統合ゲートウェイのアクセスコードを通れません。アプリセンターの MMH 設定で「LAN 直接接続」を有効にし、http://NAS-IP:ポート/api/v1/mcp に接続してください。ゲートウェイ上の /app/mmh/api/v1/mcp はブラウザー用です。",
     "settings.scheduledTasks": "定期タスク",
     "settings.item.scheduled-tasks.desc": "定期タスク実行時の残高チェックと、残高を無視した強制生成",
     "settings.scheduledTasks.title": "定期タスク設定",

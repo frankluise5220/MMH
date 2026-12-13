@@ -216,6 +216,7 @@ const I18N_MESSAGES = {
     "settings.mcp.note2": "记账必须用已存在的三级分类名（如「外出就餐」），二级父分类（如「餐饮」）会失败；先调 mmh_list_categories 确认。",
     "settings.mcp.note3": "鉴权失败：没带 Bearer 前缀会被判为未登录；复制了列表里的掩码或 Key 末尾带空格会报 API Key 无效。",
     "settings.mcp.note4": "日期统一 YYYY-MM-DD，金额不做跨币种换算；工具报错时如实转告错误信息，不要编造参数重试。",
+    "settings.mcp.note5": "飞牛 fnOS 安装版：MCP 客户端过不了飞牛统一网关的访问码。先在应用中心的 MMH 设置页把「局域网直连」打开，再用 http://飞牛IP:服务端口/api/v1/mcp 连接；网关上 /app/mmh/api/v1/mcp 只适合浏览器。",
     "settings.scheduledTasks": "计划任务",
     "settings.item.scheduled-tasks.desc": "计划任务执行时的余额校验与忽略余额强行生成",
     "settings.scheduledTasks.title": "计划任务设置",

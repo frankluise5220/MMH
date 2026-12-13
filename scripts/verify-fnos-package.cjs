@@ -626,6 +626,18 @@ expect(
   fs.readFileSync(path.join(root, "scripts", "fnos", "mmh-unix-server.cjs"), "utf8").includes('process.env.MMH_LOCAL_TCP_HOST || "127.0.0.1"'),
   "fnOS launcher (mmh-unix-server.cjs) must fall back to 127.0.0.1 for the local TCP compatibility port when MMH_LOCAL_TCP_HOST is unset.",
 );
+expect(
+  buildScript.includes('MMH_LOCAL_TCP_HOST=\\${lan_host}') && buildScript.includes("read_env_value MMH_LOCAL_TCP_HOST"),
+  "fnOS write_env_file must persist MMH_LOCAL_TCP_HOST (explicit App Center choice first, existing env second): otherwise saving any other setting resets LAN clients to loopback-only.",
+);
+expect(
+  buildScript.includes('MMH_LOCAL_TCP_HOST=\\${local_tcp_host}') && buildScript.includes('export MMH_LOCAL_TCP_HOST="$local_tcp_host"'),
+  "fnOS cmd/main must read back and rewrite MMH_LOCAL_TCP_HOST in ensure_runtime_settings: it rewrites mmh.env on every start, so an unlisted key would be erased on restart.",
+);
+expect(
+  buildScript.includes('field: "wizard_lan_bind"') && buildScript.includes("NEW_LAN_HOST") && buildScript.includes('"$NEW_LAN_HOST"'),
+  "fnOS App Center settings must expose the 局域网直连 switch (wizard/config wizard_lan_bind) and pass it through config_callback into write_env_file, so MCP/API clients can opt into direct LAN access without editing mmh.env.",
+);
 expect(/checkport=true/.test(buildScript), "fnOS manifest must enable service-port checking.");
 expect(/gatewayPrefix:\s*"\/app\/mmh"/.test(buildScript) && /gatewaySocket:\s*"app\.sock"/.test(buildScript) && /type:\s*"url"/.test(buildScript), "fnOS entry must register the unified-gateway URL /app/mmh on the app.sock socket.");
 expect(/url:\s*"\/app\/mmh"/.test(buildScript), "fnOS entry must open the unified-gateway root path /app/mmh.");
