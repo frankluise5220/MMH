@@ -21,6 +21,8 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const http = require("node:http");
+const https = require("node:https");
 
 const REPO_ROOT = path.resolve(__dirname, "..");
 const DEFAULT_REPO = "frankluise5220/MMH";
@@ -75,18 +77,50 @@ function expectedAssetGroups(version) {
   ];
 }
 
-async function request(url, init = {}, attempt = 1) {
-  try {
-    return await fetch(url, {
-      ...init,
-      headers: { "user-agent": "mmh-check-channels", ...(init.headers || {}) },
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+function request(url, init = {}, attempt = 1) {
+  // 用 node:https 而非全局 fetch(undici)：Windows 上 undici 对 raw.githubusercontent.com
+  // 的 IPv6 连接会缓存旧副本，FnDepot 同步后巡检仍拿到旧 fnpack.json、误报渠道未同步；
+  // https 模块 + no-cache 稳定回源。返回 fetch 兼容的 Response 形状。
+  return new Promise((resolve, reject) => {
+    const target = new URL(url);
+    const headers = {
+      "user-agent": "mmh-check-channels",
+      "cache-control": "no-cache",
+      pragma: "no-cache",
+      ...(init.headers || {}),
+    };
+    const transport = target.protocol === "http:" ? http : https;
+    const req = transport.request(
+      target,
+      { method: (init.method || "GET").toUpperCase(), headers },
+      (res) => {
+        const chunks = [];
+        res.on("data", (d) => chunks.push(d));
+        res.on("end", () => {
+          const body = Buffer.concat(chunks).toString("utf8");
+          resolve({
+            ok: res.statusCode >= 200 && res.statusCode < 300,
+            status: res.statusCode,
+            headers: { get: (name) => res.headers[String(name).toLowerCase()] },
+            json: async () => JSON.parse(body),
+            text: async () => body,
+          });
+        });
+      },
+    );
+    req.setTimeout(TIMEOUT_MS, () => req.destroy(new Error("timeout")));
+    req.on("error", async (error) => {
+      if (attempt >= 3) return reject(new Error(`请求失败（${error.message}）`));
+      await new Promise((r) => setTimeout(r, 1500 * attempt));
+      try {
+        resolve(await request(url, init, attempt + 1));
+      } catch (e) {
+        reject(e);
+      }
     });
-  } catch (error) {
-    if (attempt >= 3) throw new Error(`请求失败（${error.message}）`);
-    await new Promise((resolve) => setTimeout(resolve, 1500 * attempt));
-    return request(url, init, attempt + 1);
-  }
+    if (init.body) req.write(init.body);
+    req.end();
+  });
 }
 
 async function getJson(url, headers) {
