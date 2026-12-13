@@ -356,7 +356,8 @@ export const RepoEntryFields = forwardRef<RepoEntryFieldsHandle, Props>(function
   const feeEstimate =
     principal > 0 ? Math.max(0.01, Number(((principal * (product?.feeRatePercent ?? 0)) / 100).toFixed(2))) : 0;
   const effectiveFee = fee === "" ? feeEstimate : num(fee);
-  const arrivalPreview = Number((principal + expectedInterest - effectiveFee).toFixed(2));
+  // 手续费在借出时一次性从资金账户扣除，到期只回本金 + 利息，不再从回款里扣。
+  const arrivalPreview = Number((principal + expectedInterest).toFixed(2));
 
   const submit = useCallback(async () => {
     if (submitting) return;

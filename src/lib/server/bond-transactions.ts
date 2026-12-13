@@ -148,6 +148,23 @@ function isBondCashInSubtype(subtype: string) {
   return CASH_IN_SUBTYPES.has(subtype);
 }
 
+/**
+ * 现金流分录（资金腿）金额，带符号。
+ *
+ * - 核销没有现金流动，只单边扣减债券账户；
+ * - 回款/付息按实际到账；
+ * - 买入/借出按资金账户实扣金额出账。逆回购的手续费是券商在借出时直接扣的
+ *   现金（与股票买入、场外基金申购「本金 + 费用」一致），所以资金腿 = 本金 + 手续费；
+ *   存单本金仍记在 bondTransaction.grossAmount，不因手续费改口径。
+ */
+function bondCashLegAmount(input: BondEntryInput, isRepo: boolean) {
+  if (input.subtype === FundSubtype.write_off) return -input.amount;
+  if (isBondCashInSubtype(input.subtype)) return Math.abs(input.arrivalAmount ?? input.amount);
+  if (!isRepo) return -input.amount;
+  const fee = Math.max(0, input.fee ?? 0);
+  return -Number((input.amount + fee).toFixed(2));
+}
+
 /** 债券现金流备注：债券自己的动作文案，不借用理财口径，也不含份额。 */
 export function buildBondCashFlowNote(input: {
   action: FundSubtype | string | null | undefined;
@@ -339,7 +356,7 @@ export async function createBondEntry(input: BondEntryInput): Promise<{
       ? await resolveCategorySnapshot(tx, input.householdId, { categoryName: investmentCategoryName, type: "investment" })
       : null;
     // 核销无现金流动：单边记录，债券账户余额直接扣减核销额。
-    const signedCashAmount = isWriteOff ? -input.amount : isCashIn ? Math.abs(input.arrivalAmount ?? input.amount) : -input.amount;
+    const signedCashAmount = bondCashLegAmount(input, isRepo);
     const cashNote = buildBondCashFlowNote({
       action: input.subtype,
       productName: productRef.name,
@@ -534,7 +551,7 @@ export async function editBondEntry(input: BondEntryInput): Promise<{
     const investmentCategory = investmentCategoryName
       ? await resolveCategorySnapshot(tx, input.householdId, { categoryName: investmentCategoryName, type: "investment" })
       : null;
-    const signedCashAmount = isWriteOff ? -input.amount : isCashIn ? Math.abs(input.arrivalAmount ?? input.amount) : -input.amount;
+    const signedCashAmount = bondCashLegAmount(input, isRepo);
     const cashNote = buildBondCashFlowNote({
       action: input.subtype,
       productName: productRef.name,
