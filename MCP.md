@@ -36,6 +36,8 @@ MMH 的 MCP 端点是 `POST /api/v1/mcp`（Streamable HTTP，无状态，每次�
 
 `<MMH 地址>` 填你的 MMH 访问地址，例如 `192.168.5.199:7777`。
 
+> **飞牛（fnOS）安装版**：浏览器可以从飞牛统一网关 `/app/mmh` 进入，但 MCP / API 客户端没法完成飞牛网关的访问码认证。0.1.95 起本地兼容端口默认只绑定 `127.0.0.1`，客户端会连不上；到应用中心的 MMH 设置页把「局域网直连」打开后，用 `http://飞牛IP:<服务端口>/api/v1/mcp` 连接。详见 `deploy/fnos/README.md`。
+
 ### 只支持本机子进程的客户端
 
 部分客户端（Claude Desktop、CodeBuddy）只启动 `type: "stdio"` 的本地子进程。用仓库自带的桥接脚本 `scripts/mmh-mcp-stdio.cjs` 转发，无需改动 MMH：

@@ -49,6 +49,7 @@ const NOTE_KEYS = [
   "settings.mcp.note2",
   "settings.mcp.note3",
   "settings.mcp.note4",
+  "settings.mcp.note5",
 ];
 
 function CopyButton({ text, label, copiedLabel }: { text: string; label: string; copiedLabel: string }) {

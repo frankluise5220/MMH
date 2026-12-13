@@ -904,6 +904,19 @@ write(path.join(stageDir, "wizard", "config"), JSON.stringify([
         ],
         helpText: "保存后会重启 MMH 服务。端口会写入应用数据目录，后续更新会继续沿用，不会被包内默认值覆盖。默认值是 7777（与 Docker、Windows 桌面版一致）；若该端口已被占用，启动时会自动改用附近可用的端口，所以这里显示的不一定是当前在用的端口。",
       },
+      {
+        type: "radio",
+        field: "wizard_lan_bind",
+        label: "局域网直连",
+        initValue: "keep",
+        options: [
+          { label: "保持当前设置", value: "keep" },
+          { label: "仅网关（兼容端口只对本机开放）", value: "loopback" },
+          { label: "局域网直连（MCP / API 客户端、局域网设备）", value: "lan" },
+        ],
+        helpText:
+          "MMH 的默认入口是飞牛统一网关 /app/mmh，本地兼容端口只绑定 127.0.0.1。飞牛网关要求访问码/登录，MCP、API 客户端（Claude Desktop、Cursor、CodeBuddy 等）与局域网设备无法通过网关认证，需要在局域网内直连 MMH 端口，这时选「局域网直连」；它会让 MMH 监听 0.0.0.0，请确认已了解风险。选「保持当前设置」不会改动现有配置。保存后会重启 MMH 服务。",
+      },
       ...(externalNode ? [{
         type: "text",
         field: "wizard_node_bin",
@@ -1464,7 +1477,8 @@ prepare_install_port() {
 write_env_file() {
     local requested_port="$1"
     local requested_node_bin="\${2:-}"
-    local port pkgvar system_password session_secret node_max_old_space node_bin reg_url reg_token reg_disabled password_file session_secret_file port_file
+    local requested_lan_host="\${3:-}"
+    local port pkgvar system_password session_secret node_max_old_space node_bin reg_url reg_token reg_disabled password_file session_secret_file port_file env_lan_host lan_host
     if [ -n "$requested_port" ]; then
         port="$(printf '%s' "$requested_port" | tr -d '[:space:]')"
     else
@@ -1483,6 +1497,15 @@ write_env_file() {
     reg_url="$(read_env_value MMH_REGISTRATION_API_URL 2>/dev/null || true)"
     reg_token="$(read_env_value MMH_REGISTRATION_API_TOKEN 2>/dev/null || true)"
     reg_disabled="$(read_env_value MMH_REGISTRATION_DISABLED 2>/dev/null || true)"
+    # 本地兼容端口的绑定地址：设置页显式选择优先，其次沿用已有环境，最后才是
+    # 审核要求的仅回环。这里是「改服务端口」的落盘入口，必须把这项一起写回去，
+    # 否则用户开过局域网直连后只要改一次端口就会被静默退回 127.0.0.1。
+    env_lan_host="$(read_env_value MMH_LOCAL_TCP_HOST 2>/dev/null || true)"
+    lan_host="$(printf '%s' "\${requested_lan_host:-\${env_lan_host}}" | tr -d '[:space:]')"
+    case "$lan_host" in
+        0.0.0.0) lan_host="0.0.0.0" ;;
+        *) lan_host="127.0.0.1" ;;
+    esac
     password_file="\${pkgvar}/mmh-system-password.txt"
     session_secret_file="\${pkgvar}/mmh-session-secret.txt"
     port_file="\${pkgvar}/.port"
@@ -1499,6 +1522,7 @@ MMH_NODE_BIN=\${node_bin}
 MMH_REGISTRATION_API_URL=\${reg_url}
 MMH_REGISTRATION_API_TOKEN=\${reg_token}
 MMH_REGISTRATION_DISABLED=\${reg_disabled}
+MMH_LOCAL_TCP_HOST=\${lan_host}
 EOF
     chmod 600 "\${pkgvar}/mmh.env" 2>/dev/null || true
     printf '%s\\n' "$port" > "$port_file"
@@ -1740,7 +1764,7 @@ generate_session_secret () {
 }
 
 ensure_runtime_settings () {
-  local env_port env_password system_password env_session_secret session_secret env_password_reset_secret password_reset_secret env_node_max_old_space node_max_old_space env_node_bin node_bin env_reg_url env_reg_token env_reg_disabled reg_url reg_token reg_disabled
+  local env_port env_password system_password env_session_secret session_secret env_password_reset_secret password_reset_secret env_node_max_old_space node_max_old_space env_node_bin node_bin env_reg_url env_reg_token env_reg_disabled reg_url reg_token reg_disabled env_local_tcp_host local_tcp_host
   mkdir -p "$DATA_DEST" "$DATA_ROOT"
 
   env_port="$(read_env_value PORT 2>/dev/null || true)"
@@ -1819,6 +1843,18 @@ ensure_runtime_settings () {
   [ -n "$reg_token" ] && export MMH_REGISTRATION_API_TOKEN="$reg_token"
   [ -n "$reg_disabled" ] && export MMH_REGISTRATION_DISABLED="$reg_disabled"
 
+  # 本地兼容端口绑定地址：默认仅回环（飞牛审核要求统一网关应用不得对外监听
+  # 端口），设置页选过「局域网直连」后持久化成 0.0.0.0。这个函数每次 start 都会
+  # 重写 mmh.env，所以必须在这里读回并原样写回，否则用户写进 env 的开关会在
+  # 重启时被抹掉。
+  env_local_tcp_host="$(read_env_value MMH_LOCAL_TCP_HOST 2>/dev/null || true)"
+  local_tcp_host="\${MMH_LOCAL_TCP_HOST:-\${env_local_tcp_host:-127.0.0.1}}"
+  case "$local_tcp_host" in
+    0.0.0.0) local_tcp_host="0.0.0.0" ;;
+    *) local_tcp_host="127.0.0.1" ;;
+  esac
+  export MMH_LOCAL_TCP_HOST="$local_tcp_host"
+
   cat > "$ENV_FILE" <<EOF
 PORT=\${PORT}
 TZ=Asia/Shanghai
@@ -1830,6 +1866,7 @@ MMH_REGISTRATION_API_URL=\${reg_url}
 MMH_REGISTRATION_API_TOKEN=\${reg_token}
 MMH_REGISTRATION_DISABLED=\${reg_disabled}
 PASSWORD_RESET_SECRET=\${password_reset_secret}
+MMH_LOCAL_TCP_HOST=\${local_tcp_host}
 EOF
   chmod 600 "$ENV_FILE" 2>/dev/null || true
   printf '%s\\n' "$MMH_SYSTEM_PASSWORD" > "$SYSTEM_PASSWORD_FILE"
@@ -2077,8 +2114,8 @@ ${externalNodeStartup}
     export MMH_LOCAL_TCP_PORT="\${MMH_LOCAL_TCP_PORT:-\${PORT:-${fnosDefaultPort}}}"
     # fnOS app-center review (v0.1.94 rejection): a unified-gateway app must not
     # bind a TCP port on all interfaces. Default the compatibility port to
-    # loopback only; MMH_LOCAL_TCP_HOST=0.0.0.0 is the explicit opt-in for
-    # legacy direct LAN access.
+    # loopback only; the App Center settings page ("局域网直连") or an explicit
+    # MMH_LOCAL_TCP_HOST=0.0.0.0 opt-in restores LAN access for MCP/API clients.
     export MMH_LOCAL_TCP_HOST="\${MMH_LOCAL_TCP_HOST:-127.0.0.1}"
     # The fnOS build bakes Next's basePath to /app/mmh; the launcher reads this
     # to inject the prefix on the local TCP compatibility port (LAN/Android
@@ -2272,6 +2309,15 @@ fi
 LOG_TARGET="\${TRIM_TEMP_LOGFILE:-/dev/null}"
 NEW_PORT="$(printf '%s' "\${wizard_port:-}" | tr -d '[:space:]')"
 NEW_NODE_BIN="$(printf '%s' "\${wizard_node_bin:-}" | tr -d '[:space:]')"
+# 局域网直连：keep 表示不动已有配置（app 设置页每次打开都回填 keep，不能
+# 把它当成「关闭」），loopback / lan 才是显式选择。
+NEW_LAN_BIND="$(printf '%s' "\${wizard_lan_bind:-}" | tr -d '[:space:]')"
+NEW_LAN_HOST=""
+case "$NEW_LAN_BIND" in
+    lan) NEW_LAN_HOST="0.0.0.0" ;;
+    loopback) NEW_LAN_HOST="127.0.0.1" ;;
+    *) NEW_LAN_HOST="" ;;
+esac
 ${externalNode ? '[ -n "$NEW_PORT" ] || NEW_PORT="$(read_env_value PORT 2>/dev/null || true)"' : '[ -n "$NEW_PORT" ] || exit 0'}
 
 case "$NEW_PORT" in
@@ -2286,7 +2332,7 @@ if [ "$NEW_PORT" -lt 1000 ] || [ "$NEW_PORT" -gt 65535 ]; then
 fi
 
 "$SCRIPT_DIR/main" stop >/dev/null 2>&1 || true
-write_env_file "$NEW_PORT" "${externalNode ? '$NEW_NODE_BIN' : ''}" >/dev/null
+write_env_file "$NEW_PORT" "${externalNode ? '$NEW_NODE_BIN' : ''}" "$NEW_LAN_HOST" >/dev/null
 "$SCRIPT_DIR/main" start
 
 exit 0

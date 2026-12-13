@@ -210,6 +210,7 @@ const MESSAGES = {
     "settings.mcp.note2": "Booking requires an existing third-level category name; a second-level parent category fails. Call mmh_list_categories first.",
     "settings.mcp.note3": "Auth failures: a missing Bearer prefix reads as not signed in; copying the masked key from the list, or a trailing space, reports an invalid API key.",
     "settings.mcp.note4": "Dates use YYYY-MM-DD and amounts are not converted across currencies. Report tool errors faithfully instead of retrying with invented parameters.",
+    "settings.mcp.note5": "fnOS installs: MCP clients cannot pass the fnOS gateway access code. Enable \"LAN direct\" in the MMH App Center settings, then connect to http://NAS-IP:port/api/v1/mcp; the gateway path /app/mmh/api/v1/mcp is for browsers only.",
     "settings.scheduledTasks": "Scheduled Tasks",
     "settings.item.scheduled-tasks.desc": "Balance check when scheduled tasks run, and force-generating while ignoring the balance",
     "settings.scheduledTasks.title": "Scheduled Task Settings",
