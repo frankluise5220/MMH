@@ -312,6 +312,22 @@ export async function syncIndependentBusinessTransactionFromTxRecord(
     // 债券走独立交易表（bond_transactions）：无份额/净值。买入行即存单，
     // 条款快照与 sourceBondTransactionId 由债券录入路径写入；这里只同步共享字段，
     // update 不触碰条款列，避免通用编辑抹掉存单快照。
+    //
+    // 逆回购的资金腿自 2026-12 起按「本金 + 手续费」出账，但存单本金仍是 grossAmount，
+    // 不能直接拿 |TxRecord.amount| 当本金。老数据的资金腿只含本金（金额 == 现有本金），
+    // 先认这一种情况，避免把手续费从本金里再扣一次。
+    const existingBondRow = await client.bondTransaction.findUnique({
+      where: { id: entry.id },
+      select: { instrumentKind: true, grossAmount: true },
+    });
+    const existingBondGross = Math.abs(toNumber(existingBondRow?.grossAmount));
+    // 债券分录的手续费落在 bondFee；fundFee 只作老行兜底。
+    const existingBondFee = Math.max(0, toNumber(entry.bondFee ?? entry.fundFee));
+    const bondGrossAmount =
+      existingBondRow?.instrumentKind === "repo" &&
+      !(existingBondGross > 0 && Math.abs(absAmount - existingBondGross) <= 0.005)
+        ? Math.max(0, Number((absAmount - existingBondFee).toFixed(2)))
+        : absAmount;
     const row = await client.bondTransaction.upsert({
       where: { id: entry.id },
       create: {
@@ -328,7 +344,7 @@ export async function syncIndependentBusinessTransactionFromTxRecord(
         tradeDate: entry.date,
         confirmDate: entry.bondConfirmDate,
         arrivalDate: entry.bondArrivalDate,
-        grossAmount: absAmount,
+        grossAmount: bondGrossAmount,
         arrivalAmount,
         interest: entry.bondInterest,
         fee: entry.bondFee,
@@ -349,7 +365,7 @@ export async function syncIndependentBusinessTransactionFromTxRecord(
         tradeDate: entry.date,
         confirmDate: entry.bondConfirmDate,
         arrivalDate: entry.bondArrivalDate,
-        grossAmount: absAmount,
+        grossAmount: bondGrossAmount,
         arrivalAmount,
         interest: entry.bondInterest,
         fee: entry.bondFee,
