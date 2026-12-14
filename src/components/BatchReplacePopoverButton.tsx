@@ -3,11 +3,13 @@
 import { ChevronDown, Pencil, X } from "lucide-react";
 import { createPortal } from "react-dom";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { CalcInput } from "@/components/CalcInput";
+import { CalcInput, evaluateCalcInputExpression } from "@/components/CalcInput";
 import { DateStepper } from "@/components/DateStepper";
 import { useDerivedLayerZIndex } from "@/components/ModalLayer";
 import { useHint } from "@/components/HintLayer";
 import { SmartSelect, type SmartSelectOption, type SmartSelectProps } from "@/components/SmartSelect";
+import { evaluateAmountFieldExpression, hasAmountFieldReference } from "@/lib/amount-field-expression";
+import { batchReferenceNames, buildBatchReferenceValues, type BatchReferenceColumn } from "@/lib/batch-column-references";
 import { useI18n } from "@/lib/i18n";
 
 type BatchReplaceInputKind = "date" | "text" | "number" | "select" | "smartSelect";
@@ -52,7 +54,7 @@ export type BatchReplaceFieldConfig<Field extends string> = {
   hint?: string;
 };
 
-type Props<Field extends string> = {
+type Props<Field extends string, Row = unknown> = {
   fields: BatchReplaceFieldConfig<Field>[];
   targetCount: number;
   targetLabel?: string;
@@ -63,9 +65,20 @@ type Props<Field extends string> = {
   messageClassName?: string;
   children?: ReactNode;
   onApply: (field: Field, value: string) => Promise<string | void> | string | void;
+  /**
+   * 批量编辑所在表格的列（内置公式能力）：传了它，数字字段就能写 `{列名}` 表达式，
+   * 按每行自己的值逐行计算。引用名自动从数字列的标题派生，新表格接入零成本。
+   */
+  referenceColumns?: readonly BatchReferenceColumn<Row>[];
+  /** 选中的行（表达式逐行求值的取数对象）。 */
+  referenceRows?: readonly Row[];
+  /** 行 id：逐行结果以它为键交回调用方。 */
+  getRowId?: (row: Row) => string;
+  /** 各行算出的值不完全一致时走它（各行落各自的值）；全部一致时仍走 onApply。 */
+  onApplyRows?: (field: Field, values: Array<{ id: string; value: string }>) => Promise<string | void> | string | void;
 };
 
-export function BatchReplacePopoverButton<Field extends string>({
+export function BatchReplacePopoverButton<Field extends string, Row = unknown>({
   fields,
   targetCount,
   targetLabel,
@@ -76,7 +89,11 @@ export function BatchReplacePopoverButton<Field extends string>({
   messageClassName = "text-xs text-slate-500",
   children,
   onApply,
-}: Props<Field>) {
+  referenceColumns,
+  referenceRows,
+  getRowId,
+  onApplyRows,
+}: Props<Field, Row>) {
   const { t } = useI18n();
   const effectiveTargetLabel = targetLabel ?? t("stockPanel.selected");
   const effectiveDisabledTitle = disabledTitle ?? t("stockPanel.error.selectRowsFirst");
@@ -95,6 +112,20 @@ export function BatchReplacePopoverButton<Field extends string>({
 
   const fieldConfig = useMemo(() => fields.find((item) => item.value === field) ?? fields[0], [field, fields]);
   const disabled = targetCount === 0 || fields.length === 0;
+  /**
+   * 内置公式能力（2026-12-14 用户裁定）：批量编辑能读取所在表格的数字列，
+   * 数字字段可用 `{列名}` 表达式按每行各自的值计算（如 {本金}*{手续费率}/100），
+   * 新表格传入列与行即得，不再逐表后补。
+   * 引用名由数字列的标题派生（batch-column-references），数值走列自己的 filterNumber。
+   */
+  const expressionCapable = Boolean(
+    referenceColumns && referenceColumns.length > 0 && Array.isArray(referenceRows) && typeof getRowId === "function",
+  );
+  const expressionActive = expressionCapable && fieldConfig?.kind === "number";
+  const expressionNames = useMemo(
+    () => (expressionActive && referenceColumns ? batchReferenceNames(referenceColumns) : []),
+    [expressionActive, referenceColumns],
+  );
   // 铅笔按钮是纯图标，说明走统一提示层（禁用时讲清为什么点不动）。
   const triggerHint = useHint("batch-replace-trigger", [{
     id: "batch-replace",
@@ -186,12 +217,69 @@ export function BatchReplacePopoverButton<Field extends string>({
     };
   }, [open, panelAlign, preferredPanelWidth]);
 
+  /**
+   * 公式落值只改「数字从哪来」，不改落账路径：逐行算出的字面值仍交给调用方
+   * 既有 onApply/onApplyRows（→ 既有批量端点），服务端的关联重算
+   * （基金 feeRate→手续费→份额、逆回购 fee→资金腿/收益/余额）原样触发。
+   */
   async function applyReplace() {
     if (!fieldConfig || !canApply) return;
     setSubmitting(true);
     setMessage("");
     try {
-      const resultMessage = await onApply(fieldConfig.value, value);
+      const trimmed = value.trim();
+      if (expressionActive && hasAmountFieldReference(trimmed)) {
+        const results: Array<{ id: string; value: string }> = [];
+        let failed = 0;
+        for (const row of referenceRows ?? []) {
+          const computed = evaluateAmountFieldExpression(
+            trimmed,
+            0,
+            buildBatchReferenceValues(referenceColumns ?? [], row),
+          );
+          if (computed == null || !Number.isFinite(computed)) {
+            failed += 1;
+            continue;
+          }
+          if (!getRowId) continue;
+          results.push({ id: getRowId(row), value: computed.toFixed(fieldConfig.precision ?? 2) });
+        }
+        if (failed > 0 || results.length === 0) {
+          setMessage(t("batchReplace.expressionRowError", { count: failed || (referenceRows ?? []).length }));
+          return;
+        }
+        const distinct = new Set(results.map((item) => item.value));
+        if (distinct.size === 1) {
+          // 各行算出来是同一个数：走原有统一值路径，调用方无需感知公式。
+          const resultMessage = await onApply(fieldConfig.value, results[0].value);
+          if (resultMessage) setMessage(resultMessage);
+          setOpen(false);
+          setValue("");
+          return;
+        }
+        if (!onApplyRows) {
+          setMessage(t("batchReplace.expressionNeedsPerRow"));
+          return;
+        }
+        const resultMessage = await onApplyRows(fieldConfig.value, results);
+        if (resultMessage) setMessage(resultMessage);
+        setOpen(false);
+        setValue("");
+        return;
+      }
+      if (expressionActive && /^[+\-*/]/.test(trimmed.replace(/[０-９．。＋－＊／（）]/g, (ch) => ch))) {
+        // `*2` 这类相对简写依赖「当前值」，批量场景各行基数不同、语义不成立。
+        setMessage(t("batchReplace.expressionShorthandHint"));
+        return;
+      }
+      let valueToSend = value;
+      if (expressionActive && !hasAmountFieldReference(trimmed)) {
+        // 不带引用的普通算式（如 7000*0.001）也在本地折算成字面值，
+        // 免得原样传下去被端点 Number() 判 NaN。
+        const computed = evaluateCalcInputExpression(trimmed, 0);
+        if (computed != null) valueToSend = computed.toFixed(fieldConfig.precision ?? 2);
+      }
+      const resultMessage = await onApply(fieldConfig.value, valueToSend);
       if (resultMessage) setMessage(resultMessage);
       setOpen(false);
       setValue("");
@@ -295,7 +383,7 @@ export function BatchReplacePopoverButton<Field extends string>({
                     onChange={setValue}
                     placeholder={fieldConfig?.placeholder ?? t("batchReplace.numberPlaceholder")}
                     precision={fieldConfig?.precision ?? 2}
-                    allowAmountFieldReferences={fieldConfig?.allowAmountFieldReferences}
+                    allowAmountFieldReferences={fieldConfig?.allowAmountFieldReferences || expressionActive}
                   />
                 ) : fieldConfig?.kind === "date" ? (
                   <DateStepper value={value} onChange={setValue} />
@@ -313,6 +401,11 @@ export function BatchReplacePopoverButton<Field extends string>({
               {fieldConfig?.hint ? (
                 <p className="mt-2 rounded bg-slate-50 px-2 py-1.5 text-[11px] leading-relaxed text-slate-500">
                   {fieldConfig.hint}
+                </p>
+              ) : null}
+              {expressionActive && expressionNames.length > 0 ? (
+                <p className="mt-2 rounded bg-blue-50 px-2 py-1.5 text-[11px] leading-relaxed text-blue-700">
+                  {t("batchReplace.expressionHint", { names: expressionNames.map((name) => `{${name}}`).join("、") })}
                 </p>
               ) : null}
               <div className="mt-3 flex justify-end gap-2">

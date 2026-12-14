@@ -1,9 +1,14 @@
 import { evaluateArithmeticExpression } from "@/lib/arithmetic-expression";
 
-export type AmountFieldReferenceValues = {
-  inflow: number;
-  outflow: number;
-};
+/**
+ * 金额表达式的行引用（内置能力，2026-12-14 用户裁定）。
+ *
+ * 表达式里 `{列名}` 引用的是**当前表格的数字列**（列标题即引用名），服务端或客户端
+ * 按每一行自己的值逐行求值——「手续费填 {本金}*{手续费率}/100」就是对选中存单各算
+ * 各的，不是一套统一数字。内置别名 流入/inflow、流出/outflow 供全部收支明细沿用；
+ * 其余引用名由调用方按表格列派生（见 batch-column-references.ts），新表格零成本接入。
+ */
+export type AmountFieldReferenceValues = Record<string, number | null | undefined>;
 
 const HALF_WIDTH_MAP: Record<string, string> = {
   "０": "0", "１": "1", "２": "2", "３": "3", "４": "4",
@@ -19,21 +24,32 @@ function normalizeAmountExpression(raw: string) {
     .replace(/[,，￥¥%％\s]/g, "");
 }
 
-function readReferenceValue(name: string, values: AmountFieldReferenceValues) {
-  const normalized = name.trim().toLowerCase();
-  if (normalized === "流入" || normalized === "inflow") return values.inflow;
-  if (normalized === "流出" || normalized === "outflow") return values.outflow;
-  return null;
+/** 内置别名：全部收支明细的既有口径（{流入}/{流出}），其余引用名按列标题精确匹配。 */
+const BUILTIN_REFERENCE_ALIASES: Record<string, string> = {
+  流入: "inflow",
+  inflow: "inflow",
+  流出: "outflow",
+  outflow: "outflow",
+};
+
+function normalizeReferenceName(name: string) {
+  const trimmed = name.trim();
+  return BUILTIN_REFERENCE_ALIASES[trimmed] ?? BUILTIN_REFERENCE_ALIASES[trimmed.toLowerCase()] ?? trimmed;
 }
 
+function readReferenceValue(name: string, values: AmountFieldReferenceValues) {
+  const key = normalizeReferenceName(name);
+  if (!(key in values)) return null;
+  const value = values[key];
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/**
+ * `raw` 是否含 `{引用}`（CalcInput 用它决定「不在本地算、原样交给服务端逐行求值」）。
+ * 宽松判定：任何非空 `{...}` 都算——引用名是否有效由求值方（服务端/按行列派生）裁决。
+ */
 export function hasAmountFieldReference(raw: string) {
-  const normalized = normalizeAmountExpression(raw);
-  const pattern = /\{([^{}]+)\}/g;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(normalized)) !== null) {
-    if (readReferenceValue(match[1], { inflow: 0, outflow: 0 }) !== null) return true;
-  }
-  return false;
+  return /\{[^{}]+\}/.test(normalizeAmountExpression(raw));
 }
 
 export function evaluateAmountFieldExpression(
@@ -53,7 +69,7 @@ export function evaluateAmountFieldExpression(
   let invalidReference = false;
   const resolved = expression.replace(/\{([^{}]*)\}/g, (_match, name: string) => {
     const value = referenceValues ? readReferenceValue(name, referenceValues) : null;
-    if (value == null || !Number.isFinite(value)) {
+    if (value == null) {
       invalidReference = true;
       return "0";
     }
