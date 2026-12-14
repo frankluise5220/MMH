@@ -78,6 +78,11 @@ export type EditPayload = {
   bondInstrumentKind?: string | null;
   bondTermDays?: number | null;
   bondMaturityDate?: string | null;
+  /** 逆回购编辑落点：回款行指回原存单的借出腿，保存仍改那张存单。 */
+  bondEditEntryId?: string | null;
+  /** 逆回购两侧账户：回款行的收/付账户是现金侧，不能拿行上的账户推股票账户。 */
+  bondStockAccountId?: string | null;
+  bondCashAccountId?: string | null;
   source?: string | null;
   linkedCandidateEntries?: Array<{
     id?: string;
@@ -157,8 +162,8 @@ export function dispatchEntryEdit({
       detail: {
         entryId: editEntryId,
         lotId: edit.bondTransactionId ?? edit.businessTransactionId ?? null,
-        stockAccountId: edit.toAccountId ?? edit.accountId ?? null,
-        cashAccountId: edit.cashAccountId ?? edit.accountId ?? null,
+        stockAccountId: edit.bondStockAccountId ?? edit.toAccountId ?? edit.accountId ?? null,
+        cashAccountId: edit.bondCashAccountId ?? edit.cashAccountId ?? edit.accountId ?? null,
         code: codeMatch?.[1] ?? null,
         principal: Math.abs(Number(edit.amount) || 0),
         tradeDate: edit.date,

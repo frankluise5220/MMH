@@ -131,6 +131,7 @@ import { syncIndependentBusinessTransactionFromTxRecord } from "@/lib/server/bus
 import { upsertStatementCategoryRuleFromSavedRecord } from "@/lib/statement/category-rules";
 import { upsertStatementInstitutionRuleFromUserEdit } from "@/lib/statement/recognition-rules";
 import { DETAIL_ALL_PAGE_SIZE } from "@/lib/detail-pagination-preference";
+import { stripRepoNotePrefix } from "@/lib/repo";
 import {
   locateDetailPage,
   queryDetailDateBounds,
@@ -998,8 +999,9 @@ async function editSplitWealthTransactionFromBody(body: Record<string, unknown>,
  * 明细单条、分页列表、写入响应三处必须给同一份字段（2026-12-14 用户报障：
  * 从股票资金账户点逆回购支出，弹出的是债券窗）。
  *
- * 只认 `action=buy` 的存单：回款腿自己也有一条 redeem 行，若同样标成 repo，
- * 点回款行的「编辑」会拿回款行 id 当存单 id 去回填，条款全空。
+ * 逆回购的回款腿也要认：它自己是一条 `action=redeem` 的存单行，直接拿它的 id
+ * 回填会取不到条款、保存也找不到存单。所以回款腿解析到原存单，并把编辑目标行
+ * 指回借出腿（`bondEditEntryId`），保存仍改那一张存单。普通债券的回款行保持原样。
  */
 async function loadBondEntryContext(entry: {
   id: string;
@@ -1009,6 +1011,10 @@ async function loadBondEntryContext(entry: {
   const empty = {
     bondInstrumentKind: null as string | null,
     bondTransactionId: null as string | null,
+    bondEditEntryId: null as string | null,
+    bondStockAccountId: null as string | null,
+    bondCashAccountId: null as string | null,
+    bondUserNote: null as string | null,
     bondRedeemed: false,
     bondTermDays: null as number | null,
     bondMaturityDate: null as string | null,
@@ -1016,25 +1022,81 @@ async function loadBondEntryContext(entry: {
   if (entry.fundProductType !== "bond" || !entry.householdId) return empty;
   const bondRow = await prisma.bondTransaction.findFirst({
     where: { householdId: entry.householdId, cashEntryId: entry.id, deletedAt: null },
-    select: { id: true, instrumentKind: true, action: true, termDays: true, maturityDate: true },
+    select: {
+      id: true,
+      accountId: true,
+      cashEntryId: true,
+      cashAccountId: true,
+      productName: true,
+      instrumentKind: true,
+      action: true,
+      termDays: true,
+      maturityDate: true,
+      sourceBondTransactionId: true,
+    },
   });
-  if (!bondRow || bondRow.action !== "buy") return empty;
+  if (!bondRow) return empty;
+  let lot: {
+    id: string;
+    accountId: string;
+    cashEntryId: string | null;
+    cashAccountId: string | null;
+    productName: string | null;
+    instrumentKind: string;
+    action: FundSubtype;
+    termDays: number | null;
+    maturityDate: Date | null;
+  } = bondRow;
+  if (bondRow.action === "redeem") {
+    if (!bondRow.sourceBondTransactionId) return empty;
+    const sourceLot = await prisma.bondTransaction.findFirst({
+      where: { id: bondRow.sourceBondTransactionId, householdId: entry.householdId, deletedAt: null },
+      select: {
+        id: true,
+        accountId: true,
+        cashEntryId: true,
+        cashAccountId: true,
+        productName: true,
+        instrumentKind: true,
+        action: true,
+        termDays: true,
+        maturityDate: true,
+      },
+    });
+    // 只有逆回购回款腿借用原存单；债券回款行不分流到逆回购窗。
+    if (!sourceLot || sourceLot.action !== "buy" || sourceLot.instrumentKind !== "repo") return empty;
+    lot = sourceLot;
+  } else if (bondRow.action !== "buy") {
+    return empty;
+  }
   // 逆回购存单是否已回款：已回款时编辑窗要按「已回款」回填，保存时重算回款腿。
-  const bondRedeemed = Boolean(await prisma.bondTransaction.findFirst({
+  const bondRedeemed = bondRow.action === "redeem" || Boolean(await prisma.bondTransaction.findFirst({
     where: {
       householdId: entry.householdId,
-      sourceBondTransactionId: bondRow.id,
+      sourceBondTransactionId: lot.id,
       action: "redeem",
       deletedAt: null,
     },
     select: { id: true },
   }));
+  // 备注要给存单自己的（借出腿），不能拿回款行的「到期自动回款」回填：
+  // 保存时它会写回存单，借出腿备注就会多出一句回款状态。
+  const bondUserNote = lot.instrumentKind === "repo" && lot.cashEntryId
+    ? stripRepoNotePrefix(
+        (await prisma.txRecord.findUnique({ where: { id: lot.cashEntryId }, select: { note: true } }))?.note ?? "",
+        lot.productName,
+      )
+    : null;
   return {
-    bondInstrumentKind: bondRow.instrumentKind ?? null,
-    bondTransactionId: bondRow.id,
+    bondInstrumentKind: lot.instrumentKind ?? null,
+    bondTransactionId: lot.id,
+    bondEditEntryId: lot.cashEntryId ?? null,
+    bondStockAccountId: lot.accountId ?? null,
+    bondCashAccountId: lot.cashAccountId ?? null,
+    bondUserNote,
     bondRedeemed,
-    bondTermDays: bondRow.termDays ?? null,
-    bondMaturityDate: bondRow.maturityDate ? formatDateUtc(bondRow.maturityDate) : null,
+    bondTermDays: lot.termDays ?? null,
+    bondMaturityDate: lot.maturityDate ? formatDateUtc(lot.maturityDate) : null,
   };
 }
 
@@ -1629,6 +1691,10 @@ const DETAIL_LIST_ENTRY_FIELDS: ReadonlySet<string> = new Set([
   // 并回填期限/到期日/是否已回款。
   "bondInstrumentKind",
   "bondTransactionId",
+  "bondEditEntryId",
+  "bondStockAccountId",
+  "bondCashAccountId",
+  "bondUserNote",
   "bondRedeemed",
   "bondTermDays",
   "bondMaturityDate",
@@ -2400,23 +2466,58 @@ export async function GET(req: Request) {
     const pageBondEntryIds = pagedEntries
       .filter((entry) => entry.fundProductType === "bond")
       .map((entry) => entry.id);
+    // 借出腿与回款腿都是存单行（回款行的 cashEntryId 指向自己），一起查出来；
+    // 回款行再按 sourceBondTransactionId 找原存单，编辑仍落到借出腿。
     const pageBondRows = pageBondEntryIds.length > 0
       ? await prisma.bondTransaction.findMany({
           where: {
             householdId: hidFilter.householdId,
             cashEntryId: { in: pageBondEntryIds },
-            action: FundSubtype.buy,
             deletedAt: null,
           },
-          select: { id: true, cashEntryId: true, instrumentKind: true, termDays: true, maturityDate: true },
+          select: {
+            id: true,
+            accountId: true,
+            cashEntryId: true,
+            cashAccountId: true,
+            productName: true,
+            instrumentKind: true,
+            action: true,
+            termDays: true,
+            maturityDate: true,
+            sourceBondTransactionId: true,
+          },
         })
       : [];
-    const pageBondRedeemedLotIds = pageBondRows.length > 0
+    const pageBondBuyRows = pageBondRows.filter((row) => row.action === FundSubtype.buy);
+    const pageBondRedeemRows = pageBondRows.filter(
+      (row) => row.action === FundSubtype.redeem && row.sourceBondTransactionId,
+    );
+    const pageBondSourceLotIds = Array.from(
+      new Set(pageBondRedeemRows.map((row) => row.sourceBondTransactionId as string)),
+    );
+    const pageBondSourceLotRows = pageBondSourceLotIds.length > 0
+      ? await prisma.bondTransaction.findMany({
+          where: { id: { in: pageBondSourceLotIds }, householdId: hidFilter.householdId, deletedAt: null },
+          select: {
+            id: true,
+            accountId: true,
+            cashEntryId: true,
+            cashAccountId: true,
+            productName: true,
+            instrumentKind: true,
+            termDays: true,
+            maturityDate: true,
+          },
+        })
+      : [];
+    const pageBondSourceLotById = new Map(pageBondSourceLotRows.map((row) => [row.id, row]));
+    const pageBondRedeemedLotIds = pageBondBuyRows.length > 0
       ? new Set(
           (await prisma.bondTransaction.findMany({
             where: {
               householdId: hidFilter.householdId,
-              sourceBondTransactionId: { in: pageBondRows.map((row) => row.id) },
+              sourceBondTransactionId: { in: pageBondBuyRows.map((row) => row.id) },
               action: FundSubtype.redeem,
               deletedAt: null,
             },
@@ -2426,7 +2527,59 @@ export async function GET(req: Request) {
             .filter((id): id is string => !!id),
         )
       : new Set<string>();
-    const pageBondByCashEntryId = new Map(pageBondRows.map((row) => [row.cashEntryId, row]));
+    const pageBondContextByCashEntryId = new Map<string, {
+      lotId: string;
+      cashEntryId: string;
+      stockAccountId: string | null;
+      cashAccountId: string | null;
+      productName: string | null;
+      instrumentKind: string | null;
+      termDays: number | null;
+      maturityDate: Date | null;
+      redeemed: boolean;
+    }>();
+    for (const row of pageBondBuyRows) {
+      if (!row.cashEntryId) continue;
+      pageBondContextByCashEntryId.set(row.cashEntryId, {
+        lotId: row.id,
+        cashEntryId: row.cashEntryId,
+        stockAccountId: row.accountId ?? null,
+        cashAccountId: row.cashAccountId ?? null,
+        productName: row.productName ?? null,
+        instrumentKind: row.instrumentKind ?? null,
+        termDays: row.termDays ?? null,
+        maturityDate: row.maturityDate ?? null,
+        redeemed: pageBondRedeemedLotIds.has(row.id),
+      });
+    }
+    for (const row of pageBondRedeemRows) {
+      const lot = pageBondSourceLotById.get(row.sourceBondTransactionId as string);
+      if (!lot || !row.cashEntryId || !lot.cashEntryId || lot.instrumentKind !== "repo") continue;
+      pageBondContextByCashEntryId.set(row.cashEntryId, {
+        lotId: lot.id,
+        cashEntryId: lot.cashEntryId,
+        stockAccountId: lot.accountId ?? null,
+        cashAccountId: lot.cashAccountId ?? null,
+        productName: lot.productName ?? null,
+        instrumentKind: lot.instrumentKind ?? null,
+        termDays: lot.termDays ?? null,
+        maturityDate: lot.maturityDate ?? null,
+        redeemed: true,
+      });
+    }
+    // 备注给存单借出腿自己的（回款行的「到期自动回款」不能回填到存单）。
+    const pageBondLendEntryIds = Array.from(
+      new Set(Array.from(pageBondContextByCashEntryId.values()).map((context) => context.cashEntryId)),
+    );
+    const pageBondLendNoteById = new Map(
+      (pageBondLendEntryIds.length > 0
+        ? await prisma.txRecord.findMany({
+            where: { id: { in: pageBondLendEntryIds } },
+            select: { id: true, note: true },
+          })
+        : []
+      ).map((row) => [row.id, row.note ?? ""]),
+    );
 
     const entries = pagedEntries.map((e) => {
       const linkedWealthId = linkedWealthTransactionIdOf(e);
@@ -2435,7 +2588,7 @@ export async function GET(req: Request) {
       const linkedFund = linkedFundId ? linkedFundById.get(linkedFundId) ?? null : null;
       const linkedStockTransaction = linkedStockTransactionOf(e);
       const linkedExchangeFundTransaction = linkedExchangeFundTransactionOf(e);
-      const bondRow = pageBondByCashEntryId.get(e.id) ?? null;
+      const bondContext = pageBondContextByCashEntryId.get(e.id) ?? null;
       return ({
       id: e.id,
       date: formatDateUtc(e.date),
@@ -2516,12 +2669,21 @@ export async function GET(req: Request) {
       installmentSourceType: e.CreditCardInstallmentPlan?.sourceType ?? null,
       installmentSourceStatementMonth: e.CreditCardInstallmentPlan?.sourceStatementMonth ?? null,
       source: e.source,
-      ...(bondRow ? {
-        bondInstrumentKind: bondRow.instrumentKind ?? null,
-        bondTransactionId: bondRow.id,
-        bondRedeemed: pageBondRedeemedLotIds.has(bondRow.id),
-        bondTermDays: bondRow.termDays ?? null,
-        bondMaturityDate: bondRow.maturityDate ? formatDateUtc(bondRow.maturityDate) : null,
+      ...(bondContext ? {
+        bondInstrumentKind: bondContext.instrumentKind,
+        bondTransactionId: bondContext.lotId,
+        bondEditEntryId: bondContext.cashEntryId,
+        bondStockAccountId: bondContext.stockAccountId,
+        bondCashAccountId: bondContext.cashAccountId,
+        bondUserNote: bondContext.instrumentKind === "repo"
+          ? stripRepoNotePrefix(
+              pageBondLendNoteById.get(bondContext.cashEntryId) ?? "",
+              bondContext.productName,
+            )
+          : null,
+        bondRedeemed: bondContext.redeemed,
+        bondTermDays: bondContext.termDays,
+        bondMaturityDate: bondContext.maturityDate ? formatDateUtc(bondContext.maturityDate) : null,
       } : {}),
       ...buildEntryBusinessLinkSummary(e),
       ...(linkedWealth ? linkedWealthDetailFields(e, linkedWealth) : {}),
