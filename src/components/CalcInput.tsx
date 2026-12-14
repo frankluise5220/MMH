@@ -183,7 +183,13 @@ export const CalcInput = forwardRef<HTMLInputElement, CalcInputProps>(function C
   const formatValue = useCallback((num: number) => num.toFixed(precision), [precision]);
 
   const doEval = useCallback((expression: string) => {
-    if (allowAmountFieldReferences && hasAmountFieldReference(expression)) return;
+    const trimmed = expression.trim();
+    if (allowAmountFieldReferences && hasAmountFieldReference(trimmed)) {
+      // {列名} 没法在弹层里算出数（每行/每笔的基数不同）：原样回填到字段，
+      // 由批量应用逐行求值。以前这里直接 return，表现为「按什么都没反应」。
+      onChange(trimmed);
+      return;
+    }
     const computed = evaluateCalcInputExpression(expression, numVal);
     if (computed != null) onChange(formatValue(computed));
   }, [allowAmountFieldReferences, formatValue, numVal, onChange]);
@@ -225,7 +231,10 @@ export const CalcInput = forwardRef<HTMLInputElement, CalcInputProps>(function C
     const handler = (e: KeyboardEvent) => {
       // 中文输入法的全角标点（（）＋－＊／１２３）按同一套映射归一，否则按不出来。
       const key = HALF_WIDTH_MAP[e.key] ?? e.key;
-      if (/^[\d+\-*/().]$/.test(key)) {
+      // 能引用列名的字段，小键盘也收 { }：公式在这里算不了，回车时原样送回字段。
+      const accepted = /^[\d+\-*/().]$/.test(key)
+        || (allowAmountFieldReferences && (key === "{" || key === "}"));
+      if (accepted) {
         e.preventDefault();
         setExpr((prev) => prev + key);
       } else if (key === "Enter" || key === "=") {
@@ -242,7 +251,7 @@ export const CalcInput = forwardRef<HTMLInputElement, CalcInputProps>(function C
     };
     document.addEventListener("keydown", handler);
     return () => document.removeEventListener("keydown", handler);
-  }, [open, expr, doEval]);
+  }, [open, expr, doEval, allowAmountFieldReferences]);
 
   function press(key: string) {
     if (key === "=") {
