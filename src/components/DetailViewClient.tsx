@@ -191,6 +191,16 @@ export type DetailEntry = {
   businessTransactionId?: string | null;
   /** 债券侧存单 id（单条详情才返回；逆回购编辑据此找存单）。 */
   bondTransactionId?: string | null;
+  /**
+   * 逆回购编辑真正要改的那条现金分录：借出腿 = 自己，回款腿 = 原存单的借出腿。
+   * 回款行不能拿自己的 id 去回填/保存（条款取不到，存单也找不到）。
+   */
+  bondEditEntryId?: string | null;
+  /** 逆回购两侧账户（存单上落的值）：回款行不能按行上的收/付账户推股票账户。 */
+  bondStockAccountId?: string | null;
+  bondCashAccountId?: string | null;
+  /** 存单借出腿的用户备注（回款行的备注带「到期自动回款」，不能拿来回填存单）。 */
+  bondUserNote?: string | null;
   /** 债券侧品种：`repo` 表示逆回购借出行。 */
   bondInstrumentKind?: string | null;
   /** 逆回购存单已回款（编辑时锁金额与日期）。 */
@@ -1590,10 +1600,16 @@ export function DetailViewClient({
         Boolean(e.toAccountId) &&
         entryFundProductType != null &&
         (e.accountId ? accountProductTypeById.get(e.accountId) ?? null : null) === entryFundProductType);
-    const targetInvestmentEditEntryId =
+    // 逆回购回款腿：编辑落到原存单的借出腿（bondEditEntryId），否则回填取不到条款、
+    // 保存也找不到存单。
+    const repoEditEntryId = e.bondInstrumentKind === "repo" ? e.bondEditEntryId ?? null : null;
+    // 回款行回填存单备注要用借出腿的用户备注，不能把「到期自动回款」写进存单。
+    const repoEditNote = e.bondInstrumentKind === "repo" ? e.bondUserNote ?? null : null;
+    const targetInvestmentEditEntryId = repoEditEntryId ?? (
       isRegularInvestRefundEntry(e) && e.fundSourceEntryId
         ? e.fundSourceEntryId
-        : e.id;
+        : e.id
+    );
     const investmentEditPayload =
       e.type !== "investment" || !allowInvestmentEdit
         ? undefined
@@ -1607,7 +1623,7 @@ export function DetailViewClient({
             type: e.type,
             amount: editAmount,
             // 回填基金侧自己的备注（用户备注或「资金来源 X」）；资金侧备注是「基金买入 代码 名称」，不能拿来当基金备注。
-            note: entryFundProductType === "wealth" ? e.businessNote ?? "" : e.businessNote ?? e.note ?? "",
+            note: repoEditNote ?? (entryFundProductType === "wealth" ? e.businessNote ?? "" : e.businessNote ?? e.note ?? ""),
             fundCode: e.fundCode ?? undefined,
             fundName: e.fundName ?? undefined,
             wealthProductId: e.wealthProductId ?? null,
@@ -1627,6 +1643,9 @@ export function DetailViewClient({
             // 存单 id：逆回购窗按它去 `/repo/overview` 取条款（年化/期限/手续费），
             // 缺了就只能拿到明细行上的金额与日期，保存时会把年化写成空。
             bondTransactionId: e.bondTransactionId ?? null,
+            bondEditEntryId: repoEditEntryId,
+            bondStockAccountId: e.bondStockAccountId ?? null,
+            bondCashAccountId: e.bondCashAccountId ?? null,
             bondRedeemed: Boolean(e.bondRedeemed),
             bondTermDays: e.bondTermDays != null ? toNumber(e.bondTermDays) : null,
             bondMaturityDate: e.bondMaturityDate ?? null,
