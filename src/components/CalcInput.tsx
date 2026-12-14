@@ -30,10 +30,13 @@ const HALF_WIDTH_MAP: Record<string, string> = {
   "．": ".", "。": ".",
   "＋": "+", "－": "-", "＊": "*", "／": "/",
   "（": "(", "）": ")", "｛": "{", "｝": "}", "　": " ",
+  // 中文标点状态下的方头括号 / 空心括号也当花括号：算式里没有方括号语义，
+  // 用户按「{」却打出「【」时，落进来只会被白名单清掉（表现为按键没反应）。
+  "【": "{", "】": "}", "〖": "{", "〗": "}", "﹛": "{", "﹜": "}",
 };
 
 function sanitizeCalcInputValue(raw: string, allowAmountFieldReferences = false) {
-  const normalized = raw.replace(/[０-９．。＋－＊／（）｛｝　]/g, (ch) => HALF_WIDTH_MAP[ch] ?? ch);
+  const normalized = raw.replace(/[０-９．。＋－＊／（）｛｝【】〖〗﹛﹜　]/g, (ch) => HALF_WIDTH_MAP[ch] ?? ch);
   return allowAmountFieldReferences
     ? normalized.replace(/[^\d+\-*/().\s{}A-Za-z\u3400-\u9fff]/g, "")
     : normalized.replace(/[^\d+\-*/().\s]/g, "");

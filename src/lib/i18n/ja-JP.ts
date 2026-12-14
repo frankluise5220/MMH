@@ -4764,7 +4764,7 @@ const MESSAGES = {
     "batchReplace.apply": "変更を適用",
     "batchReplace.remarkPlaceholder": "変更内容を入力（{备注}+テキスト、{备注}-テキスト に対応）",
     "batchReplace.remarkHint": "メモは数式に対応：{备注}+テキスト は既存メモの末尾に追加、{备注}-テキスト は既存メモからその文字列を削除します。{备注} がなければ全体を置換します（空欄でクリア）。",
-    "batchReplace.expressionHint": "{列名} でこの表の数値列を参照し、行ごとにそれぞれの値で計算できます（例：{本金}*{手续费率}/100）。参照可能：{names}",
+    "batchReplace.expressionHint": "下の列名を押すと参照を挿入できます。数式は行ごとにその行の値で計算します（例：{本金}*{手续费率}/100）。",
     "batchReplace.expressionRowError": "{count} 行は数式で計算できません（参照列に空の値があります）。何も変更されていません",
     "batchReplace.expressionNeedsPerRow": "行ごとに計算結果が異なりますが、この入口は行単位の更新には未対応です",
     "batchReplace.expressionShorthandHint": "一括編集では *2 のような省略記法は使えません（行ごとに基準値が異なります）。{列名} の数式か数値を直接入力してください",

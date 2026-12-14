@@ -16,11 +16,13 @@ const HALF_WIDTH_MAP: Record<string, string> = {
   "．": ".", "。": ".",
   "＋": "+", "－": "-", "＊": "*", "／": "/",
   "（": "(", "）": ")", "｛": "{", "｝": "}", "　": " ",
+  // 中文标点下「{」可能被打成方头/空心括号：算式没有方括号语义，一并归一。
+  "【": "{", "】": "}", "〖": "{", "〗": "}", "﹛": "{", "﹜": "}",
 };
 
 function normalizeAmountExpression(raw: string) {
   return raw
-    .replace(/[０-９．。＋－＊／（）｛｝　]/g, (ch) => HALF_WIDTH_MAP[ch] ?? ch)
+    .replace(/[０-９．。＋－＊／（）｛｝【】〖〗﹛﹜　]/g, (ch) => HALF_WIDTH_MAP[ch] ?? ch)
     .replace(/[,，￥¥%％\s]/g, "");
 }
 
