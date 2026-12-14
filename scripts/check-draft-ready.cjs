@@ -10,8 +10,10 @@
  * 所以把它们变成一条可执行的判据：draft 交出去之前跑
  *   npm run check:draft-ready -- --version <ver>
  * 四类落点全部就绪才算这一步走完：
- *   1. GitHub draft Release 存在，且当版 exe / fpk / spk 已在资产里
- *   2. Windows 测试通道 latest.yml 指向当版（5.148 = Fstation，2.148 是同一台机器的另一网段）
+ *   1. GitHub draft Release 存在，且当版资产已在资产里（Windows exe 仅整十/必须换壳
+ *      版本要求；小版本只发更新源小包，Release 不放 exe）
+ *   2. Windows 测试通道 mmh-app-latest.json 指向当版（5.148 = Fstation，2.148 是同一台机器的另一网段）；
+ *      整包版本同时要求 latest.yml 指向当版
  *   3. draft registry 的 draft/mmh:<ver> 与 draft/mmh-updater:<ver> 匿名可读
  *   4. 本地 release-artifacts/ 里各渠道包齐（用户要装的那几份）
  */
@@ -20,6 +22,11 @@ const os = require("os");
 const https = require("https");
 const path = require("path");
 const { execFileSync } = require("child_process");
+const {
+  detectWinReleaseShape,
+  installerExeName,
+  payloadZipName,
+} = require("./lib/win-release-shape.cjs");
 
 const root = path.resolve(__dirname, "..");
 
@@ -34,6 +41,7 @@ function localVersion() {
 }
 
 const version = (arg("version", "") || localVersion()).replace(/^v/, "");
+const winShape = detectWinReleaseShape({ root, version });
 const testHost = arg("test-host", "mmh148-5");
 const testDir = arg("test-dir", "/volume4/web/mmh-test/win");
 const testUrl = arg("test-url", "http://192.168.5.148/mmh-test/win/").replace(/\/?$/, "/");
@@ -153,20 +161,54 @@ async function checkRelease() {
   if (!release.draft) warn("Release 已公开", "本脚本只用于 draft 阶段");
   const names = (release.assets || []).map((asset) => asset.name);
   const expectations = [
-    { label: "Windows exe", test: (name) => name === `mmh-win-setup-v${version}-x64.exe` },
     { label: "fnOS FPK", test: (name) => name.startsWith(`mmh-fnos-v${version}-`) && name.endsWith(".fpk") },
     { label: "Synology SPK", test: (name) => name.startsWith(`mmh-synology-v${version}-`) && name.endsWith(".spk") },
   ];
+  if (winShape.variant === "installer") {
+    expectations.unshift({
+      label: "Windows exe",
+      test: (name) => name === installerExeName(version),
+    });
+  }
   for (const item of expectations) {
     const hit = names.filter(item.test);
     if (hit.length) ok(item.label, hit.join(" "));
     else fail(`${item.label} 缺失`, "在 scope 内就必须先上传到 draft");
   }
+  if (winShape.variant === "files") {
+    ok("Windows 小包", `本版只发更新源小包（${winShape.reason}），Release 不放 exe`);
+  }
 }
 
-/** 2) Windows 测试通道：latest.yml 必须已经是当版，否则真机 Ctrl+Shift+U 只能看到旧版本。 */
+/** 2) Windows 测试通道：mmh-app-latest.json 必须已经是当版；整包版本还要求 latest.yml 是当版。 */
 function checkWindowsChannel() {
-  console.log(`\n[2/4] Windows 测试通道 ${testHost}:${testDir}`);
+  console.log(`\n[2/4] Windows 测试通道 ${testHost}:${testDir}  shape=${winShape.variant} (${winShape.reason})`);
+  let manifestBody = "";
+  try {
+    manifestBody = execFileSync("ssh", [testHost, `cat '${testDir}/mmh-app-latest.json' 2>/dev/null`], { encoding: "utf8" });
+  } catch (error) {
+    fail("读不到 mmh-app-latest.json", String(error.message || error).slice(0, 120));
+    return;
+  }
+  let manifest = null;
+  try {
+    manifest = JSON.parse(manifestBody);
+  } catch {
+    manifest = null;
+  }
+  if (!manifest || !manifest.version) {
+    fail("mmh-app-latest.json 无法解析或没有 version");
+    return;
+  }
+  if (String(manifest.version) === version) {
+    ok("mmh-app-latest.json", `version=${manifest.version}  ${testUrl}`);
+  } else {
+    fail("mmh-app-latest.json 不是当版", `远端 ${manifest.version}，本地 ${version}（先 npm run test:win:upload）`);
+  }
+  if (!String(manifest.url || "").endsWith(payloadZipName(version))) {
+    fail("mmh-app-latest.json 地址不符", `远端 url=${manifest.url || "(空)"}，应指向 ${payloadZipName(version)}`);
+  }
+  if (winShape.variant !== "installer") return;
   let body = "";
   try {
     body = execFileSync("ssh", [testHost, `cat '${testDir}/latest.yml' 2>/dev/null`], { encoding: "utf8" });
@@ -198,6 +240,42 @@ async function checkDraftRegistry() {
 /** 4) 本地包：用户要在真机上装的那几份必须已经在固定目录里。 */
 function checkLocalArtifacts() {
   console.log(`\n[4/4] 本地 release-artifacts`);
+  const winGroups =
+    winShape.variant === "installer"
+      ? [
+          {
+            label: "Windows exe",
+            dir: path.join(root, "release-artifacts", "win", "dist"),
+            match: (name) => name === installerExeName(version),
+            min: 1,
+          },
+          {
+            label: "Windows 小包",
+            dir: path.join(root, "release-artifacts", "win", "dist"),
+            match: (name) => name === payloadZipName(version),
+            min: 1,
+          },
+          {
+            label: "Windows 更新清单",
+            dir: path.join(root, "release-artifacts", "win", "dist"),
+            match: (name) => name === "mmh-app-latest.json",
+            min: 1,
+          },
+        ]
+      : [
+          {
+            label: "Windows 小包",
+            dir: path.join(root, "release-artifacts", "win", "dist"),
+            match: (name) => name === payloadZipName(version),
+            min: 1,
+          },
+          {
+            label: "Windows 更新清单",
+            dir: path.join(root, "release-artifacts", "win", "dist"),
+            match: (name) => name === "mmh-app-latest.json",
+            min: 1,
+          },
+        ];
   const groups = [
     {
       label: "fnOS FPK",
@@ -211,12 +289,7 @@ function checkLocalArtifacts() {
       match: (name) => name.startsWith(`mmh-synology-v${version}-`) && name.endsWith(".spk"),
       min: 2,
     },
-    {
-      label: "Windows exe",
-      dir: path.join(root, "release-artifacts", "win", "dist"),
-      match: (name) => name === `mmh-win-setup-v${version}-x64.exe`,
-      min: 1,
-    },
+    ...winGroups,
   ];
   for (const group of groups) {
     let names = [];

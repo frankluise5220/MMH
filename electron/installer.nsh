@@ -300,43 +300,114 @@ Var mmhTitleFont
   mmhInstallNoData:
 !macroend
 
+; ------------------------------------------------------------------ 升级失败兜底
+;
+; 0.1.99 更新事故：旧版本卸载器以退出码 2 结束（Abort），electron-builder 的
+; handleUninstallResult 会弹 "failed to uninstall old application files" 并直接
+; Quit，用户停在失败的安装界面。旧卸载器 Abort 的两种典型原因：
+;   * <= 0.1.79 的卸载器在升级时把整个安装目录（含 data）Rename 到 $TEMP，
+;     $INSTDIR 在 D: 而 $TEMP 在 C:，MoveFile 跨卷失败 -> Abort；
+;   * 旧卸载器按名字删除时某个文件仍被占用（残留的 MMH.exe / 旧版自带 node.exe），
+;     或杀毒软件短暂锁住刚写入的文件。
+; 新版安装器不能把旧卸载器的失败当成死局：接管结果检查，结束占用进程、跳过 data
+; 清理旧文件（失败会重试几轮），然后继续覆盖安装。
+
+; 结束所有可执行文件位于 $INSTDIR 下的进程（旧版本还带 resources\node\node.exe），
+; 再补一刀按镜像名杀 MMH.exe（PowerShell 不可用/被策略禁用时也能收尾）。
+; 只杀 $INSTDIR 下的进程，不碰本机开发用的 node.exe / 其它目录。
+!macro MMH_KILL_INSTDIR_PROCESSES
+  nsExec::ExecToLog 'taskkill /F /T /IM MMH.exe'
+  Pop $R9
+  nsExec::ExecToLog `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "Get-CimInstance Win32_Process | Where-Object { $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith('$INSTDIR', [System.StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }"`
+  Pop $R9
+  Sleep 400
+!macroend
+
+; 清理 $INSTDIR 下除 data 外的所有条目；删不掉的留到下一轮重试。
+; 结束条件：某一轮扫描没有发现任何残留，或重试 8 轮后仍有残留。
+; 输出 ${outVar}：0 已清干净，1 仍有残留。调用方必须已给 $INSTDIR 赋合法路径。
+!macro MMH_PURGE_INSTALL_DIR outVar
+  StrCpy ${outVar} "0"
+  StrCmp $INSTDIR "" mmhPurgeDone
+  StrLen $0 $INSTDIR
+  IntCmp $0 4 mmhPurgeStart mmhPurgeDone mmhPurgeStart
+  mmhPurgeStart:
+  StrCpy $R6 0
+  mmhPurgePass:
+    IntOp $R6 $R6 + 1
+    StrCpy $R9 "0"
+    FindFirst $R7 $R8 "$INSTDIR\*.*"
+    mmhPurgeLoop:
+      StrCmp $R8 "" mmhPurgePassEnd
+      StrCmp $R8 "." mmhPurgeNext
+      StrCmp $R8 ".." mmhPurgeNext
+      StrCmp $R8 "data" mmhPurgeNext
+      IfFileExists "$INSTDIR\$R8\*.*" 0 mmhPurgeDeleteFile
+        RMDir /r "$INSTDIR\$R8"
+        Goto mmhPurgeAfter
+      mmhPurgeDeleteFile:
+        Delete "$INSTDIR\$R8"
+      mmhPurgeAfter:
+        IfFileExists "$INSTDIR\$R8" 0 mmhPurgeNext
+        StrCpy $R9 "1"
+      mmhPurgeNext:
+        FindNext $R7 $R8
+        Goto mmhPurgeLoop
+    mmhPurgePassEnd:
+      FindClose $R7
+    StrCmp $R9 "0" mmhPurgeDone
+    IntCmp $R6 8 mmhPurgeLeft mmhPurgeWait mmhPurgeLeft
+    mmhPurgeWait:
+      Sleep 400
+      Goto mmhPurgePass
+    mmhPurgeLeft:
+      StrCpy ${outVar} "1"
+    mmhPurgeDone:
+!macroend
+
+!ifdef BUILD_UNINSTALLER
+Function un.mmhPurgeInstallDir
+  !insertmacro MMH_PURGE_INSTALL_DIR $R5
+  RMDir "$INSTDIR"
+FunctionEnd
+!else
+; 旧卸载器返回非 0 时的收尾：先杀残留进程，再清理旧文件。$R0 是旧卸载器退出码。
+; 清理后继续安装，不再让 electron-builder 的 handleUninstallResult 弹框退出。
+Function mmhCleanupInstallDir
+  StrCmp $R0 "0" mmhCleanupDone
+  DetailPrint "MMH: 旧版本卸载器返回 $R0，正在结束残留进程并清理旧文件后继续安装"
+  !insertmacro MMH_KILL_INSTDIR_PROCESSES
+  !insertmacro MMH_PURGE_INSTALL_DIR $R5
+  StrCmp $R5 "0" mmhCleanupDone
+  DetailPrint "MMH: 仍有旧文件未能删除，继续覆盖安装（data 目录不受影响）"
+  mmhCleanupDone:
+FunctionEnd
+
+; 覆盖 electron-builder 默认的「旧卸载器非 0 -> 弹框并 Quit」。
+!macro customUnInstallCheck
+  Call mmhCleanupInstallDir
+!macroend
+
+!macro customUnInstallCheckCurrentUser
+  Call mmhCleanupInstallDir
+!macroend
+!endif
+
 ; 接管 electron-builder 的文件清理（自定义宏优先于内置的
 ; un.atomicRMDir / `RMDir /r $INSTDIR` 两条分支，**升级和手动卸载都走这里**）。
 ;
 ; 契约：$INSTDIR\data 是用户资产，安装/卸载/升级永远不移动、不删除、不改写它。
-; 其余条目逐个删除；如果还有删不掉的（MMH 正在运行），中止卸载而不是硬删。
+; 其余条目按轮清理（删不掉的会重试几轮）；升级时绝不因残留 Abort（新安装器会
+; 再次清理并覆盖安装），手动卸载仍有残留时提示用户先退出 MMH 再重试。
 !macro customRemoveFiles
-  FindFirst $R7 $R8 "$INSTDIR\*.*"
-  mmhRemoveLoop:
-    StrCmp $R8 "" mmhRemoveDone
-    StrCmp $R8 "." mmhRemoveNext
-    StrCmp $R8 ".." mmhRemoveNext
-    StrCmp $R8 "data" mmhRemoveNext
-    RMDir /r "$INSTDIR\$R8"
-    Delete "$INSTDIR\$R8"
-    mmhRemoveNext:
-      FindNext $R7 $R8
-      Goto mmhRemoveLoop
-  mmhRemoveDone:
-    FindClose $R7
-
-  ; 残留检查：被占用的文件 Delete 会静默失败，绝不能当作已删干净就继续。
-  FindFirst $R7 $R8 "$INSTDIR\*.*"
-  mmhRemoveVerifyLoop:
-    StrCmp $R8 "" mmhRemoveVerifyDone
-    StrCmp $R8 "." mmhRemoveVerifyNext
-    StrCmp $R8 ".." mmhRemoveVerifyNext
-    StrCmp $R8 "data" mmhRemoveVerifyNext
-    IfFileExists "$INSTDIR\$R8" 0 mmhRemoveVerifyNext
-    FindClose $R7
-    MessageBox MB_OK|MB_ICONSTOP "无法删除：$INSTDIR\$R8$\r$\n请先退出 MMH（任务管理器结束 MMH.exe）后重新卸载。你的数据目录 data 不会被删除。" /SD IDOK
-    Abort
-    mmhRemoveVerifyNext:
-      FindNext $R7 $R8
-      Goto mmhRemoveVerifyLoop
-  mmhRemoveVerifyDone:
-    FindClose $R7
-
-  ; 目录本身只在 data 不存在时才会空，否则保留（里面只剩 data）。
-  RMDir "$INSTDIR"
+  !insertmacro MMH_KILL_INSTDIR_PROCESSES
+  Call un.mmhPurgeInstallDir
+  StrCmp $R5 "0" mmhRemoveAllDone
+  ${If} ${isUpdated}
+    DetailPrint "MMH: 升级时部分旧文件仍被占用，已跳过，继续安装"
+    Goto mmhRemoveAllDone
+  ${EndIf}
+  MessageBox MB_OK|MB_ICONSTOP "无法删除：$INSTDIR 中仍有文件被占用。$\r$\n请先退出 MMH（任务管理器结束 MMH.exe）后重新卸载。你的数据目录 data 不会被删除。" /SD IDOK
+  Abort
+  mmhRemoveAllDone:
 !macroend
