@@ -2,10 +2,11 @@ import { FundSubtype, TransactionType } from "@prisma/client";
 
 import { prisma } from "@/lib/db/prisma";
 import { normalizeCurrency } from "@/lib/currency";
+import { formatDateUtc, parseDateInputToUtc } from "@/lib/date-utils";
 import { resolveCategorySnapshot } from "@/lib/default-categories";
 import { getInvestmentCategoryName } from "@/lib/investment-category";
 import { recalcWealthPositions } from "@/lib/wealth-position";
-import { repoLendLegAmount, repoLendLegRealizedProfit } from "@/lib/repo";
+import { estimateRepoInterest, repoLendLegAmount, repoLendLegRealizedProfit, repoOccupiedDays, stripRepoNotePrefix } from "@/lib/repo";
 import {
   applyEntryChangesToAccountBalances,
   BALANCE_ENTRY_SELECT,
@@ -15,6 +16,7 @@ import { ensureBondPlansForLot } from "@/lib/server/bond-plan-tasks";
 import { invalidateCreditCardCycleCacheForAccountIds } from "@/lib/server/credit-card-cycle-cache";
 import { attachEntryTags } from "@/lib/server/entry-tags";
 import { upsertEntryBusinessCashFlowLink } from "@/lib/server/entry-business-link";
+import { getHouseholdPreferences } from "@/lib/server/household-preferences";
 import { revalidateAfterFundShellChange } from "@/lib/server/revalidate";
 import { resolveOrCreateWealthAccount } from "@/lib/server/wealth-account";
 
@@ -523,6 +525,10 @@ export async function editBondEntry(input: BondEntryInput): Promise<{
 
   const touchedAccountIds = new Set<string>();
   let previousCashEntry: EntryBalanceChange["previous"] = null;
+  // 逆回购「借出腿 + 到期回款腿」是一张存单：改条款时回款腿一起重算，
+  // 这里留住它改前的余额快照（与借出腿一并重折）。
+  let repoRedeemEntryId: string | null = null;
+  let repoRedeemPrevious: EntryBalanceChange["previous"] = null;
   // 逆回购不生成债券付息计划：先按原行标记，事务内确认后再决定是否刷新计划行。
   let isRepoEdit = false;
   const result = await prisma.$transaction(async (tx) => {
@@ -659,6 +665,125 @@ export async function editBondEntry(input: BondEntryInput): Promise<{
       },
     });
 
+    // 逆回购存单已回款时，改本金/年化/日期必须同步重算回款腿：回款金额＝本金＋利息、
+    // 利息按新的占款天数重算，否则借出与回款两条腿立刻对不上（2026-12-14 用户裁定：
+    // 「既然两边是关联的，就应该可以直接在这个界面修改」）。
+    if (isRepo && isLot) {
+      const redeemRow = await tx.bondTransaction.findFirst({
+        where: {
+          householdId: input.householdId,
+          sourceBondTransactionId: existing.id,
+          action: FundSubtype.redeem,
+          deletedAt: null,
+        },
+        select: {
+          id: true,
+          cashEntryId: true,
+          cashAccountId: true,
+          tradeDate: true,
+          arrivalDate: true,
+          confirmDate: true,
+        },
+      });
+      if (redeemRow) {
+        const redeemEntry = redeemRow.cashEntryId
+          ? await tx.txRecord.findUnique({
+              where: { id: redeemRow.cashEntryId },
+              select: { reconciledAt: true, note: true },
+            })
+          : null;
+        const previousArrivalKey = formatDateUtc(
+          redeemRow.arrivalDate ?? redeemRow.confirmDate ?? redeemRow.tradeDate,
+        );
+        const previousMaturityKey = existing.maturityDate ? formatDateUtc(existing.maturityDate) : "";
+        const nextMaturityKey = input.maturityDate ? formatDateUtc(input.maturityDate) : "";
+        // 原本就按到期日回款（到期自动回款）时跟着新到期日走；手动挑过回款日的不动。
+        const arrivalKey =
+          nextMaturityKey && previousMaturityKey && previousArrivalKey === previousMaturityKey
+            ? nextMaturityKey
+            : previousArrivalKey;
+        const nextCashAccountId = cashAcc?.id ?? existing.cashAccountId ?? null;
+        const previousRate = existing.annualRate == null ? null : Number(existing.annualRate);
+        const nextRate = input.annualRate ?? null;
+        // 只改备注 / 不动条款时不碰回款腿，避免把用户手改过的实收利息冲掉。
+        const termsChanged =
+          Number(existing.grossAmount ?? 0) !== Number(input.amount) ||
+          previousRate !== nextRate ||
+          formatDateUtc(existing.tradeDate) !== formatDateUtc(input.date) ||
+          previousMaturityKey !== nextMaturityKey ||
+          (existing.termDays ?? null) !== (input.termDays ?? null) ||
+          (redeemRow.cashAccountId ?? null) !== nextCashAccountId;
+        const arrivalDate = parseDateInputToUtc(arrivalKey);
+        if (arrivalDate && termsChanged) {
+          // 只改手续费/备注时不动回款腿，所以对账锁也只拦「真的要改回款」的情况。
+          if (redeemEntry?.reconciledAt) {
+            throw new Error("回款记录已对账锁定，需先解除对账才能修改存单");
+          }
+          const occupiedDaysMode = (await getHouseholdPreferences(input.householdId)).repoOccupiedDaysMode;
+          const occupiedDays =
+            repoOccupiedDays(formatDateUtc(input.date), arrivalKey, input.termDays, occupiedDaysMode) ||
+            (input.termDays ?? 1);
+          const interest = estimateRepoInterest({
+            principal: input.amount,
+            annualRate: input.annualRate,
+            occupiedDays,
+          });
+          const arrivalAmount = Number((input.amount + interest).toFixed(2));
+          await tx.bondTransaction.update({
+            where: { id: redeemRow.id },
+            data: {
+              accountId: bondAcc.id,
+              cashAccountId: nextCashAccountId,
+              productName: productRef.name,
+              grossAmount: input.amount,
+              tradeDate: arrivalDate,
+              confirmDate: arrivalDate,
+              arrivalDate,
+              arrivalAmount,
+              interest: interest > 0 ? interest : null,
+              fee: null,
+              annualRate: input.annualRate ?? null,
+              termDays: input.termDays ?? existing.termDays ?? null,
+              realizedProfit: interest,
+            },
+          });
+          if (redeemRow.cashEntryId) {
+            repoRedeemEntryId = redeemRow.cashEntryId;
+            repoRedeemPrevious = await tx.txRecord.findUnique({
+              where: { id: redeemRow.cashEntryId },
+              select: BALANCE_ENTRY_SELECT,
+            });
+            // 备注里的品种名带占款天数（改日期会变），按新名字重拼，用户自己写的部分保留。
+            const redeemUserNote = stripRepoNotePrefix(redeemEntry?.note, existing.productName);
+            await tx.txRecord.update({
+              where: { id: redeemRow.cashEntryId },
+              data: {
+                date: arrivalDate,
+                accountId: bondAcc.id,
+                accountName: bondAcc.name,
+                toAccountId: nextCashAccountId,
+                toAccountName: cashAcc?.name ?? null,
+                amount: arrivalAmount,
+                currency: cashAcc?.currency ?? bondAcc.currency ?? "CNY",
+                note: buildBondCashFlowNote({
+                  action: FundSubtype.redeem,
+                  productName: productRef.name,
+                  userNote: redeemUserNote,
+                  instrumentKind: "repo",
+                }),
+                bondName: productRef.name,
+                bondAnnualRate: input.annualRate ?? null,
+                bondInterest: interest > 0 ? interest : null,
+                bondArrivalDate: arrivalDate,
+                bondConfirmDate: arrivalDate,
+                realizedProfit: interest,
+              },
+            });
+          }
+        }
+      }
+    }
+
     if (cashEntryId) {
       await upsertEntryBusinessCashFlowLink(tx, {
         householdId: input.householdId,
@@ -689,6 +814,7 @@ export async function editBondEntry(input: BondEntryInput): Promise<{
   }
   await applyEntryChangesToAccountBalances([
     { entryId: result.cashEntryId, previous: previousCashEntry },
+    ...(repoRedeemEntryId ? [{ entryId: repoRedeemEntryId, previous: repoRedeemPrevious }] : []),
   ]).catch(() => {});
   await invalidateCreditCardCycleCacheForAccountIds(Array.from(touchedAccountIds)).catch(() => {});
   if (result.lotId && !isRepoEdit) {
