@@ -990,6 +990,54 @@ async function editSplitWealthTransactionFromBody(body: Record<string, unknown>,
   return result;
 }
 
+/**
+ * 债券/逆回购存单上下文：编辑分流与条款回填都要用。
+ *
+ * 逆回购借出行的资金分录在债券侧还有一条存单（`bondTransaction.cashEntryId` 指向
+ * 这条分录）。`bondInstrumentKind` 决定前端「编辑」是开逆回购窗还是债券窗，所以
+ * 明细单条、分页列表、写入响应三处必须给同一份字段（2026-12-14 用户报障：
+ * 从股票资金账户点逆回购支出，弹出的是债券窗）。
+ *
+ * 只认 `action=buy` 的存单：回款腿自己也有一条 redeem 行，若同样标成 repo，
+ * 点回款行的「编辑」会拿回款行 id 当存单 id 去回填，条款全空。
+ */
+async function loadBondEntryContext(entry: {
+  id: string;
+  householdId?: string | null;
+  fundProductType?: string | null;
+}) {
+  const empty = {
+    bondInstrumentKind: null as string | null,
+    bondTransactionId: null as string | null,
+    bondRedeemed: false,
+    bondTermDays: null as number | null,
+    bondMaturityDate: null as string | null,
+  };
+  if (entry.fundProductType !== "bond" || !entry.householdId) return empty;
+  const bondRow = await prisma.bondTransaction.findFirst({
+    where: { householdId: entry.householdId, cashEntryId: entry.id, deletedAt: null },
+    select: { id: true, instrumentKind: true, action: true, termDays: true, maturityDate: true },
+  });
+  if (!bondRow || bondRow.action !== "buy") return empty;
+  // 逆回购存单是否已回款：已回款时编辑窗要按「已回款」回填，保存时重算回款腿。
+  const bondRedeemed = Boolean(await prisma.bondTransaction.findFirst({
+    where: {
+      householdId: entry.householdId,
+      sourceBondTransactionId: bondRow.id,
+      action: "redeem",
+      deletedAt: null,
+    },
+    select: { id: true },
+  }));
+  return {
+    bondInstrumentKind: bondRow.instrumentKind ?? null,
+    bondTransactionId: bondRow.id,
+    bondRedeemed,
+    bondTermDays: bondRow.termDays ?? null,
+    bondMaturityDate: bondRow.maturityDate ? formatDateUtc(bondRow.maturityDate) : null,
+  };
+}
+
 async function loadApiDetailRecord(entryId: string) {
   const entry = await prisma.txRecord.findUnique({
     where: { id: entryId },
@@ -1004,24 +1052,7 @@ async function loadApiDetailRecord(entryId: string) {
   if (!entry) return null;
   // 逆回购借出行在债券侧还有一条存单：编辑时要靠存单上的 instrumentKind 判断
   // 走逆回购窗口（而不是债券窗），并回填期限/到期日。
-  const bondRow = entry.fundProductType === "bond" && entry.householdId
-    ? await prisma.bondTransaction.findFirst({
-        where: { householdId: entry.householdId, cashEntryId: entry.id, deletedAt: null },
-        select: { id: true, instrumentKind: true, action: true, termDays: true, maturityDate: true },
-      })
-    : null;
-  // 逆回购存单是否已回款：已回款时编辑窗要锁住金额/日期，否则会和入账的回款对不上。
-  const bondRedeemed = bondRow && bondRow.action === "buy"
-    ? Boolean(await prisma.bondTransaction.findFirst({
-        where: {
-          householdId: entry.householdId ?? undefined,
-          sourceBondTransactionId: bondRow.id,
-          action: "redeem",
-          deletedAt: null,
-        },
-        select: { id: true },
-      }))
-    : false;
+  const bondContext = await loadBondEntryContext(entry);
   const linkedWealthTransactionId = linkedWealthTransactionIdOf(entry);
   const linkedWealthTransaction = linkedWealthTransactionId && entry.householdId
     ? await prisma.wealthTransaction.findFirst({
@@ -1093,11 +1124,7 @@ async function loadApiDetailRecord(entryId: string) {
     fundArrivalDate: entry.fundArrivalDate ? formatDateUtc(entry.fundArrivalDate) : null,
     fundArrivalAmount: entry.fundArrivalAmount ? toNumber(entry.fundArrivalAmount) : null,
     source: entry.source,
-    bondInstrumentKind: bondRow?.instrumentKind ?? null,
-    bondTransactionId: bondRow?.id ?? null,
-    bondRedeemed,
-    bondTermDays: bondRow?.termDays ?? null,
-    bondMaturityDate: bondRow?.maturityDate ? formatDateUtc(bondRow.maturityDate) : null,
+    ...bondContext,
     ...buildEntryBusinessLinkSummary(entry),
     ...(linkedWealthTransaction ? linkedWealthDetailFields(entry, linkedWealthTransaction) : {}),
     ...(linkedStockTransaction ? linkedStockDetailFields(linkedStockTransaction) : {}),
@@ -1598,6 +1625,13 @@ const DETAIL_LIST_ENTRY_FIELDS: ReadonlySet<string> = new Set([
   "installmentPrincipal",
   "installmentInterest",
   "businessTransactionId",
+  // 逆回购借出行：明细里点「编辑」要按存单品种分流到逆回购窗（不是债券窗），
+  // 并回填期限/到期日/是否已回款。
+  "bondInstrumentKind",
+  "bondTransactionId",
+  "bondRedeemed",
+  "bondTermDays",
+  "bondMaturityDate",
   "businessLinkCount",
   "businessLinkLabels",
   "attachments",
@@ -1984,6 +2018,8 @@ export async function GET(req: Request) {
         : await resolveRecordFundFeeRate(record);
       const linkedStockTransaction = linkedStockTransactionOf(record);
       const linkedExchangeFundTransaction = linkedExchangeFundTransactionOf(record);
+      // 编辑窗先按 id 取这一条完整记录再决定开哪个窗，逆回购存单标识必须在这里给出。
+      const bondContext = await loadBondEntryContext(record);
       const entry = {
         id: record.id,
         date: formatDateUtc(record.date),
@@ -2071,6 +2107,7 @@ export async function GET(req: Request) {
             }
           : null,
         source: record.source,
+        ...bondContext,
         ...(linkedFundTransaction ? {
           date: formatDateUtc(linkedFundTransaction.applyDate),
           amount: signedFundTransactionAmount(linkedFundTransaction),
@@ -2357,6 +2394,40 @@ export async function GET(req: Request) {
       : [];
     const linkedFundById = new Map(pageLinkedFundRows.map((row) => [row.id, row]));
 
+    // 债券/逆回购存单上下文（与单条详情同一份）：列表行要带 `bondInstrumentKind`，
+    // 否则明细里点逆回购借出的「编辑」会被当成普通债券，弹出债券窗。
+    // 只对当前页里确实是债券的行查一次，回款状态再按存单 id 批量取一次。
+    const pageBondEntryIds = pagedEntries
+      .filter((entry) => entry.fundProductType === "bond")
+      .map((entry) => entry.id);
+    const pageBondRows = pageBondEntryIds.length > 0
+      ? await prisma.bondTransaction.findMany({
+          where: {
+            householdId: hidFilter.householdId,
+            cashEntryId: { in: pageBondEntryIds },
+            action: FundSubtype.buy,
+            deletedAt: null,
+          },
+          select: { id: true, cashEntryId: true, instrumentKind: true, termDays: true, maturityDate: true },
+        })
+      : [];
+    const pageBondRedeemedLotIds = pageBondRows.length > 0
+      ? new Set(
+          (await prisma.bondTransaction.findMany({
+            where: {
+              householdId: hidFilter.householdId,
+              sourceBondTransactionId: { in: pageBondRows.map((row) => row.id) },
+              action: FundSubtype.redeem,
+              deletedAt: null,
+            },
+            select: { sourceBondTransactionId: true },
+          }))
+            .map((row) => row.sourceBondTransactionId)
+            .filter((id): id is string => !!id),
+        )
+      : new Set<string>();
+    const pageBondByCashEntryId = new Map(pageBondRows.map((row) => [row.cashEntryId, row]));
+
     const entries = pagedEntries.map((e) => {
       const linkedWealthId = linkedWealthTransactionIdOf(e);
       const linkedWealth = linkedWealthId ? linkedWealthById.get(linkedWealthId) ?? null : null;
@@ -2364,6 +2435,7 @@ export async function GET(req: Request) {
       const linkedFund = linkedFundId ? linkedFundById.get(linkedFundId) ?? null : null;
       const linkedStockTransaction = linkedStockTransactionOf(e);
       const linkedExchangeFundTransaction = linkedExchangeFundTransactionOf(e);
+      const bondRow = pageBondByCashEntryId.get(e.id) ?? null;
       return ({
       id: e.id,
       date: formatDateUtc(e.date),
@@ -2444,6 +2516,13 @@ export async function GET(req: Request) {
       installmentSourceType: e.CreditCardInstallmentPlan?.sourceType ?? null,
       installmentSourceStatementMonth: e.CreditCardInstallmentPlan?.sourceStatementMonth ?? null,
       source: e.source,
+      ...(bondRow ? {
+        bondInstrumentKind: bondRow.instrumentKind ?? null,
+        bondTransactionId: bondRow.id,
+        bondRedeemed: pageBondRedeemedLotIds.has(bondRow.id),
+        bondTermDays: bondRow.termDays ?? null,
+        bondMaturityDate: bondRow.maturityDate ? formatDateUtc(bondRow.maturityDate) : null,
+      } : {}),
       ...buildEntryBusinessLinkSummary(e),
       ...(linkedWealth ? linkedWealthDetailFields(e, linkedWealth) : {}),
       ...(!linkedWealth && linkedFund ? linkedFundDetailFields(e, linkedFund) : {}),
