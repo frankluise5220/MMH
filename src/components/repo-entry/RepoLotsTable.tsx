@@ -13,6 +13,7 @@ import { BatchReplacePopoverButton, type BatchReplaceFieldConfig } from "@/compo
 import { BusinessLinkActionButton } from "@/components/BusinessLinkActionButton";
 import { useIsMobileDevice } from "@/components/DeviceKindProvider";
 import { MobileRecordCards, MobileSummaryGrid } from "@/components/mobile/MobileRecordCards";
+import { pnlClassFromRedUp } from "@/lib/client/colors";
 import { formatCurrencyMoney, formatMoney } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 
@@ -113,6 +114,8 @@ type Props = {
   onBatchApplyRows?: (field: RepoBatchField, values: Array<{ id: string; value: string }>) => Promise<string | void>;
   /** 工具栏右侧的外挂控件（占款口径切换）：与「表头设置」渲染在同一行。 */
   occupiedModeControl?: ReactNode;
+  /** 涨跌配色：true = 红涨绿跌（默认，跟随设置）。已实现收益按它上色。 */
+  isRedUp?: boolean;
 };
 
 function dash(value: string | null | undefined) {
@@ -150,6 +153,7 @@ export function RepoLotsTable({
   onBatchApply,
   onBatchApplyRows,
   occupiedModeControl,
+  isRedUp = true,
 }: Props) {
   const { t } = useI18n();
   const isMobileDevice = useIsMobileDevice();
@@ -392,12 +396,12 @@ export function RepoLotsTable({
       filterNumber: (row) => row.realizedProfit,
       sortValue: (row) => row.realizedProfit,
       render: (row) => (
-        <span className={`tabular-nums ${row.realizedProfit > 0 ? "text-emerald-600" : row.realizedProfit < 0 ? "text-rose-600" : "text-slate-500"}`}>
+        <span className={`tabular-nums ${pnlClassFromRedUp(row.realizedProfit, isRedUp, "soft")}`}>
           {formatMoney(row.realizedProfit)}
         </span>
       ),
     },
-  ], [currency, t]);
+  ], [currency, isRedUp, t]);
 
   const summaryRow = useMemo(() => {
     if (rows.length === 0) return undefined;
@@ -417,13 +421,13 @@ export function RepoLotsTable({
         principal: <span className="tabular-nums text-slate-800">{formatCurrencyMoney(principal, currency)}</span>,
         expectedInterest: <span className="tabular-nums text-slate-600">{formatMoney(expected)}</span>,
         realizedProfit: (
-          <span className={`tabular-nums ${realized > 0 ? "text-emerald-600" : realized < 0 ? "text-rose-600" : "text-slate-500"}`}>
+          <span className={`tabular-nums ${pnlClassFromRedUp(realized, isRedUp, "soft")}`}>
             {formatMoney(realized)}
           </span>
         ),
       },
     };
-  }, [currency, rows, t]);
+  }, [currency, isRedUp, rows, t]);
 
   const renderRowActions = (row: RepoLotRow) => {
     if (!onEdit && !onDelete) return null;
