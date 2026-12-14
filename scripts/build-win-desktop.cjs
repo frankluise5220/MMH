@@ -27,6 +27,7 @@ const crypto = require("node:crypto");
 const { spawnSync } = require("node:child_process");
 const {
   detectWinReleaseShape,
+  electronBuilderVersion,
   installerExeName,
   payloadZipName,
 } = require("./lib/win-release-shape.cjs");
@@ -883,6 +884,37 @@ fs.writeFileSync(
 if (needsInstaller) {
   step("electron-builder nsis (prepackaged)");
   run("npx", ["electron-builder", "--win", "nsis", "--x64", "--prepackaged", toArgvPath(unpackedDir)], packageEnv());
+
+  // electron-builder 会把 0.2.00 规范化成 0.2.0 生成 exe/blockmap 并写进 latest.yml。
+  // 资产文件名要跟随项目版本号（mmh-win-setup-v0.2.00-x64.exe），latest.yml 的版本号
+  // 则必须保持规范化形式供 electron-updater 按严格 semver 解析 —— 改名文件并只改写
+  // latest.yml 里的文件名引用。
+  const builtExe = installerExeName(electronBuilderVersion(desktopVersion));
+  const expectedExe = installerExeName(desktopVersion);
+  if (builtExe !== expectedExe) {
+    step(`rename installer artifacts (${builtExe} -> ${expectedExe})`);
+    const builtExePath = path.join(distDir, builtExe);
+    const expectedExePath = path.join(distDir, expectedExe);
+    if (!fs.existsSync(builtExePath)) {
+      console.error("electron-builder did not produce " + builtExePath);
+      process.exit(1);
+    }
+    fs.rmSync(expectedExePath, { force: true });
+    fs.renameSync(builtExePath, expectedExePath);
+    const builtBlockmapPath = path.join(distDir, `${builtExe}.blockmap`);
+    const expectedBlockmapPath = path.join(distDir, `${expectedExe}.blockmap`);
+    if (fs.existsSync(builtBlockmapPath)) {
+      fs.rmSync(expectedBlockmapPath, { force: true });
+      fs.renameSync(builtBlockmapPath, expectedBlockmapPath);
+    }
+    const latestYmlPath = path.join(distDir, "latest.yml");
+    if (fs.existsSync(latestYmlPath)) {
+      const latestYml = fs.readFileSync(latestYmlPath, "utf8");
+      if (latestYml.includes(builtExe)) {
+        fs.writeFileSync(latestYmlPath, latestYml.split(builtExe).join(expectedExe), "utf8");
+      }
+    }
+  }
 } else {
   step("skip NSIS installer (small release: payload zip only)");
 }

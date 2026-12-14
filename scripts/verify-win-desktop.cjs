@@ -21,6 +21,8 @@ const uploadScript = fs.readFileSync(path.join(root, "scripts", "upload-win-feed
 const draftReadyScript = fs.readFileSync(path.join(root, "scripts", "check-draft-ready.cjs"), "utf8");
 const {
   resolveWinReleaseShape,
+  compareVersions,
+  electronBuilderVersion,
   filesForRelease,
   installerExeName,
   payloadZipName,
@@ -504,6 +506,25 @@ expect(
       bigFiles.includes("latest.yml") &&
       bigFiles.includes(payloadZipName("0.1.110")),
     "Installer-shape Windows releases must ship exe, blockmap, payload zip, latest.yml and mmh-app-latest.json.",
+  );
+
+  // 0.2.00 这类补丁号带前导零的版本：electron-builder 的 latest.yml 写成规范化 0.2.0，
+  // electron-updater 只认严格 semver；资产文件名保持 mmh-win-setup-v0.2.00-x64.exe，
+  // 构建后改名并改写 latest.yml 里的文件名引用，上传与 draft 自检按版本数值比较。
+  expect(
+    electronBuilderVersion("0.2.00") === "0.2.0" &&
+      electronBuilderVersion("0.2.10") === "0.2.10" &&
+      compareVersions("0.2.0", "0.2.00") === 0 &&
+      compareVersions("0.2.0", "0.2.01") < 0,
+    "Version normalization/compare must treat 0.2.00 === 0.2.0 and keep artifact names on the raw version.",
+  );
+  expect(
+    buildScript.includes("electronBuilderVersion(desktopVersion)") &&
+      buildScript.includes("split(builtExe).join(expectedExe)") &&
+      uploadScript.includes("compareVersions(seen, version)") &&
+      uploadScript.includes("compareVersions(onlineVersion, version)") &&
+      draftReadyScript.includes("compareVersions(seen, version)"),
+    "Windows build/upload/draft checks must bridge electron-builder's normalized latest.yml version to the raw release version.",
   );
 }
 
