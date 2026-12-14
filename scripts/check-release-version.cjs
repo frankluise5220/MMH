@@ -293,7 +293,12 @@ expect(/release:\s*\n\s*types:\s*\[published\]/.test(dockerWorkflow), "Docker wo
 // 「release published」或「显式重发当前版本号」两种来源，但仍然拒绝任何 tag push
 // 形式（第 262 行的断言继续兜住 startsWith(github.ref, 'refs/tags/v')）。
 expect(/type=raw,value=latest,enable=\$\{\{\s*github\.event_name == 'release'(?:\s*\|\|\s*steps\.republish\.outputs\.enabled == 'true')?\s*\}\}/.test(dockerWorkflow), "Docker workflow must publish latest only from the `release: published` build or an explicit republish of the current version, never from a tag push (a draft may be tagged for days before the user confirms it).");
-expect(/type=semver,pattern=\{\{version\}\},enable=\$\{\{\s*github\.event_name == 'release'\s*\}\}/.test(dockerWorkflow), "Docker workflow must publish the package version tag only from the `release: published` build.");
+const rawVersionTag = "type=raw,value=${{ steps.package.outputs.version }},enable=${{ github.event_name == 'release' }}";
+expect(
+  dockerWorkflow.split(rawVersionTag).length - 1 === 2 &&
+    !/type=semver,pattern=\{\{version\}\}/.test(dockerWorkflow),
+  "Docker workflow must publish the package version tag only from the `release: published` build, using package.json version verbatim (semver metadata rejects versions like 0.2.00).",
+);
 expect(/type=raw,value=main,enable=\$\{\{\s*github\.event_name == 'push' &&\s*endsWith\(github\.ref,\s*'\/heads\/main'\)\s*\}\}/.test(dockerWorkflow), "Docker workflow must publish main snapshots without moving latest.");
 expect(!/type=raw,value=latest,enable=\$\{\{\s*startsWith\(github\.ref, 'refs\/tags\/v'\)/.test(dockerWorkflow), "Docker workflow must not go back to publishing latest on tag pushes.");
 

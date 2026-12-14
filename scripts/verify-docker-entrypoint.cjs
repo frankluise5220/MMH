@@ -557,6 +557,8 @@ expect(
 // 所以允许 dispatch + publish_tag 从 main 重发同名版本。首次发布仍然只有
 // release: published 能写 latest / 版本标签，重发入口自带两条硬约束：
 // publish_tag 必须等于 package.json 的 version、GITHUB_REF 必须是 refs/heads/main。
+const republishVersion =
+  "type=raw,value=${{ steps.package.outputs.version }},enable=${{ github.event_name == 'release' }}";
 const republishLatest =
   "type=raw,value=latest,enable=${{ github.event_name == 'release' || steps.republish.outputs.enabled == 'true' }}";
 expect(
@@ -564,7 +566,8 @@ expect(
     !/type=raw,value=latest,enable=\$\{\{ startsWith\(github\.ref, 'refs\/tags\/v'\) \}\}/.test(workflow) &&
     (workflow.split(republishLatest).length - 1) === 2 &&
     /type=raw,value=\$\{\{ steps\.republish\.outputs\.tag \}\},enable=\$\{\{ steps\.republish\.outputs\.enabled == 'true' \}\}/.test(workflow) &&
-    /type=semver,pattern=\{\{version\}\},enable=\$\{\{ github\.event_name == 'release' \}\}/.test(workflow) &&
+    (workflow.split(republishVersion).length - 1) === 2 &&
+    !/type=semver,pattern=\{\{version\}\}/.test(workflow) &&
     /workflow_dispatch:\s*\n\s*inputs:\s*\n\s*publish_tag:/.test(workflow) &&
     /if \[ "\$TAG" != "\$VERSION" \]/.test(workflow) &&
     /if \[ "\$\{GITHUB_REF\}" != "refs\/heads\/main" \]/.test(workflow),
