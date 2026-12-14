@@ -276,20 +276,6 @@ export function RepoLotsTable({
         row.occupiedDays == null ? <span className="text-slate-300">-</span> : <span className="text-slate-700">{row.occupiedDays}</span>,
     },
     {
-      key: "annualRate",
-      label: t("repoShell.colAnnualRate"),
-      width: 96,
-      minWidth: 78,
-      align: "right",
-      className: "tabular-nums",
-      filterKind: "numberRange",
-      filterText: (row) => (row.annualRate == null ? null : String(row.annualRate)),
-      filterNumber: (row) => row.annualRate,
-      sortValue: (row) => row.annualRate,
-      render: (row) =>
-        row.annualRate == null ? <span className="text-slate-300">-</span> : <span className="text-slate-700">{row.annualRate.toFixed(3)}%</span>,
-    },
-    {
       key: "principal",
       label: t("repoShell.colPrincipal"),
       width: 128,
@@ -305,35 +291,20 @@ export function RepoLotsTable({
       render: (row) => <span className="text-slate-800">{formatCurrencyMoney(row.lentPrincipal ?? row.principal, currency)}</span>,
     },
     {
-      key: "expectedInterest",
-      label: t("repoShell.colExpectedInterest"),
-      width: 120,
-      minWidth: 92,
-      align: "right",
-      className: "tabular-nums",
-      filterKind: "numberRange",
-      filterText: (row) => (row.expectedInterest == null ? null : String(row.expectedInterest)),
-      filterNumber: (row) => row.expectedInterest,
-      sortValue: (row) => row.expectedInterest,
-      render: (row) =>
-        row.expectedInterest == null ? (
-          <span className="text-slate-300">-</span>
-        ) : (
-          <span className="text-slate-600">{formatMoney(row.expectedInterest)}</span>
-        ),
-    },
-    {
-      key: "fee",
-      label: t("repoShell.colFee"),
+      // 借出金额后面依次是成交年化、手续费率（费率）、手续费：同一笔钱「借出多少、
+      // 按多少年化、扣多少费率、实扣多少」连成一串，不再被预计利息隔开。
+      key: "annualRate",
+      label: t("repoShell.colAnnualRate"),
       width: 96,
-      minWidth: 80,
+      minWidth: 78,
       align: "right",
       className: "tabular-nums",
       filterKind: "numberRange",
-      filterText: (row) => (row.fee == null ? null : String(row.fee)),
-      filterNumber: (row) => row.fee,
-      sortValue: (row) => row.fee,
-      render: (row) => (row.fee == null ? <span className="text-slate-300">-</span> : <span className="text-slate-500">{formatMoney(row.fee)}</span>),
+      filterText: (row) => (row.annualRate == null ? null : String(row.annualRate)),
+      filterNumber: (row) => row.annualRate,
+      sortValue: (row) => row.annualRate,
+      render: (row) =>
+        row.annualRate == null ? <span className="text-slate-300">-</span> : <span className="text-slate-700">{row.annualRate.toFixed(3)}%</span>,
     },
     {
       key: "feeRatePercent",
@@ -351,6 +322,37 @@ export function RepoLotsTable({
           <span className="text-slate-300">-</span>
         ) : (
           <span className="text-slate-500">{ratePercentText(row.feeRatePercent)}</span>
+        ),
+    },
+    {
+      key: "fee",
+      label: t("repoShell.colFee"),
+      width: 96,
+      minWidth: 80,
+      align: "right",
+      className: "tabular-nums",
+      filterKind: "numberRange",
+      filterText: (row) => (row.fee == null ? null : String(row.fee)),
+      filterNumber: (row) => row.fee,
+      sortValue: (row) => row.fee,
+      render: (row) => (row.fee == null ? <span className="text-slate-300">-</span> : <span className="text-slate-500">{formatMoney(row.fee)}</span>),
+    },
+    {
+      key: "expectedInterest",
+      label: t("repoShell.colExpectedInterest"),
+      width: 120,
+      minWidth: 92,
+      align: "right",
+      className: "tabular-nums",
+      filterKind: "numberRange",
+      filterText: (row) => (row.expectedInterest == null ? null : String(row.expectedInterest)),
+      filterNumber: (row) => row.expectedInterest,
+      sortValue: (row) => row.expectedInterest,
+      render: (row) =>
+        row.expectedInterest == null ? (
+          <span className="text-slate-300">-</span>
+        ) : (
+          <span className="text-slate-600">{formatMoney(row.expectedInterest)}</span>
         ),
     },
     {
@@ -514,7 +516,9 @@ export function RepoLotsTable({
 
   return (
     <AdvancedDataTable
-      storageKey="mmh_stock_shell_repo_lots_advanced_v1"
+      // v2：一行改一张存单后列集重排（交易日期/品种代码/品种名称/手续费率），旧的
+      // 拖拽顺序与列宽是按老列存的，沿用会让新列飘到最右边，故换键重新落默认顺序。
+      storageKey="mmh_stock_shell_repo_lots_advanced_v2"
       columns={columns}
       rows={rows}
       rowKey={(row) => row.id}
