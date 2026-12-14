@@ -166,14 +166,40 @@ export function repoFeeRatePercent(termDays: number | null | undefined): number 
 }
 
 /**
- * 手续费 = 成交金额 × 费率，四舍五入到分；有成交至少收 0.01（券商口径）。
+ * 费率 → 手续费的落库口径（录入、单条编辑、批量编辑共用同一规则）：
+ * 本金 × 费率 ÷ 100，四舍五入到分；有成交至少收 0.01（券商口径），费率为 0 或算出 0 时为 0。
  */
-export function estimateRepoFee(principal: number, termDays: number | null | undefined): number {
+export function repoFeeFromRatePercent(principal: number, ratePercent: number | null | undefined): number {
   const amount = Number(principal ?? 0);
   if (!(amount > 0)) return 0;
-  const rate = repoFeeRatePercent(termDays);
-  const fee = Number(((amount * rate) / 100).toFixed(2));
+  const fee = Number(((amount * Number(ratePercent ?? 0)) / 100).toFixed(2));
   return fee > 0 ? Math.max(0.01, fee) : 0;
+}
+
+/**
+ * 手续费按品种期限估算：费率查期限档（repoFeeRatePercent），口径同 repoFeeFromRatePercent。
+ */
+export function estimateRepoFee(principal: number, termDays: number | null | undefined): number {
+  return repoFeeFromRatePercent(principal, repoFeeRatePercent(termDays));
+}
+
+/**
+ * 借出腿的资金腿金额 = −(本金 + 手续费)。
+ * 记账窗口（editBondEntry）与批量改手续费（/repo/lots/batch）都从这一处取规则，
+ * 改动金额口径时两边同时生效。
+ */
+export function repoLendLegAmount(principal: number, fee: number | null | undefined): number {
+  const amount = Number(principal ?? 0);
+  const feeValue = Math.max(0, Number(fee ?? 0));
+  return -Number((amount + feeValue).toFixed(2));
+}
+
+/**
+ * 借出腿的已实现收益 = −手续费（手续费记在借出那条支出腿上当作负收益，
+ * 利息记在回款收入腿；汇总净收益 = 利息 − 手续费）。
+ */
+export function repoLendLegRealizedProfit(fee: number | null | undefined): number {
+  return -Math.max(0, Number(fee ?? 0));
 }
 
 /**

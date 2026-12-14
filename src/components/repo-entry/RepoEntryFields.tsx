@@ -77,12 +77,8 @@ export type RepoEntryEditing = {
 };
 
 type Props = {
-  /** 逆回购归属的股票（证券）账户。 */
+  /** 逆回购归属的股票（证券）账户：只决定这笔存单记在哪个业务账户上，表单里不再显示。 */
   accountId: string;
-  accountLabel: string;
-  /** 股票账户下拉（不传则只读显示 accountLabel）。 */
-  accountOptions?: SmartSelectOption[];
-  onAccountChange?: (accountId: string) => void;
   /** 券商机构，用于默认挑出该券商的资金账户。 */
   institutionId?: string | null;
   cashAccounts: RepoCashAccountOption[];
@@ -147,15 +143,10 @@ function num(value: string | number | null | undefined): number {
 export const RepoEntryFields = forwardRef<RepoEntryFieldsHandle, Props>(function RepoEntryFields(
   {
     accountId,
-    accountLabel,
-    accountOptions,
-    onAccountChange,
     institutionId,
     cashAccounts,
     defaultCashAccountId,
     resetKey,
-    onCreateAccount,
-    createAccountLabel,
     onCreateCashAccount,
     createCashAccountLabel,
     onSubmittingChange,
@@ -352,9 +343,12 @@ export const RepoEntryFields = forwardRef<RepoEntryFieldsHandle, Props>(function
     annualRate: num(annualRate) || null,
     occupiedDays,
   });
-  // 手续费预览用品种费率（自定义品种可有自己的费率，不按交易所期限档）。
+  // 手续费率跟着品种走（自定义品种可有自己的费率，不按交易所期限档）。
+  const feeRatePercent = product?.feeRatePercent ?? repoFeeRatePercent(termDays);
+  const feeRateText = `${Number(feeRatePercent.toFixed(5))}%`;
+  // 手续费预览：有成交金额才有金额，费率本身与金额无关、选中品种就显示。
   const feeEstimate =
-    principal > 0 ? Math.max(0.01, Number(((principal * (product?.feeRatePercent ?? 0)) / 100).toFixed(2))) : 0;
+    principal > 0 ? Math.max(0.01, Number(((principal * feeRatePercent) / 100).toFixed(2))) : 0;
   const effectiveFee = fee === "" ? feeEstimate : num(fee);
   // 手续费在借出时一次性从资金账户扣除，到期只回本金 + 利息，不再从回款里扣。
   const arrivalPreview = Number((principal + expectedInterest).toFixed(2));
@@ -452,29 +446,10 @@ export const RepoEntryFields = forwardRef<RepoEntryFieldsHandle, Props>(function
   // 外层窗口页脚 / 回车提交都走这个句柄。
   useImperativeHandle(ref, () => ({ submit }), [submit]);
 
-  // 股票账户字段：日期固定占第一格，账户紧随其后。
-  const accountField = (
-    <div className="space-y-1">
-      <div className="form-label">{t("repoForm.stockAccount")}</div>
-      {accountOptions && onAccountChange ? (
-        <SmartSelect
-          mode="single"
-          value={accountId}
-          onChange={onAccountChange}
-          options={accountOptions}
-          placeholder={t("repoForm.stockAccountPlaceholder")}
-          onCreateClick={onCreateAccount}
-          createLabel={createAccountLabel}
-          behavior={{ search: true, minDropdownWidth: 260 }}
-        />
-      ) : (
-        <div className="form-input flex items-center text-slate-600" title={accountLabel}>{accountLabel || "-"}</div>
-      )}
-    </div>
-  );
-
+  // 表单只留「成交日 → 资金账户 → 品种代码」：股票账户已经由入口（当前股票视图）决定，
+  // 2026-12-14 用户：「不用显示股票账户，直接显示资金账户」。
   const codeField = (
-    <div className="space-y-1">
+    <div className="space-y-1 sm:col-span-2">
       <div className="form-label">{t("repoForm.code")}</div>
       <div className="relative">
         <input
@@ -529,12 +504,19 @@ export const RepoEntryFields = forwardRef<RepoEntryFieldsHandle, Props>(function
         ) : null}
       </div>
       {product ? (
-        <div className="text-[11px] text-slate-500">
-          {t("repoForm.productResolved", {
-            name: product.name,
-            days: product.termDays,
-            market: REPO_MARKET_LABEL[product.market],
-          })}
+        <div className="flex flex-wrap items-center gap-x-2 text-[11px] text-slate-500">
+          <span>
+            {t("repoForm.productResolved", {
+              name: product.name,
+              days: product.termDays,
+              market: REPO_MARKET_LABEL[product.market],
+            })}
+          </span>
+          {/* 选中品种就把费率摆出来（2026-12-14 用户要求）：费率是品种属性，
+              只跟期限档有关，与借出金额无关。 */}
+          <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono tabular-nums text-slate-600">
+            {t("repoForm.feeRateHint", { rate: feeRateText })}
+          </span>
         </div>
       ) : (
         <div className="flex items-center gap-2 text-[11px] text-amber-600">
@@ -660,8 +642,6 @@ export const RepoEntryFields = forwardRef<RepoEntryFieldsHandle, Props>(function
           <div className="form-label">{t("repoForm.tradeDate")}</div>
           <DateStepper value={tradeDate} onChange={setTradeDate} disabled={Boolean(editing?.settled)} />
         </div>
-        {accountField}
-        {codeField}
         <div className="space-y-1">
           <div className="form-label">{t("repoForm.cashAccount")}</div>
           <SmartSelect
@@ -675,6 +655,7 @@ export const RepoEntryFields = forwardRef<RepoEntryFieldsHandle, Props>(function
             behavior={{ search: true, minDropdownWidth: 260 }}
           />
         </div>
+        {codeField}
       </div>
 
       <div className={`grid grid-cols-1 gap-3 sm:grid-cols-2 ${editing?.settled ? "pointer-events-none opacity-60" : ""}`}>

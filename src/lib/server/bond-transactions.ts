@@ -5,6 +5,7 @@ import { normalizeCurrency } from "@/lib/currency";
 import { resolveCategorySnapshot } from "@/lib/default-categories";
 import { getInvestmentCategoryName } from "@/lib/investment-category";
 import { recalcWealthPositions } from "@/lib/wealth-position";
+import { repoLendLegAmount, repoLendLegRealizedProfit } from "@/lib/repo";
 import {
   applyEntryChangesToAccountBalances,
   BALANCE_ENTRY_SELECT,
@@ -161,8 +162,29 @@ function bondCashLegAmount(input: BondEntryInput, isRepo: boolean) {
   if (input.subtype === FundSubtype.write_off) return -input.amount;
   if (isBondCashInSubtype(input.subtype)) return Math.abs(input.arrivalAmount ?? input.amount);
   if (!isRepo) return -input.amount;
-  const fee = Math.max(0, input.fee ?? 0);
-  return -Number((input.amount + fee).toFixed(2));
+  // 逆回购借出腿金额 = −(本金 + 手续费)：规则源在 lib/repo 的 repoLendLegAmount，
+  // 与批量改手续费共用，改口径两边同时生效。
+  return repoLendLegAmount(input.amount, input.fee);
+}
+
+/**
+ * 逆回购每条现金流腿的「已实现收益」（2026-12-14 口径）。
+ *
+ * 手续费不是从回款利息里偷偷扣掉，而是记在**借出那条支出腿**上当作负收益
+ * （−fee）；利息记在**回款那条收入腿**上当作正收益（+interest）。两笔金额
+ * 各自独立、在明细里一眼可见，汇总净收益 = 利息 − 手续费。
+ *
+ * 收益写在两个地方、口径必须一致：
+ *   - TxRecord.realizedProfit：报表 / 投资收益统计 / 明细「已实现收益」列读它；
+ *   - BondTransaction.realizedProfit：逆回购页签的存单投影读它。
+ *
+ * 普通债券/理财/存款不走这里（返回 null），保持各自的原有口径，避免误伤。
+ */
+function repoLegRealizedProfit(input: BondEntryInput, isRepo: boolean): number | null {
+  if (!isRepo) return null;
+  if (input.subtype === FundSubtype.buy) return repoLendLegRealizedProfit(input.fee);
+  if (isBondCashInSubtype(input.subtype)) return Math.max(0, input.interest ?? 0);
+  return null;
 }
 
 /** 债券现金流备注：债券自己的动作文案，不借用理财口径，也不含份额。 */
@@ -357,6 +379,7 @@ export async function createBondEntry(input: BondEntryInput): Promise<{
       : null;
     // 核销无现金流动：单边记录，债券账户余额直接扣减核销额。
     const signedCashAmount = bondCashLegAmount(input, isRepo);
+    const legRealizedProfit = repoLegRealizedProfit(input, isRepo);
     const cashNote = buildBondCashFlowNote({
       action: input.subtype,
       productName: productRef.name,
@@ -388,6 +411,7 @@ export async function createBondEntry(input: BondEntryInput): Promise<{
         bondArrivalDate: input.arrivalDate ?? null,
         bondConfirmDate: isCashIn ? (input.arrivalDate ?? input.date) : null,
         bondFee: input.fee ?? null,
+        realizedProfit: legRealizedProfit,
       },
     });
 
@@ -423,13 +447,15 @@ export async function createBondEntry(input: BondEntryInput): Promise<{
         interest: input.interest ?? null,
         fee: input.fee ?? null,
         annualRate: input.annualRate ?? null,
-        realizedProfit: input.subtype === FundSubtype.dividend_cash
+        // 逆回购收益按腿记：借出腿 = −手续费，回款腿 = +利息（见 repoLegRealizedProfit）。
+        // 非逆回购保持原口径：付息行记利息，赎回行记利息−费用，核销行记 −金额。
+        realizedProfit: legRealizedProfit ?? (input.subtype === FundSubtype.dividend_cash
           ? (input.interest ?? input.amount)
           : isCashIn
             ? (input.interest ?? 0) - Math.max(0, input.fee ?? 0)
             : isWriteOff
               ? -input.amount
-              : null,
+              : null),
         note: input.note || null,
       },
     });
@@ -552,6 +578,7 @@ export async function editBondEntry(input: BondEntryInput): Promise<{
       ? await resolveCategorySnapshot(tx, input.householdId, { categoryName: investmentCategoryName, type: "investment" })
       : null;
     const signedCashAmount = bondCashLegAmount(input, isRepo);
+    const legRealizedProfit = repoLegRealizedProfit(input, isRepo);
     const cashNote = buildBondCashFlowNote({
       action: input.subtype,
       productName: productRef.name,
@@ -588,6 +615,7 @@ export async function editBondEntry(input: BondEntryInput): Promise<{
           bondArrivalDate: input.arrivalDate ?? null,
           bondConfirmDate: isCashIn ? (input.arrivalDate ?? input.date) : null,
           bondFee: input.fee ?? null,
+          realizedProfit: legRealizedProfit,
         },
       });
     }
@@ -619,13 +647,14 @@ export async function editBondEntry(input: BondEntryInput): Promise<{
         interest: input.interest ?? null,
         fee: input.fee ?? null,
         annualRate: input.annualRate ?? null,
-        realizedProfit: input.subtype === FundSubtype.dividend_cash
+        // 逆回购收益按腿记：借出腿 = −手续费，回款腿 = +利息（见 repoLegRealizedProfit）。
+        realizedProfit: legRealizedProfit ?? (input.subtype === FundSubtype.dividend_cash
           ? (input.interest ?? input.amount)
           : isCashIn
             ? (input.interest ?? 0) - Math.max(0, input.fee ?? 0)
             : isWriteOff
               ? -input.amount
-              : null,
+              : null),
         note: input.note || null,
       },
     });

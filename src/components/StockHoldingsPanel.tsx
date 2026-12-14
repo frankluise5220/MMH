@@ -42,7 +42,12 @@ import { DetailTablePaginationControls } from "@/components/DetailTablePaginatio
 import { useIsMobileDevice } from "@/components/DeviceKindProvider";
 import { MobileRecordCards, MobileSummaryGrid } from "@/components/mobile/MobileRecordCards";
 import { StockHoldingRowActions } from "@/components/StockHoldingRowActions";
-import { RepoLotsTable, type RepoLotRow, type StockRepoPanelData } from "@/components/repo-entry/RepoLotsTable";
+import {
+  RepoLotsTable,
+  type RepoBatchField,
+  type RepoLotRow,
+  type StockRepoPanelData,
+} from "@/components/repo-entry/RepoLotsTable";
 import { HANDSET_HIDDEN_CLASS, ViewExcelImportMenuButton, exportRowsToXlsx } from "@/components/ViewExcelImportMenuButton";
 import { todayDateLocalYmd } from "@/lib/date-utils";
 
@@ -734,22 +739,25 @@ export function StockHoldingsPanel({
    * 逆回购的条款（品种/本金/成交日/期限/到期日）只存在存单上，这里直接带上，窗口再按 lotId 校准一次。
    */
   const editRepoLot = useCallback((lot: RepoLotRow) => {
-    const entryId = lot.relatedEntryIds?.[0];
+    // 一行 = 一张存单（2026-12-14）：编辑按借出腿的现金分录定位整张存单，
+    // 本金用借出时的 lentPrincipal（回款后未回款余额已归零）。
+    const lotId = lot.lotId ?? lot.id;
+    const entryId = lot.lendEntryId ?? lot.relatedEntryIds?.[0];
     if (!entryId) return;
     window.dispatchEvent(
       new CustomEvent("mmh:repo:edit", {
         detail: {
           entryId,
-          lotId: lot.id,
+          lotId,
           stockAccountId: accountId || null,
           cashAccountId: lot.cashAccountId ?? null,
           code: lot.code,
-          principal: lot.principal,
+          principal: lot.lentPrincipal ?? lot.principal,
           tradeDate: lot.startDate,
           termDays: lot.termDays,
           maturityDate: lot.maturityDate,
           settled: lot.status === "closed",
-          reconciledReadOnly: repoLockedIds.has(lot.id),
+          reconciledReadOnly: repoLockedIds.has(lotId),
         },
       }),
     );
@@ -764,9 +772,11 @@ export function StockHoldingsPanel({
    * 而是在确认框里写清「存单和回款一起删、余额回补」。
    */
   const deleteRepoLot = useCallback(async (lot: RepoLotRow) => {
-    const entryId = lot.relatedEntryIds?.[0];
-    if (!entryId || repoDeletingIds.has(lot.id)) return;
-    if (repoLockedIds.has(lot.id)) {
+    // 一行 = 一张存单：删除按整张存单处理，入口用借出流水；确认框按借出时的本金显示。
+    const lotId = lot.lotId ?? lot.id;
+    const entryId = lot.lendEntryId ?? lot.relatedEntryIds?.[0];
+    if (!entryId || repoDeletingIds.has(lotId)) return;
+    if (repoLockedIds.has(lotId)) {
       window.alert(t("reconcile.lockedError"));
       return;
     }
@@ -774,7 +784,7 @@ export function StockHoldingsPanel({
       title: t("repoShell.deleteConfirmTitle"),
       message: t("repoShell.deleteConfirm", {
         name: lot.name,
-        principal: formatCurrencyMoney(lot.principal, currency),
+        principal: formatCurrencyMoney(lot.lentPrincipal ?? lot.principal, currency),
         startDate: lot.startDate ?? "-",
       }),
       confirmLabel: t("common.delete"),
@@ -782,7 +792,7 @@ export function StockHoldingsPanel({
       tone: "danger",
     });
     if (!confirmed) return;
-    setRepoDeletingIds((prev) => new Set(prev).add(lot.id));
+    setRepoDeletingIds((prev) => new Set(prev).add(lotId));
     const closeBlocking = showBlockingLoading(t("common.batchDeleting"));
     try {
       const result = await callDeleteEntries({ entryIds: [entryId], linkedAction: "deleteBusiness" });
@@ -802,11 +812,81 @@ export function StockHoldingsPanel({
       closeBlocking();
       setRepoDeletingIds((prev) => {
         const next = new Set(prev);
-        next.delete(lot.id);
+        next.delete(lotId);
         return next;
       });
     }
   }, [currency, loadRepoOverview, repoDeletingIds, repoLockedIds, t]);
+
+  /** 批量改手续费：勾选存单（借出/回款任一行）后按存单去重提交，服务端重算资金腿与收益。 */
+  const repoBatchFields = useMemo<BatchReplaceFieldConfig<RepoBatchField>[]>(() => [
+    {
+      value: "feeRatePercent",
+      label: t("repoShell.colFeeRate"),
+      kind: "number",
+      placeholder: "0.001",
+      precision: 5,
+      hint: t("repoShell.batchFeeRateHint"),
+    },
+    {
+      value: "fee",
+      label: t("txForm.fee"),
+      kind: "number",
+      placeholder: t("fundShell.batch.amountPlaceholder"),
+      hint: t("repoShell.batchFeeHint"),
+    },
+  ], [t]);
+
+  const applyRepoBatch = useCallback(async (field: RepoBatchField, value: string, lotIds: string[]) => {
+    const numeric = Number(String(value ?? "").replace(/,/g, "").trim());
+    if (!Number.isFinite(numeric) || numeric < 0) throw new Error(t("repoShell.batchInvalidValue"));
+    if (lotIds.length === 0) throw new Error(t("stockPanel.error.selectRowsFirst"));
+    const res = await fetch("/api/v1/repo/lots/batch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(
+        field === "feeRatePercent" ? { lotIds, ratePercent: numeric } : { lotIds, fee: numeric },
+      ),
+    });
+    const data = (await res.json().catch(() => null)) as
+      | { ok?: boolean; error?: string; updatedCount?: number }
+      | null;
+    if (!res.ok || !data?.ok) throw new Error(data?.error ?? t("stockPanel.error.batchUpdateFailed"));
+    dispatchFinanceDataChanged({
+      reason: "repo-batch-fee",
+      accountIds: accountId ? [accountId] : undefined,
+    });
+    await loadRepoOverview();
+    return t("repoShell.batchUpdated", { count: data.updatedCount ?? 0 });
+  }, [accountId, loadRepoOverview, t]);
+
+  /**
+   * 批量改字段的逐行落值（{列名} 公式各行算出的数不同时走它）：
+   * 与 applyRepoBatch 同一个端点，服务端的联动（手续费 → 资金腿金额 / 收益 / 余额重折）不变。
+   */
+  const applyRepoBatchRows = useCallback(async (field: RepoBatchField, values: Array<{ id: string; value: string }>) => {
+    if (values.length === 0) throw new Error(t("stockPanel.error.selectRowsFirst"));
+    const updates = values.map((item) => {
+      const numeric = Number(item.value);
+      if (!Number.isFinite(numeric) || numeric < 0) throw new Error(t("repoShell.batchInvalidValue"));
+      return field === "feeRatePercent" ? { lotId: item.id, ratePercent: numeric } : { lotId: item.id, fee: numeric };
+    });
+    const res = await fetch("/api/v1/repo/lots/batch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ updates }),
+    });
+    const data = (await res.json().catch(() => null)) as
+      | { ok?: boolean; error?: string; updatedCount?: number }
+      | null;
+    if (!res.ok || !data?.ok) throw new Error(data?.error ?? t("stockPanel.error.batchUpdateFailed"));
+    dispatchFinanceDataChanged({
+      reason: "repo-batch-fee",
+      accountIds: accountId ? [accountId] : undefined,
+    });
+    await loadRepoOverview();
+    return t("repoShell.batchUpdated", { count: data.updatedCount ?? 0 });
+  }, [accountId, loadRepoOverview, t]);
 
   // cookie 在服务端渲染时读不到，挂载后再校准一次，避免选择框停在默认值。
   useEffect(() => {
@@ -1672,6 +1752,9 @@ export function StockHoldingsPanel({
                 onDelete={(lot) => void deleteRepoLot(lot)}
                 deletingIds={repoDeletingIds}
                 lockedIds={repoLockedIds}
+                batchFields={repoBatchFields}
+                onBatchApply={applyRepoBatch}
+                onBatchApplyRows={applyRepoBatchRows}
               />
             ) : (
               <MobileRecordCards
@@ -1781,6 +1864,9 @@ export function StockHoldingsPanel({
                 onDelete={(lot) => void deleteRepoLot(lot)}
                 deletingIds={repoDeletingIds}
                 lockedIds={repoLockedIds}
+                batchFields={repoBatchFields}
+                onBatchApply={applyRepoBatch}
+                onBatchApplyRows={applyRepoBatchRows}
               />
             ) : (
               <AdvancedDataTable

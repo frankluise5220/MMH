@@ -1,9 +1,16 @@
 "use client";
 
-import { useMemo } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { Pencil, Trash2 } from "lucide-react";
 
-import { AdvancedDataTable, ROW_ACTION_BUTTON_BOX_CLASS, type AdvancedDataTableColumn } from "@/components/AdvancedDataTable";
+import {
+  AdvancedDataTable,
+  AdvancedDataTableSelectionBadge,
+  ROW_ACTION_BUTTON_BOX_CLASS,
+  type AdvancedDataTableColumn,
+} from "@/components/AdvancedDataTable";
+import { BatchReplacePopoverButton, type BatchReplaceFieldConfig } from "@/components/BatchReplacePopoverButton";
+import { BusinessLinkActionButton } from "@/components/BusinessLinkActionButton";
 import { useIsMobileDevice } from "@/components/DeviceKindProvider";
 import { MobileRecordCards, MobileSummaryGrid } from "@/components/mobile/MobileRecordCards";
 import { formatCurrencyMoney, formatMoney } from "@/lib/format";
@@ -12,41 +19,72 @@ import { useI18n } from "@/lib/i18n";
 /**
  * 股票视图 › 逆回购 页签的存单表。
  *
- * 逆回购只有一个动作（借出），到期自动回款，所以这张表里没有「回款」按钮：
- * 用户看到的是「这笔钱借出去多少、年化多少、哪一天回来、已经回来多少」。
- * 数据结构与 `loadRepoShellData().lots` 同构（字段名一致，可直接透传）。
+ * 一行 = 一张存单（2026-12-14 用户裁定）：拆成借出/回款两条腿时，两行会重复显示
+ * 同一个「已回款」状态、逻辑不通；合回一行后状态只有一份，手续费、利息、本金、
+ * 手续费率、年化、到期日、回款日都在同一行里读全。回款那笔现金流的时间由
+ * 「回款日」列单独给出。
+ *
+ * 数据结构与 `loadRepoShellData().lots` 同构（字段名一致，可直接透传）；
+ * 行内编辑 / 删除按借出腿的现金分录（lendEntryId）定位整张存单。
  */
 export type RepoLotRow = {
+  /** 存单 id（借出腿的 bond_transactions 行 id）。 */
   id: string;
+  /** 现金腿数据仍保留的腿级字段：lotId / side / date 在存单行上不填。 */
+  lotId?: string;
+  side?: "lend" | "return";
   name: string;
   code: string | null;
   termDays: number | null;
   annualRate: number | null;
   principal: number;
+  /** 借出时的本金（回款后不变：本金列 / 编辑 / 删除确认按它显示）。 */
+  lentPrincipal?: number;
+  /** 现金腿自己的日期（存单行不填，用 startDate 交易日期）。 */
+  date?: string | null;
+  /** 交易日期（借出日）。 */
   startDate: string | null;
+  /** 到期日。 */
   maturityDate: string | null;
+  /** 回款日（已回款才有）。 */
   clearedDate: string | null;
   occupiedDays: number | null;
   remainingDays: number | null;
   fee: number | null;
+  /** 手续费率 %（= 手续费 ÷ 借出本金 × 100）。 */
+  feeRatePercent?: number | null;
   expectedInterest: number | null;
   actualInterest: number | null;
   realizedProfit: number;
   status: "open" | "closed";
-  /** 资金腿分录 id（借出行在前）。删除时取第一条交给 `/api/v1/entries/delete`。 */
+  /** 这条腿对应的明细分录 id。 */
+  entryId?: string | null;
+  /** 借出腿的分录 id：编辑 / 删除始终指向整张存单的借出流水。 */
+  lendEntryId?: string | null;
+  /** 旧字段（存单聚合时的分录 id 列表），保留兼容。 */
   relatedEntryIds?: string[];
   /** 借出的资金账户：行内编辑回填逆回购窗口的「现金账户」。 */
   cashAccountId?: string | null;
+  /** 这张存单的资金侧关联条数（> 0 点亮关联图标）。 */
+  businessLinkCount?: number;
+  /** 关联业务类型标签（悬停提示用）。 */
+  businessLinkLabels?: string[];
 };
 
 /** 股票视图「逆回购」页签的数据包（`loadRepoShellData` 去掉明细行后的部分）。 */
 export type StockRepoPanelData = {
+  /** 存单（表格直接读它：一行 = 一张存单）。 */
   lots: RepoLotRow[];
+  /** 现金流腿投影（合计口径用：本金/利息按腿汇总），表格不再直接展示。 */
+  legs: RepoLotRow[];
   totalPrincipal: number;
   totalExpectedInterest: number;
   totalRealizedProfit: number;
   openCount: number;
 };
+
+/** 选中存单后可批量改的字段（只作用于借出腿）。 */
+export type RepoBatchField = "feeRatePercent" | "fee";
 
 type Props = {
   rows: RepoLotRow[];
@@ -60,48 +98,109 @@ type Props = {
   deletingIds?: ReadonlySet<string>;
   /** 该存单的现金流水已「对账」锁定：编辑只读、删除置灰。 */
   lockedIds?: ReadonlySet<string>;
+  /** 批量改字段的可选项（勾选存单后出现）。 */
+  batchFields?: BatchReplaceFieldConfig<RepoBatchField>[];
+  /** 批量改字段：lotIds 已按存单去重（同一张存单只改一次）。 */
+  onBatchApply?: (field: RepoBatchField, value: string, lotIds: string[]) => Promise<string | void>;
+  /** 批量改字段（逐行值）：{列名} 公式按行算出的结果不一致时走它，仍落同一批量端点。 */
+  onBatchApplyRows?: (field: RepoBatchField, values: Array<{ id: string; value: string }>) => Promise<string | void>;
+  /** 工具栏右侧的外挂控件（占款口径切换）：与「表头设置」渲染在同一行。 */
+  occupiedModeControl?: ReactNode;
 };
 
 function dash(value: string | null | undefined) {
   return value ? <span className="text-slate-700">{value}</span> : <span className="text-slate-300">-</span>;
 }
 
+/** 品种简称（`R-001` / `GC001`）：存单名 `R-001 · 1天期` 的第一段，取不到时退回交易代码。 */
+function repoShortCode(row: RepoLotRow): string {
+  const short = (row.name ?? "").split(" · ")[0]?.trim();
+  return short || row.code || "-";
+}
+
+/** 品种名称（`1天期`）：存单名第二段；「（占款N天）」拆掉，占款有独立列。 */
+function repoProductName(row: RepoLotRow, fallback = "-"): string {
+  const part = (row.name ?? "").split(" · ")[1] ?? "";
+  const cleaned = part.replace(/（占款\d+天）/g, "").trim();
+  return cleaned || fallback;
+}
+
+/** 费率是「百分数本身」（0.001 表示 0.001%），最多保留 5 位有效小数。 */
+function ratePercentText(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) return "-";
+  return `${Number(value.toFixed(5))}%`;
+}
+
 export function RepoLotsTable({
   rows,
   currency,
-  minTableWidth = 1140,
+  minTableWidth = 1320,
   onEdit,
   onDelete,
   deletingIds,
   lockedIds,
+  batchFields,
+  onBatchApply,
+  onBatchApplyRows,
+  occupiedModeControl,
 }: Props) {
   const { t } = useI18n();
   const isMobileDevice = useIsMobileDevice();
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
+  /** 勾选按「存单」计：一行就是一张存单，批量改条款按它去重。 */
+  const selectedLotIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const row of rows) {
+      if (selectedKeys.has(row.id)) ids.add(row.lotId ?? row.id);
+    }
+    return ids;
+  }, [rows, selectedKeys]);
+
+  const clearSelection = useCallback(() => setSelectedKeys(new Set()), []);
+
+  /** 公式求值取数对象：勾选中的那些行（一行 = 一张存单，引用名来自本表数字列）。 */
+  const selectedReferenceRows = useMemo(
+    () => rows.filter((row) => selectedKeys.has(row.id)),
+    [rows, selectedKeys],
+  );
 
   const columns = useMemo<AdvancedDataTableColumn<RepoLotRow>[]>(() => [
     {
+      // 交易日期（借出日）在最左，默认新日期在上（排序由服务端投影给出）。
+      key: "date",
+      label: t("repoShell.colTradeDate"),
+      width: 112,
+      minWidth: 96,
+      align: "right",
+      className: "tabular-nums",
+      sortValue: (row) => row.date ?? row.startDate ?? "",
+      filterText: (row) => row.date ?? row.startDate ?? null,
+      render: (row) => dash(row.date ?? row.startDate ?? null),
+    },
+    {
+      key: "code",
+      label: t("repoShell.colCode"),
+      width: 88,
+      minWidth: 72,
+      headerClassName: "text-left",
+      className: "font-mono text-[11px] tracking-[0.02em]",
+      sortValue: (row) => repoShortCode(row),
+      filterText: (row) => repoShortCode(row),
+      render: (row) => <span className="whitespace-nowrap text-slate-700">{repoShortCode(row)}</span>,
+    },
+    {
       key: "product",
-      label: t("repoShell.colProduct"),
-      width: 220,
-      minWidth: 150,
+      label: t("repoShell.colProductName"),
+      width: 112,
+      minWidth: 88,
       headerClassName: "text-left",
       className: "px-4",
-      sortValue: (row) => `${row.code ?? ""} ${row.name}`,
-      filterText: (row) => `${row.code ?? ""} ${row.name}`,
+      sortValue: (row) => repoProductName(row, row.termDays ? t("repoShell.termDays", { days: row.termDays }) : "-"),
+      filterText: (row) => `${row.name}`,
       render: (row) => (
-        <div className="flex min-w-0 flex-col">
-          {/* 主行只留品种简称（存单名形如 `GC001 · 1天期（占款3天）`，期限/占款放副行，
-              避免同一格里把「1天」既当品种期限又当占款读）。 */}
-          <span className="truncate text-slate-800">{row.name.split(" · ")[0] || "-"}</span>
-          <span className="truncate font-mono text-[11px] tabular-nums text-slate-400">
-            {row.code ?? "-"}
-            {/* 期限是品种属性，占款是自然日计息天数；跨周末/假期时占款大于期限，两者都列出。 */}
-            {row.termDays ? ` · ${t("repoShell.termDays", { days: row.termDays })}` : ""}
-            {row.occupiedDays && row.termDays && row.occupiedDays !== row.termDays
-              ? ` · ${t("repoShell.occupiedDaysShort", { days: row.occupiedDays })}`
-              : ""}
-          </span>
-        </div>
+        <span className="whitespace-nowrap text-slate-800">
+          {repoProductName(row, row.termDays ? t("repoShell.termDays", { days: row.termDays }) : "-")}
+        </span>
       ),
     },
     {
@@ -140,17 +239,6 @@ export function RepoLotsTable({
       },
     },
     {
-      key: "startDate",
-      label: t("repoShell.colLendDate"),
-      width: 106,
-      minWidth: 92,
-      align: "right",
-      className: "tabular-nums",
-      sortValue: (row) => row.startDate ?? "",
-      filterText: (row) => row.startDate,
-      render: (row) => dash(row.startDate),
-    },
-    {
       key: "maturityDate",
       label: t("repoShell.colMaturityDate"),
       width: 106,
@@ -162,6 +250,7 @@ export function RepoLotsTable({
       render: (row) => dash(row.maturityDate),
     },
     {
+      // 回款日：整单一行时，回款那笔现金流的时间由这一列单独给出。
       key: "clearedDate",
       label: t("repoShell.colClearedDate"),
       width: 106,
@@ -208,10 +297,12 @@ export function RepoLotsTable({
       align: "right",
       className: "tabular-nums",
       filterKind: "numberRange",
-      filterText: (row) => String(row.principal),
-      filterNumber: (row) => row.principal,
-      sortValue: (row) => row.principal,
-      render: (row) => <span className="text-slate-800">{formatCurrencyMoney(row.principal, currency)}</span>,
+      // 本金列恒显示借出时的本金（lentPrincipal）：回款后未回款余额归零，但用户
+      // 读这张表要的是「这笔当时借出多少」，不是「现在还剩多少没回」。
+      filterText: (row) => String(row.lentPrincipal ?? row.principal),
+      filterNumber: (row) => row.lentPrincipal ?? row.principal,
+      sortValue: (row) => row.lentPrincipal ?? row.principal,
+      render: (row) => <span className="text-slate-800">{formatCurrencyMoney(row.lentPrincipal ?? row.principal, currency)}</span>,
     },
     {
       key: "expectedInterest",
@@ -243,6 +334,24 @@ export function RepoLotsTable({
       filterNumber: (row) => row.fee,
       sortValue: (row) => row.fee,
       render: (row) => (row.fee == null ? <span className="text-slate-300">-</span> : <span className="text-slate-500">{formatMoney(row.fee)}</span>),
+    },
+    {
+      key: "feeRatePercent",
+      label: t("repoShell.colFeeRate"),
+      width: 104,
+      minWidth: 88,
+      align: "right",
+      className: "tabular-nums",
+      filterKind: "numberRange",
+      filterText: (row) => (row.feeRatePercent == null ? null : String(row.feeRatePercent)),
+      filterNumber: (row) => row.feeRatePercent,
+      sortValue: (row) => row.feeRatePercent,
+      render: (row) =>
+        row.feeRatePercent == null ? (
+          <span className="text-slate-300">-</span>
+        ) : (
+          <span className="text-slate-500">{ratePercentText(row.feeRatePercent)}</span>
+        ),
     },
     {
       key: "actualInterest",
@@ -283,13 +392,14 @@ export function RepoLotsTable({
 
   const summaryRow = useMemo(() => {
     if (rows.length === 0) return undefined;
+    // 一张存单一行：本金 / 预计利息只统计在借（回款后本金已收回）。
     const openRows = rows.filter((row) => row.status === "open");
     const principal = openRows.reduce((sum, row) => sum + row.principal, 0);
     const expected = openRows.reduce((sum, row) => sum + (row.expectedInterest ?? 0), 0);
     const realized = rows.reduce((sum, row) => sum + row.realizedProfit, 0);
     return {
       cells: {
-        product: t("liabilityShell.summaryRow"),
+        code: t("liabilityShell.summaryRow"),
         status: (
           <span className="tabular-nums text-slate-800">
             {t("stockPanel.repoCountSummary", { open: openRows.length, total: rows.length })}
@@ -308,11 +418,23 @@ export function RepoLotsTable({
 
   const renderRowActions = (row: RepoLotRow) => {
     if (!onEdit && !onDelete) return null;
-    const entryId = row.relatedEntryIds?.[0] ?? "";
-    const busy = deletingIds?.has(row.id) ?? false;
-    const locked = lockedIds?.has(row.id) ?? false;
+    const lotId = row.lotId ?? row.id;
+    const entryId = row.lendEntryId ?? row.relatedEntryIds?.[0] ?? row.entryId ?? "";
+    const busy = deletingIds?.has(lotId) ?? false;
+    const locked = lockedIds?.has(lotId) ?? false;
+    // 关联图标与股票明细行同一口径：只展示状态（active 时按钮禁用），不提供点击动作。
+    const hasBusinessLink = (row.businessLinkCount ?? 0) > 0;
+    const linkLabels = row.businessLinkLabels ?? [];
+    const linkTitle = hasBusinessLink
+      ? t("stockPanel.linkedTitle", { labels: linkLabels.join("、") || t("stockPanel.businessCashFlow") })
+      : t("stockPanel.unlinkedTitle");
     return (
       <>
+        <BusinessLinkActionButton
+          active={hasBusinessLink}
+          title={linkTitle}
+          onClick={() => undefined}
+        />
         {onEdit ? (
           <button
             type="button"
@@ -355,7 +477,8 @@ export function RepoLotsTable({
         columns={columns}
         rows={rows}
         rowKey={(row) => row.id}
-        titleKey="product"
+        // 卡片标题用品种代码（R-001）：名称一栏只剩「1天期」，单看它认不出是哪个品种。
+        titleKey="code"
         headlineKey="principal"
         emptyText={t("stockPanel.repoEmpty")}
         rowActions={renderRowActions}
@@ -363,6 +486,31 @@ export function RepoLotsTable({
       />
     );
   }
+
+  const batchToolbar = batchFields && onBatchApply && selectedLotIds.size > 0 ? (
+    <div className="flex min-w-0 items-center gap-1">
+      <BatchReplacePopoverButton
+        fields={batchFields}
+        targetCount={selectedLotIds.size}
+        targetLabel={t("repoShell.batchTargetLabel")}
+        buttonTitle={t("repoShell.batchEditTitle")}
+        referenceColumns={columns}
+        referenceRows={selectedReferenceRows}
+        getRowId={(row) => row.lotId ?? row.id}
+        onApplyRows={onBatchApplyRows}
+        onApply={async (field, value) => {
+          // 只在失败时抛错（弹层里显示原因）；成功保留勾选，让「已更新 N 笔存单」
+          // 留在工具栏上，同时方便连续调同一个费率。
+          return onBatchApply(field, value, Array.from(selectedLotIds));
+        }}
+      />
+      <AdvancedDataTableSelectionBadge
+        count={selectedLotIds.size}
+        onClear={clearSelection}
+        title={t("repoShell.batchSelected", { count: selectedLotIds.size })}
+      />
+    </div>
+  ) : null;
 
   return (
     <AdvancedDataTable
@@ -374,13 +522,23 @@ export function RepoLotsTable({
       minTableWidth={minTableWidth}
       showFilters={false}
       fillHeight
-      toolbarMode="none"
+      // 勾选后才出现一条细工具栏（批量改手续费率 / 手续费），不勾选时不占高度。
+      toolbarMode="custom"
+      toolbarLeftContent={batchToolbar}
+      toolbarRightContent={occupiedModeControl}
+      showTableStateInCustomToolbar
+      // 徽标由 batchToolbar 自己渲染（要排在批量按钮右侧），别再出一份。
+      showSelectionBadgeInCustomToolbar={false}
+      selectable={Boolean(batchFields && onBatchApply)}
+      selectedKeys={selectedKeys}
+      onSelectionChange={setSelectedKeys}
       draggableRows={false}
       rowActions={renderRowActions}
-      rowActionsWidth={onEdit && onDelete ? 96 : 64}
-      rowActionsMinWidth={onEdit && onDelete ? 88 : 56}
+      rowActionsWidth={onEdit && onDelete ? 116 : 96}
+      rowActionsMinWidth={onEdit && onDelete ? 100 : 80}
       summaryRow={summaryRow}
       summaryRowPlacement="footer"
     />
   );
 }
+
