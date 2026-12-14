@@ -4049,9 +4049,11 @@ export function AdvancedDataTable<T>({
         <div
           data-batch-popover-boundary
           data-advanced-table-toolbar
-          className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-slate-100 bg-white px-3 py-1.5"
+          className="flex shrink-0 items-center justify-between gap-x-3 border-b border-slate-100 bg-white px-3 py-1.5"
         >
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-[11px] text-slate-500">
+          {/* 工具栏恒为一行（2026-12-14 用户：「所有 ADT 表格的表头最多一行」）：
+              不换行，左区放不下就横向滚动（滚动条不占高度），右侧「表头设置」等按钮始终钉住。 */}
+          <div className="advanced-table-toolbar-scroll flex min-w-0 flex-1 items-center gap-2 overflow-x-auto text-[11px] text-slate-500 [&>*]:shrink-0">
             {toolbarMode === "custom" ? (
               <>
                 {toolbarLeftContent}
@@ -4107,7 +4109,7 @@ export function AdvancedDataTable<T>({
               </>
             )}
           </div>
-          <div data-advanced-table-toolbar-actions className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2">
+          <div data-advanced-table-toolbar-actions className="flex shrink-0 items-center justify-end gap-2">
             {/*
               「显示范围」常驻渲染：它的出现时机不能挂在 `effectiveDateRangeBounds` 上，
               否则时间轴还没到（表格已经画完了）这一格才补出来，工具栏整体右移一下；

@@ -896,6 +896,21 @@ html {
   height: 14px;
 }
 
+/* ── 工具栏单行滚动条不占高度 ────────────────────────────────────────────
+   2026-12-14 用户：「表头紧凑一点，包括表头设置按钮，最多一行」，且这是所有 ADT 表格
+   的统一要求。工具栏改为不换行、左区放不下时横向滚动；滚动条一旦参与排版，41px 的
+   工具栏会被再撑高一档，所以这里只保留滚动能力、隐藏条（滚轮/触控板仍可横滑）。 */
+.advanced-table-toolbar-scroll {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.advanced-table-toolbar-scroll::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
 /* 汇总条：上沿保留它自带的 `border-slate-200`（内线，与 `th` 的 `border-b` 同档），
    下沿补一条外框，与表头上沿那条 slate-300 完全一致 —— 表格因此上下对称地闭合。
    2026-10-31 用户：「汇总行下也应该有外框，与表头上方外框横线一致」。 */

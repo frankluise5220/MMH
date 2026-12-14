@@ -2336,10 +2336,12 @@ export function RegularInvestClient({
                   表头上面）。页签条现在只承载页签，整行控件不再跟页签抢同一根横条。
                   2026-11-15 追加：「全部类型 / 全部账户」跟着靠右 —— 整条工具栏 `justify-end`，
                   筛选与汇总、按钮连成一串贴卡片右边缘（不再一左一右分居两端）。 */}
-              <div data-advanced-table-toolbar className="flex shrink-0 flex-wrap items-center justify-end gap-x-3 gap-y-1.5">
+              {/* 单行：整条工具栏不换行，靠 `ml-auto` 贴右（不用 `justify-end`，溢出时
+                  左侧内容会滚不到）；空间不够时由汇总文字就地省略，筛选与按钮始终可见。 */}
+              <div data-advanced-table-toolbar className="flex shrink-0 items-center gap-x-3">
                 {/* 分期页签的行不是 RegularInvestPlan，类型/账户筛选对它没有意义，整组隐藏。 */}
                 {sourceTab !== "installment" && (
-                  <div className="flex min-w-0 items-center gap-1.5 [&>div>button]:h-7">
+                  <div className="ml-auto flex shrink-0 items-center gap-1.5 [&>div>button]:h-7">
                     <MultiSelectFilterDropdown
                       options={SCHEDULED_TASK_TYPES}
                       selectedValues={selectedTypes}
