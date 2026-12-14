@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { ChevronDown, ChevronRight, ChevronUp, Loader2 } from "lucide-react";
 
 import { formatMoneyYuan, formatPercent } from "@/lib/format";
+import { formatStockQuantity } from "@/lib/stock/market";
 import { pnlClassFromRedUp } from "@/lib/client/colors";
 import { useI18n } from "@/lib/i18n";
 import { InvestmentsHideZeroToggle } from "@/components/InvestmentsHideZeroToggle";
@@ -16,6 +17,7 @@ type MobileInvestmentFundEntry = {
   date: string;
   subtype: string;
   source: string;
+  market?: string | null;
   amount: number;
   nav: number | null;
   units: number | null;
@@ -219,6 +221,7 @@ async function attachStockEntries(
       date: String(row.tradeDate ?? ""),
       subtype: String(row.action ?? ""),
       source: String(row.source ?? ""),
+      market: row.market == null ? null : String(row.market),
       amount: inflow ? cash : -cash,
       nav: row.price == null ? null : payloadNumber(row.price),
       units: row.quantity == null ? null : payloadNumber(row.quantity),
@@ -861,7 +864,9 @@ function PositionDetail({
     if (holding.units > 0) {
       metrics.push({
         label: isStock ? t("stockTx.quantity") : t("mobileFundDetail.units"),
-        value: holding.units.toFixed(2),
+        value: isStock
+          ? formatStockQuantity(holding.units, holding.market, holding.stockCode)
+          : holding.units.toFixed(2),
       });
     }
     metrics.push({ label: t("mobileInvestments.cost"), value: formatMoneyYuan(holding.cost) });
@@ -921,7 +926,7 @@ function PositionDetail({
               const detail: string[] = [];
               if (entry.units != null) {
                 detail.push(isStock
-                  ? `${t("stockTx.quantity")} ${entry.units.toFixed(2)}`
+                  ? `${t("stockTx.quantity")} ${formatStockQuantity(entry.units, entry.market)}`
                   : t("mobileInvestments.unitsWithValue", { value: entry.units.toFixed(2) }));
               }
               if (entry.nav != null) {

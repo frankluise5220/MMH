@@ -5108,6 +5108,7 @@ const MESSAGES = {
     "stockTx.alert.enterStockCode": "株式コードを入力してください",
     "stockTx.alert.quantityAndPriceRequired": "株式の売買には数量と約定価格の入力が必要です",
     "stockTx.alert.sellQuantityExceeds": "売却数量は当日保有 {quantity} を超えられません",
+    "stockTx.alert.quantityIntegerOnly": "A株の数量は整数で入力してください",
     "stockTx.alert.enterDividendShares": "配当株数（無償交付/資本組入株数）を入力してください",
     "stockTx.alert.enterShareChangeQuantity": "無償交付・株式分割・株式併合には株数の入力が必要です",
     "stockTx.alert.enterAmount": "取引金額を入力してください",

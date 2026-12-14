@@ -30,6 +30,7 @@ import {
 } from "@/lib/client/stock-holdings-cache";
 import { formatAmountDraft, formatMoneyWithCurrencyCode as formatMoney } from "@/lib/format";
 import { stripRepoNotePrefix } from "@/lib/repo";
+import { formatStockQuantity, stockQuantityDecimals } from "@/lib/stock/market";
 import { todayDateLocalYmd as todayDateInputValue } from "@/lib/date-utils";
 import { useI18n } from "@/lib/i18n";
 
@@ -249,11 +250,6 @@ const ADJUST_ACTIONS: Array<{ key: StockAdjustAction; labelKey: string }> = [
 function parseNumber(value: string) {
   const num = Number(String(value).replace(/,/g, "").trim());
   return Number.isFinite(num) && num >= 0 ? num : 0;
-}
-
-function formatStockQuantity(value?: number | null, locale = "zh-CN") {
-  if (value == null || !Number.isFinite(Number(value))) return "";
-  return Number(value).toLocaleString(locale, { maximumFractionDigits: 4 });
 }
 
 function sumFeeValues(values: Array<number | null | undefined>) {
@@ -705,7 +701,7 @@ export function StockTransactionFormModal({
       { active: t("stockTx.holdingGroupActive"), closed: t("stockTx.holdingGroupClosed") },
       (holding, closed) => (closed
         ? `${holding.stockCode} · ${t("stockTx.holdingGroupClosed")}`
-        : `${holding.stockCode} · ${t("stockTx.holdingCurrentQuantitySubLabel", { quantity: formatStockQuantity(holding.quantity, language) })}`),
+        : `${holding.stockCode} · ${t("stockTx.holdingCurrentQuantitySubLabel", { quantity: formatStockQuantity(holding.quantity, holding.market, holding.stockCode, language) })}`),
       extras,
     );
   }, [language, selectedSecurityId, sellHoldings, stockCode, stockName, t]);
@@ -773,7 +769,7 @@ export function StockTransactionFormModal({
     setMarket(holding.market);
     setStockCode(holding.stockCode);
     setStockName(holding.stockName?.trim() || holding.stockCode);
-    setQuantity(action === "sell" ? formatStockQuantity(holding.quantity, language) : "");
+    setQuantity(action === "sell" ? formatStockQuantity(holding.quantity, holding.market, holding.stockCode, language) : "");
     // 换了一只股票：数量按新持仓带出，之前手填的合计也不再对应这笔成交。
     quantityEditedRef.current = false;
     setAmountTotalOverride(null);
@@ -813,6 +809,7 @@ export function StockTransactionFormModal({
   const showAmountField = isCashAmountAction;
   const showNetAmount = isDividendCash || isDividendCashShares;
   const quantityFieldLabel = (isDividendShares || isDividendCashShares) ? t("stockTx.dividendShares") : quantityLabelForAction(t, transactionAction);
+  const quantityPrecision = stockQuantityDecimals(market);
   const grossFromQuantity = parseNumber(quantity) * parseNumber(price);
   const effectiveGrossAmount = isBuySell ? grossFromQuantity : parseNumber(grossAmount);
   const previewCashAmount = action === "sell" || action === "dividend"
@@ -1108,7 +1105,7 @@ export function StockTransactionFormModal({
     setSellHoldingsKey("");
     setTradeDate(tx.tradeDate || todayDateInputValue());
     setSettleDate(tx.settleDate ?? "");
-    setQuantity(tx.quantity == null ? "" : formatStockQuantity(Number(tx.quantity), language));
+    setQuantity(tx.quantity == null ? "" : formatStockQuantity(Number(tx.quantity), tx.market, tx.stockCode, language));
     quantityEditedRef.current = true;
     setPrice(tx.price == null ? "" : String(Number(tx.price)));
     setGrossAmount(tx.grossAmount == null ? "" : formatAmountDraft(tx.grossAmount));
@@ -1596,7 +1593,7 @@ export function StockTransactionFormModal({
         setMarket(picked.market);
         setStockCode(picked.stockCode);
         setStockName(picked.stockName?.trim() || picked.stockCode);
-        if (action === "sell") setQuantity(formatStockQuantity(picked.quantity, language));
+        if (action === "sell") setQuantity(formatStockQuantity(picked.quantity, picked.market, picked.stockCode, language));
         return;
       }
     }
@@ -1661,7 +1658,7 @@ export function StockTransactionFormModal({
     }
     // 用户自己填过数量就留着；没填过才按新页签/新日期口径带出（卖出 = 当日可卖数量）。
     if (!quantityEditedRef.current) {
-      setQuantity(action === "sell" && holding ? formatStockQuantity(holding.quantity, language) : "");
+      setQuantity(action === "sell" && holding ? formatStockQuantity(holding.quantity, holding.market, holding.stockCode, language) : "");
     }
     setAmountTotalOverride(null);
   }, [action, editingId, isAdjustAction, includeClosedCandidates, language, needsHoldingPicker, open, selectedSecurityId, sellHoldings, sellHoldingsError, sellHoldingsKey, sellHoldingsLoading, stockAccountId, stockCode, tradeDate]);
@@ -1796,7 +1793,12 @@ export function StockTransactionFormModal({
       return;
     }
     if (action === "sell" && selectedSellHolding && parseNumber(quantity) > selectedSellHolding.quantity + 0.000001) {
-      window.alert(t("stockTx.alert.sellQuantityExceeds", { quantity: formatStockQuantity(selectedSellHolding.quantity, language) }));
+      window.alert(t("stockTx.alert.sellQuantityExceeds", { quantity: formatStockQuantity(selectedSellHolding.quantity, selectedSellHolding.market, selectedSellHolding.stockCode, language) }));
+      return;
+    }
+    // A 股按整股成交：只拦小数，不强制 100 股整手（零股卖出、ETF 都合法）。
+    if (showQuantityField && stockQuantityDecimals(market) === 0 && quantity.trim() && !Number.isInteger(parseNumber(quantity))) {
+      window.alert(t("stockTx.alert.quantityIntegerOnly"));
       return;
     }
     if ((isDividendShares || isDividendCashShares) && !parseNumber(quantity)) {
@@ -2239,7 +2241,7 @@ export function StockTransactionFormModal({
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div className="space-y-1">
                     <div className="form-label">{quantityFieldLabel}</div>
-                    <CalcInput value={quantity} onChange={handleQuantityInput} placeholder={t("stockTx.quantityPlaceholder")} label={quantityFieldLabel} precision={4} />
+                    <CalcInput value={quantity} onChange={handleQuantityInput} placeholder={t("stockTx.quantityPlaceholder")} label={quantityFieldLabel} precision={quantityPrecision} />
                   </div>
                   <div className="space-y-1">
                     <div className="form-label">{t("stockTx.priceLabel")}</div>
@@ -2282,7 +2284,7 @@ export function StockTransactionFormModal({
                     {dividendMode === "shares" ? (
                       <div className="space-y-1">
                         <div className="form-label">{t("stockTx.dividendShares")}</div>
-                        <CalcInput value={quantity} onChange={setQuantity} placeholder={t("stockTx.dividendShares")} label={t("stockTx.dividendShares")} precision={4} />
+                        <CalcInput value={quantity} onChange={setQuantity} placeholder={t("stockTx.dividendShares")} label={t("stockTx.dividendShares")} precision={quantityPrecision} />
                       </div>
                     ) : (
                       <>
@@ -2297,7 +2299,7 @@ export function StockTransactionFormModal({
                         {dividendMode === "cash_shares" ? (
                           <div className="space-y-1">
                             <div className="form-label">{t("stockTx.dividendShares")}</div>
-                            <CalcInput value={quantity} onChange={setQuantity} placeholder={t("stockTx.dividendShares")} label={t("stockTx.dividendShares")} precision={4} />
+                            <CalcInput value={quantity} onChange={setQuantity} placeholder={t("stockTx.dividendShares")} label={t("stockTx.dividendShares")} precision={quantityPrecision} />
                           </div>
                         ) : null}
                       </>
@@ -2352,7 +2354,7 @@ export function StockTransactionFormModal({
                       </div>
                       <div className="flex-1 space-y-1">
                         <div className="form-label">{quantityFieldLabel}</div>
-                        <CalcInput value={quantity} onChange={handleQuantityInput} placeholder={t("stockTx.shareChangeQuantity")} label={quantityFieldLabel} precision={4} />
+                        <CalcInput value={quantity} onChange={handleQuantityInput} placeholder={t("stockTx.shareChangeQuantity")} label={quantityFieldLabel} precision={quantityPrecision} />
                       </div>
                     </div>
                     <div className="text-[11px] leading-relaxed text-slate-500">
@@ -2363,7 +2365,7 @@ export function StockTransactionFormModal({
                 {showQuantityField && !isBuySell && !isDividendAction && !isShareAction ? (
                   <div className="space-y-1">
                     <div className="form-label">{quantityFieldLabel}</div>
-                    <CalcInput value={quantity} onChange={handleQuantityInput} placeholder={t("stockTx.quantityPlaceholder")} label={quantityFieldLabel} precision={4} />
+                    <CalcInput value={quantity} onChange={handleQuantityInput} placeholder={t("stockTx.quantityPlaceholder")} label={quantityFieldLabel} precision={quantityPrecision} />
                   </div>
                 ) : null}
                 {showAmountField && !isBuySell && !isDividendAction && !isAdjustAction ? (
