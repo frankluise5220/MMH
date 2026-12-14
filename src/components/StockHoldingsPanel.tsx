@@ -1764,6 +1764,7 @@ export function StockHoldingsPanel({
                 batchFields={repoBatchFields}
                 onBatchApply={applyRepoBatch}
                 onBatchApplyRows={applyRepoBatchRows}
+                isRedUp={isRedUp}
               />
             ) : (
               <MobileRecordCards
@@ -1878,6 +1879,7 @@ export function StockHoldingsPanel({
                 onBatchApply={applyRepoBatch}
                 onBatchApplyRows={applyRepoBatchRows}
                 occupiedModeControl={repoOccupiedModeControl}
+                isRedUp={isRedUp}
               />
             ) : (
               <AdvancedDataTable
