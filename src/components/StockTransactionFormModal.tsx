@@ -2095,18 +2095,10 @@ export function StockTransactionFormModal({
             <RepoEntryFields
               ref={repoFieldsRef}
               accountId={stockAccountId}
-              accountLabel={selectedAccount?.label ?? ""}
-              accountOptions={sortByAccountUsage(filteredOptions ?? stockAccountOptions, accountUsage)}
-              onAccountChange={(id) => {
-                cashAccountTouchedRef.current = false;
-                setStockAccountId(id);
-              }}
               institutionId={selectedAccount?.institutionId ?? null}
               cashAccounts={repoCashAccounts}
               defaultCashAccountId={cashAccountId || defaultCashAccountId || null}
               resetKey={repoResetKey}
-              onCreateAccount={() => setNestedAccountOpen(true)}
-              createAccountLabel={t("stockTx.addStockAccount")}
               onCreateCashAccount={openNestedCashAccountCreate}
               createCashAccountLabel={t("stockTx.addCashAccount")}
               onSubmittingChange={setRepoSubmitting}

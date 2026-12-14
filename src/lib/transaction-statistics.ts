@@ -487,6 +487,24 @@ export function getInvestmentStatisticItems(entry: InvestmentStatisticEntryLike)
     }
   }
 
+  // 逆回购借出腿：手续费记支出（负收益），与回款腿的 +利息配对，净收益 = 利息 − 手续费。
+  // 只认 bond + buy + 负 realizedProfit：普通债券/理财买入不写 realizedProfit，不会误进报表。
+  if (kind === "bond" && subtype === "buy" && entry.realizedProfit != null) {
+    const profit = toNumber(entry.realizedProfit);
+    if (profit < 0) {
+      const category = profitCategory("bond", profit);
+      items.push({
+        idSuffix: "buy-fee",
+        type: "expense",
+        productKind: kind,
+        amount: Math.abs(profit),
+        categoryName: category.name,
+        categoryCandidates: category.candidates,
+        label: "逆回购手续费",
+      });
+    }
+  }
+
   if ((kind === "wealth" || kind === "deposit" || kind === "bond") && (subtype === "redeem" || subtype === "switch_out")) {
     const hasRealizedProfit = entry.realizedProfit !== null && entry.realizedProfit !== undefined;
     const hasInterest = entry.depositInterest !== null && entry.depositInterest !== undefined;

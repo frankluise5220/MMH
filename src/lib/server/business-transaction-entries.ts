@@ -21,11 +21,14 @@ function iso(value: Date | string | null | undefined) {
   return Number.isNaN(date.getTime()) ? String(value) : date.toISOString();
 }
 
-function linkSummary(rows: Array<{
-  businessType: string;
-  cashEntryId?: string | null;
-  CashEntry?: { id: string; deletedAt?: Date | null } | null;
-}>) {
+function linkSummary(
+  rows: Array<{
+    businessType: string;
+    cashEntryId?: string | null;
+    CashEntry?: { id: string; deletedAt?: Date | null } | null;
+  }>,
+  instrumentKind?: string | null,
+) {
   const validRows = rows.filter((row) => {
     if (!("cashEntryId" in row)) return true;
     if (!row.cashEntryId) return false;
@@ -33,7 +36,11 @@ function linkSummary(rows: Array<{
   });
   return {
     businessLinkCount: validRows.length,
-    businessLinkLabels: Array.from(new Set(validRows.map((row) => entryBusinessTypeLabel(row.businessType)))),
+    // 债券表里的逆回购（instrumentKind="repo"）必须按「逆回购」称呼，不能写「债券交易」
+    // （entryBusinessTypeLabel 的既有口径）。
+    businessLinkLabels: Array.from(
+      new Set(validRows.map((row) => entryBusinessTypeLabel(row.businessType, instrumentKind ?? null))),
+    ),
   };
 }
 
@@ -503,7 +510,7 @@ export async function loadBondTransactionEntryLike(params: {
         realizedProfit: isCashIn ? profit : null,
         source: row.source,
         note: row.note,
-        ...linkSummary(row.EntryBusinessLink),
+        ...linkSummary(row.EntryBusinessLink, row.instrumentKind),
       };
     })
     .sort((a, b) => {

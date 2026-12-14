@@ -29,6 +29,7 @@ export async function GET(req: Request) {
       ok: true,
       data: {
         lots: data.lots,
+        legs: data.legs,
         totalPrincipal: data.totalPrincipal,
         totalExpectedInterest: data.totalExpectedInterest,
         totalRealizedProfit: data.totalRealizedProfit,

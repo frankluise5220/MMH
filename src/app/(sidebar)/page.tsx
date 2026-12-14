@@ -2065,6 +2065,7 @@ export default async function Home({
   const stockRepo = repoShellData
     ? {
         lots: repoShellData.lots,
+        legs: repoShellData.legs,
         totalPrincipal: repoShellData.totalPrincipal,
         totalExpectedInterest: repoShellData.totalExpectedInterest,
         totalRealizedProfit: repoShellData.totalRealizedProfit,

@@ -5,11 +5,15 @@ import { formatDateUtc, parseDateInputToUtc, toNumber } from "@/lib/date-utils";
 import {
   estimateRepoInterest,
   estimateRepoMaturityDateKey,
+  repoFeeFromRatePercent,
   repoFeeRatePercent,
+  repoLendLegAmount,
+  repoLendLegRealizedProfit,
   repoOccupiedDays,
   repoProductByCode,
   repoProductLabel,
 } from "@/lib/repo";
+import { BALANCE_ENTRY_SELECT, type EntryBalanceChange } from "@/lib/server/account-balance";
 import { createBondEntry } from "@/lib/server/bond-transactions";
 import { getHouseholdPreferences } from "@/lib/server/household-preferences";
 
@@ -330,4 +334,65 @@ export async function autoRedeemDueRepos(params: {
   }
 
   return { redeemed: redeemedLotIds.length, failed, redeemedLotIds };
+}
+
+export type RepoLotFeeUpdate = {
+  /** 借出时的存单 id（bond_transactions.id）。 */
+  lotId: string;
+  /** 手续费率 %（按本金折算手续费，有成交至少 0.01）；与 fee 二选一。 */
+  ratePercent?: number;
+  /** 手续费金额（直落）；与 ratePercent 二选一。 */
+  fee?: number;
+};
+
+/**
+ * 把一张存单的手续费落到三处（批量改手续费的唯一实现，未来任何入口共用）：
+ *   - bond_transactions.fee / realizedProfit（存单投影读它）；
+ *   - tx_records.amount = −(本金 + 手续费)、bondFee、realizedProfit = −fee（明细与报表读它）；
+ *   - 余额重折的变更快照（返回给调用方，由调用方统一 applyEntryChangesToAccountBalances）。
+ * 金额与收益的规则源在 lib/repo 的 repoLendLegAmount / repoLendLegRealizedProfit /
+ * repoFeeFromRatePercent——与记账窗口（editBondEntry）共用同一规则。
+ * 找不到存单或本金非正时返回 null（调用方跳过）。
+ */
+export async function applyRepoLotFee(
+  input: RepoLotFeeUpdate & { householdId: string },
+): Promise<{ accountId: string; cashEntryId: string | null; previous: EntryBalanceChange["previous"] } | null> {
+  const lot = await prisma.bondTransaction.findFirst({
+    where: {
+      id: input.lotId,
+      householdId: input.householdId,
+      instrumentKind: "repo",
+      action: FundSubtype.buy,
+      deletedAt: null,
+    },
+    select: { id: true, accountId: true, cashEntryId: true, grossAmount: true },
+  });
+  if (!lot) return null;
+  const principal = Math.abs(toNumber(lot.grossAmount));
+  if (!(principal > 0)) return null;
+  const fee = input.fee != null
+    ? Number(Math.max(0, input.fee).toFixed(2))
+    : repoFeeFromRatePercent(principal, input.ratePercent);
+  const realizedProfit = repoLendLegRealizedProfit(fee);
+  const previous = lot.cashEntryId
+    ? await prisma.txRecord.findUnique({ where: { id: lot.cashEntryId }, select: BALANCE_ENTRY_SELECT })
+    : null;
+
+  await prisma.$transaction(async (tx) => {
+    await tx.bondTransaction.update({
+      where: { id: lot.id },
+      data: { fee: fee > 0 ? fee : null, realizedProfit },
+    });
+    if (!lot.cashEntryId) return;
+    await tx.txRecord.update({
+      where: { id: lot.cashEntryId },
+      data: {
+        amount: repoLendLegAmount(principal, fee),
+        bondFee: fee > 0 ? fee : null,
+        realizedProfit,
+      },
+    });
+  });
+
+  return { accountId: lot.accountId, cashEntryId: lot.cashEntryId, previous };
 }
