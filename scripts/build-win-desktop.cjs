@@ -13,7 +13,9 @@
 //   6. generate prisma/native-init.sql + scripts/init-sqlite.cjs in the stage
 //   7. prune better-sqlite3 prebuilds to win32-x64 (N-API, one binary for both runtimes)
 //   8. verify better-sqlite3 loads under the build Node
-//   9. electron-builder --win nsis -> release-artifacts/win/dist/mmh-win-setup-v<ver>-x64.exe (+ .blockmap + latest.yml)
+//   9. electron-builder --win --dir --x64 -> resources/app zip + mmh-app-latest.json
+//  10. 仅整十版本 / 必须换壳时（scripts/lib/win-release-shape.cjs）：再跑 NSIS，
+//      产出 release-artifacts/win/dist/mmh-win-setup-v<ver>-x64.exe (+ .blockmap + latest.yml)
 //
 // No portable Node runtime is staged: the shell runs server.js on Electron's own
 // binary in ELECTRON_RUN_AS_NODE mode (see electron/main.cjs).
@@ -23,6 +25,11 @@ const path = require("node:path");
 const os = require("node:os");
 const crypto = require("node:crypto");
 const { spawnSync } = require("node:child_process");
+const {
+  detectWinReleaseShape,
+  installerExeName,
+  payloadZipName,
+} = require("./lib/win-release-shape.cjs");
 
 const root = path.resolve(__dirname, "..");
 // When this script is driven through the sandbox's spawnSync shim (sync-shim.cjs),
@@ -797,15 +804,31 @@ if (skipPackage) {
   process.exit(0);
 }
 
-step("prepare installer icon");
+const desktopVersion = String(JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version || "").trim();
+const releaseShape = detectWinReleaseShape({ root, version: desktopVersion });
+const needsInstaller = releaseShape.variant === "installer";
+step(
+  "release shape: " +
+    releaseShape.variant +
+    " (" +
+    releaseShape.reason +
+    ")" +
+    (needsInstaller ? " — build installer + payload zip" : " — payload zip only, skip NSIS"),
+);
+
+// 应用图标是 electron-builder --win --dir 打包（resources/icon.png / extraResources）
+// 的必需品，小版本不跑 NSIS 也必须先备好；向导位图只有 NSIS 用得到。
+step("prepare app icon");
 fs.mkdirSync(buildDir, { recursive: true });
 fs.cpSync(path.join(root, "public", "branding", "mmh-logo-pwa-512.png"), path.join(buildDir, "icon.png"));
 
-step("generate NSIS wizard bitmaps");
-// Branded MUI2 artwork (installerHeader / installerSidebar / uninstallerSidebar)
-// regenerated from the current logo on every build, so the wizard never falls
-// back to the stock grey NSIS skin.
-run(process.execPath, [toArgvPath(path.join(root, "scripts", "generate-nsis-bitmaps.cjs")), "--out", toArgvPath(buildDir)], {});
+if (needsInstaller) {
+  step("generate NSIS wizard bitmaps");
+  // Branded MUI2 artwork (installerHeader / installerSidebar / uninstallerSidebar)
+  // regenerated from the current logo on every build, so the wizard never falls
+  // back to the stock grey NSIS skin.
+  run(process.execPath, [toArgvPath(path.join(root, "scripts", "generate-nsis-bitmaps.cjs")), "--out", toArgvPath(buildDir)], {});
+}
 
 // electron-builder strips node_modules from extraResources during pack
 // (dependency dedup). The standalone server needs its own node_modules at
@@ -857,8 +880,12 @@ fs.writeFileSync(
   "utf8",
 );
 
-step("electron-builder nsis (prepackaged)");
-run("npx", ["electron-builder", "--win", "nsis", "--x64", "--prepackaged", toArgvPath(unpackedDir)], packageEnv());
+if (needsInstaller) {
+  step("electron-builder nsis (prepackaged)");
+  run("npx", ["electron-builder", "--win", "nsis", "--x64", "--prepackaged", toArgvPath(unpackedDir)], packageEnv());
+} else {
+  step("skip NSIS installer (small release: payload zip only)");
+}
 
 // File-level update payload (2026-10-28).
 //
@@ -880,7 +907,7 @@ step("pack file-level update (resources/app zip + manifest)");
     console.error("No packaged resources/app found at " + shippedAppDir + "; cannot build the file-level update.");
     process.exit(1);
   }
-  const zipName = "mmh-app-v" + version + "-x64.zip";
+  const zipName = payloadZipName(version);
   const zipPath = path.join(distDir, zipName);
   fs.rmSync(zipPath, { force: true });
   // Resolve Windows' own tar by absolute path. Git Bash's GNU tar is not a zip
@@ -952,6 +979,13 @@ step("pack file-level update (resources/app zip + manifest)");
     JSON.stringify(manifest, null, 2) + "\n",
     "utf8",
   );
+  if (!needsInstaller) {
+    // 小版本不发大包：清掉同版本号可能残留的旧 exe / blockmap / latest.yml，
+    // 免得上传脚本或手工操作把它们当成当版产物带出去。
+    for (const name of [installerExeName(version), `${installerExeName(version)}.blockmap`, "latest.yml"]) {
+      fs.rmSync(path.join(distDir, name), { force: true });
+    }
+  }
   console.log(
     "\nFile-level update ready: " +
       zipPath +
@@ -964,15 +998,22 @@ step("pack file-level update (resources/app zip + manifest)");
   );
 }
 
-const exeFiles = fs.existsSync(distDir)
-  ? fs.readdirSync(distDir).filter((f) => f.toLowerCase().endsWith(".exe"))
-  : [];
-if (exeFiles.length === 0) {
-  console.error("No installer produced under " + distDir);
-  process.exit(1);
-}
-for (const f of exeFiles) {
-  const full = path.join(distDir, f);
-  const sizeMb = (fs.statSync(full).size / 1024 / 1024).toFixed(1);
-  console.log("\nInstaller ready: " + full + " (" + sizeMb + " MB)");
+if (needsInstaller) {
+  const installerPath = path.join(distDir, installerExeName(desktopVersion));
+  if (!fs.existsSync(installerPath)) {
+    console.error("No installer produced at " + installerPath);
+    process.exit(1);
+  }
+  const sizeMb = (fs.statSync(installerPath).size / 1024 / 1024).toFixed(1);
+  console.log("\nInstaller ready: " + installerPath + " (" + sizeMb + " MB)");
+} else {
+  console.log(
+    "\nRelease shape files-only: no NSIS installer built for v" +
+      desktopVersion +
+      " (" +
+      releaseShape.reason +
+      "); publish only " +
+      payloadZipName(desktopVersion) +
+      " + mmh-app-latest.json",
+  );
 }
