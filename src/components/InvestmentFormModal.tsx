@@ -1777,7 +1777,8 @@ export function InvestmentFormModal({
       );
       const isRedeemEntry =
         detail.fundSubtype === "redeem" ||
-        detail.fundSubtype === "switch_out";
+        detail.fundSubtype === "switch_out" ||
+        detail.fundSubtype === "dividend_cash";
       const nextFundAccountId = isRedeemEntry ? detail.accountId : detail.toAccountId;
       const nextCashAccountId = detail.cashAccountId ?? (isRedeemEntry ? detail.toAccountId : detail.accountId);
       setCashAccountId(nextCashAccountId ?? "");
@@ -1793,7 +1794,9 @@ export function InvestmentFormModal({
       if (detail.fundSubtype) {
         const st = detail.fundSubtype === "buy_failed" && detail.source === "regular_invest_refund"
           ? "buy"
-          : detail.fundSubtype as FundSubtype;
+          : detail.fundSubtype === "buy" && detail.source === "dividend"
+            ? "dividend_reinvest"
+            : detail.fundSubtype as FundSubtype;
         if (KNOWN_SUBTYPES.has(st as FundSubtype)) setSubtype(st as FundSubtype);
       }
       const linkedRefundAmount = linkedRefund ? Math.abs(Number(linkedRefund.amount) || 0) : 0;

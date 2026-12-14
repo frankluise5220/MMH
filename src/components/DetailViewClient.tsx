@@ -207,6 +207,10 @@ export type DetailEntry = {
   bondRedeemed?: boolean;
   bondTermDays?: number | null;
   bondMaturityDate?: string | null;
+  /** 债券/逆回购存单的买入口径本金（逆回购借出腿的现金金额含手续费，编辑要用本金）。 */
+  bondPrincipalAmount?: number | null;
+  /** 债券子行所属存单 id（买入行本身为 null）。 */
+  sourceBondTransactionId?: string | null;
   stockTransactionId?: string | null;
   exchangeFundTransactionId?: string | null;
   exchangeFundTransaction?: {
@@ -337,8 +341,15 @@ export type DetailEntry = {
   depositAnnualRate?: number | null;
   depositInterest?: number | null;
   depositSourceEntryId?: string | null;
+  /** 存单到期处理方式（redeem / renew_principal / renew_principal_interest）。 */
+  depositMaturityAction?: string | null;
+  /** 存单付息频率。 */
+  depositInterestPayoutFrequency?: string | null;
   /** 存单计息方式（daily / monthly），编辑存单时回填「按日计息 / 按月付息」。 */
   depositInterestCalcBasis?: string | null;
+  /** 关联固定资产：支出行在 property_transactions 里挂的资产与资产账户。 */
+  propertyAssetId?: string | null;
+  propertyAssetAccountId?: string | null;
   fundFee: number | null;
   fundConfirmDate: string | null;
   fundArrivalDate: string | null;
@@ -494,6 +505,15 @@ function buildBasicEntryEditPayload(entry: DetailEntry, currentAccountId?: strin
       name: item.Tag?.name ?? "",
       color: item.Tag?.color ?? null,
     })) ?? [],
+    // 存款利息/取出腿的存单绑定：不带进编辑窗，保存时会把 depositSourceEntryId 置空
+    // （2026-10-01 存款视图同款报障），资金明细入口必须与存款账户视图一致。
+    depositSourceEntryId: entry.depositSourceEntryId ?? null,
+    // 关联固定资产的支出：编辑窗据此回填「关联固定资产」开关、资产账户与资产。
+    fixedAssetLinked: entry.type === "expense"
+      && Boolean(entry.propertyAssetId)
+      && Boolean(entry.propertyAssetAccountId),
+    fixedAssetAccountId: entry.type === "expense" ? (entry.propertyAssetAccountId ?? "") : "",
+    fixedAssetAssetId: entry.type === "expense" ? (entry.propertyAssetId ?? "") : "",
   };
 }
 
@@ -1594,6 +1614,7 @@ export function DetailViewClient({
     const isRedeemEditEntry =
       e.fundSubtype === "redeem" ||
       e.fundSubtype === "switch_out" ||
+      e.fundSubtype === "dividend_cash" ||
       isRegularInvestRefundEntry(e) ||
       (e.type === "investment" &&
         !e.fundSubtype &&
@@ -1636,6 +1657,9 @@ export function DetailViewClient({
             depositAnnualRate: e.depositAnnualRate != null ? toNumber(e.depositAnnualRate) : undefined,
             depositInterest: e.depositInterest != null ? toNumber(e.depositInterest) : undefined,
             depositSourceEntryId: e.depositSourceEntryId ?? null,
+            depositMaturityAction: e.depositMaturityAction ?? null,
+            depositInterestPayoutFrequency: e.depositInterestPayoutFrequency ?? null,
+            depositInterestCalcBasis: e.depositInterestCalcBasis ?? null,
             fundFee: e.fundFee != null ? toNumber(e.fundFee) : undefined,
             fundProductType: entryFundProductType ?? undefined,
             // 逆回购借出行的存单标识：编辑时分流到逆回购窗口并回填条款。
@@ -1649,6 +1673,12 @@ export function DetailViewClient({
             bondRedeemed: Boolean(e.bondRedeemed),
             bondTermDays: e.bondTermDays != null ? toNumber(e.bondTermDays) : null,
             bondMaturityDate: e.bondMaturityDate ?? null,
+            // 债券存单本金：逆回购借出腿金额是「本金 + 手续费」，overview 未命中时
+            // 逆回购窗按它回填本金，不能拿含手续费的现金金额当本金。
+            bondPrincipalAmount: e.bondPrincipalAmount != null ? toNumber(e.bondPrincipalAmount) : null,
+            // 债券子行所属存单：BondFormModal 据此预选存单，缺了会退回按产品名匹配，
+            // 同名多张存单时可能回填到别的批次。
+            sourceBondTransactionId: e.sourceBondTransactionId ?? null,
             metalTypeId: e.metalTypeId ?? null,
             metalTypeName: e.metalTypeName ?? null,
             metalUnitId: e.metalUnitId ?? null,

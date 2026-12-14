@@ -1225,6 +1225,8 @@ export function StockTransactionFormModal({
                   /** 借出时的本金（不含手续费）。 */
                   lentPrincipal?: number | null;
                   principal?: number | null;
+                  /** 借出腿的用户备注（已去掉系统前缀）。 */
+                  note?: string | null;
                 }>;
               };
             }
@@ -1245,7 +1247,7 @@ export function StockTransactionFormModal({
                 // 拿它当本金保存会把手续费再加一次，每改一次条款本金就涨一点。
                 principal: Math.abs(Number(lot.lentPrincipal ?? lot.principal ?? 0)) || prev.principal,
                 settled: Boolean(lot.clearedDate) || prev.settled,
-                note: stripRepoNotePrefix(detail.note ?? "", lot.name),
+                note: stripRepoNotePrefix(lot.note ?? detail.note ?? "", lot.name),
               }
             : prev,
         );

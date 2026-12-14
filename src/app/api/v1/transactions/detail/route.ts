@@ -1018,6 +1018,9 @@ async function loadBondEntryContext(entry: {
     bondRedeemed: false,
     bondTermDays: null as number | null,
     bondMaturityDate: null as string | null,
+    bondPrincipalAmount: null as number | null,
+    sourceBondTransactionId: null as string | null,
+    businessTransactionId: null as string | null,
   };
   if (entry.fundProductType !== "bond" || !entry.householdId) return empty;
   const bondRow = await prisma.bondTransaction.findFirst({
@@ -1033,22 +1036,15 @@ async function loadBondEntryContext(entry: {
       termDays: true,
       maturityDate: true,
       sourceBondTransactionId: true,
+      grossAmount: true,
     },
   });
   if (!bondRow) return empty;
-  let lot: {
-    id: string;
-    accountId: string;
-    cashEntryId: string | null;
-    cashAccountId: string | null;
-    productName: string | null;
-    instrumentKind: string;
-    action: FundSubtype;
-    termDays: number | null;
-    maturityDate: Date | null;
-  } = bondRow;
-  if (bondRow.action === "redeem") {
-    if (!bondRow.sourceBondTransactionId) return empty;
+  let lot = bondRow;
+  // 只有逆回购回款腿借用原存单（编辑落到借出腿）；普通债券的付息/赎回/核销
+  // 子行保持自身，供债券窗按 sourceBondTransactionId 预选所属存单。
+  let repoRedeemRedirect = false;
+  if (bondRow.action === "redeem" && bondRow.sourceBondTransactionId) {
     const sourceLot = await prisma.bondTransaction.findFirst({
       where: { id: bondRow.sourceBondTransactionId, householdId: entry.householdId, deletedAt: null },
       select: {
@@ -1061,19 +1057,21 @@ async function loadBondEntryContext(entry: {
         action: true,
         termDays: true,
         maturityDate: true,
+        sourceBondTransactionId: true,
+        grossAmount: true,
       },
     });
-    // 只有逆回购回款腿借用原存单；债券回款行不分流到逆回购窗。
-    if (!sourceLot || sourceLot.action !== "buy" || sourceLot.instrumentKind !== "repo") return empty;
-    lot = sourceLot;
-  } else if (bondRow.action !== "buy") {
-    return empty;
+    if (sourceLot && sourceLot.action === "buy" && sourceLot.instrumentKind === "repo") {
+      lot = sourceLot;
+      repoRedeemRedirect = true;
+    }
   }
   // 逆回购存单是否已回款：已回款时编辑窗要按「已回款」回填，保存时重算回款腿。
+  const redeemLookupLotId = repoRedeemRedirect ? lot.id : (bondRow.sourceBondTransactionId ?? bondRow.id);
   const bondRedeemed = bondRow.action === "redeem" || Boolean(await prisma.bondTransaction.findFirst({
     where: {
       householdId: entry.householdId,
-      sourceBondTransactionId: lot.id,
+      sourceBondTransactionId: redeemLookupLotId,
       action: "redeem",
       deletedAt: null,
     },
@@ -1097,6 +1095,9 @@ async function loadBondEntryContext(entry: {
     bondRedeemed,
     bondTermDays: lot.termDays ?? null,
     bondMaturityDate: lot.maturityDate ? formatDateUtc(lot.maturityDate) : null,
+    bondPrincipalAmount: lot.grossAmount == null ? null : toNumber(lot.grossAmount),
+    sourceBondTransactionId: repoRedeemRedirect ? null : (bondRow.sourceBondTransactionId ?? null),
+    businessTransactionId: repoRedeemRedirect ? lot.id : bondRow.id,
   };
 }
 
@@ -1671,6 +1672,12 @@ const DETAIL_LIST_ENTRY_FIELDS: ReadonlySet<string> = new Set([
   "fundArrivalAmount",
   "depositAnnualRate",
   "depositInterest",
+  "depositSourceEntryId",
+  "depositMaturityAction",
+  "depositInterestPayoutFrequency",
+  "depositInterestCalcBasis",
+  "propertyAssetId",
+  "propertyAssetAccountId",
   "metalTypeName",
   "metalUnitName",
   "metalQuantity",
@@ -1698,6 +1705,8 @@ const DETAIL_LIST_ENTRY_FIELDS: ReadonlySet<string> = new Set([
   "bondRedeemed",
   "bondTermDays",
   "bondMaturityDate",
+  "bondPrincipalAmount",
+  "sourceBondTransactionId",
   "businessLinkCount",
   "businessLinkLabels",
   "attachments",
@@ -2086,6 +2095,13 @@ export async function GET(req: Request) {
       const linkedExchangeFundTransaction = linkedExchangeFundTransactionOf(record);
       // 编辑窗先按 id 取这一条完整记录再决定开哪个窗，逆回购存单标识必须在这里给出。
       const bondContext = await loadBondEntryContext(record);
+      // 关联固定资产的支出：资产与资产账户挂在 property_transactions 上，明细行本身没有。
+      const propertyLink = record.householdId
+        ? await prisma.propertyTransaction.findFirst({
+            where: { householdId: record.householdId, cashEntryId: record.id, deletedAt: null },
+            select: { accountId: true, propertyAssetId: true },
+          })
+        : null;
       const entry = {
         id: record.id,
         date: formatDateUtc(record.date),
@@ -2144,6 +2160,11 @@ export async function GET(req: Request) {
         depositAnnualRate: record.depositAnnualRate ? toNumber(record.depositAnnualRate) : null,
         depositInterest: record.depositInterest ? toNumber(record.depositInterest) : null,
         depositSourceEntryId: record.depositSourceEntryId ?? null,
+        depositMaturityAction: record.depositMaturityAction ?? null,
+        depositInterestPayoutFrequency: record.depositInterestPayoutFrequency ?? null,
+        depositInterestCalcBasis: record.depositInterestCalcBasis ?? null,
+        propertyAssetId: propertyLink?.propertyAssetId ?? null,
+        propertyAssetAccountId: propertyLink?.accountId ?? null,
         fundSourceEntryId: record.fundSourceEntryId ?? null,
         fundUnits: record.fundUnits ? toNumber(record.fundUnits) : null,
         fundFee: record.fundFee ? toNumber(record.fundFee) : null,
@@ -2486,6 +2507,7 @@ export async function GET(req: Request) {
             termDays: true,
             maturityDate: true,
             sourceBondTransactionId: true,
+            grossAmount: true,
           },
         })
       : [];
@@ -2508,6 +2530,7 @@ export async function GET(req: Request) {
             instrumentKind: true,
             termDays: true,
             maturityDate: true,
+            grossAmount: true,
           },
         })
       : [];
@@ -2537,6 +2560,9 @@ export async function GET(req: Request) {
       termDays: number | null;
       maturityDate: Date | null;
       redeemed: boolean;
+      bondPrincipalAmount: number | null;
+      sourceBondTransactionId: string | null;
+      businessTransactionId: string;
     }>();
     for (const row of pageBondBuyRows) {
       if (!row.cashEntryId) continue;
@@ -2550,6 +2576,9 @@ export async function GET(req: Request) {
         termDays: row.termDays ?? null,
         maturityDate: row.maturityDate ?? null,
         redeemed: pageBondRedeemedLotIds.has(row.id),
+        bondPrincipalAmount: toNumber(row.grossAmount),
+        sourceBondTransactionId: row.instrumentKind === "repo" ? null : (row.sourceBondTransactionId ?? null),
+        businessTransactionId: row.id,
       });
     }
     for (const row of pageBondRedeemRows) {
@@ -2565,6 +2594,26 @@ export async function GET(req: Request) {
         termDays: lot.termDays ?? null,
         maturityDate: lot.maturityDate ?? null,
         redeemed: true,
+        bondPrincipalAmount: toNumber(lot.grossAmount),
+        sourceBondTransactionId: null,
+        businessTransactionId: lot.id,
+      });
+    }
+    for (const row of pageBondRows) {
+      if (!row.cashEntryId || pageBondContextByCashEntryId.has(row.cashEntryId)) continue;
+      pageBondContextByCashEntryId.set(row.cashEntryId, {
+        lotId: row.id,
+        cashEntryId: row.cashEntryId,
+        stockAccountId: row.accountId ?? null,
+        cashAccountId: row.cashAccountId ?? null,
+        productName: row.productName ?? null,
+        instrumentKind: row.instrumentKind ?? null,
+        termDays: row.termDays ?? null,
+        maturityDate: row.maturityDate ?? null,
+        redeemed: row.action === FundSubtype.redeem,
+        bondPrincipalAmount: toNumber(row.grossAmount),
+        sourceBondTransactionId: row.sourceBondTransactionId ?? null,
+        businessTransactionId: row.id,
       });
     }
     // 备注给存单借出腿自己的（回款行的「到期自动回款」不能回填到存单）。
@@ -2579,6 +2628,22 @@ export async function GET(req: Request) {
           })
         : []
       ).map((row) => [row.id, row.note ?? ""]),
+    );
+    const pageEntryIds = pagedEntries.map((entry) => entry.id);
+    const pagePropertyLinkByCashEntryId = new Map(
+      (pageEntryIds.length > 0
+        ? await prisma.propertyTransaction.findMany({
+            where: {
+              householdId: hidFilter.householdId,
+              cashEntryId: { in: pageEntryIds },
+              deletedAt: null,
+            },
+            select: { cashEntryId: true, accountId: true, propertyAssetId: true },
+          })
+        : []
+      )
+        .filter((row): row is { cashEntryId: string; accountId: string; propertyAssetId: string } => !!row.cashEntryId)
+        .map((row) => [row.cashEntryId, row]),
     );
 
     const entries = pagedEntries.map((e) => {
@@ -2654,6 +2719,11 @@ export async function GET(req: Request) {
       depositAnnualRate: e.depositAnnualRate ? toNumber(e.depositAnnualRate) : null,
       depositInterest: e.depositInterest ? toNumber(e.depositInterest) : null,
       depositSourceEntryId: e.depositSourceEntryId ?? null,
+      depositMaturityAction: e.depositMaturityAction ?? null,
+      depositInterestPayoutFrequency: e.depositInterestPayoutFrequency ?? null,
+      depositInterestCalcBasis: e.depositInterestCalcBasis ?? null,
+      propertyAssetId: pagePropertyLinkByCashEntryId.get(e.id)?.propertyAssetId ?? null,
+      propertyAssetAccountId: pagePropertyLinkByCashEntryId.get(e.id)?.accountId ?? null,
       fundSourceEntryId: e.fundSourceEntryId ?? null,
       fundUnits: e.fundUnits ? toNumber(e.fundUnits) : null,
       fundFee: e.fundFee ? toNumber(e.fundFee) : null,
@@ -2684,6 +2754,9 @@ export async function GET(req: Request) {
         bondRedeemed: bondContext.redeemed,
         bondTermDays: bondContext.termDays,
         bondMaturityDate: bondContext.maturityDate ? formatDateUtc(bondContext.maturityDate) : null,
+        bondPrincipalAmount: bondContext.bondPrincipalAmount,
+        sourceBondTransactionId: bondContext.sourceBondTransactionId,
+        businessTransactionId: bondContext.businessTransactionId,
       } : {}),
       ...buildEntryBusinessLinkSummary(e),
       ...(linkedWealth ? linkedWealthDetailFields(e, linkedWealth) : {}),

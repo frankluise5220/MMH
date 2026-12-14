@@ -64,6 +64,10 @@ export type EditPayload = {
   depositMaturityAction?: string | null;
   depositInterestPayoutFrequency?: string | null;
   depositInterestCalcBasis?: string | null;
+  /** 关联固定资产的支出：编辑窗回填开关、资产账户与资产。 */
+  fixedAssetLinked?: boolean;
+  fixedAssetAccountId?: string;
+  fixedAssetAssetId?: string;
   fundFee?: number;
   fundConfirmDate?: string;
   fundArrivalDate?: string | null;
@@ -78,6 +82,8 @@ export type EditPayload = {
   bondInstrumentKind?: string | null;
   bondTermDays?: number | null;
   bondMaturityDate?: string | null;
+  /** 债券/逆回购存单的买入口径本金（逆回购借出腿现金金额含手续费，编辑用本金）。 */
+  bondPrincipalAmount?: number | null;
   /** 逆回购编辑落点：回款行指回原存单的借出腿，保存仍改那张存单。 */
   bondEditEntryId?: string | null;
   /** 逆回购两侧账户：回款行的收/付账户是现金侧，不能拿行上的账户推股票账户。 */
@@ -165,7 +171,7 @@ export function dispatchEntryEdit({
         stockAccountId: edit.bondStockAccountId ?? edit.toAccountId ?? edit.accountId ?? null,
         cashAccountId: edit.bondCashAccountId ?? edit.cashAccountId ?? edit.accountId ?? null,
         code: codeMatch?.[1] ?? null,
-        principal: Math.abs(Number(edit.amount) || 0),
+        principal: edit.bondPrincipalAmount ?? Math.abs(Number(edit.amount) || 0),
         tradeDate: edit.date,
         termDays: edit.bondTermDays ?? null,
         maturityDate: edit.bondMaturityDate ?? null,

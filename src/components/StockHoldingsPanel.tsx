@@ -754,6 +754,7 @@ export function StockHoldingsPanel({
           termDays: lot.termDays,
           maturityDate: lot.maturityDate,
           settled: lot.status === "closed",
+          note: lot.note ?? "",
           reconciledReadOnly: repoLockedIds.has(lotId),
         },
       }),

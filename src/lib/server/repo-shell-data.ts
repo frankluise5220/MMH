@@ -10,6 +10,7 @@ import {
   estimateRepoInterest,
   repoOccupiedDays,
   repoProductFromLabel,
+  stripRepoNotePrefix,
 } from "@/lib/repo";
 import { loadBondTransactionEntryLike } from "@/lib/server/business-transaction-entries";
 
@@ -64,6 +65,8 @@ export type RepoShellLot = {
   businessLinkCount: number;
   /** 关联的业务类型标签（去重），悬停提示用。 */
   businessLinkLabels: string[];
+  /** 借出腿的用户备注（已去掉系统前缀），行内编辑回填用。 */
+  note?: string | null;
 };
 
 /**
@@ -203,6 +206,7 @@ export function projectRepoLedger(
   todayKey: string,
   occupiedDaysMode: RepoOccupiedDaysMode = "actual",
   linkInfoByRowId?: ReadonlyMap<string, RepoRowLinkInfo>,
+  cashNoteByEntryId?: ReadonlyMap<string, string>,
 ): { lots: RepoShellLot[]; legs: RepoShellLeg[] } {
   type LotAcc = {
     id: string;
@@ -224,6 +228,7 @@ export function projectRepoLedger(
     cashAccountId: string | null;
     businessLinkCount: number;
     businessLinkLabels: Set<string>;
+    note: string | null;
   };
 
   const lots: LotAcc[] = [];
@@ -271,6 +276,7 @@ export function projectRepoLedger(
       cashAccountId: row.cashAccountId ?? null,
       businessLinkCount: 0,
       businessLinkLabels: new Set<string>(),
+      note: row.cashEntryId ? cashNoteByEntryId?.get(row.cashEntryId) ?? null : null,
     };
     accrueRowLinks(lot, row.id);
     // 借出行没有落利息时，用同一公式补一个预计值（占款天数口径）。
@@ -358,6 +364,7 @@ export function projectRepoLedger(
         cashAccountId: lot.cashAccountId,
         businessLinkCount: lot.businessLinkCount,
         businessLinkLabels: Array.from(lot.businessLinkLabels),
+        note: lot.note,
       } satisfies RepoShellLot;
     })
     .sort(compareLots);
@@ -500,11 +507,31 @@ export async function loadRepoShellData(params: {
     });
   }
 
+  // 借出腿的用户备注（TxRecord.note，去掉系统前缀）：行内编辑要回填备注，
+  // 不能拿 BondTransaction.note（业务侧备注，不是用户写的备注）。
+  const repoCashEntryIds = Array.from(
+    new Set(rows.map((row) => row.cashEntryId).filter((id): id is string => Boolean(id))),
+  );
+  const repoCashNotes = repoCashEntryIds.length > 0
+    ? await prisma.txRecord.findMany({
+        where: { id: { in: repoCashEntryIds } },
+        select: { id: true, note: true },
+      })
+    : [];
+  const repoNoteByEntryId = new Map(repoCashNotes.map((row) => [row.id, row.note ?? ""]));
+  const cashNoteByEntryId = new Map<string, string>();
+  for (const row of rows) {
+    if (!row.cashEntryId || row.action !== FundSubtype.buy) continue;
+    const rawNote = repoNoteByEntryId.get(row.cashEntryId);
+    if (rawNote == null) continue;
+    cashNoteByEntryId.set(row.cashEntryId, stripRepoNotePrefix(rawNote, row.productName));
+  }
   const { lots, legs } = projectRepoLedger(
     rows,
     todayKey,
     preferences.repoOccupiedDaysMode,
     linkInfoByRowId,
+    cashNoteByEntryId,
   );
   const openLots = lots.filter((lot) => lot.status === "open");
   const latestBuy = [...rows].reverse().find((row) => row.action === FundSubtype.buy);

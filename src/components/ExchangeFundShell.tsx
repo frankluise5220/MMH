@@ -293,6 +293,8 @@ export function ExchangeFundShell({
             settleDate: entry.settleDate,
             fundCode: entry.fundCode,
             fundName: entry.fundName,
+            variant: entry.variant,
+            securityId: entry.securityId,
             cashAccountId: entry.cashAccountId,
             quantity: entry.quantity,
             price: entry.price,
