@@ -130,7 +130,7 @@ jobs:
           tags: |
             type=raw,value=latest,enable=${{ github.event_name == 'release' || steps.republish.outputs.enabled == 'true' }}
             type=raw,value=${{ steps.republish.outputs.tag }},enable=${{ steps.republish.outputs.enabled == 'true' }}
-            type=semver,pattern={{version}},enable=${{ github.event_name == 'release' }}
+            type=raw,value=${{ steps.package.outputs.version }},enable=${{ github.event_name == 'release' }}
             type=raw,value=main,enable=${{ github.event_name == 'push' && endsWith(github.ref, '/heads/main') }}
             type=sha,prefix=sha-,format=short
 
@@ -175,7 +175,7 @@ jobs:
           tags: |
             type=raw,value=latest,enable=${{ github.event_name == 'release' || steps.republish.outputs.enabled == 'true' }}
             type=raw,value=${{ steps.republish.outputs.tag }},enable=${{ steps.republish.outputs.enabled == 'true' }}
-            type=semver,pattern={{version}},enable=${{ github.event_name == 'release' }}
+            type=raw,value=${{ steps.package.outputs.version }},enable=${{ github.event_name == 'release' }}
             type=raw,value=main,enable=${{ github.event_name == 'push' && endsWith(github.ref, '/heads/main') }}
             type=sha,prefix=sha-,format=short
 
