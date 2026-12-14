@@ -7,14 +7,12 @@ import {
   estimateRepoMaturityDateKey,
   repoFeeFromRatePercent,
   repoFeeRatePercent,
-  repoLendLegAmount,
-  repoLendLegRealizedProfit,
+  repoLabelFor,
   repoOccupiedDays,
   repoProductByCode,
   repoProductLabel,
 } from "@/lib/repo";
-import { BALANCE_ENTRY_SELECT, type EntryBalanceChange } from "@/lib/server/account-balance";
-import { createBondEntry } from "@/lib/server/bond-transactions";
+import { createBondEntry, editBondEntry } from "@/lib/server/bond-transactions";
 import { getHouseholdPreferences } from "@/lib/server/household-preferences";
 
 /**
@@ -336,27 +334,34 @@ export async function autoRedeemDueRepos(params: {
   return { redeemed: redeemedLotIds.length, failed, redeemedLotIds };
 }
 
-export type RepoLotFeeUpdate = {
-  /** 借出时的存单 id（bond_transactions.id）。 */
-  lotId: string;
-  /** 手续费率 %（按本金折算手续费，有成交至少 0.01）；与 fee 二选一。 */
-  ratePercent?: number;
-  /** 手续费金额（直落）；与 ratePercent 二选一。 */
-  fee?: number;
-};
+
 
 /**
- * 把一张存单的手续费落到三处（批量改手续费的唯一实现，未来任何入口共用）：
- *   - bond_transactions.fee / realizedProfit（存单投影读它）；
- *   - tx_records.amount = −(本金 + 手续费)、bondFee、realizedProfit = −fee（明细与报表读它）；
- *   - 余额重折的变更快照（返回给调用方，由调用方统一 applyEntryChangesToAccountBalances）。
- * 金额与收益的规则源在 lib/repo 的 repoLendLegAmount / repoLendLegRealizedProfit /
- * repoFeeFromRatePercent——与记账窗口（editBondEntry）共用同一规则。
- * 找不到存单或本金非正时返回 null（调用方跳过）。
+ * 批量改存单条款（批量编辑的落库实现）：借出金额 / 成交年化 / 成交日 / 到期日 /
+ * 手续费（或费率）/ 备注，逐个字段「传了才改」，没传的保持原值。
+ *
+ * 直接走 `editBondEntry`——单条编辑的同一套逻辑：借出腿金额（本金 + 手续费）、
+ * 存单投影、名字里的占款天数、已回款时的回款腿（本金 + 利息、对账锁）全部一起重算，
+ * 批量与单条不会出现两套口径。
  */
-export async function applyRepoLotFee(
-  input: RepoLotFeeUpdate & { householdId: string },
-): Promise<{ accountId: string; cashEntryId: string | null; previous: EntryBalanceChange["previous"] } | null> {
+export type RepoLotTermsUpdate = {
+  lotId: string;
+  amount?: number;
+  annualRate?: number | null;
+  /** 成交日 ymd。 */
+  tradeDate?: string;
+  /** 到期日 ymd；只改成交日时按期限 + 顺延规则自动重推到到期日。 */
+  maturityDate?: string;
+  note?: string;
+  /** 手续费金额（直落）；给了它就不再用费率折算。 */
+  fee?: number;
+  /** 手续费率 %（本金 × 费率 ÷ 100，至少 0.01）。 */
+  ratePercent?: number;
+};
+
+export async function applyRepoLotTerms(
+  input: RepoLotTermsUpdate & { householdId: string },
+): Promise<boolean> {
   const lot = await prisma.bondTransaction.findFirst({
     where: {
       id: input.lotId,
@@ -365,34 +370,75 @@ export async function applyRepoLotFee(
       action: FundSubtype.buy,
       deletedAt: null,
     },
-    select: { id: true, accountId: true, cashEntryId: true, grossAmount: true },
+    select: {
+      id: true,
+      accountId: true,
+      cashAccountId: true,
+      cashEntryId: true,
+      productName: true,
+      grossAmount: true,
+      annualRate: true,
+      tradeDate: true,
+      maturityDate: true,
+      termDays: true,
+      fee: true,
+      note: true,
+    },
   });
-  if (!lot) return null;
-  const principal = Math.abs(toNumber(lot.grossAmount));
-  if (!(principal > 0)) return null;
+  if (!lot) return false;
+  const principal = input.amount ?? Math.abs(toNumber(lot.grossAmount));
+  if (!(principal > 0)) throw new Error("借出金额不正确");
+  const termDays = lot.termDays && lot.termDays > 0 ? Math.round(lot.termDays) : 1;
+  const tradeKey = input.tradeDate?.trim() || formatDateUtc(lot.tradeDate);
+  const trade = parseDateInputToUtc(tradeKey);
+  if (!trade) throw new Error("成交日期不正确");
+  // 改成交日没同时给到期日时，按品种期限重推（与记账窗口里改成交日一致）。
+  const maturityKey = input.maturityDate?.trim()
+    || (input.tradeDate?.trim()
+      ? estimateRepoMaturityDateKey(tradeKey, termDays)
+      : (lot.maturityDate ? formatDateUtc(lot.maturityDate) : ""));
+  const maturity = maturityKey ? parseDateInputToUtc(maturityKey) : null;
+  if (!maturity) throw new Error("到期日不正确");
+  const annualRate = input.annualRate === undefined
+    ? (lot.annualRate == null ? null : toNumber(lot.annualRate))
+    : input.annualRate;
   const fee = input.fee != null
     ? Number(Math.max(0, input.fee).toFixed(2))
-    : repoFeeFromRatePercent(principal, input.ratePercent);
-  const realizedProfit = repoLendLegRealizedProfit(fee);
-  const previous = lot.cashEntryId
-    ? await prisma.txRecord.findUnique({ where: { id: lot.cashEntryId }, select: BALANCE_ENTRY_SELECT })
-    : null;
+    : input.ratePercent != null
+      ? repoFeeFromRatePercent(principal, input.ratePercent)
+      : Math.max(0, toNumber(lot.fee) ?? 0);
+  if (!lot.cashAccountId) throw new Error("存单缺少资金账户，请先在记账窗口里选好");
+  const occupiedDaysMode = (await getHouseholdPreferences(input.householdId)).repoOccupiedDaysMode;
+  const occupiedDays =
+    repoOccupiedDays(tradeKey, maturityKey, termDays, occupiedDaysMode) || termDays;
+  // 存单名是「品种 · 期限（占款 N 天）」：改日期后占款天数会变，取品种部分重新拼。
+  const baseName = String(lot.productName ?? "").split(" · ")[0];
+  const label = repoLabelFor(baseName, termDays, occupiedDays);
 
-  await prisma.$transaction(async (tx) => {
-    await tx.bondTransaction.update({
-      where: { id: lot.id },
-      data: { fee: fee > 0 ? fee : null, realizedProfit },
-    });
-    if (!lot.cashEntryId) return;
-    await tx.txRecord.update({
-      where: { id: lot.cashEntryId },
-      data: {
-        amount: repoLendLegAmount(principal, fee),
-        bondFee: fee > 0 ? fee : null,
-        realizedProfit,
-      },
-    });
+  await editBondEntry({
+    householdId: input.householdId,
+    date: trade,
+    subtype: FundSubtype.buy,
+    amount: principal,
+    bondAccountId: lot.accountId,
+    cashAccountId: lot.cashAccountId,
+    productId: null,
+    productName: label,
+    annualRate,
+    termDays,
+    maturityDate: maturity,
+    payoutFrequency: null,
+    firstPayoutDate: null,
+    interestCalcBasis: null,
+    interest: null,
+    fee: fee > 0 ? fee : null,
+    arrivalDate: null,
+    arrivalAmount: null,
+    instrumentKind: "repo",
+    note: input.note !== undefined ? input.note : (lot.note ?? ""),
+    tagIds: [],
+    editEntryId: lot.cashEntryId,
+    editBusinessTransactionId: lot.id,
   });
-
-  return { accountId: lot.accountId, cashEntryId: lot.cashEntryId, previous };
+  return true;
 }

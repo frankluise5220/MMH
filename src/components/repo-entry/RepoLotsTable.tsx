@@ -83,8 +83,15 @@ export type StockRepoPanelData = {
   openCount: number;
 };
 
-/** 选中存单后可批量改的字段（只作用于借出腿）。 */
-export type RepoBatchField = "feeRatePercent" | "fee";
+/** 选中存单后可批量改的字段（落在借出腿上；已回款的连回款腿一起重算）。 */
+export type RepoBatchField =
+  | "amount"
+  | "annualRate"
+  | "tradeDate"
+  | "maturityDate"
+  | "feeRatePercent"
+  | "fee"
+  | "note";
 
 type Props = {
   rows: RepoLotRow[];

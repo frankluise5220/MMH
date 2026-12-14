@@ -56,8 +56,8 @@ export type RepoEntryFieldsHandle = {
 /**
  * 编辑一笔已入账的逆回购：回填存单条款，保存走明细页的编辑动作。
  *
- * `settled` 为真表示这张存单已经回款，此时金额与日期改动不会重算已入账的回款，
- * 所以这些字段只读，避免账面与回款记录对不上。
+ * `settled` 为真表示这张存单已经回款：条款照样可改，保存时服务端会按新条款
+ * 重算利息并重折回款腿（只读与否只由「对账锁定」决定，不由回款与否决定）。
  */
 export type RepoEntryEditing = {
   /** 明细（现金分录）id，编辑动作按它反查业务行。 */
@@ -628,7 +628,7 @@ export const RepoEntryFields = forwardRef<RepoEntryFieldsHandle, Props>(function
     <>
       <div className="text-[11px] text-slate-400">{t("repoForm.inlineHint")}</div>
       {editing?.settled ? (
-        <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-700">
+        <div className="rounded-md border border-sky-200 bg-sky-50 px-3 py-2 text-[11px] text-sky-700">
           {t("repoForm.editSettledHint")}
         </div>
       ) : null}
@@ -636,7 +636,7 @@ export const RepoEntryFields = forwardRef<RepoEntryFieldsHandle, Props>(function
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="space-y-1">
           <div className="form-label">{t("repoForm.tradeDate")}</div>
-          <DateStepper value={tradeDate} onChange={setTradeDate} disabled={Boolean(editing?.settled)} />
+          <DateStepper value={tradeDate} onChange={setTradeDate} />
         </div>
         <div className="space-y-1">
           <div className="form-label">{t("repoForm.cashAccount")}</div>
@@ -658,7 +658,7 @@ export const RepoEntryFields = forwardRef<RepoEntryFieldsHandle, Props>(function
       {createProductPanel}
 
       {/* 成交年化 / 手续费率 / 手续费 一行，借出金额 / 到期日 一行（2026-12-14 用户）。 */}
-      <div className={`grid grid-cols-1 gap-3 sm:grid-cols-3 ${editing?.settled ? "pointer-events-none opacity-60" : ""}`}>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div className="space-y-1">
           <div className="form-label">{t("repoForm.annualRate")} %</div>
           <CalcInput value={annualRate} onChange={setAnnualRate} placeholder="0.000" label={t("repoForm.annualRate")} precision={3} />
@@ -676,7 +676,7 @@ export const RepoEntryFields = forwardRef<RepoEntryFieldsHandle, Props>(function
         </div>
       </div>
 
-      <div className={`grid grid-cols-1 gap-3 sm:grid-cols-2 ${editing?.settled ? "pointer-events-none opacity-60" : ""}`}>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="space-y-1">
           <div className="form-label">{t("repoForm.amount")}</div>
           <CalcInput value={amount} onChange={setAmount} placeholder={t("txForm.amount")} label={t("repoForm.amount")} precision={2} />
@@ -688,7 +688,7 @@ export const RepoEntryFields = forwardRef<RepoEntryFieldsHandle, Props>(function
         </div>
         <div className="space-y-1">
           <div className="form-label">{t("repoForm.maturityDate")}</div>
-          <DateStepper value={maturityDate} onChange={setMaturityDate} disabled={Boolean(editing?.settled)} />
+          <DateStepper value={maturityDate} onChange={setMaturityDate} />
         </div>
       </div>
 
