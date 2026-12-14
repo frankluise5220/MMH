@@ -5096,6 +5096,7 @@ const MESSAGES = {
     "stockTx.alert.enterStockCode": "Please enter the stock code",
     "stockTx.alert.quantityAndPriceRequired": "Buying or selling requires a quantity and trade price",
     "stockTx.alert.sellQuantityExceeds": "Sell quantity cannot exceed today's holding of {quantity}",
+    "stockTx.alert.quantityIntegerOnly": "A-share quantity must be a whole number",
     "stockTx.alert.enterDividendShares": "Please enter the dividend share quantity (bonus/transferred shares)",
     "stockTx.alert.enterShareChangeQuantity": "Bonus shares, splits, or reverse splits require a share quantity",
     "stockTx.alert.enterAmount": "Please enter the trade amount",

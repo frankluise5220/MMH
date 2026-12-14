@@ -26,6 +26,7 @@ import { guardPartialImportSelection } from "@/lib/client/import-selection-guard
 import { fetchSettingsBootstrap } from "@/lib/client/settingsCache";
 import { addTradingDaysUtc } from "@/lib/date-utils";
 import { formatAmountDraft } from "@/lib/format";
+import { formatStockQuantity, stockQuantityDecimals } from "@/lib/stock/market";
 import { useI18n } from "@/lib/i18n";
 import { readAccountDisplaySettings } from "@/lib/client/account-display-settings";
 import { getAccountDropdownGroupByPreference } from "@/lib/client/appPreferences";
@@ -1138,7 +1139,7 @@ export function StockImportPreviewDialog({ open, items, context, onClose, onImpo
     { key: "market", label: t("reports.stock.market"), width: 112, minWidth: 86, filterText: (row) => stockImportMarketLabel(stockImportMarketDisplayValue(row.market, row.exchange), t), render: renderMarketCell },
     { key: "stockCode", label: t("stockTx.stockCodeLabel"), width: 96, minWidth: 76, filterText: (row) => row.stockCode || "-", render: (row) => renderTextCell(row, "stockCode", row.stockCode, "tabular-nums text-slate-700") },
     { key: "stockName", label: t("stockTx.stockNameLabel"), width: 200, minWidth: 140, filterText: (row) => row.stockName || "-", render: (row) => <span className="truncate text-slate-700" title={row.stockName || ""}>{row.stockName || "-"}</span> },
-    { key: "quantity", label: t("stockHoldingReport.colQuantity"), width: 116, minWidth: 92, align: "right", filterKind: "numberRange", filterText: (row) => formatOptionalNumber(row.quantity, 2), filterNumber: (row) => row.quantity, sortValue: (row) => row.quantity ?? 0, render: (row) => renderNumberCell(row, "quantity", row.quantity, 2) },
+    { key: "quantity", label: t("stockHoldingReport.colQuantity"), width: 116, minWidth: 92, align: "right", filterKind: "numberRange", filterText: (row) => formatStockQuantity(row.quantity, row.market, row.stockCode), filterNumber: (row) => row.quantity, sortValue: (row) => row.quantity ?? 0, render: (row) => renderNumberCell(row, "quantity", row.quantity, stockQuantityDecimals(row.market, row.stockCode)) },
     { key: "price", label: t("stockPanel.colPrice"), width: 96, minWidth: 78, align: "right", filterKind: "numberRange", filterText: (row) => formatOptionalNumber(row.price, 4), filterNumber: (row) => row.price, sortValue: (row) => row.price ?? 0, render: (row) => renderNumberCell(row, "price", row.price, 4, "price") },
     { key: "grossAmount", label: t("stockPanel.colGrossAmount"), width: 116, minWidth: 92, align: "right", filterKind: "numberRange", filterText: (row) => formatOptionalNumber(row.grossAmount, 2), filterNumber: (row) => row.grossAmount, sortValue: (row) => row.grossAmount ?? 0, render: (row) => renderNumberCell(row, "grossAmount", row.grossAmount, 2, "grossAmount", !isBuySellAction(row.action)) },
     { key: "netAmount", label: t("stockTx.netAmountLabel"), width: 116, minWidth: 92, align: "right", filterKind: "numberRange", filterText: (row) => formatOptionalNumber(row.netAmount, 2), filterNumber: (row) => row.netAmount, sortValue: (row) => row.netAmount ?? 0, render: (row) => renderNumberCell(row, "netAmount", row.netAmount, 2, "netAmount") },

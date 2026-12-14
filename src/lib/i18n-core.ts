@@ -5127,6 +5127,7 @@ const I18N_MESSAGES = {
     "stockTx.alert.enterStockCode": "请填写股票代码",
     "stockTx.alert.quantityAndPriceRequired": "买卖股票需要填写数量和成交价格",
     "stockTx.alert.sellQuantityExceeds": "卖出数量不能超过当日持股 {quantity}",
+    "stockTx.alert.quantityIntegerOnly": "A 股数量必须是整数",
     "stockTx.alert.enterDividendShares": "请填写分红股数（送股/转增股数）",
     "stockTx.alert.enterShareChangeQuantity": "送转、拆股或并股需要填写股数",
     "stockTx.alert.enterAmount": "请填写交易金额",

@@ -7,7 +7,7 @@ import type {
   StockHoldingReportRow,
   StockHoldingReportTotals,
 } from "@/lib/server/stock-holding-report";
-import { stockMarketLabel } from "@/lib/stock/market";
+import { formatQuantityWithDecimals, formatStockQuantity, stockMarketLabel } from "@/lib/stock/market";
 import { useI18n } from "@/lib/i18n";
 import { AdvancedDataTable, type AdvancedDataTableColumn, type AdvancedDataTableSummaryRow } from "@/components/AdvancedDataTable";
 
@@ -100,7 +100,7 @@ export function StockHoldingReport({ rows, totals, isRedUp }: Props) {
       className: "tabular-nums",
       filterText: (row) => String(row.quantity),
       sortValue: (row) => row.quantity,
-      render: (row) => formatMoney(row.quantity),
+      render: (row) => formatStockQuantity(row.quantity, row.market, row.stockCode),
     },
     {
       key: "avgCost",
@@ -225,7 +225,7 @@ export function StockHoldingReport({ rows, totals, isRedUp }: Props) {
     return {
       cells: {
         stock: <span className="text-xs font-medium text-slate-700">{t("common.total")}</span>,
-        quantity: <span className="tabular-nums text-xs text-slate-700">{formatMoney(totals.quantity)}</span>,
+        quantity: <span className="tabular-nums text-xs text-slate-700">{formatQuantityWithDecimals(totals.quantity, 4)}</span>,
         cost: <span className="tabular-nums text-xs text-slate-700">{formatCurrencyMoney(totals.cost, currency)}</span>,
         marketValue: <span className="tabular-nums text-xs text-slate-700">{formatCurrencyMoney(totals.marketValue, currency)}</span>,
         floatingPnL: <span className={`tabular-nums text-xs ${valueClass(totals.floatingPnL, isRedUp)}`}>{signedMoney(totals.floatingPnL, currency)}</span>,
@@ -300,7 +300,7 @@ export function StockHoldingReport({ rows, totals, isRedUp }: Props) {
                   </span>
                   <span className="shrink-0 text-slate-300">·</span>
                   <span className="shrink-0 tabular-nums">
-                    {formatMoney(row.quantity)} × {formatMoney(row.avgCost)}
+                    {formatStockQuantity(row.quantity, row.market, row.stockCode)} × {formatMoney(row.avgCost)}
                   </span>
                 </div>
                 <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1.5">

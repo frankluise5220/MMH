@@ -16,7 +16,7 @@ import { buildInvestmentSourceNote, isAutoInvestmentSourceNote } from "@/lib/inv
 import { calculateStockTransactionFeesByDate } from "@/lib/stock/feeRule";
 import { recalcStockPositions } from "@/lib/stock/recalcPosition";
 import { inferStockMarketFromCode, normalizeStockCode, normalizeStockMarket, normalizeUsableStockName, resolveOrCreateStockSecurity } from "@/lib/stock/securities";
-import { defaultStockCurrencyForMarket } from "@/lib/stock/market";
+import { defaultStockCurrencyForMarket, stockQuantityDecimals } from "@/lib/stock/market";
 import { stockCurrencyMismatchMessage, stockMarketCurrencyMismatch } from "@/lib/stock/currencyGuard";
 
 export const runtime = "nodejs";
@@ -33,6 +33,14 @@ function corsHeaders() {
 
 export async function OPTIONS() {
   return new NextResponse(null, { status: 204, headers: corsHeaders() });
+}
+
+/**
+ * A 股整股成交。只拦小数，不要求 100 股整手：零股卖出、ETF/可转债都合法。
+ * 港股/美股允许碎股，落库仍是 6 位（拆并股会产生更多位）。
+ */
+function quantityIntegerViolation(market: string | null | undefined, quantity: number | null | undefined) {
+  return stockQuantityDecimals(market) === 0 && quantity != null && !Number.isInteger(quantity);
 }
 
 function parseDateOnly(value: unknown) {
@@ -333,6 +341,10 @@ export async function POST(req: NextRequest) {
         });
     if (!security) return NextResponse.json({ ok: false, code: "SECURITY_NOT_FOUND", error: "Stock security was not found" }, { status: 400, headers: corsHeaders() });
 
+    if (quantityIntegerViolation(security.market, quantity)) {
+      return NextResponse.json({ ok: false, code: "QUANTITY_MUST_BE_INTEGER", error: "A-share quantity must be a whole number" }, { status: 400, headers: corsHeaders() });
+    }
+
     // 港币/美股必须用同币种账户：金额不换算，币种对不上就是静默错账。
     const currencyMismatch = stockMarketCurrencyMismatch({
       market: security.market,
@@ -560,6 +572,11 @@ export async function PATCH(req: NextRequest) {
         ? await prisma.stockSecurity.findFirst({ where: { id: existing.securityId, householdId, isActive: true } })
         : null;
     if (!security) return NextResponse.json({ ok: false, code: "SECURITY_NOT_FOUND", error: "Stock security was not found" }, { status: 400, headers: corsHeaders() });
+
+    // 只在本次真的改了数量时校验：历史遗留的小数 A 股仍可改备注/费用。
+    if (body.quantity !== undefined && quantityIntegerViolation(security.market, quantity)) {
+      return NextResponse.json({ ok: false, code: "QUANTITY_MUST_BE_INTEGER", error: "A-share quantity must be a whole number" }, { status: 400, headers: corsHeaders() });
+    }
 
     // 只有「市场 / 证券 / 账户 / 动作」被改动时才校验币种。
     // 历史遗留的「CNY 账户记港股」记录仍然可以改备注、改数量，不至于整行锁死。

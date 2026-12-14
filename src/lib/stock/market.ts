@@ -57,3 +57,66 @@ export function stockMarketLabel(marketRaw: unknown) {
   if (market === "CN" || market.startsWith("CN_")) return "A股";
   return market || "其他";
 }
+
+/** 非大陆市场允许的碎股小数位（港股/美股可买零股）。 */
+export const STOCK_FRACTIONAL_QUANTITY_DECIMALS = 4;
+
+/** 市场留空（老数据）时按证券代码兜底，别把港股/美股当 A 股取整。 */
+function quantityMarket(marketRaw: unknown, stockCodeRaw?: unknown) {
+  return String(marketRaw ?? "").trim()
+    ? normalizeStockMarket(marketRaw)
+    : inferStockMarketFromCode(stockCodeRaw);
+}
+
+/**
+ * 数量的可见/可输入小数位：A 股按整股，港股/美股最多 4 位。
+ * 落库仍是 Decimal(20,6)——拆并股会产生超出 4 位的份额，别在存储层截断。
+ */
+export function stockQuantityDecimals(marketRaw: unknown, stockCodeRaw?: unknown) {
+  return quantityMarket(marketRaw, stockCodeRaw) === "CN" ? 0 : STOCK_FRACTIONAL_QUANTITY_DECIMALS;
+}
+
+/**
+ * 按给定小数位展示数量：**补足尾零**，让同列的小数点对齐
+ * （用户口径：显示固定位数，别把 270.5000 缩成 270.5）。
+ */
+export function formatQuantityWithDecimals(
+  value: number | string | null | undefined,
+  decimals: number,
+  locale = "zh-CN",
+) {
+  if (value == null || String(value).trim() === "") return "";
+  const num = Number(value);
+  if (!Number.isFinite(num)) return "";
+  const digits = Math.max(0, Math.min(STOCK_FRACTIONAL_QUANTITY_DECIMALS, decimals));
+  return num.toLocaleString(locale, {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  });
+}
+
+/** 数量展示：A 股整数，港股/美股固定 4 位并保留尾零，带千分位。 */
+export function formatStockQuantity(
+  value: number | string | null | undefined,
+  marketRaw: unknown,
+  stockCodeRaw?: unknown,
+  locale = "zh-CN",
+) {
+  return formatQuantityWithDecimals(
+    value,
+    stockQuantityDecimals(marketRaw, stockCodeRaw),
+    locale,
+  );
+}
+
+/** 导出用：按市场精度收敛，不带千分位（保持表格里是数字）。 */
+export function stockQuantityExportValue(
+  value: number | string | null | undefined,
+  marketRaw: unknown,
+  stockCodeRaw?: unknown,
+): number | "" {
+  if (value == null || String(value).trim() === "") return "";
+  const num = Number(value);
+  if (!Number.isFinite(num)) return "";
+  return Number(num.toFixed(stockQuantityDecimals(marketRaw, stockCodeRaw)));
+}

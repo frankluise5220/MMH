@@ -5,7 +5,8 @@ import { replaceCurrentRouteUrl } from "@/lib/client/route-url-sync";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pencil, RefreshCcw, SlidersHorizontal, Trash2 } from "lucide-react";
 
-import { formatCurrencyMoney, formatMoney, formatPercent } from "@/lib/format";
+import { formatCurrencyMoney, formatPercent } from "@/lib/format";
+import { formatStockQuantity, stockQuantityExportValue } from "@/lib/stock/market";
 import { pnlClassFromRedUp } from "@/lib/client/colors";
 import { showBlockingLoading } from "@/lib/client/blocking-loading";
 import { showConfirmDialog } from "@/lib/client/confirm-dialog";
@@ -675,7 +676,7 @@ export function StockHoldingsPanel({
           tx.market ?? "",
           tx.stockCode,
           tx.stockName ?? "",
-          tx.quantity ?? "",
+          stockQuantityExportValue(tx.quantity, tx.market, tx.stockCode),
           tx.price ?? "",
           tx.grossAmount ?? "",
           tx.netAmount ?? "",
@@ -1039,7 +1040,7 @@ export function StockHoldingsPanel({
       filterText: (p) => String(p.units),
       filterNumber: (p) => p.units,
       sortValue: (p) => p.units,
-      render: (p) => <span className="text-slate-700">{formatMoney(p.units)}</span>,
+      render: (p) => <span className="text-slate-700">{formatStockQuantity(p.units, p.market, p.stockCode)}</span>,
     },
     {
       key: "avgCost",
@@ -1384,7 +1385,7 @@ export function StockHoldingsPanel({
         sortValue: (tx) => (tx.quantity == null ? null : Number(tx.quantity)),
         render: (tx) => (
           <span className="whitespace-nowrap tabular-nums text-slate-700">
-            {tx.quantity == null ? <span className="text-slate-300">-</span> : formatMoney(Number(tx.quantity))}
+            {tx.quantity == null ? <span className="text-slate-300">-</span> : formatStockQuantity(Number(tx.quantity), tx.market, tx.stockCode)}
           </span>
         ),
       },

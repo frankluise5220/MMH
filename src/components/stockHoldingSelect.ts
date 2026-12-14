@@ -17,6 +17,7 @@ export const STOCK_HOLDING_COLLAPSED_GROUPS = [STOCK_HOLDING_GROUP_CLOSED];
 
 export type StockHoldingSelectRow = {
   securityId: string;
+  market?: string | null;
   stockCode: string;
   stockName?: string | null;
   quantity: number;
