@@ -47,10 +47,32 @@ const MANIFEST_URL = "https://dl.floatingice.win/mmh-app-latest.json";
 const APP_ID = "com.mmh.desktop";
 const STATE_FILE = "app-update-state.json";
 const BACKUP_PREFIX = "app.old-";
+const BROKEN_PREFIX = "app.broken-";
 const STAGE_PREFIX = ".app-new-";
+// Next.js 的 production server 缺任何一个清单都会直接拒绝启动或运行中报错。
+// 0.2.00 的事故里，一次失败的 rollback 把新 payload 的 .next 根层文件删掉了，
+// 只留下 server/static，所以完整性校验与回滚都必须把这些文件当成载荷本体。
+const PAYLOAD_REQUIRED_FILES = [
+  "server.js",
+  "package.json",
+  path.join(".next", "BUILD_ID"),
+  path.join(".next", "build-manifest.json"),
+  path.join(".next", "routes-manifest.json"),
+  path.join(".next", "required-server-files.json"),
+];
 // Below this the file cannot be a real book-keeping database (the schema alone
 // is far larger); used when deciding whether a current database is empty.
 const MIN_USEFUL_DB_BYTES = 64 * 1024;
+
+function isUsablePayload(dir) {
+  return PAYLOAD_REQUIRED_FILES.every((rel) => {
+    try {
+      return fs.statSync(path.join(dir, rel)).isFile();
+    } catch {
+      return false;
+    }
+  });
+}
 
 function readRuntimeVersion(appDir, fallback) {
   try {
@@ -383,12 +405,12 @@ async function stageUpdate({ manifest, resourcesDir, onProgress, isCancelled }) 
       removeDir(zipFile);
       return { ok: false, error: "解压失败：" + (extracted.error || "").slice(0, 300) };
     }
-    // The payload must at least look like the app, otherwise a bad zip would
-    // brick the install the moment we swap directories.
-    if (!fs.existsSync(path.join(stageDir, "server.js"))) {
+    // The payload must at least look like a complete Next build, otherwise a
+    // bad zip would brick the install the moment we swap directories.
+    if (!isUsablePayload(stageDir)) {
       removeDir(stageDir);
       removeDir(zipFile);
-      return { ok: false, error: "更新包内容不完整（缺少 server.js）" };
+      return { ok: false, error: "更新包内容不完整（缺少 server.js 或 .next 构建文件）" };
     }
     const stagedVersion = readRuntimeVersion(stageDir, "");
     if (stagedVersion && compareVersions(stagedVersion, version) !== 0) {
@@ -419,8 +441,8 @@ async function stageUpdate({ manifest, resourcesDir, onProgress, isCancelled }) 
 async function commitStaged({ resourcesDir, stageDir, fromVersion, toVersion, userDataDir, log, retry }) {
   const appDir = path.join(resourcesDir, "app");
   const backupDir = path.join(resourcesDir, BACKUP_PREFIX + fromVersion + "-" + Date.now());
-  if (!fs.existsSync(path.join(stageDir, "server.js"))) {
-    return { ok: false, error: "更新包已丢失，请重新下载" };
+  if (!isUsablePayload(stageDir)) {
+    return { ok: false, error: "更新包已丢失或内容不完整，请重新下载" };
   }
   const moved = await renameWithRetry(appDir, backupDir, { ...(retry || {}), log });
   if (!moved.ok) {
@@ -454,25 +476,49 @@ async function commitStaged({ resourcesDir, stageDir, fromVersion, toVersion, us
  * `restored` means the previous swap was incomplete and the old payload is back
  * in place; the caller should still start normally.
  */
-function recoverOnBoot({ resourcesDir, userDataDir, runtimeVersion, log }) {
+async function recoverOnBoot({ resourcesDir, userDataDir, runtimeVersion, log }) {
+  const emit = typeof log === "function" ? log : () => {};
   const appDir = path.join(resourcesDir, "app");
   const state = readState(userDataDir);
   cleanupStale(resourcesDir, null);
 
-  // Crash between the two renames, or a half-finished manual move: without
-  // `app` nothing can start, so put the newest backup back.
-  if (!fs.existsSync(path.join(appDir, "server.js"))) {
-    const backups = listBackups(resourcesDir).sort();
-    const newest = backups[backups.length - 1];
-    if (newest && fs.existsSync(path.join(newest, "server.js"))) {
-      try {
-        removeDir(appDir);
-        fs.renameSync(newest, appDir);
-        log("Recovered app payload from " + newest);
-        return { restored: true, version: readRuntimeVersion(appDir, runtimeVersion) };
-      } catch (error) {
-        log("App payload recovery failed: " + (error.message || error));
+  // Crash between the two renames, a damaged payload, or a failed rollback that
+  // left an app directory without a usable Next build: put the newest intact
+  // backup back. Never delete the damaged tree — move it aside for diagnosis.
+  if (!isUsablePayload(appDir)) {
+    const backups = listBackups(resourcesDir)
+      .filter((dir) => isUsablePayload(dir))
+      .map((dir) => {
+        try {
+          return { dir, mtime: fs.statSync(dir).mtimeMs };
+        } catch {
+          return { dir, mtime: 0 };
+        }
+      })
+      .sort((a, b) => a.mtime - b.mtime);
+    const newest = backups.length ? backups[backups.length - 1].dir : "";
+    if (newest) {
+      let damagedDir = null;
+      if (fs.existsSync(appDir)) {
+        damagedDir = path.join(resourcesDir, BROKEN_PREFIX + "recovered-" + Date.now());
+        const moved = await renameWithRetry(appDir, damagedDir, { log: emit });
+        if (!moved.ok) {
+          emit("App payload recovery failed: could not move aside damaged app: " + describeRenameFailure(moved.error));
+          return { restored: false };
+        }
       }
+      const installed = await renameWithRetry(newest, appDir, { log: emit });
+      if (installed.ok) {
+        emit("Recovered app payload from " + newest);
+        return {
+          restored: true,
+          version: readRuntimeVersion(appDir, runtimeVersion),
+          damagedDir: damagedDir || undefined,
+        };
+      }
+      if (damagedDir) await renameWithRetry(damagedDir, appDir, { log: emit });
+      emit("App payload recovery failed: " + describeRenameFailure(installed.error));
+      return { restored: false };
     }
     return { restored: false };
   }
@@ -481,10 +527,10 @@ function recoverOnBoot({ resourcesDir, userDataDir, runtimeVersion, log }) {
     if (state.toVersion && compareVersions(runtimeVersion, state.toVersion) >= 0) {
       // The new payload is in place but has not booted yet: keep the backup
       // until the server is ready (finalizeBoot deletes it).
-      log("Update " + state.toVersion + " staged in place, waiting for a clean boot");
+      emit("Update " + state.toVersion + " staged in place, waiting for a clean boot");
     } else {
       // The swap never took effect; do not keep a stale pending state around.
-      log("Discarding stale update state (running " + runtimeVersion + ")");
+      emit("Discarding stale update state (running " + runtimeVersion + ")");
       clearState(userDataDir);
     }
   }
@@ -497,28 +543,62 @@ function finalizeBoot({ resourcesDir, userDataDir, log }) {
   for (const backup of listBackups(resourcesDir)) {
     removeDir(backup);
   }
+  try {
+    for (const name of fs.readdirSync(resourcesDir)) {
+      if (name.startsWith(BROKEN_PREFIX)) removeDir(path.join(resourcesDir, name));
+    }
+  } catch {
+    // A leftover broken tree only wastes disk; boot must not fail over it.
+  }
   if (state) {
     log("Update to " + (state.toVersion || "?") + " booted; previous payload removed");
     clearState(userDataDir);
   }
 }
 
-/** Server failed to boot right after a swap: put the previous payload back. */
-function rollback({ resourcesDir, userDataDir, log }) {
+/**
+ * Server failed to boot right after a swap: put the previous payload back.
+ *
+ * The old implementation called removeDir(appDir) before renaming the backup
+ * into place. On Windows that recursive delete can partially wipe the new
+ * payload (it removed every root-level .next manifest, leaving server/static)
+ * and then fail on a locked file; the following rename then failed with EPERM
+ * and left neither payload usable. Swap by rename only: the broken tree is
+ * moved aside as app.broken-*, never deleted, and the backup is restored.
+ */
+async function rollback({ resourcesDir, userDataDir, log, retry }) {
+  const emit = typeof log === "function" ? log : () => {};
   const state = readState(userDataDir);
   if (!state || state.phase !== "applied" || !state.backupDir) return { rolledBack: false };
-  if (!fs.existsSync(path.join(state.backupDir, "server.js"))) return { rolledBack: false };
-  const appDir = path.join(resourcesDir, "app");
-  try {
-    removeDir(appDir);
-    fs.renameSync(state.backupDir, appDir);
-    writeState(userDataDir, { ...state, phase: "rolledBack", at: new Date().toISOString() });
-    log("Rolled back to the previous payload after a failed start");
-    return { rolledBack: true, version: readRuntimeVersion(appDir, state.fromVersion) };
-  } catch (error) {
-    log("Rollback failed: " + (error.message || error));
-    return { rolledBack: false, error: error && error.message ? error.message : String(error) };
+  if (!isUsablePayload(state.backupDir)) {
+    emit("Rollback skipped: backup payload at " + state.backupDir + " is incomplete");
+    return { rolledBack: false, error: "backup payload is incomplete" };
   }
+  const appDir = path.join(resourcesDir, "app");
+  let damagedDir = null;
+  if (fs.existsSync(appDir)) {
+    damagedDir = path.join(resourcesDir, BROKEN_PREFIX + (state.toVersion || "unknown") + "-" + Date.now());
+    const moved = await renameWithRetry(appDir, damagedDir, { ...(retry || {}), log: emit });
+    if (!moved.ok) {
+      const message = describeRenameFailure(moved.error);
+      emit("Rollback failed: could not move aside the new payload: " + message);
+      return { rolledBack: false, error: message };
+    }
+  }
+  const restored = await renameWithRetry(state.backupDir, appDir, { ...(retry || {}), log: emit });
+  if (!restored.ok) {
+    const message = describeRenameFailure(restored.error);
+    if (damagedDir) await renameWithRetry(damagedDir, appDir, { ...(retry || {}), log: emit });
+    emit("Rollback failed: " + message);
+    return { rolledBack: false, error: message };
+  }
+  writeState(userDataDir, { ...state, phase: "rolledBack", at: new Date().toISOString() });
+  emit("Rolled back to the previous payload after a failed start");
+  return {
+    rolledBack: true,
+    version: readRuntimeVersion(appDir, state.fromVersion),
+    damagedDir: damagedDir || undefined,
+  };
 }
 
 module.exports = {
@@ -526,7 +606,10 @@ module.exports = {
   APP_ID,
   MIN_USEFUL_DB_BYTES,
   BUSY_CODES,
+  BROKEN_PREFIX,
+  PAYLOAD_REQUIRED_FILES,
   compareVersions,
+  isUsablePayload,
   readRuntimeVersion,
   readState,
   isBusyError,

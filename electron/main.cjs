@@ -82,7 +82,7 @@ const iconPath = isPackaged
 // The version the user is actually running. A file-level update replaces only
 // resources\app, so the asar keeps reporting the shell that shipped the
 // installer; the payload's own .mmh-version is authoritative after an update.
-const runtimeVersion = appUpdater.readRuntimeVersion(appDir, app.getVersion());
+let runtimeVersion = appUpdater.readRuntimeVersion(appDir, app.getVersion());
 
 // Sandboxed preload bridging the renderer to the updater via IPC.
 const preloadPath = isPackaged
@@ -529,13 +529,13 @@ function startServer() {
     serverProc.stdout.on("data", (d) => log("[server] " + String(d).trim()));
     serverProc.stderr.on("data", (d) => log("[server] " + String(d).trim()));
     serverProc.on("error", reject);
-    serverProc.on("exit", (code, signal) => {
+    serverProc.on("exit", async (code, signal) => {
       log("Server exited code=" + code + " signal=" + signal);
       if (quitting || serverStopping) return;
       // A payload that cannot boot right after an update must not leave the
       // user with a dead app: restore the previous resources\app and retry
       // once (rollback() refuses a second run via the state file).
-      if (isPackaged && restorePreviousPayload("server exited")) return;
+      if (isPackaged && (await restorePreviousPayload("server exited"))) return;
       if (mainWindow && !mainWindow.isDestroyed()) {
         dialog.showErrorBox(
           "MMH 服务已停止",
@@ -1044,9 +1044,12 @@ async function installUpdateNow() {
 
 // Put the previous resources\app back when the freshly swapped payload cannot
 // boot, then relaunch once. Returns true when a relaunch was started.
-function restorePreviousPayload(reason) {
-  const result = appUpdater.rollback({ resourcesDir, userDataDir, log });
-  if (!result.rolledBack) return false;
+async function restorePreviousPayload(reason) {
+  const result = await appUpdater.rollback({ resourcesDir, userDataDir, log });
+  if (!result.rolledBack) {
+    log("Could not restore the previous app payload after " + reason + (result.error ? ": " + result.error : ""));
+    return false;
+  }
   log("Restored the previous app payload after " + reason + "; relaunching " + (result.version || ""));
   quitting = true;
   app.relaunch();
@@ -1384,13 +1387,16 @@ app.whenReady().then(async () => {
     // Repair an interrupted file-level update before anything else runs: it may
     // have left resources\app renamed away, in which case nothing can start.
     if (isPackaged) {
-      const recovery = appUpdater.recoverOnBoot({
+      const recovery = await appUpdater.recoverOnBoot({
         resourcesDir,
         userDataDir,
         runtimeVersion,
         log,
       });
-      if (recovery.restored) log("App payload restored, now running " + recovery.version);
+      if (recovery.restored) {
+        runtimeVersion = recovery.version || appUpdater.readRuntimeVersion(appDir, app.getVersion());
+        log("App payload restored, now running " + runtimeVersion);
+      }
       appUpdater.cleanupStale(resourcesDir, null);
     }
     if (await isPortInUse()) {
@@ -1405,7 +1411,16 @@ app.whenReady().then(async () => {
     applyUpdaterBase();
   } catch (error) {
     log("Startup failed: " + (error && error.stack ? error.stack : String(error)));
-    if (isPackaged && restorePreviousPayload("startup failed")) return;
+    // A timed-out server is still running out of resources\app (its cwd and
+    // mapped .node files keep Windows from renaming the directory). Stop it
+    // and wait for its handles to be released before rolling the payload back,
+    // otherwise the rollback rename fails with EPERM and the update is left
+    // half-applied.
+    if (serverProc) {
+      log("Stopping the local server before recovering from startup failure");
+      await stopServerForUpdate();
+    }
+    if (isPackaged && (await restorePreviousPayload("startup failed"))) return;
     dialog.showErrorBox("MMH 启动失败", String((error && error.message) || error));
     app.quit();
   }

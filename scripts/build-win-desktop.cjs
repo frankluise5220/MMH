@@ -155,6 +155,21 @@ function pruneStagedApp(dir) {
     removeDirOrQuarantine(path.join(dir, name), `${path.basename(dir)}-${name}`);
   }
   removeDirOrQuarantine(path.join(dir, ".next", "cache"), `${path.basename(dir)}-.next-cache`);
+  removeDirOrQuarantine(path.join(dir, ".next", "dev"), `${path.basename(dir)}-.next-dev`);
+  // Next's standalone trace picks up repo-root scratch directories such as
+  // _tmp_build_prune_hold / _tmp_winbuild (they contain whole old builds).
+  // 0.2.00 shipped 1466 such junk files because prune only knew a fixed list,
+  // slowing update extraction and first boot. Drop every _tmp_* / quarantine
+  // directory at the app root rather than naming them one by one.
+  try {
+    for (const entry of fs.readdirSync(dir)) {
+      if (entry.startsWith("_tmp_") || entry === "_mmh-build-prune") {
+        removeDirOrQuarantine(path.join(dir, entry), `${path.basename(dir)}-${entry}`);
+      }
+    }
+  } catch {
+    // best effort; the prune gate below still validates what remains
+  }
 }
 
 function step(message) {
@@ -283,6 +298,7 @@ if (!canReuseStage) {
 } else {
   console.log("Reusing existing staged standalone app (--reuse-stage).");
 }
+pruneStagedApp(stageAppDir);
 fs.writeFileSync(path.join(stageAppDir, ".mmh-version"), `${JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version}\n`, "utf8");
 applyRuntimeReleaseNotes();
 

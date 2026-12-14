@@ -98,9 +98,32 @@ expect(
   /renameWithRetry\(appDir, backupDir/.test(appUpdater) &&
     /renameWithRetry\(stageDir, appDir/.test(appUpdater) &&
     /async function commitStaged\(/.test(appUpdater) &&
-    /function rollback\(/.test(appUpdater) &&
-    /function recoverOnBoot\(/.test(appUpdater),
+    /async function rollback\(/.test(appUpdater) &&
+    /async function recoverOnBoot\(/.test(appUpdater),
   "The file-level updater must swap resources/app by directory rename (retrying a busy directory) and be able to roll back / recover an interrupted swap.",
+);
+expect(
+  /function isUsablePayload\(/.test(appUpdater) &&
+    /PAYLOAD_REQUIRED_FILES/.test(appUpdater) &&
+    /\.next/.test(appUpdater) &&
+    !/^\s*removeDir\(appDir\);/m.test(appUpdater) &&
+    /BROKEN_PREFIX/.test(appUpdater) &&
+    /renameWithRetry\(appDir, damagedDir/.test(appUpdater),
+  "Rollback/recovery must validate the complete Next build and move a damaged payload aside (never partially delete it).",
+);
+expect(
+  /let runtimeVersion = appUpdater\.readRuntimeVersion/.test(electronMain) &&
+    /await appUpdater\.recoverOnBoot\(/.test(electronMain) &&
+    /runtimeVersion = recovery\.version/.test(electronMain) &&
+    /await stopServerForUpdate\(\);\s*\n\s*\}\s*\n\s*if \(isPackaged && \(await restorePreviousPayload\("startup failed"\)\)\)/.test(electronMain),
+  "Startup failure must stop the timed-out server and wait for its handles before rolling back, and recovery must refresh runtimeVersion.",
+);
+expect(
+  /const appUpdater = fs\.readFileSync|function pruneStagedApp\(dir\)/.test(buildScript) &&
+    /entry\.startsWith\("_tmp_"\)/.test(buildScript) &&
+    /\.next", "dev"/.test(buildScript) &&
+    /pruneStagedApp\(stageAppDir\);\s*\nfs\.writeFileSync\(path\.join\(stageAppDir, "\.mmh-version"\)/.test(buildScript),
+  "Windows staging must prune _tmp_* leftovers and .next/dev so update zips stay free of old build trees.",
 );
 expect(
   /app\.relaunch\(\)/.test(electronMain) &&
