@@ -70,6 +70,8 @@ export type RepoLotRow = {
   businessLinkCount?: number;
   /** 关联业务类型标签（悬停提示用）。 */
   businessLinkLabels?: string[];
+  /** 借出腿的用户备注（已去掉系统前缀），行内编辑回填用。 */
+  note?: string | null;
 };
 
 /** 股票视图「逆回购」页签的数据包（`loadRepoShellData` 去掉明细行后的部分）。 */

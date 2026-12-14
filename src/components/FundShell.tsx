@@ -3555,6 +3555,16 @@ export function FundShell(props: Props) {
               fundArrivalAmount: editableInvestmentEntry.fundArrivalAmount != null ? toNumber(editableInvestmentEntry.fundArrivalAmount) : null,
               refundAmount: editableInvestmentEntry.refundAmount != null ? toNumber(editableInvestmentEntry.refundAmount) : null,
               realizedProfit: editableInvestmentEntry.realizedProfit != null ? toNumber(editableInvestmentEntry.realizedProfit) : null,
+              tagIds: entryTagsOf(editableInvestmentEntry)
+                .map((et: any) => et.tagId ?? et.id ?? "")
+                .filter(Boolean),
+              tags: entryTagsOf(editableInvestmentEntry)
+                .map((et: any) => ({
+                  id: et.tagId ?? et.id ?? "",
+                  name: et.Tag?.name ?? et.name ?? "",
+                  color: et.Tag?.color ?? et.color ?? null,
+                }))
+                .filter((tag) => !!tag.id),
             }}
             openSignal={detailEditSignal && detailEditSignal.id === e.id ? detailEditSignal.value : undefined}
             accountId={selectedAccount?.id ?? ""}

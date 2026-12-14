@@ -38,6 +38,8 @@ export type ExchangeFundShellEntry = {
   action: ExchangeFundAction;
   fundCode: string;
   fundName: string;
+  securityId: string | null;
+  variant: string;
   variantLabel: string;
   cashAccountId: string | null;
   cashAccountName: string | null;
@@ -167,6 +169,8 @@ export async function loadExchangeFundShellData(params: {
     action: row.action,
     fundCode: row.fundCode,
     fundName: row.fundName ?? row.fundCode,
+    securityId: row.securityId ?? null,
+    variant: row.variant,
     variantLabel: exchangeFundVariantLabel(row.variant),
     cashAccountId: row.cashAccountId,
     cashAccountName: row.cashAccountId ? cashAccountNameById.get(row.cashAccountId) ?? null : null,
