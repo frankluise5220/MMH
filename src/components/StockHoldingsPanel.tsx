@@ -318,7 +318,6 @@ export function StockHoldingsPanel({
   // 首屏是否直接落在逆回购由 URL `stockTab=repo` 决定（胶囊菜单的「股票」带这个参数进来）。
   const [repoOpen, setRepoOpen] = useState(initialRepoOpen);
   const [repoData, setRepoData] = useState<StockRepoPanelData | null>(repo ?? null);
-  const [repoLoading, setRepoLoading] = useState(false);
   /** 正在删除的逆回购存单 id（行内删除按钮置灰）。 */
   const [repoDeletingIds, setRepoDeletingIds] = useState<Set<string>>(new Set());
   // 逆回购存单背后的现金流水若已「对账」锁定，行内编辑只读、删除置灰 —— 与其它资产视图同口径。
@@ -720,7 +719,6 @@ export function StockHoldingsPanel({
 
   const loadRepoOverview = useCallback(async () => {
     if (!accountId) return;
-    setRepoLoading(true);
     try {
       const res = await fetch(`/api/v1/repo/overview?accountId=${encodeURIComponent(accountId)}`, { cache: "no-store" });
       const data = (await res.json().catch(() => null)) as
@@ -729,8 +727,6 @@ export function StockHoldingsPanel({
       if (data?.ok && data.data) setRepoData(data.data);
     } catch {
       /* 网络失败就保留上一次的数据，不把表清空 */
-    } finally {
-      setRepoLoading(false);
     }
   }, [accountId]);
 
@@ -1617,62 +1613,47 @@ export function StockHoldingsPanel({
   const renderPositionActions = (position: StockPosition, index: number) =>
     positionColumns.find((column) => column.key === "actions")?.render?.(position, index) ?? null;
 
+  // 占款口径就地切换：改完列表的「占款/预计利息」立刻按新口径重算。
+  const repoOccupiedModeControl = (
+    <label
+      className="flex h-7 shrink-0 items-center gap-1.5 rounded border border-slate-200 bg-white px-2 text-xs text-slate-500"
+      title={t("repoForm.occupiedMode.hint")}
+    >
+      <span className="whitespace-nowrap">{t("repoForm.occupiedMode.label")}</span>
+      <select
+        value={repoOccupiedMode}
+        onChange={(event) => void changeRepoOccupiedMode(event.target.value as RepoOccupiedDaysMode)}
+        className="h-5 cursor-pointer rounded border-0 bg-transparent pr-1 text-xs text-slate-700 outline-none"
+      >
+        <option value="actual">{t("repoForm.occupiedMode.actual")}</option>
+        <option value="term">{t("repoForm.occupiedMode.term")}</option>
+        <option value="arrival_gap">{t("repoForm.occupiedMode.arrival_gap")}</option>
+      </select>
+    </label>
+  );
+
   const positionToolbar = (
-    <div data-advanced-table-toolbar className="flex shrink-0 flex-wrap items-center justify-between gap-2">
-      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-left text-xs text-slate-500">
-        {/* 余额后面带上实际资金账户名：多只资金账户并存时，用户才知道这个数字是谁的。 */}
-        <span className="flex h-6 min-w-0 shrink items-center" title={stockCashAccountHoverTitle ?? stockCashAccountName ?? undefined}>
-          <span className="shrink-0">{t("stockPanel.cashBalanceLabel")}</span>
-          {stockCashAccountName ? (
-            <span className="ml-1 max-w-[12rem] truncate text-slate-400">{stockCashAccountName}</span>
-          ) : null}
-          <span className={`ml-2 shrink-0 font-semibold tabular-nums ${pnlClass(cashBalance, isRedUp)}`}>{formatCurrencyMoney(cashBalance, currency)}</span>
-        </span>
-        {repoOpen ? (
-          <span className="flex h-6 shrink-0 items-center gap-3">
-            <span>
-              {t("stockPanel.repoOpenPrincipal")}
-              <span className={`ml-1.5 font-semibold tabular-nums ${pnlClass(repoData?.totalPrincipal ?? 0, isRedUp)}`}>
-                {formatCurrencyMoney(repoData?.totalPrincipal ?? 0, currency)}
-              </span>
-            </span>
-            <span>
-              {t("stockPanel.repoExpectedInterest")}
-              <span className={`ml-1.5 font-semibold tabular-nums ${pnlClass(repoData?.totalExpectedInterest ?? 0, isRedUp)}`}>
-                {formatCurrencyMoney(repoData?.totalExpectedInterest ?? 0, currency)}
-              </span>
-            </span>
-            <span>
-              {t("stockPanel.repoRealized")}
-              <span className={`ml-1.5 font-semibold tabular-nums ${pnlClass(repoData?.totalRealizedProfit ?? 0, isRedUp)}`}>
-                {formatCurrencyMoney(repoData?.totalRealizedProfit ?? 0, currency)}
-              </span>
-            </span>
-            {repoLoading ? <span className="text-[10px] text-slate-400">…</span> : null}
+    <div data-advanced-table-toolbar className="flex shrink-0 items-center justify-end gap-2">
+      {/* 逆回购页签不显示这条信息（2026-12-14 用户：「这个不用显示，只要显示右边的占款口径
+          与表头设置按钮在同一行」）：桌面端占款口径进表格工具栏，手机端留在这条工具条上。 */}
+      {repoOpen ? null : (
+        <div className="advanced-table-toolbar-scroll flex min-w-0 flex-1 items-center gap-x-3 overflow-x-auto text-left text-xs text-slate-500 [&>*]:shrink-0">
+          {/* 余额后面带上实际资金账户名：多只资金账户并存时，用户才知道这个数字是谁的。 */}
+          <span className="flex h-6 min-w-0 shrink items-center" title={stockCashAccountHoverTitle ?? stockCashAccountName ?? undefined}>
+            <span className="shrink-0">{t("stockPanel.cashBalanceLabel")}</span>
+            {stockCashAccountName ? (
+              <span className="ml-1 max-w-[12rem] truncate text-slate-400">{stockCashAccountName}</span>
+            ) : null}
+            <span className={`ml-2 shrink-0 font-semibold tabular-nums ${pnlClass(cashBalance, isRedUp)}`}>{formatCurrencyMoney(cashBalance, currency)}</span>
           </span>
-        ) : null}
-      </div>
-      <div className="flex min-w-0 max-w-full items-center gap-1 overflow-x-auto whitespace-nowrap pb-0.5 text-xs md:overflow-visible [&>*]:shrink-0">
+        </div>
+      )}
+      <div className="advanced-table-toolbar-scroll flex min-w-0 max-w-full shrink-0 items-center gap-1 overflow-x-auto whitespace-nowrap text-xs md:overflow-visible [&>*]:shrink-0">
         {/* 逆回购页签**不放**卡片内记账按钮（2026-11-12 用户：「逆回购卡片不要显示『记一笔』」）：
             记账入口统一收敛到右上角胶囊菜单「股票 › 逆回购」，卡片只负责展示存单，
             同一动作不再有两个入口。 */}
         {repoOpen ? (
-          // 占款口径就地切换：改完列表的「占款/预计利息」立刻按新口径重算。
-          <label
-            className="flex h-7 items-center gap-1.5 rounded border border-slate-200 bg-white px-2 text-xs text-slate-500"
-            title={t("repoForm.occupiedMode.hint")}
-          >
-            <span className="whitespace-nowrap">{t("repoForm.occupiedMode.label")}</span>
-            <select
-              value={repoOccupiedMode}
-              onChange={(event) => void changeRepoOccupiedMode(event.target.value as RepoOccupiedDaysMode)}
-              className="h-5 cursor-pointer rounded border-0 bg-transparent pr-1 text-xs text-slate-700 outline-none"
-            >
-              <option value="actual">{t("repoForm.occupiedMode.actual")}</option>
-              <option value="term">{t("repoForm.occupiedMode.term")}</option>
-              <option value="arrival_gap">{t("repoForm.occupiedMode.arrival_gap")}</option>
-            </select>
-          </label>
+          repoOccupiedModeControl
         ) : (
           <>
             <ViewExcelImportMenuButton
@@ -1853,7 +1834,8 @@ export function StockHoldingsPanel({
             信息条与按钮挂 `data-advanced-table-toolbar`：顶部 12px 留白归零、底色取卡片色，
             于是「页签条 → 信息条 → 表头灰带」是同一块底色，不出现第二块背景。 */}
         <div className="ft-card-surface ft-card-surface-fill">
-          {positionToolbar}
+          {/* 逆回购页签不再单起一条信息条：占款口径交给表格工具栏，与「表头设置」同一行。 */}
+          {repoOpen ? null : positionToolbar}
 
           <div className="min-h-0 flex-1">
             {repoOpen ? (
@@ -1867,6 +1849,7 @@ export function StockHoldingsPanel({
                 batchFields={repoBatchFields}
                 onBatchApply={applyRepoBatch}
                 onBatchApplyRows={applyRepoBatchRows}
+                occupiedModeControl={repoOccupiedModeControl}
               />
             ) : (
               <AdvancedDataTable

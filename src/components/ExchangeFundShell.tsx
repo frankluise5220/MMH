@@ -490,16 +490,20 @@ export function ExchangeFundShell({
             </div>
 
             <div className="ft-card-surface ft-card-surface-fill">
-              <div data-advanced-table-toolbar className="flex shrink-0 flex-col gap-2">
-                {summaryStrip}
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  {selectedHolding ? (
-                    <span className="min-w-0 truncate text-xs text-slate-500">
-                      {t("exchangeFund.selectedHint", { name: selectedHolding.fundName || selectedHolding.fundCode })}
-                    </span>
-                  ) : <span />}
-                  {actionButtons}
+              {/* 2026-12-14 用户：所有 ADT 表格的表头最多一行。汇总条与右侧动作按钮并到同一行：
+                  汇总条自己横向滚动，按钮钉在右边不跟着滚走。 */}
+              <div data-advanced-table-toolbar className="flex shrink-0 items-center justify-between gap-2 text-xs">
+                <div className="advanced-table-toolbar-scroll flex min-w-0 flex-1 items-center overflow-x-auto [&>div]:flex-nowrap [&>div]:whitespace-nowrap">
+                  {summaryStrip}
                 </div>
+                {selectedHolding ? (
+                  /* 选中提示始终可见（它决定下方明细收窄到哪只），宽度封顶后就地省略，
+                     不再为了它整体折到第二行。 */
+                  <span className="min-w-0 max-w-[14rem] shrink truncate text-xs text-slate-500">
+                    {t("exchangeFund.selectedHint", { name: selectedHolding.fundName || selectedHolding.fundCode })}
+                  </span>
+                ) : null}
+                <div className="shrink-0">{actionButtons}</div>
               </div>
               <div className="min-h-0 flex-1">
                 <AdvancedDataTable

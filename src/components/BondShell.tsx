@@ -496,12 +496,13 @@ export function BondShell({
           {/* 内容板：`ft-card-surface-fill` 撑满窗格。信息条挂 `data-advanced-table-toolbar`：
               顶部 12px 留白归零、底色取卡片色，于是「页签条 → 信息条 → 表头灰带」同一块底色。 */}
           <div className="ft-card-surface ft-card-surface-fill">
-            <div data-advanced-table-toolbar className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+            <div data-advanced-table-toolbar className="flex shrink-0 items-center justify-between gap-2">
               {/* 不再显示「机构 共 N 只持有中债券，持仓本金 X」这类汇总句：页签已经写明
                   「持有债券 / 已了结」，只数与本金由表格表头汇总、底部合计行给出，
-                  空账户时这句话只剩 0 和 0.00。保留「已选中」提示（与下方明细收窄联动）。 */}
+                  空账户时这句话只剩 0 和 0.00。保留「已选中」提示（与下方明细收窄联动）。
+                  2026-12-14：信息条与右侧按钮恒为一行，长提示就地省略，不再折到第二行。 */}
               {selectedLot ? (
-                <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-left text-xs text-slate-500">
+                <div className="flex min-w-0 flex-1 items-center gap-x-3 text-left text-xs text-slate-500">
                   <span className="flex h-6 min-w-0 items-center gap-1.5">
                     <Landmark className="h-3.5 w-3.5 shrink-0 text-amber-600" />
                     <span className="min-w-0 truncate">
