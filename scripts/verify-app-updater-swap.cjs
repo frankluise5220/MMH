@@ -32,6 +32,16 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function writePayload(dir, version, marker) {
+  fs.mkdirSync(path.join(dir, ".next"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "server.js"), marker);
+  fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "mmh", version }));
+  fs.writeFileSync(path.join(dir, ".mmh-version"), version + "\n");
+  for (const name of ["BUILD_ID", "build-manifest.json", "routes-manifest.json", "required-server-files.json"]) {
+    fs.writeFileSync(path.join(dir, ".next", name), name === "BUILD_ID" ? "build-" + version : "{}");
+  }
+}
+
 /** A throwaway <root>\resources\{app,.app-new-<v>} install, like the real one. */
 function makeInstall({ fromVersion = "0.1.78", toVersion = "0.1.79", staged = true } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "mmh-swap-"));
@@ -39,14 +49,11 @@ function makeInstall({ fromVersion = "0.1.78", toVersion = "0.1.79", staged = tr
   const resources = path.join(root, "resources");
   const app = path.join(resources, "app");
   fs.mkdirSync(path.join(app, "node_modules"), { recursive: true });
-  fs.writeFileSync(path.join(app, "server.js"), "// old payload");
-  fs.writeFileSync(path.join(app, ".mmh-version"), fromVersion + "\n");
+  writePayload(app, fromVersion, "// old payload");
   fs.writeFileSync(path.join(app, "node_modules", "better_sqlite3.node"), "old-mapped-binary");
   const stage = path.join(resources, ".app-new-" + toVersion);
   if (staged) {
-    fs.mkdirSync(stage, { recursive: true });
-    fs.writeFileSync(path.join(stage, "server.js"), "// new payload");
-    fs.writeFileSync(path.join(stage, ".mmh-version"), toVersion + "\n");
+    writePayload(stage, toVersion, "// new payload");
   }
   return { root, resources, app, stage, userData: path.join(root, "data") };
 }
@@ -183,7 +190,7 @@ async function caseInterruptedSwap() {
   const backup = path.join(install.resources, "app.old-0.1.78-1234");
   fs.renameSync(install.app, backup);
 
-  const recovery = appUpdater.recoverOnBoot({
+  const recovery = await appUpdater.recoverOnBoot({
     resourcesDir: install.resources,
     userDataDir: install.userData,
     runtimeVersion: "0.1.78",
@@ -197,11 +204,81 @@ async function caseInterruptedSwap() {
   expect(backups(install.resources).length === 0, "the restored backup must not be left behind a second time");
 }
 
+async function caseRollbackPreservesBrokenApp() {
+  const install = makeInstall();
+  const committed = await appUpdater.commitStaged({
+    resourcesDir: install.resources,
+    stageDir: install.stage,
+    fromVersion: "0.1.78",
+    toVersion: "0.1.79",
+    userDataDir: install.userData,
+    log: () => {},
+  });
+  expect(committed.ok, "setup: commitStaged must succeed for the rollback case");
+  // Simulate a payload that cannot boot with a partially damaged Next build.
+  fs.rmSync(path.join(install.app, ".next", "routes-manifest.json"), { force: true });
+  fs.writeFileSync(path.join(install.app, "partial-marker.txt"), "kept for diagnosis");
+
+  const result = await appUpdater.rollback({
+    resourcesDir: install.resources,
+    userDataDir: install.userData,
+    log: () => {},
+  });
+  expect(result.rolledBack, "rollback must restore the previous payload even when the new one is damaged, got: " + result.error);
+  expect(
+    fs.readFileSync(path.join(install.app, "server.js"), "utf8") === "// old payload" &&
+      appUpdater.isUsablePayload(install.app),
+    "rollback must put the intact previous payload back in resources\\app",
+  );
+  expect(backups(install.resources).length === 0, "the restored backup must no longer exist under app.old-*");
+  const broken = fs
+    .readdirSync(install.resources)
+    .filter((name) => name.startsWith("app.broken-"))
+    .map((name) => path.join(install.resources, name));
+  expect(broken.length === 1, "rollback must move the damaged payload aside, not delete it (found " + broken.length + ")");
+  if (broken.length === 1) {
+    expect(
+      fs.readFileSync(path.join(broken[0], "server.js"), "utf8") === "// new payload" &&
+        fs.readFileSync(path.join(broken[0], "partial-marker.txt"), "utf8") === "kept for diagnosis",
+      "the damaged payload tree must be preserved intact under app.broken-* for diagnosis",
+    );
+  }
+}
+
+async function caseDamagedAppRecovery() {
+  const install = makeInstall();
+  const backup = path.join(install.resources, "app.old-0.1.78-1234");
+  fs.renameSync(install.app, backup);
+  // A half-deleted payload: server.js survives, .next root manifests are gone.
+  fs.mkdirSync(path.join(install.app, ".next"), { recursive: true });
+  fs.writeFileSync(path.join(install.app, "server.js"), "// broken payload");
+  fs.writeFileSync(path.join(install.app, ".mmh-version"), "0.1.79\n");
+  fs.mkdirSync(path.join(install.app, ".next", "server"), { recursive: true });
+
+  const recovery = await appUpdater.recoverOnBoot({
+    resourcesDir: install.resources,
+    userDataDir: install.userData,
+    runtimeVersion: "0.1.79",
+    log: () => {},
+  });
+  expect(recovery.restored, "recoverOnBoot must restore the backup when app exists but its Next build is incomplete");
+  expect(
+    fs.readFileSync(path.join(install.app, "server.js"), "utf8") === "// old payload" &&
+      appUpdater.isUsablePayload(install.app),
+    "recoverOnBoot must replace a damaged app with the previous intact payload",
+  );
+  expect(recovery.version === "0.1.78", "recoverOnBoot must report the restored payload version, got " + recovery.version);
+  const damaged = fs.readdirSync(install.resources).filter((name) => name.startsWith("app.broken-"));
+  expect(damaged.length === 1, "recoverOnBoot must preserve the damaged payload under app.broken-*");
+}
+
 (async () => {
   await caseTransientLock();
   await casePermanentLock();
   await caseMissingPayload();
   await caseInterruptedSwap();
+  await caseRollbackPreservesBrokenApp();
+  await caseDamagedAppRecovery();
 })()
   .catch((error) => {
     failures.push("unhandled error: " + (error && error.stack ? error.stack : error));
