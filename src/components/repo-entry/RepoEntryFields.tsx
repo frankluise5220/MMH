@@ -446,10 +446,10 @@ export const RepoEntryFields = forwardRef<RepoEntryFieldsHandle, Props>(function
   // 外层窗口页脚 / 回车提交都走这个句柄。
   useImperativeHandle(ref, () => ({ submit }), [submit]);
 
-  // 表单只留「成交日 → 资金账户 → 品种代码」：股票账户已经由入口（当前股票视图）决定，
-  // 2026-12-14 用户：「不用显示股票账户，直接显示资金账户」。
+  // 表单：成交日 → 资金账户；品种代码 → 品种名称；借出金额 → 成交年化 → 手续费率。
+  // 股票账户已经由入口（当前股票视图）决定（2026-12-14 用户：「不用显示股票账户」）。
   const codeField = (
-    <div className="space-y-1 sm:col-span-2">
+    <div className="space-y-1">
       <div className="form-label">{t("repoForm.code")}</div>
       <div className="relative">
         <input
@@ -503,27 +503,23 @@ export const RepoEntryFields = forwardRef<RepoEntryFieldsHandle, Props>(function
           </div>
         ) : null}
       </div>
+    </div>
+  );
+
+  /** 品种名称：期限 + 市场一行写完（如「1天期，深市」），不再单独起一行副文本。 */
+  const productNameField = (
+    <div className="space-y-1">
+      <div className="form-label">{t("repoShell.colProductName")}</div>
       {product ? (
-        <div className="flex flex-wrap items-center gap-x-2 text-[11px] text-slate-500">
-          <span>
-            {t("repoForm.productResolved", {
-              name: product.name,
-              days: product.termDays,
-              market: REPO_MARKET_LABEL[product.market],
-            })}
-          </span>
-          {/* 选中品种就把费率摆出来（2026-12-14 用户要求）：费率是品种属性，
-              只跟期限档有关，与借出金额无关。 */}
-          <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono tabular-nums text-slate-600">
-            {t("repoForm.feeRateHint", { rate: feeRateText })}
-          </span>
+        <div className="form-input flex items-center bg-slate-50 text-slate-700">
+          {t("repoShell.termDays", { days: product.termDays })}，{REPO_MARKET_LABEL[product.market]}
         </div>
       ) : (
-        <div className="flex items-center gap-2 text-[11px] text-amber-600">
-          <span>{t("repoForm.codeUnknown")}</span>
+        <div className="flex h-9 items-center gap-2 text-[11px] text-amber-600">
+          <span className="truncate">{t("repoForm.codeUnknown")}</span>
           <button
             type="button"
-            className="rounded border border-amber-300 px-1.5 py-0.5 text-[11px] text-amber-700 hover:bg-amber-50"
+            className="shrink-0 rounded border border-amber-300 px-1.5 py-0.5 text-[11px] text-amber-700 hover:bg-amber-50"
             onClick={() => {
               setNewCode(code.trim());
               setCreateOpen(true);
@@ -533,100 +529,100 @@ export const RepoEntryFields = forwardRef<RepoEntryFieldsHandle, Props>(function
           </button>
         </div>
       )}
-
-      {createOpen ? (
-        <div className="mt-2 space-y-2 rounded-lg border border-cyan-200 bg-cyan-50/60 p-3">
-          <div className="text-xs font-medium text-slate-600">{t("repoForm.customTitle")}</div>
-          <div className="grid grid-cols-2 gap-2">
-            <input
-              value={newCode}
-              onChange={(event) => setNewCode(event.target.value.replace(/\D/g, "").slice(0, 6))}
-              className="form-input font-mono tabular-nums"
-              inputMode="numeric"
-              maxLength={6}
-              placeholder={t("repoForm.customCode")}
-            />
-            <input
-              value={newName}
-              onChange={(event) => setNewName(event.target.value)}
-              className="form-input"
-              placeholder={t("repoForm.customName")}
-            />
-            <select
-              value={newMarket}
-              onChange={(event) => setNewMarket(event.target.value === "sz" ? "sz" : "sh")}
-              className="form-input"
-            >
-              <option value="sh">{REPO_MARKET_LABEL.sh}</option>
-              <option value="sz">{REPO_MARKET_LABEL.sz}</option>
-            </select>
-            <input
-              value={newTermDays}
-              onChange={(event) => setNewTermDays(event.target.value)}
-              className="form-input"
-              inputMode="numeric"
-              placeholder={t("repoForm.customTerm")}
-            />
-          </div>
-          <div className="flex items-center justify-end gap-2">
-            <button
-              type="button"
-              className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-600 hover:bg-slate-50"
-              onClick={() => {
-                setCreateOpen(false);
-                setNewCode("");
-                setNewName("");
-                setNewTermDays("");
-              }}
-            >
-              {t("common.cancel")}
-            </button>
-            <button
-              type="button"
-              disabled={creating}
-              className="rounded-md bg-cyan-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-cyan-700 disabled:opacity-60"
-              onClick={async () => {
-                if (creating) return;
-                setCreating(true);
-                try {
-                  const res = await fetch("/api/v1/repo/custom-products", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({
-                      code: newCode.trim(),
-                      name: newName.trim(),
-                      market: newMarket,
-                      termDays: newTermDays.trim(),
-                    }),
-                  });
-                  const data = (await res.json().catch(() => null)) as
-                    | { ok?: boolean; error?: string; product?: CustomRepoProductRow }
-                    | null;
-                  if (!res.ok || !data?.ok || !data.product) {
-                    throw new Error(data?.error ?? t("repoForm.alert.saveFailed"));
-                  }
-                  const created = data.product;
-                  setCustomProducts((prev) => [...prev, created]);
-                  setCode(created.code);
-                  setMaturityDate(estimateRepoMaturityDateKey(tradeDate, created.termDays));
-                  setCreateOpen(false);
-                  setNewCode("");
-                  setNewName("");
-                  setNewTermDays("");
-                } catch (error) {
-                  window.alert(error instanceof Error ? error.message : t("repoForm.alert.saveFailed"));
-                } finally {
-                  setCreating(false);
-                }
-              }}
-            >
-              {t("common.save")}
-            </button>
-          </div>
-        </div>
-      ) : null}
     </div>
   );
+
+  const createProductPanel = createOpen ? (
+    <div className="mt-2 space-y-2 rounded-lg border border-cyan-200 bg-cyan-50/60 p-3">
+      <div className="text-xs font-medium text-slate-600">{t("repoForm.customTitle")}</div>
+      <div className="grid grid-cols-2 gap-2">
+        <input
+          value={newCode}
+          onChange={(event) => setNewCode(event.target.value.replace(/\D/g, "").slice(0, 6))}
+          className="form-input font-mono tabular-nums"
+          inputMode="numeric"
+          maxLength={6}
+          placeholder={t("repoForm.customCode")}
+        />
+        <input
+          value={newName}
+          onChange={(event) => setNewName(event.target.value)}
+          className="form-input"
+          placeholder={t("repoForm.customName")}
+        />
+        <select
+          value={newMarket}
+          onChange={(event) => setNewMarket(event.target.value === "sz" ? "sz" : "sh")}
+          className="form-input"
+        >
+          <option value="sh">{REPO_MARKET_LABEL.sh}</option>
+          <option value="sz">{REPO_MARKET_LABEL.sz}</option>
+        </select>
+        <input
+          value={newTermDays}
+          onChange={(event) => setNewTermDays(event.target.value)}
+          className="form-input"
+          inputMode="numeric"
+          placeholder={t("repoForm.customTerm")}
+        />
+      </div>
+      <div className="flex items-center justify-end gap-2">
+        <button
+          type="button"
+          className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-600 hover:bg-slate-50"
+          onClick={() => {
+            setCreateOpen(false);
+            setNewCode("");
+            setNewName("");
+            setNewTermDays("");
+          }}
+        >
+          {t("common.cancel")}
+        </button>
+        <button
+          type="button"
+          disabled={creating}
+          className="rounded-md bg-cyan-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-cyan-700 disabled:opacity-60"
+          onClick={async () => {
+            if (creating) return;
+            setCreating(true);
+            try {
+              const res = await fetch("/api/v1/repo/custom-products", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  code: newCode.trim(),
+                  name: newName.trim(),
+                  market: newMarket,
+                  termDays: newTermDays.trim(),
+                }),
+              });
+              const data = (await res.json().catch(() => null)) as
+                | { ok?: boolean; error?: string; product?: CustomRepoProductRow }
+                | null;
+              if (!res.ok || !data?.ok || !data.product) {
+                throw new Error(data?.error ?? t("repoForm.alert.saveFailed"));
+              }
+              const created = data.product;
+              setCustomProducts((prev) => [...prev, created]);
+              setCode(created.code);
+              setMaturityDate(estimateRepoMaturityDateKey(tradeDate, created.termDays));
+              setCreateOpen(false);
+              setNewCode("");
+              setNewName("");
+              setNewTermDays("");
+            } catch (error) {
+              window.alert(error instanceof Error ? error.message : t("repoForm.alert.saveFailed"));
+            } finally {
+              setCreating(false);
+            }
+          }}
+        >
+          {t("common.save")}
+        </button>
+      </div>
+    </div>
+  ) : null;
 
   return (
     <>
@@ -656,6 +652,28 @@ export const RepoEntryFields = forwardRef<RepoEntryFieldsHandle, Props>(function
           />
         </div>
         {codeField}
+        {productNameField}
+      </div>
+
+      {createProductPanel}
+
+      {/* 成交年化 / 手续费率 / 手续费 一行，借出金额 / 到期日 一行（2026-12-14 用户）。 */}
+      <div className={`grid grid-cols-1 gap-3 sm:grid-cols-3 ${editing?.settled ? "pointer-events-none opacity-60" : ""}`}>
+        <div className="space-y-1">
+          <div className="form-label">{t("repoForm.annualRate")} %</div>
+          <CalcInput value={annualRate} onChange={setAnnualRate} placeholder="0.000" label={t("repoForm.annualRate")} precision={3} />
+        </div>
+        {/* 手续费率是品种属性（交易所按期限分档），只读展示；实际手续费在同一行可改。 */}
+        <div className="space-y-1">
+          <div className="form-label">{t("repoShell.colFeeRate")}</div>
+          <div className="form-input flex items-center bg-slate-50 tabular-nums text-slate-600">
+            {product ? feeRateText : "-"}
+          </div>
+        </div>
+        <div className="space-y-1">
+          <div className="form-label">{t("txForm.fee")}</div>
+          <CalcInput value={fee} onChange={setFee} placeholder={formatAmountDraft(feeEstimate)} label={t("txForm.fee")} precision={2} />
+        </div>
       </div>
 
       <div className={`grid grid-cols-1 gap-3 sm:grid-cols-2 ${editing?.settled ? "pointer-events-none opacity-60" : ""}`}>
@@ -666,27 +684,11 @@ export const RepoEntryFields = forwardRef<RepoEntryFieldsHandle, Props>(function
             <div className="text-[11px] text-amber-600">
               {t("repoForm.amountStepHint", { step: formatMoney(product.stepAmount) })}
             </div>
-          ) : (
-            <div className="text-[11px] text-slate-400">
-              {t("repoForm.amountHint", { code: product?.code ?? "", min: formatMoney(product?.minAmount ?? 0) })}
-            </div>
-          )}
+          ) : null}
         </div>
-        <div className="space-y-1">
-          <div className="form-label">{t("repoForm.annualRate")} %</div>
-          <CalcInput value={annualRate} onChange={setAnnualRate} placeholder="0.000" label={t("repoForm.annualRate")} precision={3} />
-        </div>
-      </div>
-
-      <div className={`grid grid-cols-1 gap-3 sm:grid-cols-2 ${editing?.settled ? "pointer-events-none opacity-60" : ""}`}>
         <div className="space-y-1">
           <div className="form-label">{t("repoForm.maturityDate")}</div>
           <DateStepper value={maturityDate} onChange={setMaturityDate} disabled={Boolean(editing?.settled)} />
-          <div className="text-[11px] text-slate-400">{t("repoForm.autoRedeemHint")}</div>
-        </div>
-        <div className="space-y-1">
-          <div className="form-label">{t("txForm.fee")}</div>
-          <CalcInput value={fee} onChange={setFee} placeholder={formatAmountDraft(feeEstimate)} label={t("txForm.fee")} precision={2} />
         </div>
       </div>
 
