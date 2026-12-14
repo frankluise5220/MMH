@@ -14,6 +14,7 @@ import { getFundFeeRate, getFundFeeRateByDate } from "@/lib/fund/feeRate";
 import { getFundNav, refreshFundNavCacheRanges } from "@/lib/fund/navCache";
 import { resolveFundName } from "@/lib/fund/fundProfile";
 import { calculateConfirmedBuyUnits } from "@/lib/fund/refund-link";
+import { fundFeeFromRatePercent } from "@/lib/fund/fee-calculation";
 import { createFundTransactionWithCashFlows, type FundCashFlowInput } from "@/lib/fund/transactions";
 import { normalizeFundUnitsDecimals, roundFundUnits } from "@/lib/fund/unit-precision-core";
 import { recalcFundPositions } from "@/lib/fund/recalcPosition";
@@ -985,7 +986,7 @@ async function enrichImportItem(
     }
 
     if (fee == null && feeRateInput != null) {
-      fee = Number((amount * (feeRateInput / 100)).toFixed(2));
+      fee = fundFeeFromRatePercent(amount, feeRateInput);
       calculatedFields.add("fee");
     } else if (fee == null) {
       const feeType = subtype === "redeem" ? "redeem" : "buy";
@@ -1006,7 +1007,7 @@ async function enrichImportItem(
       feeRate = feeRateRaw || 0;
       calculatedFields.add("feeRate");
       if (feeRate > 0 && (subtype === "buy" || subtype === "redeem")) {
-        fee = Number((amount * (feeRate / 100)).toFixed(2));
+        fee = fundFeeFromRatePercent(amount, feeRate);
         calculatedFields.add("fee");
       }
     } else {
@@ -1077,7 +1078,7 @@ async function enrichImportItem(
       amount = Number((units * nav).toFixed(2));
       // 手续费在这之前按旧金额（0）算过，这里按新金额补算；账单/用户给的手续费不动。
       if (!feeProvided && feeRate != null && feeRate > 0) {
-        fee = Number((amount * (feeRate / 100)).toFixed(2));
+        fee = fundFeeFromRatePercent(amount, feeRate);
         calculatedFields.add("fee");
       }
     }

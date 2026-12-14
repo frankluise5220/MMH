@@ -34,6 +34,7 @@ import { addTradingDaysUtc, countTradingDaysUtc, todayDateLocalYmd } from "@/lib
 import { findLinkedEntries, type RefundLinkableEntry } from "@/lib/fund/refund-link";
 import { formatFundUnitsValue, resolveQuantityDecimals, roundFundUnits } from "@/lib/fund/unit-precision-core";
 import { MONEY_FUND_NAV } from "@/lib/fund/moneyFund";
+import { fundFeeFromRatePercent, fundNetArrivalAmount } from "@/lib/fund/fee-calculation";
 import { isDepositAccount } from "@/lib/account-kind-utils";
 import { formatAmountDraft } from "@/lib/format";
 import {
@@ -2403,7 +2404,7 @@ export function InvestmentFormModal({
       ? grossRedeemN
       : confirmedAmountN;
     const calculatedFeeN = feeBaseAmount > 0 && feeRateN > 0 && showFeeFor(subtype, productType)
-      ? feeBaseAmount * feeRateN / 100
+      ? fundFeeFromRatePercent(feeBaseAmount, feeRateN)
       : 0;
     const shouldDeriveFeeFromRate = hasFeeRateRawOption || (mode === "create" && !feeEdited);
     const effectiveFeeN = hasFeeRawOption && !hasFeeRateRawOption
@@ -2530,7 +2531,7 @@ export function InvestmentFormModal({
     const recalculateFeeFromRate = options?.recalculateFeeFromRate ?? (options?.feeRaw === undefined && shouldRecalculateFeeFromRateForTerms(redeemTerms));
     const grossAmountN = unitsN * navN;
     const feeN = recalculateFeeFromRate
-      ? grossAmountN * Math.max(0, p(options?.feeRateRaw ?? redeemTerms.feeRate)) / 100
+      ? fundFeeFromRatePercent(grossAmountN, Math.max(0, p(options?.feeRateRaw ?? redeemTerms.feeRate)))
       : Math.max(0, p(options?.feeRaw ?? redeemTerms.fee));
 
     if (recalculateFeeFromRate) {
@@ -2540,7 +2541,7 @@ export function InvestmentFormModal({
     }
 
     const nextAmountText = grossAmountN.toFixed(2);
-    const nextArrivalAmountText = Math.max(0, grossAmountN - feeN).toFixed(2);
+    const nextArrivalAmountText = fundNetArrivalAmount(grossAmountN, feeN).toFixed(2);
     amountEditedRef.current = false;
     setAmount(prev => prev === nextAmountText ? prev : nextAmountText);
     setArrivalAmount(prev => prev === nextArrivalAmountText ? prev : nextArrivalAmountText);
@@ -2671,7 +2672,7 @@ export function InvestmentFormModal({
 
     if (feeChanged && isRedeemLike(subtype)) {
       const gross = redeemGrossAmount > 0 ? redeemGrossAmount : p(amount);
-      if (gross > 0) setArrivalAmount(Math.max(0, gross - p(nextFee)).toFixed(2));
+      if (gross > 0) setArrivalAmount(fundNetArrivalAmount(gross, p(nextFee)).toFixed(2));
     }
   }
 

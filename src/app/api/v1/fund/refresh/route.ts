@@ -7,6 +7,7 @@ import { isWithinRecentTradingDaysUtc, todayDateBusinessYmd } from "@/lib/date-u
 import { fundConfirmDate, getFundConfirmDays } from "@/lib/fund/confirmDays";
 import { getFundNav, getFundNavFromCacheOnly, refreshHeldFundLatestNavs } from "@/lib/fund/navCache";
 import { getFundFeeRateByDate } from "@/lib/fund/feeRate";
+import { fundFeeFromRatePercent, fundFeeRateFraction } from "@/lib/fund/fee-calculation";
 import { getAccountFundUnitsDecimals, roundFundUnits } from "@/lib/fund/unit-precision";
 import { calculateConfirmedBuyUnits } from "@/lib/fund/refund-link";
 import { ensureFundTransactionCashFlowLinks } from "@/lib/fund/transactions";
@@ -137,13 +138,13 @@ export async function POST(req: NextRequest) {
           ? "redeem"
           : "buy";
         const feeRateRaw = await getFundFeeRateByDate(accountId, entry.fundCode, actualConfirmDate, feeType);
-        const feeRate = feeRateRaw / 100;
+        const feeRate = fundFeeRateFraction(feeRateRaw);
 
         const amount = Math.abs(toNum(entry.grossAmount));
         const isBuyEntry = entry.fundSubtype === FundSubtype.buy;
         const refundAmount = isBuyEntry ? refundAmountOf(entry) : 0;
         const confirmedAmount = isBuyEntry ? Math.max(0, amount - refundAmount) : amount;
-        const fee = confirmedAmount * feeRate;
+        const fee = fundFeeFromRatePercent(confirmedAmount, feeRateRaw);
 
         let units: number | null = null;
         if (entry.fundSubtype === FundSubtype.redeem || entry.fundSubtype === FundSubtype.switch_out) {

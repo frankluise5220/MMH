@@ -3,6 +3,7 @@
 import { FundSubtype } from "@prisma/client";
 import { fundArrivalDate, resolveFundDates } from "@/lib/fund/confirmDays";
 import { getFundFeeRateByDate } from "@/lib/fund/feeRate";
+import { fundFeeFromRatePercent, fundFeeRateFraction } from "@/lib/fund/fee-calculation";
 import { getAccountFundUnitsDecimals, roundFundUnits } from "@/lib/fund/unit-precision";
 import { calculateConfirmedBuyUnits } from "@/lib/fund/refund-link";
 import { ensureFundTransactionCashFlowLinks, findFundTransactionForEntryId } from "@/lib/fund/transactions";
@@ -52,13 +53,13 @@ export async function fillFundNavFromCache(formData: FormData) {
     const arrivalDate = new Date(Date.UTC(parseInt(arrivalDateStr.slice(0, 4)), parseInt(arrivalDateStr.slice(5, 7)) - 1, parseInt(arrivalDateStr.slice(8, 10))));
     const feeType = isRedeemFill ? "redeem" : "buy";
     const feeRateRaw = await getFundFeeRateByDate(investmentAccId, fundTransaction.fundCode, navDate, feeType);
-    const feeRate = feeRateRaw / 100;
+    const feeRate = fundFeeRateFraction(feeRateRaw);
     const fundUnitsDecimals = await getAccountFundUnitsDecimals(investmentAccId);
     const refundAmount = fundTransaction.fundSubtype === FundSubtype.buy ? Math.abs(toNumber(fundTransaction.refundAmount)) : 0;
     const confirmedAmount = fundTransaction.fundSubtype === FundSubtype.buy
       ? Math.max(0, amount - refundAmount)
       : amount;
-    const fee = confirmedAmount * feeRate;
+    const fee = fundFeeFromRatePercent(confirmedAmount, feeRateRaw);
     const units = isRedeemFill
       ? (nav * (1 - feeRate) > 0 ? roundFundUnits(amount / (nav * (1 - feeRate)), fundUnitsDecimals) : null)
       : calculateConfirmedBuyUnits({

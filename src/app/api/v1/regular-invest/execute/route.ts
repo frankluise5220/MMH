@@ -6,6 +6,7 @@ import { recalcFundPositions } from "@/lib/fund/recalcPosition";
 import { recalcAndSaveAccountBalance } from "@/lib/server/account-balance";
 import { fundArrivalDate, fundConfirmDate, getFundDateContext } from "@/lib/fund/confirmDays";
 import { getFundFeeRate, getFundFeeRateByDate } from "@/lib/fund/feeRate";
+import { fundFeeFromRatePercent } from "@/lib/fund/fee-calculation";
 import { normalizeFundDisplayName, resolveFundName } from "@/lib/fund/fundProfile";
 import { createFundTransactionWithCashFlows } from "@/lib/fund/transactions";
 import { getFundNavFromCacheOnly } from "@/lib/fund/navCache";
@@ -338,8 +339,7 @@ export async function POST(req: NextRequest) {
     if (feeRateRaw === 0) {
       feeRateRaw = await getFundFeeRate(plan.accountId, plan.fundCode, "buy");
     }
-    const feeRate = feeRateRaw / 100;
-    const feeAmountNumber = feeRate > 0 ? amountNum * feeRate : 0;
+    const feeAmountNumber = fundFeeFromRatePercent(amountNum, feeRateRaw);
     const feeAmount = feeAmountNumber > 0 ? new Prisma.Decimal(feeAmountNumber) : null;
     let fundNav: number | null = null;
     let fundUnits: number | null = null;
