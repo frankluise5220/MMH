@@ -8,6 +8,7 @@ import { createFundTransactionWithCashFlows } from "@/lib/fund/transactions";
 import { recalcAndSaveAccountBalance } from "@/lib/server/account-balance";
 import { fundArrivalDate, fundConfirmDate, getFundDateContext } from "@/lib/fund/confirmDays";
 import { getFundFeeRate, getFundFeeRateByDate } from "@/lib/fund/feeRate";
+import { fundFeeFromRatePercent, fundFeeRateFraction } from "@/lib/fund/fee-calculation";
 import { formatDateUtc, businessDayStartUtc, todayDateBusinessYmd } from "@/lib/date-utils";
 import { logger } from "@/lib/logger";
 import { getHouseholdScope } from "@/lib/server/household-scope";
@@ -472,12 +473,12 @@ async function executeAutoExecuteRound(householdId: string, now: Date): Promise<
       if (rate === 0) {
         rate = await getFundFeeRate(acctId, code, "buy");
       }
-      feeRateMap.set(key, rate / 100);
+      feeRateMap.set(key, rate);
     }
     for (const e of execs) {
-      const fr = feeRateMap.get(feeRateKey(e)) ?? 0;
-      e.feeRate = fr;
-      e.feeAmount = fr > 0 ? e.amountNum * fr : 0;
+      const ratePercent = feeRateMap.get(feeRateKey(e)) ?? 0;
+      e.feeRate = fundFeeRateFraction(ratePercent);
+      e.feeAmount = fundFeeFromRatePercent(e.amountNum, ratePercent);
     }
 
     // ONE transaction: create all records + update all plans

@@ -5,6 +5,7 @@ import { recalcFundPositions } from "@/lib/fund/recalcPosition";
 import { isWithinRecentTradingDaysUtc, todayDateBusinessYmd } from "@/lib/date-utils";
 import { getFundNav, getLatestFundNav, refreshLatestFundNav, setFundNav } from "@/lib/fund/navCache";
 import { getFundFeeRateByDate } from "@/lib/fund/feeRate";
+import { fundFeeFromRatePercent, fundFeeRateFraction } from "@/lib/fund/fee-calculation";
 import { resolveFundDates } from "@/lib/fund/confirmDays";
 import { getAccountFundUnitsDecimals, roundFundUnits } from "@/lib/fund/unit-precision";
 import { calculateConfirmedBuyUnits } from "@/lib/fund/refund-link";
@@ -314,12 +315,12 @@ export async function POST(req: NextRequest) {
     // Query the fee rate from the fee-rate store (by confirm date)
     const feeType = (fundTransaction.fundSubtype === "redeem" || fundTransaction.fundSubtype === "switch_out") ? "redeem" : "buy";
     const feeRateRaw = await getFundFeeRateByDate(accountId, fundCode, confirmDateObj, feeType);
-    const feeRate = feeRateRaw / 100;
+    const feeRate = fundFeeRateFraction(feeRateRaw);
     const fundUnitsDecimals = await getAccountFundUnitsDecimals(accountId);
     const refundAmount = fundTransaction.fundSubtype === "buy" ? Math.abs(toNum(fundTransaction.refundAmount)) : 0;
     const confirmedAmount = fundTransaction.fundSubtype === "buy" ? Math.max(0, amount - refundAmount) : amount;
     const userFee = body.fee != null && String(body.fee).trim() !== "" ? parseFloat(String(body.fee)) : null;
-    const fee = userFee != null && Number.isFinite(userFee) ? Math.max(0, userFee) : confirmedAmount * feeRate;
+    const fee = userFee != null && Number.isFinite(userFee) ? Math.max(0, userFee) : fundFeeFromRatePercent(confirmedAmount, feeRateRaw);
     let units: number | null = null;
     if (fundTransaction.fundSubtype === "redeem" || fundTransaction.fundSubtype === "switch_out") {
       const divisor = nav * (1 - feeRate);

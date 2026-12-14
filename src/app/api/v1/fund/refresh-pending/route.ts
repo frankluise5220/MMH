@@ -5,6 +5,7 @@ import { getHouseholdScope } from "@/lib/server/household-scope";
 import { toNumber } from "@/lib/date-utils";
 import { fundConfirmDate, getFundConfirmDays } from "@/lib/fund/confirmDays";
 import { getFundFeeRateByDate } from "@/lib/fund/feeRate";
+import { fundFeeFromRatePercent } from "@/lib/fund/fee-calculation";
 import { getFundNav, refreshHeldFundLatestNavs } from "@/lib/fund/navCache";
 import { calculateConfirmedBuyUnits } from "@/lib/fund/refund-link";
 import { normalizeFundUnitsDecimals, roundFundUnits } from "@/lib/fund/unit-precision";
@@ -137,7 +138,7 @@ export async function POST() {
         const confirmedAmount = Math.max(0, grossAmount - refundAmount);
         const fee = row.fee != null
           ? Math.max(0, toNumber(row.fee))
-          : Math.max(0, confirmedAmount * ((await getFundFeeRateByDate(fundAccountId, row.fundCode, confirmDate, "buy")) / 100));
+          : fundFeeFromRatePercent(confirmedAmount, await getFundFeeRateByDate(fundAccountId, row.fundCode, confirmDate, "buy"));
         const fundUnitsDecimals = normalizeFundUnitsDecimals(account.fundUnitsDecimals);
         const units = calculateConfirmedBuyUnits({
           grossAmount,

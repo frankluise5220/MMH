@@ -9,6 +9,7 @@ import { recalcFundPositions } from "@/lib/fund/recalcPosition";
 import { recalcPreciousMetalPositions } from "@/lib/metal/recalcPosition";
 import { recalcAndSaveAccountBalance } from "@/lib/server/account-balance";
 import { getFundFeeRateByDate, setFundFeeRateByDate } from "@/lib/fund/feeRate";
+import { fundFeeFromRatePercent, fundNetArrivalAmount } from "@/lib/fund/fee-calculation";
 import { findFundTransactionForEntryId, syncFundTransactionsFromTxRecords } from "@/lib/fund/transactions";
 import { allocateBuyFailedRefunds, calculateConfirmedBuyUnits } from "@/lib/fund/refund-link";
 import { getAccountFundUnitsDecimals, roundFundUnits } from "@/lib/fund/unit-precision";
@@ -1061,7 +1062,7 @@ export async function POST(req: NextRequest) {
           const finalFee = requestedFee !== undefined
             ? requestedFee
             : requestedFeeRate != null && feeBaseAmount > 0
-              ? Number((feeBaseAmount * requestedFeeRate / 100).toFixed(2))
+              ? fundFeeFromRatePercent(feeBaseAmount, requestedFeeRate)
               : undefined;
           const fundTransactionData: Record<string, unknown> = {};
           if (item.cashAccountId !== undefined || item.fundAccountId !== undefined) {
@@ -1090,8 +1091,7 @@ export async function POST(req: NextRequest) {
             }
           }
           if (cashReceiptLike && finalFee !== undefined && nav > 0 && units > 0) {
-            const nextArrivalAmount = Math.max(0, nav * units - (finalFee ?? 0));
-            const arrivalAmount = Number(nextArrivalAmount.toFixed(2));
+            const arrivalAmount = fundNetArrivalAmount(nav * units, finalFee ?? 0);
             fundTransactionData.arrivalAmount = arrivalAmount;
             data.fundArrivalAmount = arrivalAmount;
             data.amount = arrivalAmount;
@@ -1253,7 +1253,6 @@ export async function POST(req: NextRequest) {
           if (!investIdForFee) continue;
           const feeEffectiveDate = r.fundConfirmDate ?? r.date;
           const feeRateRaw = await getFundFeeRateByDate(investIdForFee, r.fundCode, feeEffectiveDate, "buy");
-          const feeRate = feeRateRaw / 100;
           const amountAbs = Math.abs(Number(r.amount));
           const related = await prisma.txRecord.findMany({
             where: {
@@ -1302,7 +1301,7 @@ export async function POST(req: NextRequest) {
           const confirmedAmount = Math.max(0, amountAbs - refundAmount);
           const fee = fundFeeTouchedIds.has(r.id)
             ? Math.max(0, Number(r.fundFee ?? 0))
-            : Number((confirmedAmount * feeRate).toFixed(2));
+            : fundFeeFromRatePercent(confirmedAmount, feeRateRaw);
           const nav = Number(r.fundNav);
           const fundUnitsDecimals = await getAccountFundUnitsDecimals(investIdForFee);
           const units = calculateConfirmedBuyUnits({
@@ -1332,8 +1331,8 @@ export async function POST(req: NextRequest) {
           const grossAmount = nav * units;
           const fee = fundFeeTouchedIds.has(r.id)
             ? Math.max(0, Number(r.fundFee ?? 0))
-            : Number((grossAmount * (await getFundFeeRateByDate(investIdForFee, r.fundCode, r.fundConfirmDate ?? r.createdAt, "redeem")) / 100).toFixed(2));
-          const arrivalAmount = Number(Math.max(0, grossAmount - fee).toFixed(2));
+            : fundFeeFromRatePercent(grossAmount, await getFundFeeRateByDate(investIdForFee, r.fundCode, r.fundConfirmDate ?? r.createdAt, "redeem"));
+          const arrivalAmount = fundNetArrivalAmount(grossAmount, fee);
           await prisma.txRecord.update({
             where: { id: r.id },
             data: { fundFee: fee, fundArrivalAmount: arrivalAmount, amount: arrivalAmount },
