@@ -823,6 +823,12 @@ if (skipPackage) {
 
 const desktopVersion = String(JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version || "").trim();
 const releaseShape = detectWinReleaseShape({ root, version: desktopVersion });
+// electron-builder 把项目 package.json 原样写进 app.asar，但 electron-updater
+// 用严格 semver 解析 app.getVersion()（0.2.00 会直接抛 ERR_UPDATER_INVALID_VERSION，
+// 主进程启动即崩溃）。在打包时用 extraMetadata 把 asar 内的 version 规范化成 0.2.0；
+// 安装包/更新清单的版本号与运行时 .mmh-version 仍按项目版本原样（0.2.00 / 0.2.0）。
+const builderAppVersion = electronBuilderVersion(desktopVersion);
+const builderVersionArgs = [`--config.extraMetadata.version=${builderAppVersion}`];
 const needsInstaller = releaseShape.variant === "installer";
 step(
   "release shape: " +
@@ -852,7 +858,7 @@ if (needsInstaller) {
 // runtime, so we pack --dir first, restore node_modules into the unpacked
 // app, then build the NSIS installer from the prepackaged directory.
 step("electron-builder pack (dir, x64)");
-run("npx", ["electron-builder", "--win", "--dir", "--x64"], packageEnv());
+run("npx", ["electron-builder", "--win", "--dir", "--x64", ...builderVersionArgs], packageEnv());
 
 const unpackedDir = path.join(distDir, "win-unpacked");
 const unpackedAppDir = path.join(unpackedDir, "resources", "app");
@@ -899,13 +905,13 @@ fs.writeFileSync(
 
 if (needsInstaller) {
   step("electron-builder nsis (prepackaged)");
-  run("npx", ["electron-builder", "--win", "nsis", "--x64", "--prepackaged", toArgvPath(unpackedDir)], packageEnv());
+  run("npx", ["electron-builder", "--win", "nsis", "--x64", "--prepackaged", toArgvPath(unpackedDir), ...builderVersionArgs], packageEnv());
 
   // electron-builder 会把 0.2.00 规范化成 0.2.0 生成 exe/blockmap 并写进 latest.yml。
   // 资产文件名要跟随项目版本号（mmh-win-setup-v0.2.00-x64.exe），latest.yml 的版本号
   // 则必须保持规范化形式供 electron-updater 按严格 semver 解析 —— 改名文件并只改写
   // latest.yml 里的文件名引用。
-  const builtExe = installerExeName(electronBuilderVersion(desktopVersion));
+  const builtExe = installerExeName(builderAppVersion);
   const expectedExe = installerExeName(desktopVersion);
   if (builtExe !== expectedExe) {
     step(`rename installer artifacts (${builtExe} -> ${expectedExe})`);

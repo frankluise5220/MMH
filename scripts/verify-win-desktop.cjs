@@ -543,11 +543,13 @@ expect(
   );
   expect(
     buildScript.includes("electronBuilderVersion(desktopVersion)") &&
+      buildScript.includes("--config.extraMetadata.version=") &&
+      /electron-builder", "--win", "--dir", "--x64", \.\.\.builderVersionArgs/.test(buildScript) &&
       buildScript.includes("split(builtExe).join(expectedExe)") &&
       uploadScript.includes("compareVersions(seen, version)") &&
       uploadScript.includes("compareVersions(onlineVersion, version)") &&
       draftReadyScript.includes("compareVersions(seen, version)"),
-    "Windows build/upload/draft checks must bridge electron-builder's normalized latest.yml version to the raw release version.",
+    "Windows build/upload/draft checks must bridge electron-builder's normalized latest.yml version to the raw release version, and write a strict-semver app version into app.asar for electron-updater.",
   );
 }
 
