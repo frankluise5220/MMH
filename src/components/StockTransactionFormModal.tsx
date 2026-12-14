@@ -1222,6 +1222,9 @@ export function StockTransactionFormModal({
                   maturityDate: string | null;
                   clearedDate: string | null;
                   fee: number | null;
+                  /** 借出时的本金（不含手续费）。 */
+                  lentPrincipal?: number | null;
+                  principal?: number | null;
                 }>;
               };
             }
@@ -1238,6 +1241,9 @@ export function StockTransactionFormModal({
                 tradeDate: lot.startDate ?? prev.tradeDate,
                 maturityDate: lot.maturityDate ?? prev.maturityDate,
                 fee: lot.fee,
+                // 借出金额按存单上的本金回填：明细行金额是「本金 + 手续费」，
+                // 拿它当本金保存会把手续费再加一次，每改一次条款本金就涨一点。
+                principal: Math.abs(Number(lot.lentPrincipal ?? lot.principal ?? 0)) || prev.principal,
                 settled: Boolean(lot.clearedDate) || prev.settled,
                 note: stripRepoNotePrefix(detail.note ?? "", lot.name),
               }
