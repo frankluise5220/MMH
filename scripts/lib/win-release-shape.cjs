@@ -70,6 +70,20 @@ function installerExeName(version) {
 }
 
 /**
+ * electron-builder 读 package.json 后会用 semver.clean 规范化版本号（0.2.00 -> 0.2.0），
+ * 它写出的 `latest.yml` 的 version 由 electron-updater 按严格 semver 解析，必须保持规范化
+ * 形式；但发布资产文件名仍沿用项目版本号原样（mmh-win-setup-v0.2.00-x64.exe）。
+ * 构建脚本据此找回 electron-builder 的产物并改名，同时改写 latest.yml 里的文件名。
+ */
+function electronBuilderVersion(version) {
+  const parsed = parseVersion(version);
+  if (!parsed) {
+    throw new Error(`win-release-shape: invalid version "${version}"`);
+  }
+  return `${parsed[0]}.${parsed[1]}.${parsed[2]}`;
+}
+
+/**
  * 某形态下需要构建/上传的文件（顺序与旧版五件套一致，便于测试通道和公开源保持同一批）。
  * 小包始终都在（包括整十版本，0.1.80+ 客户端照常走文件级更新）。
  */
@@ -241,6 +255,7 @@ module.exports = {
   electronSpecOf,
   payloadZipName,
   installerExeName,
+  electronBuilderVersion,
   filesForRelease,
   primaryArtifactName,
   resolveWinReleaseShape,

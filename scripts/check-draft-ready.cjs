@@ -24,6 +24,7 @@ const path = require("path");
 const { execFileSync } = require("child_process");
 const {
   detectWinReleaseShape,
+  compareVersions,
   installerExeName,
   payloadZipName,
 } = require("./lib/win-release-shape.cjs");
@@ -221,7 +222,8 @@ function checkWindowsChannel() {
     fail("latest.yml 没有 version");
     return;
   }
-  if (seen === version) ok("latest.yml", `version=${seen}  ${testUrl}`);
+  // latest.yml 的 version 由 electron-builder 规范化（0.2.00 -> 0.2.0），按版本数值比较
+  if (compareVersions(seen, version) === 0) ok("latest.yml", `version=${seen}  ${testUrl}`);
   else fail("latest.yml 不是当版", `远端 ${seen}，本地 ${version}（先 npm run test:win:upload）`);
 }
 
