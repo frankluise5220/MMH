@@ -1624,6 +1624,9 @@ export function DetailViewClient({
             fundProductType: entryFundProductType ?? undefined,
             // 逆回购借出行的存单标识：编辑时分流到逆回购窗口并回填条款。
             bondInstrumentKind: e.bondInstrumentKind ?? null,
+            // 存单 id：逆回购窗按它去 `/repo/overview` 取条款（年化/期限/手续费），
+            // 缺了就只能拿到明细行上的金额与日期，保存时会把年化写成空。
+            bondTransactionId: e.bondTransactionId ?? null,
             bondRedeemed: Boolean(e.bondRedeemed),
             bondTermDays: e.bondTermDays != null ? toNumber(e.bondTermDays) : null,
             bondMaturityDate: e.bondMaturityDate ?? null,
