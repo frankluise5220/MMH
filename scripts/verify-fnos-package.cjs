@@ -88,8 +88,8 @@ function normalizeFnosVersion(value) {
     .replace(/^refs\/tags\//, "")
     .replace(/^v(?=\d)/, "")
     .replace(/-fnos(?:$|[.-].*)?$/, "");
-  if (!/^0\.1\.\d+$/.test(normalized)) {
-    failures.push(`FNOS_PACKAGE_VERSION must use 0.1.x format, got ${normalized}.`);
+  if (!/^\d+\.\d+\.\d+$/.test(normalized)) {
+    failures.push(`FNOS_PACKAGE_VERSION must use x.y.z format, got ${normalized}.`);
     return "0.1.0";
   }
   return normalized;
@@ -350,7 +350,7 @@ expect(/FNOS_NODE_TARBALL/.test(buildScript), "fnOS package build must require a
 expect(/FNOS_TARGET_ARCH/.test(buildScript), "fnOS package build must accept FNOS_TARGET_ARCH for multi-architecture releases.");
 expect(/normalizeFnosTarget/.test(buildScript), "fnOS package build must normalize x86 and arm64 targets.");
 expect(/normalizeFnosVersion/.test(buildScript), "fnOS package build must normalize Release tags into package versions.");
-expect(buildScript.includes("^0\\.1\\.\\d+$"), "fnOS package build must enforce the unified 0.1.x version format.");
+expect(buildScript.includes("^\\d+\\.\\d+\\.\\d+$"), "fnOS package build must enforce the unified x.y.z version format.");
 expect(/os_min_version=\$\{osMinVersion\}/.test(buildScript), "fnOS manifest must include os_min_version for official submission.");
 expect(/function toSingleLineText\(value\)/.test(buildScript), "fnOS package build must normalize release notes into single-line manifest text.");
 expect(/const manifestChangelog = toSingleLineText\(packageManifestNotes\);/.test(buildScript), "fnOS package build must use only the short plain-text mmhFnosManifestChangelog for the single-line App Center changelog.");

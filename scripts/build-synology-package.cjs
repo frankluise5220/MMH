@@ -80,8 +80,8 @@ if (!/^([1-9][0-9]{0,4})$/.test(adminPort) || Number(adminPort) > 65535) {
 function normalizeVersion(value) {
   const raw = String(value || "").trim();
   const normalized = raw.replace(/^refs\/tags\//, "").replace(/^v(?=\d)/, "").replace(/-synology(?:$|[.-].*)?$/, "");
-  if (!/^0\.1\.\d+$/.test(normalized)) {
-    throw new Error(`SYNOLOGY_PACKAGE_VERSION must use 0.1.x format, got ${normalized || "(empty)"}.`);
+  if (!/^\d+\.\d+\.\d+$/.test(normalized)) {
+    throw new Error(`SYNOLOGY_PACKAGE_VERSION must use x.y.z format, got ${normalized || "(empty)"}.`);
   }
   return normalized;
 }

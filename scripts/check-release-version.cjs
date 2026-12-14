@@ -4,6 +4,12 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 const storeChangelog = require("./store-changelog.cjs");
+const {
+  compareVersions,
+  fnosFpkAssetName,
+  isReleaseVersion,
+  parseVersion,
+} = require("./lib/release-version.cjs");
 
 const root = path.resolve(__dirname, "..");
 const failures = [];
@@ -27,13 +33,6 @@ function findMmhApp(payload, key) {
 
 // 2026-11-18 起公开 Release 只发布轻量变体（external-node），见 bump-release-version.cjs。
 // 按版本切换：0.1.86 及更早的清单仍指向 bundled（无后缀），否则复验历史发布会假红。
-const EXTERNAL_NODE_SINCE_PATCH = 87;
-function fnosFpkAssetName(version, assetSuffix) {
-  const patch = Number((/^0\.1\.(\d+)$/.exec(String(version)) || [])[1] ?? -1);
-  const variant = patch >= EXTERNAL_NODE_SINCE_PATCH ? "-external-node" : "";
-  return `mmh-fnos-v${version}-${assetSuffix}${variant}.fpk`;
-}
-
 function fnosVpsX86Url(version) {
   return `http://fnapp.floatingice.win/apps/mmh-${version}.fpk`;
 }
@@ -46,19 +45,6 @@ function fnosDownloadUrls(version) {
   };
 }
 
-function parseVersion(version) {
-  const match = /^0\.1\.(\d+)$/.exec(String(version || "").trim());
-  if (!match) return null;
-  return Number(match[1]);
-}
-
-function compareVersions(left, right) {
-  const leftPatch = parseVersion(left);
-  const rightPatch = parseVersion(right);
-  if (leftPatch === null || rightPatch === null) return 0;
-  return leftPatch - rightPatch;
-}
-
 function getFndepotRelease(payload, version) {
   return payload.apps?.mmh?.releases?.[version];
 }
@@ -69,7 +55,7 @@ const releaseNotes = String(pkg.mmhReleaseNotes || "").trim();
 const manifestChangelog = String(pkg.mmhFnosManifestChangelog || "").trim();
 const downloadUrls = fnosDownloadUrls(version);
 
-expect(/^0\.1\.\d+$/.test(version), `package.json version must use 0.1.x format, got ${version || "(empty)"}.`);
+expect(/^\d+\.\d+\.\d+$/.test(version), `package.json version must use x.y.z format, got ${version || "(empty)"}.`);
 expect(releaseNotes.length > 0, "package.json must include non-empty mmhReleaseNotes for release/version display.");
 expect(manifestChangelog.length > 0, "package.json must include non-empty mmhFnosManifestChangelog for fnOS App Center version notes.");
 expect(manifestChangelog.length <= 600, "package.json mmhFnosManifestChangelog must stay short (<= 600 chars); full notes belong in mmhReleaseNotes.");
@@ -126,7 +112,7 @@ if (releaseNotesI18n !== undefined) {
 // 这里挡住两种情况：最新版本没补进列表、最近带说明的 tag 在列表里缺失。
 const historySource = read("src/lib/release-notes-history.ts");
 const historyVersions = [...historySource.matchAll(/"version":\s*"([^"]+)"/g)].map((m) => m[1]);
-const historyRegenHint = "node scripts/gen-release-history.cjs \"$(git tag --list 'v0.1.*' | wc -l)\"";
+const historyRegenHint = "node scripts/gen-release-history.cjs \"$(git tag --list 'v*' | grep -cE '^v[0-9]+\\.[0-9]+\\.[0-9]+$')\"";
 expect(historyVersions.length > 0,
   `src/lib/release-notes-history.ts must contain RELEASE_HISTORY entries; regenerate with: ${historyRegenHint}`);
 expect(historyVersions[0] === version,
@@ -137,8 +123,12 @@ for (let i = 1; i < historyVersions.length; i++) {
 }
 // 浅克隆 / 打包环境没有 tag 时跳过覆盖检查，只保留上面两条版本断言。
 try {
-  const tags = execFileSync("git", ["tag", "--list", "v0.1.*", "--sort=-v:refname"],
-    { encoding: "utf8", cwd: root }).trim().split(/\r?\n/).filter(Boolean).slice(0, 20);
+  const tags = execFileSync("git", ["tag", "--list", "v*"],
+    { encoding: "utf8", cwd: root })
+    .trim().split(/\r?\n/).map((line) => line.trim())
+    .filter((tag) => isReleaseVersion(tag))
+    .sort((left, right) => compareVersions(right, left))
+    .slice(0, 20);
   for (const tag of tags) {
     const taggedPkg = JSON.parse(execFileSync("git", ["show", `${tag}:package.json`],
       { encoding: "utf8", cwd: root }));

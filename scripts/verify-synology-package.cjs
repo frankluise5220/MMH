@@ -31,8 +31,8 @@ function normalizeVersion(value) {
     .replace(/^refs\/tags\//, "")
     .replace(/^v(?=\d)/, "")
     .replace(/-synology(?:$|[.-].*)?$/, "");
-  if (!/^0\.1\.\d+$/.test(normalized)) {
-    fail(`SYNOLOGY_PACKAGE_VERSION must use 0.1.x format, got ${normalized || "(empty)"}.`);
+  if (!/^\d+\.\d+\.\d+$/.test(normalized)) {
+    fail(`SYNOLOGY_PACKAGE_VERSION must use x.y.z format, got ${normalized || "(empty)"}.`);
   }
   return normalized;
 }

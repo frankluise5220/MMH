@@ -3,8 +3,9 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
+const { fnosFpkAssetName, parseVersion } = require("./lib/release-version.cjs");
+
 const root = path.resolve(__dirname, "..");
-const versionPattern = /^0\.1\.(\d+)$/;
 
 function readJson(file) {
   return JSON.parse(fs.readFileSync(file, "utf8"));
@@ -14,17 +15,35 @@ function writeJson(file, value) {
   fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`, "utf8");
 }
 
-function parseVersion(version) {
-  const match = versionPattern.exec(String(version || "").trim());
-  if (!match) {
-    throw new Error(`Release version must use 0.1.x format, got ${version || "(empty)"}.`);
+function requireVersion(version) {
+  const parsed = parseVersion(version);
+  if (!parsed) {
+    throw new Error(`Release version must use x.y.z format, got ${version || "(empty)"}.`);
   }
-  return Number(match[1]);
+  return parsed;
+}
+
+function requestedVersion(argv) {
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index];
+    if (token === "--version") return String(argv[index + 1] || "");
+    if (!token.startsWith("--")) return token;
+  }
+  return "";
 }
 
 function nextVersion(current) {
-  const patch = parseVersion(current);
-  return `0.1.${patch + 1}`;
+  const currentParts = requireVersion(current);
+  const requested = requestedVersion(process.argv.slice(2));
+  if (requested) {
+    const nextParts = requireVersion(requested);
+    const cmp = nextParts[0] - currentParts[0] || nextParts[1] - currentParts[1] || nextParts[2] - currentParts[2];
+    if (cmp <= 0) {
+      throw new Error(`Release version ${requested} must be newer than current ${current}.`);
+    }
+    return String(requested).trim().replace(/^v(?=\d)/, "");
+  }
+  return `${currentParts[0]}.${currentParts[1]}.${currentParts[2] + 1}`;
 }
 
 function todayDate() {
@@ -39,13 +58,6 @@ function todayDate() {
 // 资产名因此带 `-external-node` 后缀；bundled（内置 Node.js 22）退为手动兜底，
 // 不再随 Release 发布，清单里也就不能指向它。阈值保持与 check-release-version /
 // sync-fndepot-source 一致，避免三处约定漂移。
-const EXTERNAL_NODE_SINCE_PATCH = 87;
-function fnosFpkAssetName(version, assetSuffix) {
-  const patch = Number((/^0\.1\.(\d+)$/.exec(String(version)) || [])[1] ?? -1);
-  const variant = patch >= EXTERNAL_NODE_SINCE_PATCH ? "-external-node" : "";
-  return `mmh-fnos-v${version}-${assetSuffix}${variant}.fpk`;
-}
-
 function fnosVpsX86Url(version) {
   return `http://fnapp.floatingice.win/apps/mmh-${version}.fpk`;
 }

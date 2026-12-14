@@ -13,6 +13,7 @@
 const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
+const { compareVersions, isReleaseVersion } = require("./lib/release-version.cjs");
 
 const LIMIT = Number(process.argv[2] || 20);
 const OUTPUT = path.join(__dirname, "..", "src", "lib", "release-notes-history.ts");
@@ -21,9 +22,11 @@ function git(args, options = {}) {
   return execFileSync("git", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...options }).trim();
 }
 
-const tags = git(["tag", "--list", "v0.1.*", "--sort=-v:refname"])
+const tags = git(["tag", "--list", "v*"])
   .split(/\r?\n/)
-  .filter(Boolean)
+  .map((line) => line.trim())
+  .filter((tag) => isReleaseVersion(tag))
+  .sort((left, right) => compareVersions(right, left))
   .slice(0, LIMIT);
 
 // 当前版本用工作区的 package.json:发版前「先改说明、后移 tag」是正常顺序,
@@ -46,6 +49,22 @@ function redactPersonNames(text) {
 }
 
 const entries = [];
+const seenVersions = new Set();
+function pushEntry(version, source, date, prepend = false) {
+  const notes = source.mmhReleaseNotesI18n || {};
+  // 语言键统一成界面语言码（zh-CN / en-US / ja-JP），与 API 的 RELEASE_NOTES_LANGUAGES 一致；
+  // package.json 里历史上可能写 "en"，一并接受。
+  const zh = redactPersonNames(notes["zh-CN"] || "").trim();
+  const en = redactPersonNames(notes["en-US"] || notes["en"] || "").trim();
+  if (!zh && !en) return;
+  const entry = { version: String(version), date, notes: {} };
+  if (zh) entry.notes["zh-CN"] = zh;
+  if (en) entry.notes["en-US"] = en;
+  if (prepend) entries.unshift(entry);
+  else entries.push(entry);
+  seenVersions.add(String(version));
+}
+
 for (const tag of tags) {
   let pkg;
   try {
@@ -55,22 +74,22 @@ for (const tag of tags) {
   }
   const tagVersion = String(pkg.version || tag.replace(/^v/, ""));
   const source = tagVersion === String(workingPkg.version || "") ? workingPkg : pkg;
-  const notes = source.mmhReleaseNotesI18n || {};
-  // 语言键统一成界面语言码（zh-CN / en-US / ja-JP），与 API 的 RELEASE_NOTES_LANGUAGES 一致；
-  // package.json 里历史上可能写 "en"，一并接受。
-  const zh = redactPersonNames(notes["zh-CN"] || "").trim();
-  const en = redactPersonNames(notes["en-US"] || notes["en"] || "").trim();
-  if (!zh && !en) continue;
   let date = "";
   try {
     date = git(["log", "-1", "--format=%cs", tag]);
   } catch {
     date = "";
   }
-  const entry = { version: String(pkg.version || tag.replace(/^v/, "")), date, notes: {} };
-  if (zh) entry.notes["zh-CN"] = zh;
-  if (en) entry.notes["en-US"] = en;
-  entries.push(entry);
+  pushEntry(tagVersion, source, date);
+}
+
+// 发布前工作区版本可能还没有打 tag：只要 package.json 里已有新说明，也要把它作为
+// 最新一条写进「历史更新」，否则 check-release-version 的首项断言会失败。
+const workingVersion = String(workingPkg.version || "").trim();
+if (workingVersion && !seenVersions.has(workingVersion)) {
+  const now = new Date();
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  pushEntry(workingVersion, workingPkg, today, true);
 }
 
 const body = entries.map((entry) => `  ${JSON.stringify(entry, null, 2).replace(/\n/g, "\n  ")},`).join("\n");
