@@ -4781,7 +4781,7 @@ const I18N_MESSAGES = {
     "batchReplace.apply": "应用修改",
     "batchReplace.remarkPlaceholder": "输入修改内容，支持 {备注}+文字、{备注}-文字",
     "batchReplace.remarkHint": "备注支持公式：{备注}+文字 在原备注后追加，{备注}-文字 从原备注里删掉这段文字；不含 {备注} 时整体覆盖（留空清除）。",
-    "batchReplace.expressionHint": "可用 {列名} 引用本表数字列，按每行各自的值计算，如 {本金}*{手续费率}/100。可引用：{names}",
+    "batchReplace.expressionHint": "点下面的列名插入引用；算式按每行各自的值计算（如 {本金}*{手续费率}/100）。",
     "batchReplace.expressionRowError": "有 {count} 行无法按公式求值（引用的列存在空值），未修改任何记录",
     "batchReplace.expressionNeedsPerRow": "各行计算结果不同，此入口暂不支持逐行落值",
     "batchReplace.expressionShorthandHint": "批量修改不支持 *2 这类简写（各行基数不同），请写 {列名} 公式或直接填数值",

@@ -2,7 +2,7 @@
 
 import { ChevronDown, Pencil, X } from "lucide-react";
 import { createPortal } from "react-dom";
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { CalcInput, evaluateCalcInputExpression } from "@/components/CalcInput";
 import { DateStepper } from "@/components/DateStepper";
 import { useDerivedLayerZIndex } from "@/components/ModalLayer";
@@ -140,6 +140,34 @@ export function BatchReplacePopoverButton<Field extends string, Row = unknown>({
     const hasExpandedGrid = Number(behavior?.expandedGroupColumns ?? 0) >= 2;
     return Math.max(360, dropdownWidth + (hasExpandedGrid ? 56 : 0));
   }, [fieldConfig]);
+
+  /**
+   * 值输入框的引用：点完字段下拉就直接敲键盘应该落在值上。焦点留在 `<select>` 里时，
+   * 敲 `{` 只会触发它的首字母跳转，用户看到的就是「按键完全没反应」。
+   * 下拉类字段不抢焦点（会让 SmartSelect 的候选列表自己弹出来）。
+   */
+  const valueFieldRef = useRef<HTMLDivElement | null>(null);
+  const fieldKind = fieldConfig?.kind;
+  const focusValueField = useCallback(() => {
+    if (fieldKind === "select" || fieldKind === "smartSelect") return;
+    // 触屏不自动抢焦点：一点开面板就弹软键盘反而挡住弹层。
+    if (typeof window !== "undefined" && window.matchMedia("(hover: none)").matches) return;
+    window.requestAnimationFrame(() => {
+      const input = valueFieldRef.current?.querySelector("input");
+      if (!input || input.disabled || input.readOnly) return;
+      input.focus();
+      const end = input.value.length;
+      try {
+        input.setSelectionRange(end, end);
+      } catch {
+        /* date / number 控件不支持选区，光标落在末尾即可 */
+      }
+    });
+  }, [fieldKind]);
+
+  useEffect(() => {
+    if (open) focusValueField();
+  }, [open, focusValueField]);
 
   useEffect(() => {
     if (!open) {
@@ -344,58 +372,60 @@ export function BatchReplacePopoverButton<Field extends string, Row = unknown>({
                   </select>
                   <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                 </div>
-                {fieldConfig?.kind === "select" ? (
-                  <div className="relative min-w-0">
-                    <select value={value} onChange={(event) => setValue(event.target.value)} className={nativeControlClassName} style={nativeControlStyle}>
-                      {(fieldConfig.options ?? []).map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-                    </select>
-                    <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                  </div>
-                ) : fieldConfig?.kind === "smartSelect" ? (
-                  <div className="min-w-0 [&>[role=button]]:h-9 [&>[role=button]]:rounded-[8px] [&>[role=button]]:px-3 [&>[role=button]]:text-sm">
-                    <SmartSelect
-                      mode="single"
+                <div ref={valueFieldRef} className="min-w-0">
+                  {fieldConfig?.kind === "select" ? (
+                    <div className="relative min-w-0">
+                      <select value={value} onChange={(event) => setValue(event.target.value)} className={nativeControlClassName} style={nativeControlStyle}>
+                        {(fieldConfig.options ?? []).map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                      </select>
+                      <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    </div>
+                  ) : fieldConfig?.kind === "smartSelect" ? (
+                    <div className="min-w-0 [&>[role=button]]:h-9 [&>[role=button]]:rounded-[8px] [&>[role=button]]:px-3 [&>[role=button]]:text-sm">
+                      <SmartSelect
+                        mode="single"
+                        value={value}
+                        onChange={setValue}
+                        options={(fieldConfig.options ?? []).map((option) => ({
+                          id: option.value,
+                          label: option.label,
+                          subLabel: option.subLabel,
+                          title: option.title,
+                          color: option.color,
+                          isHeader: option.isHeader,
+                          isGroup: option.isGroup,
+                          parentId: option.parentId,
+                          kind: option.kind,
+                          investProductType: option.investProductType,
+                          liabilityDirection: option.liabilityDirection,
+                          institutionId: option.institutionId,
+                          currency: option.currency,
+                        } satisfies SmartSelectOption))}
+                        placeholder={fieldConfig.placeholder ?? t("txForm.selectPlaceholder")}
+                        searchable
+                        behavior={fieldConfig.smartSelectBehavior ?? { search: true }}
+                      />
+                    </div>
+                  ) : fieldConfig?.kind === "number" ? (
+                    <CalcInput
                       value={value}
                       onChange={setValue}
-                      options={(fieldConfig.options ?? []).map((option) => ({
-                        id: option.value,
-                        label: option.label,
-                        subLabel: option.subLabel,
-                        title: option.title,
-                        color: option.color,
-                        isHeader: option.isHeader,
-                        isGroup: option.isGroup,
-                        parentId: option.parentId,
-                        kind: option.kind,
-                        investProductType: option.investProductType,
-                        liabilityDirection: option.liabilityDirection,
-                        institutionId: option.institutionId,
-                        currency: option.currency,
-                      } satisfies SmartSelectOption))}
-                      placeholder={fieldConfig.placeholder ?? t("txForm.selectPlaceholder")}
-                      searchable
-                      behavior={fieldConfig.smartSelectBehavior ?? { search: true }}
+                      placeholder={fieldConfig?.placeholder ?? t("batchReplace.numberPlaceholder")}
+                      precision={fieldConfig?.precision ?? 2}
+                      allowAmountFieldReferences={fieldConfig?.allowAmountFieldReferences || expressionActive}
                     />
-                  </div>
-                ) : fieldConfig?.kind === "number" ? (
-                  <CalcInput
-                    value={value}
-                    onChange={setValue}
-                    placeholder={fieldConfig?.placeholder ?? t("batchReplace.numberPlaceholder")}
-                    precision={fieldConfig?.precision ?? 2}
-                    allowAmountFieldReferences={fieldConfig?.allowAmountFieldReferences || expressionActive}
-                  />
-                ) : fieldConfig?.kind === "date" ? (
-                  <DateStepper value={value} onChange={setValue} />
-                ) : (
-                  <input
-                    type="text"
-                    value={value}
-                    onChange={(event) => setValue(event.target.value)}
-                    placeholder={fieldConfig?.placeholder ?? t("batchReplace.valuePlaceholder")}
-                    className="form-input placeholder:text-slate-300"
-                  />
-                )}
+                  ) : fieldConfig?.kind === "date" ? (
+                    <DateStepper value={value} onChange={setValue} />
+                  ) : (
+                    <input
+                      type="text"
+                      value={value}
+                      onChange={(event) => setValue(event.target.value)}
+                      placeholder={fieldConfig?.placeholder ?? t("batchReplace.valuePlaceholder")}
+                      className="form-input placeholder:text-slate-300"
+                    />
+                  )}
+                </div>
               </div>
               {/* 字段说明放在 grid 外：grid 是 auto-fit 两列，塞进去会被挤成第三格。 */}
               {fieldConfig?.hint ? (
@@ -404,9 +434,25 @@ export function BatchReplacePopoverButton<Field extends string, Row = unknown>({
                 </p>
               ) : null}
               {expressionActive && expressionNames.length > 0 ? (
-                <p className="mt-2 rounded bg-blue-50 px-2 py-1.5 text-[11px] leading-relaxed text-blue-700">
-                  {t("batchReplace.expressionHint", { names: expressionNames.map((name) => `{${name}}`).join("、") })}
-                </p>
+                <div className="mt-2 rounded bg-blue-50 px-2 py-1.5 text-[11px] leading-relaxed text-blue-700">
+                  <p>{t("batchReplace.expressionHint")}</p>
+                  {/* 列名做成按钮：不依赖输入法能不能打出 {}，点一下就插入 {列名}。 */}
+                  <div className="mt-1.5 flex flex-wrap gap-1">
+                    {expressionNames.map((name) => (
+                      <button
+                        key={name}
+                        type="button"
+                        onClick={() => {
+                          setValue((current) => `${current}{${name}}`);
+                          focusValueField();
+                        }}
+                        className="rounded border border-blue-200 bg-white px-1.5 py-0.5 font-mono text-[11px] text-blue-700 hover:bg-blue-100"
+                      >
+                        {`{${name}}`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               ) : null}
               <div className="mt-3 flex justify-end gap-2">
                 <button type="button" onClick={() => { setOpen(false); setValue(""); }} className="h-9 rounded-[10px] border border-slate-300/70 bg-white px-3 text-sm text-slate-600 hover:bg-slate-50">{t("common.cancel")}</button>

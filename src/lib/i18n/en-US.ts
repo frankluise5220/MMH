@@ -4754,7 +4754,7 @@ const MESSAGES = {
     "batchReplace.apply": "Apply changes",
     "batchReplace.remarkPlaceholder": "Enter the new note; supports {备注}+text and {备注}-text",
     "batchReplace.remarkHint": "Notes support formulas: {备注}+text appends to the existing note, {备注}-text removes that text from it. Without {备注} the whole note is replaced (empty clears it).",
-    "batchReplace.expressionHint": "Use {column} to reference numeric columns of this table; each row is computed with its own values, e.g. {本金}*{手续费率}/100. Available: {names}",
+    "batchReplace.expressionHint": "Tap a column name below to insert a reference; each row is computed with its own values (e.g. {本金}*{手续费率}/100).",
     "batchReplace.expressionRowError": "{count} row(s) could not be evaluated (a referenced column has an empty value); nothing was changed",
     "batchReplace.expressionNeedsPerRow": "Rows evaluate to different values, but this entry does not support per-row updates yet",
     "batchReplace.expressionShorthandHint": "Shorthand like *2 is not supported in batch edit (rows have different bases); write a {column} formula or a plain number",
