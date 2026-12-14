@@ -714,7 +714,18 @@ export async function POST(req: NextRequest) {
             : Math.abs(oldN);
         const inflowAmount = Math.max(effectiveOldN, 0);
         const outflowAmount = Math.max(-effectiveOldN, 0);
-        const referenceValues = { inflow: inflowAmount, outflow: outflowAmount };
+        // 引用名来自明细行的数字事实（2026-12-14 内置公式口径）：除 {流入}/{流出} 外，
+        // {金额}、{手续费}、{份额}、{净值}、{到账金额} 也按该行现值参与计算；
+        // 该行没有这个字段（null）时引用它会整批报错，用户能立刻发现。
+        const referenceValues = {
+          inflow: inflowAmount,
+          outflow: outflowAmount,
+          金额: Math.abs(effectiveOldN),
+          手续费: existing.fundFee == null ? null : Math.abs(Number(existing.fundFee)),
+          份额: existing.fundUnits == null ? null : Math.abs(Number(existing.fundUnits)),
+          净值: existing.fundNav == null ? null : Math.abs(Number(existing.fundNav)),
+          到账金额: existing.fundArrivalAmount == null ? null : Math.abs(Number(existing.fundArrivalAmount)),
+        };
         // 「-50」是带符号的目标金额（负号＝这一笔反向），不能当成「原值 - 50」的算式——
         // 否则原值 50 时 `-50` 会算成 0，原值 100 时又变成 50，方向看起来时灵时不灵。
         // 纯数字（含前导负号）一律按目标金额读，符号就是最终符号；余下以运算符开头的写法

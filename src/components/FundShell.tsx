@@ -2607,6 +2607,12 @@ export function FundShell(props: Props) {
 
   const batchTargetIds = useMemo(() => Array.from(selectedIds).filter((id) => filteredByColumnsIdSet.has(id)), [selectedIds, filteredByColumnsIdSet]);
 
+  /** 批量公式的取数行：勾选中的明细行（引用名来自明细表的数字列）。 */
+  const batchSelectedRows = useMemo(() => {
+    const idSet = new Set(batchTargetIds);
+    return filteredByColumns.filter((entry: any) => idSet.has(String(entry?.id ?? "")));
+  }, [batchTargetIds, filteredByColumns]);
+
   /**
    * 基金明细行的现金方向（与明细「金额」列的符号无关：申购金额是正数但钱是出去的）：
    * 正 = 进本账户（赎回 / 分红 / 申购退款 / 货基收益），负 = 出（申购 / 定投 / 转换入）。
@@ -2877,8 +2883,59 @@ export function FundShell(props: Props) {
 
 
 
-  async function applyBatchDelete() {
+  /**
+   * 逐行落值（{列名} 公式各行算出的数不同时走它）：与 applyBatch 同一个端点，
+   * 服务端的联动重算（feeRate→手续费、份额/持仓重算、余额重折）原样触发。
+   */
+  async function applyBatchRows(field: FundBatchField, values: Array<{ id: string; value: string }>) {
 
+    if (values.length === 0) throw new Error(t("stockPanel.error.selectRowsFirst"));
+
+    const updates = values.map((item) => {
+
+      if (field === "fundFee") return { id: item.id, fundFee: item.value };
+
+      if (field === "feeRate") return { id: item.id, feeRate: item.value };
+
+      if (field === "amount") return { id: item.id, amount: item.value };
+
+      // 其余字段（账户 / 日期偏移 / 标签 / 备注）不会出现逐行差异，不需要到这里。
+
+      throw new Error(t("stockPanel.error.batchUpdateFailed"));
+
+    });
+
+    const res = await fetch("/api/v1/entries/batch-update", {
+
+      method: "POST",
+
+      headers: { "Content-Type": "application/json" },
+
+      body: JSON.stringify({ updates }),
+
+    });
+
+    const data = await res.json().catch(() => ({ ok: false, error: t("stockPanel.error.batchUpdateFailed") }));
+
+    if (!res.ok || !data.ok) throw new Error(data.error ?? t("stockPanel.error.batchUpdateFailed"));
+
+    setSelectedIds((prev) => {
+
+      const next = new Set(prev);
+
+      values.forEach((item) => next.delete(item.id));
+
+      return next;
+
+    });
+
+    dispatchFinanceDataChanged({ reason: "fund-batch-update" });
+
+    return t("stockPanel.updatedCount", { count: data.updatedCount ?? 0 });
+
+  }
+
+  async function applyBatchDelete() {
     const ids = batchTargetIds;
 
     if (ids.length === 0 || batchDeleting) return;
@@ -4075,7 +4132,11 @@ export function FundShell(props: Props) {
                   targetLabel={t("stockPanel.selected")}
                   buttonTitle={t("common.edit")}
                   buttonClassName="h-6 w-6 rounded border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center [&_svg]:h-3.5 [&_svg]:w-3.5"
+                  referenceColumns={detailAdvancedColumns}
+                  referenceRows={batchSelectedRows}
+                  getRowId={(entry: any) => String(entry?.id ?? "")}
                   onApply={applyBatch}
+                  onApplyRows={applyBatchRows}
                 />
 
                 <button
