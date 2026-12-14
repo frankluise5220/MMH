@@ -208,8 +208,8 @@ function normalizeFnosVersion(value) {
     .replace(/^refs\/tags\//, "")
     .replace(/^v(?=\d)/, "")
     .replace(/-fnos(?:$|[.-].*)?$/, "");
-  if (!/^0\.1\.\d+$/.test(normalized)) {
-    throw new Error(`FNOS_PACKAGE_VERSION must use 0.1.x format, got ${normalized}.`);
+  if (!/^\d+\.\d+\.\d+$/.test(normalized)) {
+    throw new Error(`FNOS_PACKAGE_VERSION must use x.y.z format, got ${normalized}.`);
   }
   return normalized;
 }

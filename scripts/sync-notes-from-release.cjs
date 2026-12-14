@@ -213,7 +213,7 @@ function deriveManifest(groups, version) {
 
 async function main() {
   const version = String(opt("version", readJson(path.join(REPO_ROOT, "package.json")).version || "")).replace(/^v/, "");
-  if (!/^0\.1\.\d+$/.test(version)) {
+  if (!/^\d+\.\d+\.\d+$/.test(version)) {
     console.error("用法：node scripts/sync-notes-from-release.cjs --version <x.y.z> [--check|--write]");
     process.exit(2);
   }
