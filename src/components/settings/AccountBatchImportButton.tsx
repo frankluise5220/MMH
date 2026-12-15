@@ -2526,6 +2526,10 @@ export function AccountBatchImportButton({
   // 导出/导入收进一枚下拉按钮，展开状态自管。
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const menuPopoverRef = useRef<HTMLDivElement | null>(null);
+  // 下拉菜单用 portal 挂到 body（账户页按钮嵌在 ADT 工具栏的 overflow-auto 容器里，
+  // absolute 菜单会被裁掉），这里记住按钮的视口位置给 fixed 定位用。
+  const [menuRect, setMenuRect] = useState<{ top: number; right: number } | null>(null);
   const [open, setOpen] = useState(false);
   const [fileName, setFileName] = useState("");
   const [parseError, setParseError] = useState("");
@@ -2543,16 +2547,27 @@ export function AccountBatchImportButton({
   useEffect(() => {
     if (!menuOpen) return;
     const onPointerDown = (event: PointerEvent) => {
-      if (menuRef.current && !menuRef.current.contains(event.target as Node)) setMenuOpen(false);
+      const target = event.target as Node;
+      // 菜单已 portal 到 body，不在 menuRef 内，必须单独排除，否则点菜单项=点外部→
+      // 先关菜单导致 onClick 里的动作不执行。
+      if (menuRef.current?.contains(target)) return;
+      if (menuPopoverRef.current?.contains(target)) return;
+      setMenuOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") setMenuOpen(false);
     };
+    // fixed 菜单不会随工具栏横向滚动 / 窗口变化移动，滚动或缩放时收起，避免定位漂移。
+    const onDismiss = () => setMenuOpen(false);
     document.addEventListener("pointerdown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("scroll", onDismiss, true);
+    window.addEventListener("resize", onDismiss);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("scroll", onDismiss, true);
+      window.removeEventListener("resize", onDismiss);
     };
   }, [menuOpen]);
 
@@ -3313,7 +3328,14 @@ export function AccountBatchImportButton({
       <div ref={menuRef} className="relative shrink-0">
         <button
           type="button"
-          onClick={() => setMenuOpen((value) => !value)}
+          onClick={() => {
+            if (!menuOpen && menuRef.current) {
+              const rect = menuRef.current.getBoundingClientRect();
+              // fixed 定位：top 贴按钮下沿，right 与按钮右沿对齐（菜单 w-36=9rem）。
+              setMenuRect({ top: rect.bottom + 4, right: window.innerWidth - rect.right });
+            }
+            setMenuOpen((value) => !value);
+          }}
           aria-haspopup="menu"
           aria-expanded={menuOpen}
           className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-xs text-slate-600 shadow-sm transition-colors hover:bg-slate-50"
@@ -3322,39 +3344,44 @@ export function AccountBatchImportButton({
           {t("settings.accounts.importExport")}
           <ChevronDown className={`h-3 w-3 shrink-0 text-slate-400 transition-transform ${menuOpen ? "rotate-180" : ""}`} aria-hidden="true" />
         </button>
-        {menuOpen ? (
-          <div
-            role="menu"
-            className="absolute right-0 top-full z-50 mt-1 w-36 rounded-lg border border-slate-200 bg-white p-1 shadow-soft"
-          >
-            <button
-              type="button"
-              role="menuitem"
-              title={exportTemplateTitle}
-              onClick={() => {
-                setMenuOpen(false);
-                void downloadTemplate();
-              }}
-              className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-slate-600 transition-colors hover:bg-slate-50"
-            >
-              <Download className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
-              {t("settings.accounts.exportTemplate")}
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              title={importExcelTitle}
-              onClick={() => {
-                setMenuOpen(false);
-                fileInputRef.current?.click();
-              }}
-              className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-slate-600 transition-colors hover:bg-blue-50"
-            >
-              <FileUp className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
-              {t("settings.accounts.importExcel")}
-            </button>
-          </div>
-        ) : null}
+        {menuOpen && menuRect
+          ? createPortal(
+              <div
+                ref={menuPopoverRef}
+                role="menu"
+                style={{ position: "fixed", top: menuRect.top, right: menuRect.right }}
+                className="z-50 w-36 rounded-lg border border-slate-200 bg-white p-1 shadow-soft"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  title={exportTemplateTitle}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    void downloadTemplate();
+                  }}
+                  className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-slate-600 transition-colors hover:bg-slate-50"
+                >
+                  <Download className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+                  {t("settings.accounts.exportTemplate")}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  title={importExcelTitle}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    fileInputRef.current?.click();
+                  }}
+                  className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-slate-600 transition-colors hover:bg-blue-50"
+                >
+                  <FileUp className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+                  {t("settings.accounts.importExcel")}
+                </button>
+              </div>,
+              document.body,
+            )
+          : null}
       </div>
       {dialog}
     </>
