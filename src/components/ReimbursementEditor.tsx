@@ -691,7 +691,7 @@ export function ReimbursementEditor({
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="space-y-3 p-4">
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
               <section>
                 <div className="mb-1 text-xs font-medium text-slate-600">{t("reimburse.source.linkedTransactions")}</div>
                 {linkedTransactions.length > 0 ? (
@@ -755,7 +755,7 @@ export function ReimbursementEditor({
                 )}
               </section>
             </div>
-            <div className="flex justify-end gap-2 border-t border-slate-200 p-3">
+            <div className="flex shrink-0 justify-end gap-2 border-t border-slate-200 p-3">
               <button
                 type="button"
                 onClick={() => { if (selectedTransactionIds.length > 0) void linkTransactions(selectedTransactionIds); }}
