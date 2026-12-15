@@ -1218,7 +1218,7 @@ export function ReimbursementWorkspace({
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="space-y-3 p-4">
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
               {globalMode && !editingBatchId ? (
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-600">{t("reimburse.form.objectLabel")}</label>
@@ -1255,7 +1255,7 @@ export function ReimbursementWorkspace({
               </div>
             </div>
             {/* 退出只走右上角关闭：底部不再重复「取消」，只留主操作靠右。 */}
-            <div className="flex justify-end gap-2 border-t border-slate-100 p-3">
+            <div className="flex shrink-0 justify-end gap-2 border-t border-slate-100 p-3">
               <button type="button" onClick={() => void (editingBatchId ? submitEditBatch() : submitCreateBatch())} className="primary-button h-9 px-3" disabled={busy || !batchTitle.trim()}>{busy ? t("liabilityShell.saving") : t("common.save")}</button>
             </div>
           </div>

@@ -516,14 +516,14 @@ function UserModal({
           </button>
         </div>
         {isEditing ? (
-          <div className="p-5">
+          <div className="min-h-0 flex-1 overflow-y-auto p-5">
             {error && (
               <div className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-md px-3 py-2 mb-4">{error}</div>
             )}
             {localFields}
           </div>
         ) : (
-          <div className="p-5">
+          <div className="min-h-0 flex-1 overflow-y-auto p-5">
             {error && (
               <div className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-md px-3 py-2 mb-3">{error}</div>
             )}
@@ -612,7 +612,7 @@ function FnosBindModal({
           <div className="text-sm font-semibold text-slate-800">{t("settings.users.register.bindFnid")}</div>
           <button type="button" onClick={onClose} className="secondary-button inline-flex h-8 w-8 shrink-0 items-center justify-center px-0" title={t("table.close")} aria-label={t("table.close")}><X className="h-4 w-4" /></button>
         </div>
-        <div className="space-y-4 p-5">
+        <div className="min-h-0 flex-1 overflow-y-auto space-y-4 p-5">
           {error && <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-600">{error}</div>}
           <div className="text-xs text-slate-600">{t("settings.users.register.hintFnid")}</div>
           <div>
@@ -726,7 +726,7 @@ function PasswordSetModal({
           <div className="text-sm font-semibold text-slate-800">{t("settings.users.bindLocal")}</div>
           <button type="button" onClick={onClose} className="secondary-button inline-flex h-8 w-8 shrink-0 items-center justify-center px-0" title={t("table.close")} aria-label={t("table.close")}><X className="h-4 w-4" /></button>
         </div>
-        <div className="p-5">
+        <div className="min-h-0 flex-1 overflow-y-auto p-5">
           <FolderTabs
             tabs={[{ id: "local", label: t("settings.users.tab.local") }]}
             activeId="local"
@@ -1051,7 +1051,7 @@ function RegisterModal({
             <X className="h-4 w-4 shrink-0" />
           </button>
         </div>
-        <div className="p-5 space-y-4">
+        <div className="min-h-0 flex-1 overflow-y-auto space-y-4 p-5">
           {done ? (
             <div className="space-y-4">
               <div className="text-xs text-slate-600">{t("settings.users.register.success", { email })}</div>
@@ -1770,7 +1770,7 @@ export default function UsersPage() {
                 <X className="h-4 w-4 shrink-0" />
               </button>
             </div>
-            <div className="space-y-4 p-5">
+            <div className="min-h-0 flex-1 overflow-y-auto space-y-4 p-5">
               <div className="text-xs text-slate-500">{t("settings.users.delete.passwordHint")}</div>
               <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700">
                 {t("settings.users.delete.confirm", { name: deleteTarget.name })}
@@ -1820,7 +1820,7 @@ export default function UsersPage() {
                 <X className="h-4 w-4 shrink-0" />
               </button>
             </div>
-            <div className="space-y-4 p-5">
+            <div className="min-h-0 flex-1 overflow-y-auto space-y-4 p-5">
               <div className="text-xs text-slate-500">{t("settings.users.unbind.passwordHint")}</div>
               <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700">
                 {t("settings.users.unbind.confirm", { name: unbindTarget.name })}

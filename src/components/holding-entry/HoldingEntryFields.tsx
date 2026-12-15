@@ -189,7 +189,7 @@ export function HoldingProductModal({
   return (
     <ModalLayer>
       <div className="app-modal-panel max-w-[min(30rem,calc(100vw-1rem))]">
-        <div className="modal-header">
+        <div className="modal-header shrink-0">
           <div>
             <div className="text-sm font-semibold text-slate-800">{title}</div>
             <div className="mt-0.5 text-xs text-slate-500">
@@ -200,7 +200,7 @@ export function HoldingProductModal({
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="space-y-3 p-3 sm:p-4">
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3 sm:p-4">
           <div className="space-y-1">
             <div className="form-label">{t("wealthForm.productName")}</div>
             <input
