@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { Pencil, Trash2 } from "lucide-react";
 import { ROW_ACTION_BUTTON_BOX_CLASS } from "@/components/AdvancedDataTable";
+import { TABLE_HINT_MAX_SHOWS, useHint } from "@/components/HintLayer";
 import { BasicDetailReconcileLockButton } from "@/components/BasicDetailSelection";
 import { deleteEntriesWithLinkedPrompt, getDeleteRefreshAccountIds, getDeleteRefreshEntryIds } from "@/lib/api/entries-delete";
 import { setEntryModalReconciledReadOnly } from "@/lib/client/entryModalLock";
@@ -237,6 +238,11 @@ export function EntryRowActions({
   const locked = Boolean(edit?.reconciledReadOnly || reconciled);
   // 行内操作按钮：尺寸跟随 ADT 行高档位（20/22/24），始终正方形且不许被压窄。
   const actionButtonClass = `${ROW_ACTION_BUTTON_BOX_CLASS} bg-white disabled:opacity-50`;
+  const editLabel = locked ? t("reconcile.readOnlyNotice") : t("insuranceShell.editButton");
+  const deleteLabel = locked ? t("reconcile.lockedError") : deleting ? t("ledgerSwitch.deleting") : t("depositShell.deleteButton");
+  // 编辑 / 删除是纯操作说明提示：统一走 HintLayer 深色药丸，累计展示两次后不再弹出。
+  const editHint = useHint("row-action:entry-edit", [{ id: "edit", label: editLabel }], { maxShows: TABLE_HINT_MAX_SHOWS });
+  const deleteHint = useHint("row-action:entry-delete", [{ id: "delete", label: deleteLabel }], { maxShows: TABLE_HINT_MAX_SHOWS });
 
   function onEdit() {
     if (onEditRequest) {
@@ -306,8 +312,8 @@ export function EntryRowActions({
           className={`${actionButtonClass} border-slate-200 text-slate-700 hover:bg-slate-50`}
           type="button"
           onClick={onEdit}
-          title={locked ? t("reconcile.readOnlyNotice") : t("insuranceShell.editButton")}
-          aria-label={t("insuranceShell.editButton")}
+          {...editHint}
+          aria-label={editLabel}
         >
           <Pencil />
         </button>
@@ -317,8 +323,8 @@ export function EntryRowActions({
         disabled={deleting || locked}
         type="button"
         onClick={onDelete}
-        title={locked ? t("reconcile.lockedError") : deleting ? t("ledgerSwitch.deleting") : t("depositShell.deleteButton")}
-        aria-label={locked ? t("reconcile.lockedError") : deleting ? t("ledgerSwitch.deleting") : t("depositShell.deleteButton")}
+        {...deleteHint}
+        aria-label={deleteLabel}
       >
         <Trash2 />
       </button>

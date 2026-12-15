@@ -32,6 +32,11 @@ import { getOverlayLayerZIndex } from "@/components/ModalLayer";
 /** 指针停留多久才出提示。表头长按拾起列是 400ms，必须早于它，否则列已经被拿起了提示才出来。 */
 export const HINT_DELAY_MS = 300;
 /**
+ * 表格表头专用停留阈值：表头列挨得很近，300ms 会让鼠标扫过表头时连续弹出多行提示挡住下方内容。
+ * 悬停到某一列上停留更久才出；按下时仍会 `press` 立即收起，不影响 400ms 长按拾起列的提示。
+ */
+export const TABLE_HEADER_HINT_DELAY_MS = 900;
+/**
  * 提示层基准层级：必须压在页面所有常规浮层之上（用户菜单/通知面板 1200、纠错提示条 1300），
  * 否则侧边栏菜单里的提示会被自己的菜单盖住；同时留在计算器与持仓选择器（9999）之下。
  * 窗口（ModalLayer）打开时再与窗口层派生值取大者，保证提示不会被窗口遮罩吃掉。
@@ -56,13 +61,62 @@ export type HintItem = {
   wrap?: boolean;
 };
 
-export type HintGroupSpec = { key: string; items: HintItem[] };
+export type HintGroupSpec = {
+  key: string;
+  items: HintItem[];
+  /** 可选：placement="top"/"bottom" 的纵向边界（如整张表格容器），让提示贴着边界外侧出现，同时横向仍跟随锚点。 */
+  boundary?: HTMLElement;
+  /** 可选：最多显示多少次（按 countKey 持久化计数，达到后不再弹出）。 */
+  maxShows?: number;
+  /** 可选：计数用的 key，默认取 spec.key；一类提示共用同一个上限时传它。 */
+  countKey?: string;
+};
+
+export type HintTriggerOptions = {
+  delayMs?: number;
+  placement?: HintPlacement;
+  maxShows?: number;
+  countKey?: string;
+};
+
+/** 表格说明型提示（操作方式、按钮含义）最多出现的次数；内容全文提示不受此限制。 */
+export const TABLE_HINT_MAX_SHOWS = 2;
+
+const HINT_SHOWN_STORAGE_PREFIX = "mmh-hint-shown:v1:";
+const hintShownCountCache = new Map<string, number>();
+
+function readHintShownCount(key: string): number {
+  if (typeof window === "undefined") return 0;
+  const cached = hintShownCountCache.get(key);
+  if (cached != null) return cached;
+  let count = 0;
+  try {
+    const raw = window.localStorage.getItem(HINT_SHOWN_STORAGE_PREFIX + key);
+    count = raw ? Number.parseInt(raw, 10) || 0 : 0;
+  } catch {
+    count = 0;
+  }
+  hintShownCountCache.set(key, count);
+  return count;
+}
+
+function markHintShown(key: string): void {
+  const next = readHintShownCount(key) + 1;
+  hintShownCountCache.set(key, next);
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(HINT_SHOWN_STORAGE_PREFIX + key, String(next));
+  } catch {
+    // 隐私模式 / 存储被禁用时退化为仅本次页面生命周期内计数。
+  }
+}
 
 type HintGroup = {
   key: string;
   anchor: HTMLElement;
   items: HintItem[];
   placement: HintPlacement;
+  boundary?: HTMLElement;
 };
 
 const HINT_ICON_COMPONENTS = {
@@ -105,9 +159,10 @@ export function hideHints(key?: string) {
 
 /**
  * 底层触发器：给「一张表里每一列/每一行都是一个锚点」这类不能在循环里调 hook 的场景用。
- * `enter` 的 `element` 必须是真实 DOM（`event.currentTarget`），提示跟随它的位置。
+ * `enter` 的 `element` 必须是元素定位所依附的锚点 DOM（通常是 `event.currentTarget`，
+ * 也可以传一个稳定的外层容器，例如整张表的根节点，让提示浮到表格外侧）。
  */
-export function useHintTrigger(options?: { delayMs?: number; placement?: HintPlacement }) {
+export function useHintTrigger(options?: HintTriggerOptions) {
   const optionsRef = useRef(options);
   optionsRef.current = options;
   const timerRef = useRef<number | null>(null);
@@ -125,18 +180,28 @@ export function useHintTrigger(options?: { delayMs?: number; placement?: HintPla
     (element: HTMLElement, spec: HintGroupSpec) => {
       if (spec.items.length === 0) return;
       cancel();
+      const configured = optionsRef.current;
+      const maxShows = spec.maxShows ?? configured?.maxShows;
+      const countKey = spec.countKey ?? configured?.countKey ?? spec.key;
+      const limitReached = () => maxShows != null && maxShows > 0 && readHintShownCount(countKey) >= maxShows;
+      // 已经展示满上限的提示连定时器都不用挂。
+      if (limitReached()) return;
       const commit = () => {
         timerRef.current = null;
         if (suppressedRef.current) return;
         if (!element.isConnected || element.getClientRects().length === 0) return;
+        // 等待期间同一 countKey 的其它锚点可能已经把次数用满，发布前再判一次。
+        if (limitReached()) return;
         publishHint({
           key: spec.key,
           anchor: element,
           items: spec.items,
-          placement: optionsRef.current?.placement ?? "bottom",
+          placement: configured?.placement ?? "bottom",
+          boundary: spec.boundary,
         });
+        if (maxShows != null && maxShows > 0) markHintShown(countKey);
       };
-      const delay = optionsRef.current?.delayMs ?? HINT_DELAY_MS;
+      const delay = configured?.delayMs ?? HINT_DELAY_MS;
       if (delay <= 0) commit();
       else timerRef.current = window.setTimeout(commit, delay);
     },
@@ -178,7 +243,7 @@ export function useHintTrigger(options?: { delayMs?: number; placement?: HintPla
 export function useHint(
   key: string,
   items: HintItem[] | null | undefined,
-  options?: { delayMs?: number; placement?: HintPlacement; enabled?: boolean },
+  options?: HintTriggerOptions & { enabled?: boolean },
 ) {
   const trigger = useHintTrigger(options);
   const itemsRef = useRef(items);
@@ -261,7 +326,13 @@ export function HintLayer() {
   useEffect(() => {
     if (!group) return;
     const timer = window.setInterval(() => {
-      if (!group.anchor.isConnected || group.anchor.getClientRects().length === 0) hideHints(group.key);
+      if (
+        !group.anchor.isConnected
+        || group.anchor.getClientRects().length === 0
+        || (group.boundary && !group.boundary.isConnected)
+      ) {
+        hideHints(group.key);
+      }
     }, HINT_ANCHOR_WATCH_MS);
     return () => window.clearInterval(timer);
   }, [group]);
@@ -291,8 +362,10 @@ export function HintLayer() {
         ? Math.min(Math.max(preferredCenter, minCenter), maxCenter)
         : viewportWidth / 2;
       // 下方放不下就翻到上方；上方也放不下就贴视口上沿，宁可盖住一点也别溢出屏幕。
-      const below = rect.bottom + HINT_ANCHOR_GAP;
-      const above = rect.top - HINT_ANCHOR_GAP - stackRect.height;
+      // 指定 boundary 时，纵向以上/下边界的外侧为准（横向仍然对齐锚点），例如表头提示浮到整张表外侧。
+      const boundaryRect = group.boundary?.isConnected ? group.boundary.getBoundingClientRect() : null;
+      const below = (boundaryRect && group.placement === "bottom" ? boundaryRect.bottom : rect.bottom) + HINT_ANCHOR_GAP;
+      const above = (boundaryRect && group.placement === "top" ? boundaryRect.top : rect.top) - HINT_ANCHOR_GAP - stackRect.height;
       const top = group.placement === "top"
         ? Math.max(HINT_EDGE_PADDING, above)
         : (below + stackRect.height <= viewportHeight - HINT_EDGE_PADDING

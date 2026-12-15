@@ -4,7 +4,7 @@ import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { DateStepper } from "@/components/DateStepper";
-import { useHint } from "@/components/HintLayer";
+import { TABLE_HINT_MAX_SHOWS, useHint } from "@/components/HintLayer";
 import { useIsMobileDevice } from "@/components/DeviceKindProvider";
 import type { DetailPagination } from "@/lib/client/use-detail-pagination";
 
@@ -84,10 +84,10 @@ export function DetailTablePaginationControls({
   const [pageInput, setPageInput] = useState(() => String(safePage));
   const [locateDate, setLocateDate] = useState("");
   // 四个箭头都是纯图元，能力说明统一走提示层；「全部显示」时说明为什么点不动。
-  const firstPageHint = useHint("pagination:first", [{ label: paged ? t("creditBill.firstPage") : t("pagination.allMode") }]);
-  const prevPageHint = useHint("pagination:prev", [{ label: paged ? t("creditBill.prevPage") : t("pagination.allMode") }]);
-  const nextPageHint = useHint("pagination:next", [{ label: paged ? t("creditBill.nextPage") : t("pagination.allMode") }]);
-  const lastPageHint = useHint("pagination:last", [{ label: paged ? t("creditBill.lastPage") : t("pagination.allMode") }]);
+  const firstPageHint = useHint("pagination:first", [{ label: paged ? t("creditBill.firstPage") : t("pagination.allMode") }], { maxShows: TABLE_HINT_MAX_SHOWS });
+  const prevPageHint = useHint("pagination:prev", [{ label: paged ? t("creditBill.prevPage") : t("pagination.allMode") }], { maxShows: TABLE_HINT_MAX_SHOWS });
+  const nextPageHint = useHint("pagination:next", [{ label: paged ? t("creditBill.nextPage") : t("pagination.allMode") }], { maxShows: TABLE_HINT_MAX_SHOWS });
+  const lastPageHint = useHint("pagination:last", [{ label: paged ? t("creditBill.lastPage") : t("pagination.allMode") }], { maxShows: TABLE_HINT_MAX_SHOWS });
 
   useEffect(() => {
     setPageInput(String(safePage));

@@ -4989,6 +4989,7 @@ const MESSAGES = {
     "advancedTable.sortAsc": "昇順；クリックで降順",
     "advancedTable.sortDesc": "降順；クリックで解除",
     "advancedTable.sortClick": "クリックで並び替え",
+    "advancedTable.sortShiftHint": "；Shift+クリックで第2並び替え",
     "advancedTable.doubleClickFilter": "{label}；ダブルクリックで絞り込み",
     "advancedTable.dragSort": "ドラッグで並べ替え",
     "advancedTable.keyboardNav": "表（矢印キーで行移動、Enter で開く、Space で選択、Home/End で先頭・末尾へ）",

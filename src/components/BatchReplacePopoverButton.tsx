@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import { CalcInput, evaluateCalcInputExpression } from "@/components/CalcInput";
 import { DateStepper } from "@/components/DateStepper";
 import { useDerivedLayerZIndex } from "@/components/ModalLayer";
-import { useHint } from "@/components/HintLayer";
+import { TABLE_HINT_MAX_SHOWS, useHint } from "@/components/HintLayer";
 import { SmartSelect, type SmartSelectOption, type SmartSelectProps } from "@/components/SmartSelect";
 import { evaluateAmountFieldExpression, hasAmountFieldReference } from "@/lib/amount-field-expression";
 import { batchReferenceNames, buildBatchReferenceValues, type BatchReferenceColumn } from "@/lib/batch-column-references";
@@ -131,7 +131,7 @@ export function BatchReplacePopoverButton<Field extends string, Row = unknown>({
     id: "batch-replace",
     label: disabled ? effectiveDisabledTitle : (buttonTitle ?? t("batchReplace.title", { label: effectiveTargetLabel, count: targetCount })),
     wrap: true,
-  }]);
+  }], { maxShows: TABLE_HINT_MAX_SHOWS });
   const canApply = Boolean(fieldConfig) && !submitting && targetCount > 0 && (fieldConfig.allowEmpty || value.trim().length > 0);
   const preferredPanelWidth = useMemo(() => {
     if (fieldConfig?.kind !== "smartSelect") return 360;

@@ -20,7 +20,7 @@ import {
 import { ArrowRightLeft, SlidersHorizontal, Trash2, X } from "lucide-react";
 import { DateRangeColumnFilter, NumberRangeColumnFilter, TableColumnFilter, TextColumnFilter } from "./TableColumnFilter";
 import { DateRangeSliderFilter } from "./DateRangeSliderFilter";
-import { useHint, useHintTrigger, type HintItem } from "./HintLayer";
+import { TABLE_HEADER_HINT_DELAY_MS, TABLE_HINT_MAX_SHOWS, useHint, useHintTrigger, type HintItem } from "./HintLayer";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useI18n } from "@/lib/i18n";
 import {
@@ -213,6 +213,13 @@ export type AdvancedDataTableColumn<T> = {
    */
   filterMatch?: (row: T, values: string[]) => boolean;
   sortValue?: (row: T) => string | number | null | undefined;
+  /**
+   * 双重排序时使用的「粗粒度」排序值。仅当该列参与双重排序（主键或次键）时生效，
+   * 用来替代 sortValue 做这一级的比较。典型用途：日期列单列排序要精确到日内时间，
+   * 但双重排序时只按「日期（YYYY-MM-DD）」比较，好让次级列决定同一天内的先后。
+   * 未提供的列回退到 sortValue。
+   */
+  sortValueCoarse?: (row: T) => string | number | null | undefined;
   filterKind?: "multi" | "dateRange" | "numberRange" | "text";
   filterNumber?: (row: T) => number | null | undefined;
   filterTitle?: (row: T) => string;
@@ -248,7 +255,15 @@ export type AdvancedDataTableSummaryRow = {
 };
 
 export type AdvancedDataTableDropPosition = "before" | "after";
-export type AdvancedDataTableSortState = { key: string; direction: "asc" | "desc" };
+/** 单个排序级别：列 key + 升/降。主键保留在 sortState 顶层，兼容既有 sortRows 调用方。 */
+export type AdvancedDataTableSortLevel = { key: string; direction: "asc" | "desc" };
+/**
+ * 双重排序状态：主键在顶层，Shift+点击追加的次级键在 `secondary`。
+ * 只有主键时行为与旧的单列排序完全一致；带次级键时按「主键 → 次键」依次比较。
+ */
+export type AdvancedDataTableSortState = AdvancedDataTableSortLevel & {
+  secondary?: AdvancedDataTableSortLevel;
+};
 type AdvancedDataTableRowDropTarget<T> = {
   row: T;
   index: number;
@@ -1092,7 +1107,23 @@ function normalizeStoredSortState(
 ) {
   if (!value || !sortableColumnKeys.has(value.key)) return null;
   if (value.direction !== "asc" && value.direction !== "desc") return null;
-  return value;
+  const secondary = value.secondary;
+  // 次级键必须合法、可排序，且不能和主键同列（同列的次级排序没有意义）。
+  if (!secondary
+    || !sortableColumnKeys.has(secondary.key)
+    || secondary.key === value.key
+    || (secondary.direction !== "asc" && secondary.direction !== "desc")) {
+    return { key: value.key, direction: value.direction };
+  }
+  return { key: value.key, direction: value.direction, secondary: { key: secondary.key, direction: secondary.direction } };
+}
+
+/** 比较两个排序状态是否等价（含次级键），用于 hydration 同值短路，避免无限重渲染。 */
+function sameSortState(a: AdvancedDataTableSortState | null, b: AdvancedDataTableSortState | null) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.key !== b.key || a.direction !== b.direction) return false;
+  return a.secondary?.key === b.secondary?.key && a.secondary?.direction === b.secondary?.direction;
 }
 
 function labelText(label: ReactNode, fallback: string) {
@@ -1175,8 +1206,8 @@ export function AdvancedDataTableSelectionBadge({
   const { t } = useI18n();
   const text = t("table.selectedCount", { count }) as string;
   const clearLabel = t("table.clearSelection") as string;
-  const badgeHint = useHint("advanced-table-selection-badge", [{ id: "selection", label: title ?? text, wrap: true }]);
-  const clearHint = useHint("advanced-table-clear-selection", [{ id: "clear", label: clearLabel }]);
+  const badgeHint = useHint("advanced-table-selection-badge", [{ id: "selection", label: title ?? text, wrap: true }], { maxShows: TABLE_HINT_MAX_SHOWS });
+  const clearHint = useHint("advanced-table-clear-selection", [{ id: "clear", label: clearLabel }], { maxShows: TABLE_HINT_MAX_SHOWS });
   return (
     <span
       data-advanced-table-selection-badge=""
@@ -1212,8 +1243,8 @@ export function AdvancedDataTableFilterStateBadge({
 }) {
   const { t } = useI18n();
   const clearLabel = t("table.clearFilters") as string;
-  const badgeHint = useHint("advanced-table-filter-badge", [{ id: "filtered", label: clearLabel, icon: "filter" }]);
-  const clearHint = useHint("advanced-table-clear-filters", [{ id: "clear", label: clearLabel }]);
+  const badgeHint = useHint("advanced-table-filter-badge", [{ id: "filtered", label: clearLabel, icon: "filter" }], { maxShows: TABLE_HINT_MAX_SHOWS });
+  const clearHint = useHint("advanced-table-clear-filters", [{ id: "clear", label: clearLabel }], { maxShows: TABLE_HINT_MAX_SHOWS });
   return (
     <span
       data-advanced-table-filter-badge=""
@@ -1321,6 +1352,8 @@ export function AdvancedDataTable<T>({
     return text;
   };
   const viewportRef = useRef<HTMLDivElement>(null);
+  // 整张表（含工具栏/表头/表体）的根节点：表头提示挂在它外面（上方），不遮住表头与数据行。
+  const tableRootRef = useRef<HTMLDivElement>(null);
   // 表头渲染在表体滚动容器**之外**，横向滚动时用 transform 平移跟随（直接改 DOM，不触发 React 重渲染）。
   const headerInnerRef = useRef<HTMLDivElement>(null);
   // 钉住的表头列（只支持最右一列）：DOM 引用与当前位移。
@@ -1460,8 +1493,15 @@ export function AdvancedDataTable<T>({
   const columnPointerDragRef = useRef<PointerDragSession | null>(null);
   const columnDragGhostRef = useRef<ColumnDragGhost | null>(null);
   const columnDragClickResetRef = useRef<number | null>(null);
-  // 表头提示（可拖拽 + 排序/筛选）走全站统一提示层；这里只负责把「每一列」的锚点和文案交给它。
-  const headerHint = useHintTrigger({ placement: "bottom" });
+  // 表头提示（可拖拽 + 排序/筛选）走全站统一提示层；这里只负责把「每一列」的文案交给它。
+  // placement 取 top + boundary 传整张表容器：提示横向跟随鼠标所在的列，纵向浮在表格外侧上方。
+  // 所有列共用同一个显示上限：说明看够两遍后不再弹出打扰。
+  const headerHint = useHintTrigger({
+    placement: "top",
+    delayMs: TABLE_HEADER_HINT_DELAY_MS,
+    maxShows: TABLE_HINT_MAX_SHOWS,
+    countKey: "advanced-table-header",
+  });
   // 行内小图标（拖拽手柄、清列筛选、工具栏按钮）各自一个锚点，共用一个全局提示层。
   const cellHint = useHintTrigger({ placement: "bottom" });
   // 拾起列松手后浏览器会在源表头补一个 click，屏蔽掉，别顺手触发排序。
@@ -1709,9 +1749,7 @@ export function AdvancedDataTable<T>({
           sortableColumnKeys,
         );
         // 同值短路：setState 新对象会造成"新引用 → 重渲染 → effect 再跑"的无限循环（Maximum update depth）。
-        setSortState((prev) => (
-          prev?.key === nextSort?.key && prev?.direction === nextSort?.direction ? prev : nextSort
-        ));
+        setSortState((prev) => (sameSortState(prev, nextSort) ? prev : nextSort));
       }
     }
     setActiveFilterColumn(null);
@@ -2198,37 +2236,49 @@ export function AdvancedDataTable<T>({
 
   const orderedRows = useMemo(() => {
     if (!sortable || !sortState) return filteredRows;
-    const sortByColumn = (source: T[]): T[] => {
-      const column = tableColumns.find((item) => item.key === sortState.key);
-      const readValue = column?.sortValue ?? column?.filterText;
-      if (!readValue) return source;
-      return source
-        .map((row, index) => ({ row, index, value: readValue(row) }))
-        .sort((a, b) => {
-          const aEmpty = a.value == null || a.value === "";
-          const bEmpty = b.value == null || b.value === "";
-          if (aEmpty || bEmpty) {
-            if (aEmpty && bEmpty) return a.index - b.index;
-            return aEmpty ? 1 : -1;
-          }
-          const compared = typeof a.value === "number" && typeof b.value === "number"
-            ? a.value - b.value
-            : String(a.value).localeCompare(String(b.value), "zh-CN", { numeric: true });
-          return compared === 0
-            ? a.index - b.index
-            : sortState.direction === "asc" ? compared : -compared;
-        })
-        .map((item) => item.row);
+    // 双重排序：主键 + 次级键。此时每一级都读 sortValueCoarse（若该列提供）——
+    // 日期列借它只取「日期」，从而让次级列决定同一天内的先后。单列排序不受影响。
+    const dual = !!sortState.secondary;
+    // 比较单个级别，返回 -1 / 0 / 1；0 表示这一级相等，交给下一级（或原始行序）决出。
+    // 空值恒沉底，与单列排序一致，且不受升/降方向影响。
+    const compareLevel = (a: T, b: T, key: string, direction: "asc" | "desc"): number => {
+      const column = tableColumns.find((item) => item.key === key);
+      const readValue = (dual ? column?.sortValueCoarse : undefined) ?? column?.sortValue ?? column?.filterText;
+      if (!readValue) return 0;
+      const av = readValue(a);
+      const bv = readValue(b);
+      const aEmpty = av == null || av === "";
+      const bEmpty = bv == null || bv === "";
+      if (aEmpty && bEmpty) return 0;
+      if (aEmpty) return 1;
+      if (bEmpty) return -1;
+      const compared = typeof av === "number" && typeof bv === "number"
+        ? av - bv
+        : String(av).localeCompare(String(bv), "zh-CN", { numeric: true });
+      if (compared === 0) return 0;
+      return direction === "asc" ? compared : -compared;
     };
+    const sortByColumns = (source: T[]): T[] => source
+      .map((row, index) => ({ row, index }))
+      .sort((a, b) => {
+        const primary = compareLevel(a.row, b.row, sortState.key, sortState.direction);
+        if (primary !== 0) return primary;
+        if (sortState.secondary) {
+          const secondary = compareLevel(a.row, b.row, sortState.secondary.key, sortState.secondary.direction);
+          if (secondary !== 0) return secondary;
+        }
+        return a.index - b.index;
+      })
+      .map((item) => item.row);
     let sortedRows: T[] = filteredRows;
-    if (sortRows) {
-      // Returning null/undefined lets this column fall through to the default
-      // single-column sort below (custom sorts only need to own their columns).
+    if (sortRows && !dual) {
+      // 单列排序：调用方可用 sortRows 完全接管（如明细日期列的规范比较器）。
+      // 双重排序时必须走通用比较器：自定义比较器往往给出全序、没有相等项，
+      // 次级键根本没有机会生效；也需要 sortValueCoarse 的「日期-only」口径。
       const customRows = sortRows(filteredRows, sortState, tableColumns);
-      if (customRows) sortedRows = customRows;
-      else sortedRows = sortByColumn(filteredRows);
+      sortedRows = customRows ?? sortByColumns(filteredRows);
     } else {
-      sortedRows = sortByColumn(filteredRows);
+      sortedRows = sortByColumns(filteredRows);
     }
     if (!rowSortGroupKey) return sortedRows;
     // 分组行（如合并还款的汇总行 + 展开子行）整组跟着组内首条的行序走，
@@ -3179,10 +3229,32 @@ export function AdvancedDataTable<T>({
     setSelection(next);
   }
 
-  function toggleSort(key: string) {
+  /**
+   * 排序状态机：
+   * - 普通单击：只操作主键，循环「无 → 升 → 降 → 无」。点了一个新列会从单列排序重新开始
+   *   （丢掉旧次级键）；点当前主键时保留次级键，仅翻转主键方向。
+   * - Shift+单击：操作次级键。没有主键时把这一列设为主键（优雅降级）；点当前主键无意义；
+   *   点当前次键循环「升 → 降 → 移除次级」；点到新列则追加为次级（升序）。
+   */
+  function toggleSort(key: string, shift: boolean) {
     setSortState((current) => {
+      if (shift) {
+        if (!current) return { key, direction: "asc" };
+        if (current.key === key) return current;
+        if (current.secondary?.key === key) {
+          if (current.secondary.direction === "asc") {
+            return { key: current.key, direction: current.direction, secondary: { key, direction: "desc" } };
+          }
+          return { key: current.key, direction: current.direction };
+        }
+        return { key: current.key, direction: current.direction, secondary: { key, direction: "asc" } };
+      }
       if (!current || current.key !== key) return { key, direction: "asc" };
-      if (current.direction === "asc") return { key, direction: "desc" };
+      if (current.direction === "asc") {
+        return current.secondary
+          ? { key, direction: "desc", secondary: current.secondary }
+          : { key, direction: "desc" };
+      }
       return null;
     });
   }
@@ -3194,7 +3266,7 @@ export function AdvancedDataTable<T>({
    * 慢一点的两次点击会被浏览器当成两次独立单击，那套判定给不出第二语义，用户就只能
    * 眼睁睁看着排序被点起来（2026-11-27 报障）。第一下若已经排过序，第二下顺手回滚。
    */
-  function handleHeaderLabelClick(key: string, options: { sortable: boolean; canOpenFilter: boolean }) {
+  function handleHeaderLabelClick(key: string, options: { sortable: boolean; canOpenFilter: boolean }, shift = false) {
     const { sortable, canOpenFilter } = options;
     const memoryKey = sortStorageKey;
     // 表头拖拽落幕后浏览器会在源表头补一个 click：吞掉，不触发排序。
@@ -3204,11 +3276,20 @@ export function AdvancedDataTable<T>({
       headerClickMemory.delete(memoryKey);
       return;
     }
+    // Shift+单击是「追加次级排序」的明确手势，不走双击开筛选的判定，也不必等延时：
+    // 立刻清掉待提交的单击和点击记忆，避免它和随后可能到来的单击互相干扰。
+    if (shift) {
+      clearPendingHeaderSortClick();
+      headerClickMemory.delete(memoryKey);
+      headerSortUndoMemory.delete(memoryKey);
+      if (sortable) toggleSort(key, true);
+      return;
+    }
     if (!canOpenFilter) {
       // 这一列没有可筛选的值（勾选列 / 操作列）：双击没有第二语义，点一下就是排序。
       headerClickMemory.delete(memoryKey);
       headerSortUndoMemory.delete(memoryKey);
-      if (sortable) toggleSort(key);
+      if (sortable) toggleSort(key, false);
       return;
     }
     const now = performance.now();
@@ -3231,7 +3312,7 @@ export function AdvancedDataTable<T>({
     const snapshot = sortState;
     headerSortClickTimerRef.current = window.setTimeout(() => {
       headerSortClickTimerRef.current = null;
-      toggleSort(key);
+      toggleSort(key, false);
       headerSortUndoMemory.set(memoryKey, { key, snapshot });
     }, HEADER_SORT_CLICK_DELAY_MS);
   }
@@ -4040,6 +4121,7 @@ export function AdvancedDataTable<T>({
 
   return (
     <div
+      ref={tableRootRef}
       className={fillHeight ? "flex h-full min-h-0 flex-col" : "min-h-0"}
       // 行操作按钮的比例变量挂在整张表上：行内按钮无论画在 rowActions 还是普通列里，
       // 都按同一个「行内容高 × 0.85」显示。
@@ -4084,6 +4166,7 @@ export function AdvancedDataTable<T>({
                         cellHint.enter(event.currentTarget, {
                           key: `advanced-table-batch:${action.label}`,
                           items: [{ id: "batch-action", label: title }],
+                          maxShows: TABLE_HINT_MAX_SHOWS,
                         });
                       } : undefined}
                       onPointerLeave={icon ? () => cellHint.leave(`advanced-table-batch:${action.label}`) : undefined}
@@ -4155,6 +4238,7 @@ export function AdvancedDataTable<T>({
                     cellHint.enter(event.currentTarget, {
                       key: "advanced-table-column-settings",
                       items: [{ id: "column-settings", label: t("table.columnSettings") }],
+                      maxShows: TABLE_HINT_MAX_SHOWS,
                     });
                   }}
                   onPointerLeave={() => cellHint.leave("advanced-table-column-settings")}
@@ -4227,6 +4311,7 @@ export function AdvancedDataTable<T>({
                             cellHint.enter(event.currentTarget, {
                               key: "advanced-table-invert-selection",
                               items: [{ id: "invert", label: t("table.invertSelectionHint") }],
+                              maxShows: TABLE_HINT_MAX_SHOWS,
                             });
                           }}
                           onPointerLeave={() => cellHint.leave("advanced-table-invert-selection")}
@@ -4246,18 +4331,26 @@ export function AdvancedDataTable<T>({
                   const isLongPressPending = longPressColumnKey === column.key;
                   const columnDrop = columnDropTarget?.key === column.key ? columnDropTarget : null;
                   // 表头提示的内容和顺序在这里定死：第一条永远讲「这一列能不能被拾起」，
-                  // 第二条永远讲「点 / 双击这一列的字段名会发生什么」。
+                  // 第二条永远讲「点 / 双击这一列的字段名会发生什么」，Shift 双击排序说明并入第二条，
+                  // 避免三枚药丸纵向堆叠过高遮住下方内容。
                   const canReorderColumn = column.key !== "__row_actions";
                   const sortableColumn = !!sortable && !!(column.sortValue || column.filterText);
                   const filterableColumn = !!showFilters && !!column.filterText;
+                  // 这一列的排序位次：1=主键，2=次级键，0=未参与。方向取各自那一级的方向。
+                  const sortRank = sortState?.key === column.key
+                    ? 1
+                    : sortState?.secondary?.key === column.key ? 2 : 0;
+                  const columnSortDirection = sortRank === 1
+                    ? sortState!.direction
+                    : sortRank === 2 ? sortState!.secondary!.direction : null;
                   const columnHintKey = `advanced-table-header:${column.key}`;
                   const columnHintItems: HintItem[] = [];
                   if (canReorderColumn) {
                     columnHintItems.push({ id: "drag", icon: "drag", label: t("advancedTable.columnDragHint") });
                   }
                   if (sortableColumn || filterableColumn) {
-                    const sortedAsc = sortState?.key === column.key && sortState.direction === "asc";
-                    const sortedDesc = sortState?.key === column.key && sortState.direction === "desc";
+                    const sortedAsc = columnSortDirection === "asc";
+                    const sortedDesc = columnSortDirection === "desc";
                     // 文案复用既有的「排序 + 双击筛选」组合键：同一列在三种状态下说的是同一件事，
                     // 只是把「点击之后会变成什么」讲清楚。
                     const actionHint = sortableColumn
@@ -4276,7 +4369,7 @@ export function AdvancedDataTable<T>({
                     columnHintItems.push({
                       id: "sort-filter",
                       icon: sortableColumn ? "sort" : "filter",
-                      label: actionHint,
+                      label: sortableColumn ? `${actionHint}${t("advancedTable.sortShiftHint")}` : actionHint,
                     });
                   }
                   return (
@@ -4286,7 +4379,7 @@ export function AdvancedDataTable<T>({
                     // 钉住的列：transform 由 syncHeaderToScrollLeft 反向补偿（表头在滚动容器外）。
                     data-advanced-table-sticky-header={column.sticky === "right" ? "" : undefined}
                     // 排序状态用 aria-sort 播报，视觉提示（点击排序 / 双击筛选）走统一提示层。
-                    aria-sort={sortableColumn ? (sortState?.key === column.key ? (sortState.direction === "asc" ? "ascending" : "descending") : "none") : undefined}
+                    aria-sort={sortableColumn ? (columnSortDirection ? (columnSortDirection === "asc" ? "ascending" : "descending") : "none") : undefined}
                     // 按住表头 0.4s 拾起该列，左右拖动调整位置（「行操作」列钉在最右，不参与）。
                     onPointerDown={(event) => {
                       // 按下即收起刚刚弹出的提示：手势已经开始，提示会挡住落点。
@@ -4296,7 +4389,9 @@ export function AdvancedDataTable<T>({
                     onPointerEnter={(event) => {
                       // 触屏没有 hover 语义；长按另有手势提示，不在指针进入时弹。
                       if (event.pointerType === "touch") return;
-                      headerHint.enter(event.currentTarget, { key: columnHintKey, items: columnHintItems });
+                      // 横向锚点仍是当前表头单元格（贴近鼠标所在的列），纵向以整张表容器的上边界为界：
+                      // 提示浮到表格外侧上方，不盖住表头字段名或表体数据行。
+                      headerHint.enter(event.currentTarget, { key: columnHintKey, items: columnHintItems, boundary: tableRootRef.current ?? undefined });
                     }}
                     onPointerLeave={() => headerHint.leave(columnHintKey)}
                     className={["relative select-none border-b border-slate-200 text-center text-xs font-semibold text-slate-600", headerPaddingClass, column.headerClassName ?? "", isDraggedColumn ? "opacity-40" : "", isLongPressPending ? "bg-blue-50/70" : "", column.sticky === "right" ? "z-[3] bg-[#fbfaf7] shadow-[-6px_0_6px_-6px_rgba(15,23,42,0.14)]" : ""].join(" ")}
@@ -4306,17 +4401,28 @@ export function AdvancedDataTable<T>({
                   >
                     <div className="flex min-w-0 items-center justify-center gap-1">
                       {sortableColumn ? (
-                        <span
-                          className={`block min-w-0 truncate cursor-pointer select-none text-xs font-semibold transition-transform duration-200 ${sortState?.key === column.key ? "text-blue-600" : (filters[column.key]?.length ?? 0) > 0 ? "text-purple-600" : "text-slate-600"} ${sortState?.key === column.key && sortState.direction === "desc" ? "rotate-180" : ""}`}
-                          onClick={() => handleHeaderLabelClick(column.key, { sortable: true, canOpenFilter: showFilters && !!column.filterText })}
-                        >
-                          {labelText(column.label, column.key)}
-                        </span>
+                        <>
+                          <span
+                            className={`block min-w-0 truncate cursor-pointer select-none text-xs font-semibold transition-transform duration-200 ${sortRank > 0 ? "text-blue-600" : (filters[column.key]?.length ?? 0) > 0 ? "text-purple-600" : "text-slate-600"} ${columnSortDirection === "desc" ? "rotate-180" : ""}`}
+                            onClick={(event) => handleHeaderLabelClick(column.key, { sortable: true, canOpenFilter: showFilters && !!column.filterText }, event.shiftKey)}
+                          >
+                            {labelText(column.label, column.key)}
+                          </span>
+                          {/* 双重排序时给出 1 / 2 位次徽标：实心为主键、浅色为次键，让两级一目了然。 */}
+                          {sortRank > 0 ? (
+                            <span
+                              aria-hidden="true"
+                              className={`shrink-0 rounded px-1 text-[10px] font-bold leading-tight ${sortRank === 1 ? "bg-blue-600 text-white" : "bg-blue-100 text-blue-700"}`}
+                            >
+                              {sortRank}
+                            </span>
+                          ) : null}
+                        </>
                       ) : (
                         <span
                           className={`block min-w-0 truncate text-xs font-semibold ${((filters[column.key]?.length ?? 0) > 0) ? "text-purple-600" : "text-slate-600"} ${showFilters && column.filterText ? "cursor-pointer hover:text-purple-600" : ""}`}
                           onClick={showFilters && column.filterText
-                            ? () => handleHeaderLabelClick(column.key, { sortable: false, canOpenFilter: true })
+                            ? (event) => handleHeaderLabelClick(column.key, { sortable: false, canOpenFilter: true }, event.shiftKey)
                             : undefined}
                         >
                           {labelText(column.label, column.key)}
@@ -4580,7 +4686,9 @@ export function AdvancedDataTable<T>({
                                 if (event.pointerType === "touch" || dragDisabled) return;
                                 cellHint.enter(event.currentTarget, {
                                   key: `advanced-table-row-drag:${key}`,
+                                  countKey: "advanced-table-row-drag",
                                   items: [{ id: "row-drag", icon: "drag", label: t("advancedTable.dragSort") }],
+                                  maxShows: TABLE_HINT_MAX_SHOWS,
                                 });
                               }}
                               onPointerLeave={() => cellHint.leave(`advanced-table-row-drag:${key}`)}

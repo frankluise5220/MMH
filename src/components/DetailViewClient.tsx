@@ -12,6 +12,7 @@ import { getInsuranceDetailCategoryName, getInsuranceDetailNote } from "@/lib/in
 import { dispatchEntryEdit, EntryRowActions, type EditPayload } from "./EntryRowActions";
 import { AdvancedDataTable, AdvancedDataTableSelectionBadge, ROW_ACTION_BUTTON_BOX_CLASS, type AdvancedDataTableColumn, type AdvancedDataTableDropPosition } from "./AdvancedDataTable";
 import { BusinessLinkActionButton } from "./BusinessLinkActionButton";
+import { TABLE_HINT_MAX_SHOWS, useHint } from "./HintLayer";
 import { EntryAttachmentWindow } from "./EntryAttachmentWindow";
 import { BasicDetailBatchDeleteButton,
   BasicDetailBatchReconcileButton,
@@ -422,6 +423,67 @@ function cssEscape(value: string) {
   return escape ? escape(value) : value.replace(/["\\]/g, "\\$&");
 }
 
+function EntryTagRemoveButton({
+  label,
+  onClick,
+}: {
+  label: string;
+  onClick: (event: MouseEvent<HTMLButtonElement>) => void;
+}) {
+  const hint = useHint("detail-row:tag-remove", [{ id: "tag-remove", label }], { maxShows: TABLE_HINT_MAX_SHOWS });
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      {...hint}
+      onPointerDown={(event) => {
+        hint.onPointerDown();
+        event.stopPropagation();
+      }}
+      onMouseDown={(event) => event.stopPropagation()}
+      onDoubleClick={(event) => event.stopPropagation()}
+      onClick={onClick}
+      className="inline-flex h-3 w-3 shrink-0 items-center justify-center rounded-full hover:bg-black/10"
+    >
+      <SpriteIcon name="x" className="h-2.5 w-2.5" />
+    </button>
+  );
+}
+
+function RepayGroupToggleButton({
+  expanded,
+  label,
+  onClick,
+}: {
+  expanded: boolean;
+  label: string;
+  onClick: () => void;
+}) {
+  const hint = useHint("detail-row:repay-group-toggle", [{ id: "repay-group-toggle", label }], { maxShows: TABLE_HINT_MAX_SHOWS });
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      aria-expanded={expanded}
+      {...hint}
+      onPointerDown={(event) => {
+        hint.onPointerDown();
+        event.stopPropagation();
+      }}
+      onMouseDown={(event) => event.stopPropagation()}
+      onDoubleClick={(event) => event.stopPropagation()}
+      onClick={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        onClick();
+      }}
+      className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[10px] text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+    >
+      {expanded ? "▾" : "▸"}
+    </button>
+  );
+}
+
 function EntryAttachmentIndicator({
   entry,
   onClick,
@@ -432,8 +494,13 @@ function EntryAttachmentIndicator({
   asButton?: boolean;
 }) {
   const attachments = entry.attachments ?? [];
-  if (attachments.length === 0) return null;
   const names = attachments.map((item) => item.name).join("、");
+  // 附件文件名属于内容信息，不受「只提示前几次」的次数上限约束。
+  const hint = useHint(
+    "detail-row:attachments",
+    names ? [{ id: "attachments", label: names, wrap: true }] : [],
+  );
+  if (attachments.length === 0) return null;
   const content = <Paperclip />;
   const handleClick = (event: MouseEvent) => {
     event.stopPropagation();
@@ -447,13 +514,13 @@ function EntryAttachmentIndicator({
   // button there (invalid HTML and a React hydration error). Render a span instead.
   if (!asButton) {
     return (
-      <span title={names} onClick={handleClick} className={className}>
+      <span {...hint} onClick={handleClick} className={className}>
         {content}
       </span>
     );
   }
   return (
-    <button type="button" title={names} onClick={handleClick} className={className}>
+    <button type="button" {...hint} onClick={handleClick} className={className}>
       {content}
     </button>
   );
@@ -1474,18 +1541,16 @@ export function DetailViewClient({
     entry: DetailEntry,
     targetAccountId: string | null | undefined,
     label: string | null | undefined,
-    title: string | null | undefined,
     className: string,
   ) => {
     const text = label || "";
     if (!enableAccountNavigation || !targetAccountId) {
-      return <span className={className} title={title ?? ""}>{text || <span className="text-slate-300">-</span>}</span>;
+      return <span className={className}>{text || <span className="text-slate-300">-</span>}</span>;
     }
     return (
       <span
         data-row-double-click-ignore
         className={`${className} cursor-zoom-in decoration-dotted underline-offset-4 hover:underline`}
-        title={t("detailView.navigateAccountTitle", { name: title || text })}
         onClick={(event) => event.stopPropagation()}
         onDoubleClick={(event) => {
           event.preventDefault();
@@ -2098,6 +2163,9 @@ export function DetailViewClient({
       filterKind: "dateRange",
       filterText: (e) => localDateKey(getDetailEntryDisplayDate(e, flowAccountIdOf(e))),
       sortValue: (e) => getDetailEntryDisplayDate(e, flowAccountIdOf(e)).getTime(),
+      // 双重排序时日期只取「YYYY-MM-DD」：让同一天内的先后交给次级列决定
+      // （例如「日期 + 金额」就是每天内按金额排），刻意打乱单列排序时的日内规范顺序。
+      sortValueCoarse: (e) => localDateKey(getDetailEntryDisplayDate(e, flowAccountIdOf(e))),
       // The date column shows this side's transaction date. For expense /
       // income rows that is the raw `date` (the posting date has its own
       // column — do not display it here). An investment redemption's cash leg
@@ -2115,6 +2183,13 @@ export function DetailViewClient({
       defaultHidden: accountColumnDefaultHidden,
       filterText: (e: DetailEntry) => accountColumnDisplayFallback(e).label,
       filterTitle: (e: DetailEntry) => accountColumnDisplayFallback(e).title,
+      truncate: true,
+      cellTitle: (e: DetailEntry) => {
+        const option = accountColumnDisplayFallback(e);
+        return enableAccountNavigation && option.id
+          ? t("detailView.navigateAccountTitle", { name: option.title || option.label })
+          : option.title || undefined;
+      },
       filterSearchText: (e: DetailEntry) => {
         const option = accountColumnDisplayFallback(e);
         return [
@@ -2128,8 +2203,7 @@ export function DetailViewClient({
       render: (e: DetailEntry) => {
         const option = accountColumnDisplayFallback(e);
         const text = option.label;
-        const title = option.title;
-        return renderNavigableAccountLabel(e, option.id, text, title, "block truncate text-slate-600");
+        return renderNavigableAccountLabel(e, option.id, text, "block truncate text-slate-600");
       },
     } satisfies AdvancedDataTableColumn<DetailEntry>] : []),
     {
@@ -2281,6 +2355,8 @@ export function DetailViewClient({
       width: 140,
       minWidth: 90,
       filterText: (e) => detailCategoryLabel(e),
+      truncate: true,
+      cellTitle: (e) => detailCategoryLabel(e),
       render: (e) => {
         const text = detailCategoryLabel(e);
         // 合并还款汇总行：折叠箭头 + 笔数徽标。点箭头只切展示，不打开编辑窗
@@ -2290,24 +2366,12 @@ export function DetailViewClient({
           const expanded = expandedRepayGroups.has(groupId);
           return (
             <span className="flex min-w-0 items-center gap-1">
-              <button
-                type="button"
-                title={expanded ? t("detailView.collapseRepayGroup") : t("detailView.expandRepayGroup")}
-                aria-label={expanded ? t("detailView.collapseRepayGroup") : t("detailView.expandRepayGroup")}
-                aria-expanded={expanded}
-                onPointerDown={(event) => event.stopPropagation()}
-                onMouseDown={(event) => event.stopPropagation()}
-                onDoubleClick={(event) => event.stopPropagation()}
-                onClick={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  toggleRepayGroup(groupId);
-                }}
-                className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[10px] text-slate-400 hover:bg-slate-100 hover:text-slate-600"
-              >
-                {expanded ? "▾" : "▸"}
-              </button>
-              <span className="truncate text-slate-500" title={text}>{text || <span className="text-slate-300">-</span>}</span>
+              <RepayGroupToggleButton
+                expanded={expanded}
+                label={expanded ? t("detailView.collapseRepayGroup") : t("detailView.expandRepayGroup")}
+                onClick={() => toggleRepayGroup(groupId)}
+              />
+              <span className="truncate text-slate-500">{text || <span className="text-slate-300">-</span>}</span>
               <span className="shrink-0 rounded bg-slate-100 px-1 text-[10px] font-medium text-slate-500">
                 {t("detailView.repayGroupLegs", { count: e.groupEntryCount ?? 0 })}
               </span>
@@ -2315,7 +2379,7 @@ export function DetailViewClient({
           );
         }
         return (
-          <span className="block truncate text-slate-500" title={text}>
+          <span className="block truncate text-slate-500">
             {e.repayGroupLeg ? <span className="mr-1 text-slate-300">↳</span> : null}
             {text || <span className="text-slate-300">-</span>}
           </span>
@@ -2330,7 +2394,9 @@ export function DetailViewClient({
       hideable: true,
       defaultHidden: true,
       filterText: (e) => e.counterpartyInstitutionName ?? "",
-      render: (e) => <span className="block truncate text-slate-500" title={e.counterpartyInstitutionName ?? ""}>{e.counterpartyInstitutionName || <span className="text-slate-300">-</span>}</span>,
+      truncate: true,
+      cellTitle: (e) => e.counterpartyInstitutionName ?? "",
+      render: (e) => <span className="block truncate text-slate-500">{e.counterpartyInstitutionName || <span className="text-slate-300">-</span>}</span>,
     },
     {
       key: "related",
@@ -2346,6 +2412,14 @@ export function DetailViewClient({
       filterTitle: (e) => {
         const related = relatedAccountTarget(e);
         return accountDisplayFallback(related.id, related.name).title;
+      },
+      truncate: true,
+      cellTitle: (e) => {
+        const related = relatedAccountTarget(e);
+        const display = accountDisplayFallback(related.id, related.name);
+        return enableAccountNavigation && related.id
+          ? t("detailView.navigateAccountTitle", { name: display.title || display.label })
+          : display.title || undefined;
       },
       filterSearchText: (e) => {
         const related = relatedAccountTarget(e);
@@ -2373,7 +2447,7 @@ export function DetailViewClient({
       render: (e) => {
         const related = relatedAccountTarget(e);
         const display = accountDisplayFallback(related.id, related.name);
-        return renderNavigableAccountLabel(e, related.id, display.label, display.title, "block truncate text-slate-500");
+        return renderNavigableAccountLabel(e, related.id, display.label, "block truncate text-slate-500");
       },
     },
     ...(showRunningBalance ? [{
@@ -2428,22 +2502,14 @@ export function DetailViewClient({
                 >
                   <span className="truncate">{et.Tag?.name}</span>
                   {canRemoveTag ? (
-                    <button
-                      type="button"
-                      title={t("settings.tags.delete")}
-                      aria-label={t("settings.tags.delete")}
-                      onPointerDown={(event) => event.stopPropagation()}
-                      onMouseDown={(event) => event.stopPropagation()}
-                      onDoubleClick={(event) => event.stopPropagation()}
+                    <EntryTagRemoveButton
+                      label={t("settings.tags.delete")}
                       onClick={(event) => {
                         event.preventDefault();
                         event.stopPropagation();
                         void openEntryEditor(e, isReconciledEntry(e), et.tagId);
                       }}
-                      className="inline-flex h-3 w-3 shrink-0 items-center justify-center rounded-full hover:bg-black/10"
-                    >
-                      <SpriteIcon name="x" className="h-2.5 w-2.5" />
-                    </button>
+                    />
                   ) : null}
                 </span>
               );
@@ -2463,9 +2529,11 @@ export function DetailViewClient({
       // 改走文本框包含匹配（`filterKind: "text"`）：零汇总、输入即筛。
       filterKind: "text",
       filterText: (e) => displayDetailRemark(e, flowAccountIdOf(e)),
+      truncate: true,
+      cellTitle: (e) => displayDetailRemark(e, flowAccountIdOf(e)),
       render: (e) => {
         const text = displayDetailRemark(e, flowAccountIdOf(e));
-        return <span className="block truncate text-slate-500" title={text}>{text}</span>;
+        return <span className="block truncate text-slate-500">{text}</span>;
       },
     },
     // 审计列三项（创建时间 / 最后修改时间 / 创建来源）集中放在「表头设置」列表最下方，
@@ -2522,7 +2590,7 @@ export function DetailViewClient({
         </span>
       ),
     },
-  ], [accountColumnDefaultHidden, accountColumnDisplayFallback, accountColumnTarget, resolvedAccountColumnLabel, accountColumnMode, accountDisplayFallback, accountId, accountOptionById, accountTypeFilterTextOf, buildEntryEditRequest, dateDisplayFormat, detailCategoryLabel, detailFlowAmountOf, entryProductTypeOf, expandedRepayGroups, flowAccountIdOf, inflowCls, outflowCls, openEntryEditor, relatedAccountDefaultHidden, relatedAccountTarget, renderNavigableAccountLabel, runningBalanceDefaultHidden, showAccountColumn, showRunningBalance, t, toggleRepayGroup]);
+  ], [accountColumnDefaultHidden, accountColumnDisplayFallback, accountColumnTarget, resolvedAccountColumnLabel, accountColumnMode, accountDisplayFallback, accountId, accountOptionById, accountTypeFilterTextOf, buildEntryEditRequest, dateDisplayFormat, detailCategoryLabel, detailFlowAmountOf, enableAccountNavigation, entryProductTypeOf, expandedRepayGroups, flowAccountIdOf, inflowCls, outflowCls, openEntryEditor, relatedAccountDefaultHidden, relatedAccountTarget, renderNavigableAccountLabel, runningBalanceDefaultHidden, showAccountColumn, showRunningBalance, t, toggleRepayGroup]);
 
   const customToolbarLeft = toolbarMode === "custom" ? (
     <div className="flex min-w-0 items-center gap-2">
