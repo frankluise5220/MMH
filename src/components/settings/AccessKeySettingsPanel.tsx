@@ -187,7 +187,7 @@ export function AccessKeySettingsPanel({ showHeader = true }: { showHeader?: boo
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="p-5 space-y-4">
+            <div className="min-h-0 flex-1 overflow-y-auto p-5 space-y-4">
               <div>
                 <label className="form-label mb-1.5 block">{t("settings.externalApiKeys.name")}</label>
                 <input className="form-input"

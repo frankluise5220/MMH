@@ -85,8 +85,8 @@ export function InstitutionEditButton({
 
       {open && (
         <ModalLayer className="fixed inset-0 flex items-center justify-center bg-black/35 p-4">
-          <div className="w-full max-w-sm rounded-xl bg-white border border-slate-200 shadow-lg overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+          <div className="flex max-h-[calc(100dvh-2rem)] w-full max-w-sm flex-col rounded-xl border border-slate-200 bg-white shadow-lg overflow-hidden">
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-3">
               <div className="text-sm font-semibold text-slate-800">{title ?? t("settings.counterparties.editTitle")}</div>
               <button type="button" onClick={() => setOpen(false)}
                 className="secondary-button inline-flex h-8 w-8 shrink-0 items-center justify-center px-0"
@@ -95,7 +95,7 @@ export function InstitutionEditButton({
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <form className="p-4 space-y-3" onSubmit={onSubmit}>
+            <form className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4" onSubmit={onSubmit}>
               <div className="space-y-1">
                 <div className="text-xs font-medium text-slate-600">{nameLabel ?? t("liabilitiesGuide.nameLabel")}</div>
                 <input

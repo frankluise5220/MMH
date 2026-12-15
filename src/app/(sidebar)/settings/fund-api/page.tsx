@@ -551,7 +551,7 @@ export default function FundQueryApiPage() {
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="space-y-3 p-5">
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-5">
               <div className="space-y-1">
                 <div className="text-xs font-medium text-slate-600">{t("settings.fundApi.name")}</div>
                 <input value={form.name ?? ""} onChange={e => setForm(f => ({ ...f, name: e.target.value }))}

@@ -301,7 +301,7 @@ function TagEditModal({
             <X className="h-4 w-4" />
           </button>
         </div>
-        <form className="space-y-4 p-4" onSubmit={submit}>
+        <form className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4" onSubmit={submit}>
           {error ? <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-600">{error}</div> : null}
           <label className="block space-y-1">
             <span className="form-label">{t("settings.tags.name")}</span>
