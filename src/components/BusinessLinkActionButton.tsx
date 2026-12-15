@@ -1,6 +1,7 @@
 "use client";
 
 import { ROW_ACTION_BUTTON_BOX_CLASS } from "@/components/AdvancedDataTable";
+import { TABLE_HINT_MAX_SHOWS, useHint } from "@/components/HintLayer";
 import { useI18n } from "@/lib/i18n";
 
 type BusinessLinkActionButtonProps = {
@@ -25,6 +26,12 @@ export function BusinessLinkActionButton({
     ? t("businessLink.linking")
     : title ?? t("detailView.notLinked");
   const clickable = !active && !!onClick && !disabled && !busy;
+  // 未关联时的能力说明最多提示两次；已关联后的标题带着业务凭证名称，属于内容信息，始终可见。
+  const hint = useHint(
+    "row-action:business-link",
+    [{ id: "business-link", label: effectiveTitle, wrap: true }],
+    { maxShows: active ? undefined : TABLE_HINT_MAX_SHOWS },
+  );
 
   return (
     <button
@@ -43,7 +50,7 @@ export function BusinessLinkActionButton({
           ? "border-slate-200 text-slate-500"
           : "border-amber-200 text-amber-700 hover:bg-amber-50 disabled:opacity-60",
       ].join(" ")}
-      title={effectiveTitle}
+      {...hint}
       aria-label={effectiveTitle}
     >
       <span

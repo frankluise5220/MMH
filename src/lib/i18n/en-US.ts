@@ -4981,6 +4981,7 @@ const MESSAGES = {
     "advancedTable.sortAsc": "Ascending; click to sort descending",
     "advancedTable.sortDesc": "Descending; click to clear sort",
     "advancedTable.sortClick": "Click to sort",
+    "advancedTable.sortShiftHint": "; Shift+click for secondary sort",
     "advancedTable.doubleClickFilter": "{label}; double-click to filter",
     "advancedTable.dragSort": "Drag to reorder",
     "advancedTable.keyboardNav": "Table (arrow keys move between rows, Enter opens, Space selects, Home/End jump to the ends)",

@@ -16,7 +16,7 @@ import { CalendarRange, ChevronDown, X } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { useOutsideClose } from "@/lib/client/useOutsideClose";
 import { DateStepper } from "./DateStepper";
-import { useHint } from "./HintLayer";
+import { TABLE_HINT_MAX_SHOWS, useHint } from "./HintLayer";
 
 /**
  * 「显示范围」：一枚 chip + 双滑块弹层。
@@ -446,19 +446,19 @@ export function DateRangeSliderFilter({
   };
 
   // 时间轴上的两处「看不见的能力」：浮块可拖动、今天右侧那段是未来流水。
-  const dragHint = useHint("advanced-table-date-range-drag", [{ id: "drag", icon: "drag", label: t("advancedTable.dateRangeDragHint") }]);
+  const dragHint = useHint("advanced-table-date-range-drag", [{ id: "drag", icon: "drag", label: t("advancedTable.dateRangeDragHint") }], { maxShows: TABLE_HINT_MAX_SHOWS });
   const futureHint = useHint("advanced-table-date-range-future", [{
     id: "future",
     icon: "info",
     label: t("advancedTable.dateRangeFutureHint", { date: max }),
     wrap: true,
-  }]);
+  }], { maxShows: TABLE_HINT_MAX_SHOWS });
   const includeFutureHint = useHint("advanced-table-date-range-include-future", [{
     id: "include-future",
     icon: "info",
     label: t("advancedTable.dateRangeFutureHint", { date: max }),
     wrap: true,
-  }]);
+  }], { maxShows: TABLE_HINT_MAX_SHOWS });
 
   /**
    * 快捷区间：只改草稿，仍等「确认」才刷新表格。
