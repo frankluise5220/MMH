@@ -4,6 +4,7 @@ import { useEffect, useState, useRef, type DragEvent } from "react";
 import { ArrowRight, ChevronRight, ChevronDown, GripVertical, Plus, Save, X } from "lucide-react";
 import { EntityCreateForm } from "@/components/EntityCreateForm";
 import { SmartSelect, type SmartSelectOption } from "@/components/SmartSelect";
+import { BasicDataImportExportActions } from "@/components/settings/BasicDataImportExport";
 import { SettingsActionButton } from "@/components/settings/SettingsPageScaffold";
 import { fetchSettingsCategories, getCachedSettingsCategories, notifySettingsDataChanged, setSettingsCategories } from "@/lib/client/settingsCache";
 import { useI18n } from "@/lib/i18n";
@@ -658,10 +659,13 @@ export default function SettingsCategoriesClient({
     ?? "";
   const hasPendingMoveTarget = !!selectedCategory && moveParentValue !== currentMoveParentValue;
 
-  // 顶部那条「导出模板 / 导入」工具栏下线后，桌面不必再给它留 3rem，否则底部空一大截；
-  // 手机上仍按原值预留，避免被底部导航遮住。
   return (
     <div className="flex h-[calc(100vh-8.5rem)] flex-col md:h-[calc(100vh-4rem)]">
+      {/* 基本资料导入 / 导出：与账户页同一个组件，整套模板里含「分类」sheet，导入后刷新分类树。
+          改全高双栏布局时曾把挂载点一起丢掉，导致这里看不到入口（2026-12-15 补回）。 */}
+      <div className="flex shrink-0 items-center justify-end gap-2 border-b border-slate-200 bg-white px-4 py-2">
+        <BasicDataImportExportActions onImported={() => void refreshCategories({ force: true })} />
+      </div>
       <div className="flex flex-1 min-h-0">
       {/* Left: category tree */}
       <div className="w-64 flex flex-col shrink-0 border-r border-slate-200 bg-white">
