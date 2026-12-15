@@ -1336,14 +1336,14 @@ export function EntityCreateForm(props: EntityCreateFormProps) {
     return renderEntityCreatePortal(
         <ModalLayer className="app-modal-backdrop">
           <div className="app-modal-panel max-w-sm">
-            <div className="modal-header">
+            <div className="modal-header shrink-0">
               <div className="text-sm font-semibold text-slate-800">{displayTitle}</div>
               <button title={t("entityForm.close")} aria-label={t("entityForm.close")} type="button" onClick={onClose}
                 className="secondary-button inline-flex h-8 w-8 shrink-0 items-center justify-center px-0">
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <form className="p-4 space-y-3" onSubmit={onSubmit}>
+            <form className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4" onSubmit={onSubmit}>
               {notice ? (
                 <div className="rounded-lg border border-sky-100 bg-sky-50 px-3 py-2 text-xs leading-5 text-sky-800">
                   {notice}
