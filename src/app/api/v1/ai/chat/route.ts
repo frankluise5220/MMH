@@ -470,7 +470,7 @@ function buildUpdatePreview(plan: ParsedUpdateCommand, count: number, accountNam
   return {
     operationType: "批量修改",
     action: isAccountReplace ? "账户替换" : "字段修改",
-    targetField: isAccountReplace ? "账户（发出方/接收方）" : plan.updateTarget === "toAccount" ? "对方账户" : plan.updateTarget === "cashAccount" ? "资金账户" : plan.newType ? "记录类型" : "账户",
+    targetField: isAccountReplace ? "账户（发出方/接收方）" : plan.updateTarget === "toAccount" ? "对手账户" : plan.updateTarget === "cashAccount" ? "资金账户" : plan.newType ? "记录类型" : "账户",
     oldValue: plan.oldAccountName ?? (plan.remarkKeyword ? `备注包含：${plan.remarkKeyword}` : accountName || "当前筛选范围"),
     newValue: plan.newType ?? plan.newAccountName,
     scopeFields: [

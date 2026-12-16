@@ -24,7 +24,7 @@ import { BasicDetailBatchDeleteButton,
   usePruneBasicDetailSelection,
 } from "./BasicDetailSelection";
 import { useIsMobileDevice } from "./DeviceKindProvider";
-import type { BatchReplaceField } from "@/lib/client/batchReplaceEntries";
+import type { BatchReplaceField, BatchViewAccountSide } from "@/lib/client/batchReplaceEntries";
 import { useI18n } from "@/lib/i18n";
 import { BALANCE_INITIALIZATION_SOURCE, BALANCE_RECONCILE_SOURCE, effectiveAmountForAccount, getBalanceReconcileTarget, isReconciledEntry } from "@/lib/balance-reconcile";
 import { compareDetailEntriesAsc, compareDetailEntriesDesc, getDetailEntryDisplayDate, getDetailEntryTradeDate } from "@/lib/detail-entry-order";
@@ -1347,6 +1347,23 @@ export function DetailViewClient({
   const [refreshedEntries, setRefreshedEntries] = useState<{ accountId: string; entries: DetailEntry[] } | null>(null);
   const [linkingIds, setLinkingIds] = useState<Set<string>>(new Set());
   const entries = refreshedEntries?.accountId === accountId ? refreshedEntries.entries : initialEntries;
+  /**
+   * 每行界面上「账户」列显示的是 accountId 还是 toAccountId。
+   * 批量改对向账户时随请求带过去，服务端按用户看到的账户侧保留本方、改另一侧
+   * （全部交易等视图两侧都在 contextAccountIds 里，只看上下文会认错本方）。
+   */
+  const batchViewAccountSides = useMemo(() => {
+    const sides: Record<string, BatchViewAccountSide> = {};
+    for (const entry of entries) {
+      if (!entry.toAccountId || entry.toAccountId === entry.accountId) {
+        sides[entry.id] = "account";
+        continue;
+      }
+      const target = accountColumnTarget(entry);
+      sides[entry.id] = target.id === entry.toAccountId ? "toAccount" : "account";
+    }
+    return sides;
+  }, [accountColumnTarget, entries]);
   const hideBalanceReconcile = isAllCashDetailScope(accountId);
   const visibleEntries = useMemo(() => {
     let rows = entries;
@@ -2594,7 +2611,7 @@ export function DetailViewClient({
 
   const customToolbarLeft = toolbarMode === "custom" ? (
     <div className="flex min-w-0 items-center gap-2">
-      {selectedCount > 0 ? <BasicDetailBatchReplaceButton fields={batchReplaceFields} accountOptions={resolvedBatchReplaceAccountOptions} categoryOptions={categoryOptions} tagOptions={tagOptions} categoryTypes={selectedCategoryTypes} contextAccountId={accountId} contextAccountIds={accountColumnScopeIdList} /> : null}
+      {selectedCount > 0 ? <BasicDetailBatchReplaceButton fields={batchReplaceFields} accountOptions={resolvedBatchReplaceAccountOptions} categoryOptions={categoryOptions} tagOptions={tagOptions} categoryTypes={selectedCategoryTypes} contextAccountId={accountId} contextAccountIds={accountColumnScopeIdList} viewAccountSides={batchViewAccountSides} /> : null}
       {selectedCount > 0 ? <BasicDetailBatchDeleteButton /> : null}
       {selectedCount > 0 && reconcileEnabled ? <BasicDetailBatchReconcileButton contextAccountId={reconcileAccountId} /> : null}
       {/* The reimbursement entry works both ways: with rows picked it pre-seeds the
@@ -3033,7 +3050,7 @@ export function DetailViewClient({
       stickyRowActions={stickyRowActions}
       batchActionSlot={toolbarMode === "default" ? (
         <>
-          <BasicDetailBatchReplaceButton fields={batchReplaceFields} accountOptions={resolvedBatchReplaceAccountOptions} categoryOptions={categoryOptions} tagOptions={tagOptions} categoryTypes={selectedCategoryTypes} contextAccountId={accountId} contextAccountIds={accountColumnScopeIdList} />
+          <BasicDetailBatchReplaceButton fields={batchReplaceFields} accountOptions={resolvedBatchReplaceAccountOptions} categoryOptions={categoryOptions} tagOptions={tagOptions} categoryTypes={selectedCategoryTypes} contextAccountId={accountId} contextAccountIds={accountColumnScopeIdList} viewAccountSides={batchViewAccountSides} />
           <BasicDetailBatchDeleteButton />
           {reconcileEnabled ? <BasicDetailBatchReconcileButton contextAccountId={reconcileAccountId} /> : null}
           {batchExtraActions?.(entries)}

@@ -1,3 +1,5 @@
+export type BatchViewAccountSide = "account" | "toAccount";
+
 export type BatchReplaceField = "date" | "postedAt" | "type" | "amount" | "inflow" | "outflow" | "account" | "viewAccount" | "toAccount" | "outflowAccount" | "inflowAccount" | "liabilityAccount" | "counterpartyAccount" | "categoryId" | "institution" | "tagId" | "appendTagId" | "remark";
 
 type BatchReplaceRequest = {
@@ -6,6 +8,8 @@ type BatchReplaceRequest = {
   value: string;
   contextAccountId?: string | null;
   contextAccountIds?: string[];
+  /** 每行界面「账户」列显示的是哪一侧；批量改对手账户时由服务端按此定位。 */
+  viewAccountSides?: Partial<Record<string, BatchViewAccountSide>>;
 };
 
 type BatchReplaceResult = {
@@ -25,7 +29,14 @@ export async function batchReplaceEntries(request: BatchReplaceRequest): Promise
   const value = request.value.trim();
   if (!["remark", "categoryId", "postedAt", "institution", "tagId", "appendTagId"].includes(request.field) && !value) return { ok: false, error: "请输入替换值" };
 
-  const updates = ids.map((id) => ({ id, [request.field]: value }));
+  const updates = ids.map((id) => {
+    const side = request.field === "toAccount" ? request.viewAccountSides?.[id] : undefined;
+    return {
+      id,
+      [request.field]: value,
+      ...(side === "account" || side === "toAccount" ? { viewAccountSide: side } : {}),
+    };
+  });
   const res = await fetch("/api/v1/entries/batch-update", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
