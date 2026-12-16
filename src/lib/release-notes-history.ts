@@ -10,6 +10,13 @@ export type ReleaseHistoryEntry = {
 
 export const RELEASE_HISTORY: ReleaseHistoryEntry[] = [
   {
+    "version": "0.2.02",
+    "date": "2026-12-16",
+    "notes": {
+      "zh-CN": "### Bug 修复\n- 修复账簿数据量大时自动备份占用内存过高、导致应用进程反复崩溃重启：备份改为分块流式生成并压缩加密，数据量增长时内存占用保持平稳；备份未完成时进程意外退出也不会在每次重启后无限重试同一份备份。"
+    }
+  },
+  {
     "version": "0.2.01",
     "date": "2026-12-15",
     "notes": {

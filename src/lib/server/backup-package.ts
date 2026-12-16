@@ -1,3 +1,5 @@
+import { Readable, Writable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import zlib from "node:zlib";
 
 /**
@@ -40,6 +42,36 @@ export function isGzipBackupPackage(bytes: Buffer): boolean {
  */
 export function encodeBackupPayloadJson(value: unknown): Buffer {
   return zlib.gzipSync(Buffer.from(JSON.stringify(value), "utf8"), { level: BACKUP_GZIP_LEVEL });
+}
+
+async function gzipJsonChunks(chunks: AsyncIterable<string>): Promise<Buffer> {
+  const gzip = zlib.createGzip({ level: BACKUP_GZIP_LEVEL });
+  const parts: Buffer[] = [];
+  const sink = new Writable({
+    write(chunk, _encoding, callback) {
+      parts.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      callback();
+    },
+  });
+  await pipeline(Readable.from(chunks, { objectMode: false }), gzip, sink);
+  return Buffer.concat(parts);
+}
+
+/**
+ * 大账簿的流式入口：JSON 文本分块产出（只压缩，不在内存里拼成整份字符串）。
+ * 数据量大的表按批读取，整份载荷从未同时驻留在堆里；产物与 encodeBackupPayloadJson
+ * 的 `gzip(JSON)` 逐字节等价，恢复端照旧用 decodeBackupPayloadJson 读取。
+ */
+export async function encodeBackupPayloadJsonFromChunks(chunks: AsyncIterable<string>): Promise<Buffer> {
+  return gzipJsonChunks(chunks);
+}
+
+/**
+ * 明文（未加密）备份包的流式编码：输入是已经包含 `"encrypted":false` 的完整包 JSON 文本分块。
+ * 产物格式与 encodeBackupPackage 完全一致（gzip 包，魔数 1f 8b）。
+ */
+export async function encodeBackupPackageFromJsonChunks(chunks: AsyncIterable<string>): Promise<Buffer> {
+  return gzipJsonChunks(chunks);
 }
 
 export function decodeBackupPayloadJson(bytes: Buffer): unknown {

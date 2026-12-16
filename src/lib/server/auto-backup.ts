@@ -2,9 +2,9 @@ import { prisma } from "@/lib/db/prisma";
 import { logger } from "@/lib/logger";
 import {
   buildBackupFileName,
-  buildHouseholdBackupPayload,
+  createHouseholdBackupJsonStream,
   encryptBackupBytes,
-  encryptBackupPayload,
+  encryptBackupPayloadFromJsonChunks,
 } from "@/lib/server/backup";
 import { encodeBackupPackage } from "@/lib/server/backup-package";
 import {
@@ -331,12 +331,16 @@ export async function runAutoBackupNow(
       configError("no household found; automatic backup has nothing to back up");
     }
     for (const household of households) {
-      const payload = await buildHouseholdBackupPayload(household.id, null, { backupScope: "household" });
-      const packageObject = await encryptBackupPayload(payload, {
-        passphrase: resolved.passphrase,
-        useSystemKeyWhenNoPassphrase: true,
-      });
-      const fileName = backupFileName(household.name, exportedAt);
+      const stream = await createHouseholdBackupJsonStream(household.id, null, { backupScope: "household" });
+      const packageObject = await encryptBackupPayloadFromJsonChunks(
+        stream.json,
+        { exportedAt: stream.exportedAt, scope: stream.scope },
+        {
+          passphrase: resolved.passphrase,
+          useSystemKeyWhenNoPassphrase: true,
+        },
+      );
+      const fileName = backupFileName(household.name, stream.exportedAt);
       await target.write(fileName, encodeBackupPackage(packageObject));
       files.push(fileName);
     }
@@ -358,6 +362,16 @@ export async function runAutoBackupTick(): Promise<AutoBackupRunResult | null> {
     const status = await loadAutoBackupStatus();
     const now = new Date();
     if (!isAutoBackupDue(config, status, now)) return null;
+
+    // 先落一个「已尝试、下次照常排期」的状态再开始真正的备份：
+    // 如果备份过程中进程被 OOM/重启打断（catch 都来不及执行），重启后不会因为
+    // nextRunAt 仍停在过去而立刻再次尝试，从而避免无限崩溃重启循环。
+    await saveAutoBackupStatus({
+      lastRunAt: now.toISOString(),
+      lastRunOk: false,
+      lastError: "Auto backup did not finish before the process stopped.",
+      nextRunAt: computeNextRunAt(config, now, now).toISOString(),
+    });
 
     const result = await runAutoBackupNow(config);
     await saveAutoBackupStatus({

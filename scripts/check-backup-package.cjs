@@ -98,8 +98,8 @@ expect(
   "backup.ts 必须导出 buildSystemBackupPayload：系统备份的语义是整机搬迁，不能只有当前账簿。",
 );
 expect(
-  routeSource.includes("buildSystemBackupPayload("),
-  "导出路由的 system 分支必须调用 buildSystemBackupPayload，否则多账簿部署换机时其余账簿没有备份。",
+  routeSource.includes("createSystemBackupJsonStream(") && routeSource.includes("createHouseholdBackupJsonStream("),
+  "导出路由必须用流式 create*BackupJsonStream 构建载荷：整份载荷对象 + JSON.stringify 会把大账簿打爆 768MB 堆。",
 );
 expect(
   backupSource.includes("households 不是数组") && backupSource.includes("household.upsert"),
@@ -128,6 +128,11 @@ expect(
 expect(
   (autoBackupSource.match(/encodeBackupPackage\(/g) || []).length >= 2,
   "自动备份的两条路径（整库快照与按账簿）都必须用 encodeBackupPackage 写文件。",
+);
+expect(
+  autoBackupSource.includes("createHouseholdBackupJsonStream(") &&
+    autoBackupSource.includes("encryptBackupPayloadFromJsonChunks("),
+  "自动备份必须走流式载荷 + 流式加密（createHouseholdBackupJsonStream / encryptBackupPayloadFromJsonChunks）。",
 );
 expect(
   caizhiSource.includes("encodeBackupPackage(encryptedPayload)"),

@@ -19,17 +19,22 @@ import {
   buildBackupFileName,
   buildHouseholdBackupPayload,
   buildHouseholdTableExportWorkbook,
-  buildSystemBackupPayload,
   buildTableExportFileName,
+  createHouseholdBackupJsonStream,
+  createSystemBackupJsonStream,
   decryptBackupBytes,
   decryptBackupPackage,
   encryptBackupBytes,
-  encryptBackupPayload,
+  encryptBackupPayloadFromJsonChunks,
   ensureSqliteRestoreCompatibilitySchema,
   restoreHouseholdBackup,
   type RestoreHouseholdBackupProgress,
 } from "@/lib/server/backup";
-import { decodeBackupPackage, encodeBackupPackage } from "@/lib/server/backup-package";
+import {
+  decodeBackupPackage,
+  encodeBackupPackage,
+  encodeBackupPackageFromJsonChunks,
+} from "@/lib/server/backup-package";
 import {
   alignRestoredSnapshotHousehold,
   captureSnapshotLoginUser,
@@ -469,14 +474,24 @@ async function exportBackupPackage(req: NextRequest) {
     }
 
     // 系统备份要带上所有账簿（多账簿部署换机时才不用一本一本手动导），
-    // 账簿备份只带当前这一本。
+    // 账簿备份只带当前这一本。两者都走流式序列化：大表分批读、边写边压，
+    // 不再把整份载荷对象和上百 MB 的 JSON 字符串同时放进 Node 堆。
     const exportedBy = user ? { id: user.id, name: user.name, role: user.role } : null;
-    const payload = backupScope === "system"
-      ? await buildSystemBackupPayload(householdId, exportedBy)
-      : await buildHouseholdBackupPayload(householdId, exportedBy, { backupScope });
-    const encryptedPayload = await encryptBackupPayload(payload, { passphrase });
-    const fileName = buildBackupFileName(payload.scope.householdName, payload.exportedAt, "mmh-backup");
-    return new Response(new Uint8Array(encodeBackupPackage(encryptedPayload)), {
+    const plainPackage = !passphrase;
+    const stream = backupScope === "system"
+      ? await createSystemBackupJsonStream(householdId, exportedBy, { plainPackage })
+      : await createHouseholdBackupJsonStream(householdId, exportedBy, { backupScope, plainPackage });
+    const fileName = buildBackupFileName(stream.scope.householdName, stream.exportedAt, "mmh-backup");
+    const bytes = passphrase
+      ? encodeBackupPackage(
+          await encryptBackupPayloadFromJsonChunks(
+            stream.json,
+            { exportedAt: stream.exportedAt, scope: stream.scope },
+            { passphrase },
+          ),
+        )
+      : await encodeBackupPackageFromJsonChunks(stream.json);
+    return new Response(new Uint8Array(bytes), {
       status: 200,
       headers: {
         "Content-Type": "application/octet-stream",

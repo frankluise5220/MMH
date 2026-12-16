@@ -21,7 +21,9 @@ import {
   decodeBackupPayloadJson,
   decodeBackupSnapshotBytes,
   encodeBackupPackage,
+  encodeBackupPackageFromJsonChunks,
   encodeBackupPayloadJson,
+  encodeBackupPayloadJsonFromChunks,
   encodeBackupSnapshotBytes,
   isGzipBackupPackage,
 } from "@/lib/server/backup-package";
@@ -85,7 +87,7 @@ function buildPayload(rowCount: number) {
   };
 }
 
-function main() {
+async function main() {
   const payload = buildPayload(3000);
 
   // 1. 往返无损：备份是便携文档，导出端加的任何变换都必须在读侧被完整还原。
@@ -148,6 +150,28 @@ function main() {
   );
   log(`整库快照：${snapshot.length}B 先压后加密，往返逐字节一致`);
 
+  // 3d. 流式入口：JSON 文本分块产出的字节必须与一次性编码完全一致，
+  //     大账簿导出（自动备份 / 手动导出）走的就是这两条路径。
+  async function* chunksOf(text: string) {
+    for (let index = 0; index < text.length; index += 4096) {
+      yield text.slice(index, index + 4096);
+    }
+  }
+  const streamedPayload = await encodeBackupPayloadJsonFromChunks(chunksOf(JSON.stringify(payload)));
+  assert.ok(isGzipBackupPackage(streamedPayload), "流式加密载荷必须同样是 gzip（compress-then-encrypt）。");
+  assert.deepEqual(
+    decodeBackupPayloadJson(streamedPayload),
+    payload,
+    "流式载荷分块编码必须与整体编码解析出完全相同的对象。",
+  );
+  const streamedPackage = await encodeBackupPackageFromJsonChunks(chunksOf(JSON.stringify(payload)));
+  assert.deepEqual(
+    decodeBackupPackage(streamedPackage),
+    payload,
+    "流式明文备份包分块编码必须与 encodeBackupPackage 往返等价。",
+  );
+  log("流式分块编码：载荷与备份包均与一次性编码往返等价");
+
   // 4. 坏包必须有可读的报错。
   const corrupted = Buffer.from(encoded);
   corrupted.fill(0x00, 40, 120);
@@ -162,4 +186,7 @@ function main() {
   log("PASS");
 }
 
-main();
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
