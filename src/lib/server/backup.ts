@@ -24,6 +24,7 @@ import {
   decodeBackupPayloadJson,
   decodeBackupSnapshotBytes,
   encodeBackupPayloadJson,
+  encodeBackupPayloadJsonFromChunks,
   encodeBackupSnapshotBytes,
 } from "@/lib/server/backup-package";
 import { extractStatementLearningKeyword, normalizeStatementKeywordText } from "@/lib/statement/import-normalization";
@@ -1612,6 +1613,34 @@ async function getBackupDecryptionKey(
  * AES-256-GCM encrypted. Without one the payload is plain unless the caller
  * explicitly requests legacy system-key encryption.
  */
+async function encryptCompressedBackupPayload(
+  compressedPayload: Buffer,
+  meta: { exportedAt: HouseholdBackupPayload["exportedAt"]; scope: HouseholdBackupPayload["scope"] },
+  options: BackupPackageEncryptionOptions,
+) {
+  const iv = crypto.randomBytes(12);
+  const { key, metadata } = await getBackupEncryptionKey(options);
+  const cipher = crypto.createCipheriv(ENCRYPTED_BACKUP_ALGORITHM, key, iv);
+  const ciphertext = Buffer.concat([cipher.update(compressedPayload), cipher.final()]);
+
+  return {
+    app: "MMH" as const,
+    packageType: "encrypted-backup" as const,
+    packageVersion: ENCRYPTED_BACKUP_PACKAGE_VERSION,
+    encrypted: true,
+    payloadEncoding: BACKUP_PAYLOAD_ENCODING,
+    exportedAt: meta.exportedAt,
+    scope: meta.scope,
+    encryption: {
+      algorithm: ENCRYPTED_BACKUP_ALGORITHM,
+      ...metadata,
+      iv: iv.toString("base64"),
+      authTag: cipher.getAuthTag().toString("base64"),
+    },
+    ciphertext: ciphertext.toString("base64"),
+  };
+}
+
 export async function encryptBackupPayload(
   payload: HouseholdBackupPayload,
   options: BackupPackageEncryptionOptions = {},
@@ -1622,28 +1651,27 @@ export async function encryptBackupPayload(
       encrypted: false,
     };
   }
-  const iv = crypto.randomBytes(12);
-  const { key, metadata } = await getBackupEncryptionKey(options);
-  const cipher = crypto.createCipheriv(ENCRYPTED_BACKUP_ALGORITHM, key, iv);
   // 先压缩再加密：反过来密文是高熵字节，gzip 只能省掉 base64 的 33%（实测 120MB vs 6MB）。
-  const ciphertext = Buffer.concat([cipher.update(encodeBackupPayloadJson(payload)), cipher.final()]);
-
-  return {
-    app: "MMH" as const,
-    packageType: "encrypted-backup" as const,
-    packageVersion: ENCRYPTED_BACKUP_PACKAGE_VERSION,
-    encrypted: true,
-    payloadEncoding: BACKUP_PAYLOAD_ENCODING,
+  return encryptCompressedBackupPayload(encodeBackupPayloadJson(payload), {
     exportedAt: payload.exportedAt,
     scope: payload.scope,
-    encryption: {
-      algorithm: ENCRYPTED_BACKUP_ALGORITHM,
-      ...metadata,
-      iv: iv.toString("base64"),
-      authTag: cipher.getAuthTag().toString("base64"),
-    },
-    ciphertext: ciphertext.toString("base64"),
-  };
+  }, options);
+}
+
+/**
+ * 流式版本的加密封装：载荷 JSON 分块产出、边压边加密，只有压缩后的密文（MB 级）
+ * 进入内存，不再为整份载荷生成 100MB+ 的 JSON 字符串。产出的信封与 encryptBackupPayload 完全一致。
+ */
+export async function encryptBackupPayloadFromJsonChunks(
+  jsonChunks: AsyncIterable<string>,
+  meta: { exportedAt: HouseholdBackupPayload["exportedAt"]; scope: HouseholdBackupPayload["scope"] },
+  options: BackupPackageEncryptionOptions = {},
+) {
+  if (!normalizeBackupPassphrase(options.passphrase) && !options.useSystemKeyWhenNoPassphrase) {
+    throw new Error("encryptBackupPayloadFromJsonChunks requires a passphrase or system key encryption");
+  }
+  const compressedPayload = await encodeBackupPayloadJsonFromChunks(jsonChunks);
+  return encryptCompressedBackupPayload(compressedPayload, meta, options);
 }
 
 export async function decryptBackupPackage(
@@ -1862,6 +1890,11 @@ export async function buildHouseholdBackupPayload(
      * 但不重复带全局表（行情缓存、命令别名、系统设置……由主组带一次就够）。
      */
     groupOnly?: boolean;
+    /**
+     * 流式导出专用：不把三张按流水量线性增长的大表读进内存，返回空数组，
+     * 由 create*BackupJsonStream 按批读取并直接写出 JSON 分块。
+     */
+    omitStreamedCollections?: boolean;
   } = {},
 ) {
   const backupScope: BackupScope = options.backupScope === "system" ? "system" : "household";
@@ -2008,7 +2041,9 @@ export async function buildHouseholdBackupPayload(
     }),
     prisma.statementRecognitionRule.findMany({ where: { householdId }, orderBy: [{ priority: "desc" }, { hitCount: "desc" }, { updatedAt: "desc" }] }),
     runSerialized(() => prisma.importBatch.findMany({ where: { householdId }, orderBy: [{ createdAt: "asc" }] })),
-    runSerialized(() => prisma.txRecord.findMany({ where: { householdId }, orderBy: [{ createdAt: "asc" }] })),
+    options.omitStreamedCollections
+      ? Promise.resolve([])
+      : runSerialized(() => prisma.txRecord.findMany({ where: { householdId }, orderBy: [{ createdAt: "asc" }] })),
     prisma.emailAccount.findMany({ where: { householdId }, orderBy: [{ createdAt: "asc" }] }),
     prisma.statementMailAutoImport.findMany({ where: { householdId }, orderBy: [{ createdAt: "asc" }] }),
     prisma.preciousMetalType.findMany({ where: { householdId }, orderBy: [{ sortOrder: "asc" }, { name: "asc" }] }),
@@ -2016,7 +2051,9 @@ export async function buildHouseholdBackupPayload(
     prisma.fxRate.findMany({ where: { householdId }, orderBy: [{ rateDate: "asc" }] }),
     prisma.fxConversion.findMany({ where: { householdId }, orderBy: [{ createdAt: "asc" }] }),
     prisma.insuranceProduct.findMany({ where: { householdId }, orderBy: [{ createdAt: "asc" }] }),
-    prisma.fundTransaction.findMany({ where: { householdId }, orderBy: [{ createdAt: "asc" }] }),
+    options.omitStreamedCollections
+      ? Promise.resolve([])
+      : prisma.fundTransaction.findMany({ where: { householdId }, orderBy: [{ createdAt: "asc" }] }),
     prisma.fundTransactionCashFlow.findMany({
       where: { FundTransaction: { householdId } },
       orderBy: [{ createdAt: "asc" }],
@@ -2112,7 +2149,9 @@ export async function buildHouseholdBackupPayload(
       { where: { householdId }, orderBy: [{ createdAt: "asc" }] },
       { tableNames: ["property_transactions"] },
     ),
-    runSerialized(() => prisma.entryBusinessLink.findMany({ where: { householdId }, orderBy: [{ createdAt: "asc" }] })),
+    options.omitStreamedCollections
+      ? Promise.resolve([])
+      : runSerialized(() => prisma.entryBusinessLink.findMany({ where: { householdId }, orderBy: [{ createdAt: "asc" }] })),
     includeGlobals
       ? prisma.fundNavCache.findMany({ orderBy: [{ fundCode: "asc" }, { navDate: "asc" }] })
       : Promise.resolve([]),
@@ -2361,6 +2400,232 @@ export async function buildSystemBackupPayload(householdId: string, exportedBy: 
     groups.push({ scope: group.scope, counts: group.counts, data: group.data });
   }
   return { ...primary, households: groups };
+}
+
+/**
+ * 流式备份导出：JSON 直接按块写出，大表（流水、基金交易、业务链接）按主键分批读取。
+ *
+ * 背景（2026-12-16 线上事故）：8 万笔流水时整份载荷对象约 550MB，再 JSON.stringify 出
+ * 186MB 字符串，在 Node 端 768MB old-space 上限下直接 OOM，而失败状态没写回又导致
+ * 重启后每次系统任务都重新尝试备份，容器进入崩溃循环。这里让数据峰值只与「单批行数」
+ * 有关，不再随账簿规模线性增长；产物仍是同一份 JSON / gzip 包格式，恢复端无需改动。
+ */
+const STREAMED_BACKUP_COLLECTION_KEYS = new Set(["transactions", "fundTransactions", "entryBusinessLinks"]);
+const BACKUP_STREAM_BATCH_SIZE = 500;
+const BACKUP_STREAM_CHUNK_CHARS = 64 * 1024;
+
+export type BackupJsonStreamHandle = {
+  exportedAt: Date;
+  scope: HouseholdBackupPayload["scope"];
+  json: AsyncIterable<string>;
+};
+
+async function* bufferBackupJsonChunks(chunks: AsyncIterable<string>): AsyncGenerator<string> {
+  let buffer = "";
+  for await (const chunk of chunks) {
+    if (!chunk) continue;
+    buffer += chunk;
+    if (buffer.length >= BACKUP_STREAM_CHUNK_CHARS) {
+      yield buffer;
+      buffer = "";
+    }
+  }
+  if (buffer) yield buffer;
+}
+
+async function* streamBackupRowsById<T extends { id: string }>(
+  fetchBatch: (cursor: string | undefined) => Promise<T[]>,
+): AsyncGenerator<T> {
+  let cursor: string | undefined;
+  while (true) {
+    const rows = await fetchBatch(cursor);
+    if (rows.length === 0) return;
+    for (const row of rows) yield row;
+    if (rows.length < BACKUP_STREAM_BATCH_SIZE) return;
+    cursor = rows[rows.length - 1].id;
+  }
+}
+
+async function* streamBackupTransactions(householdId: string, stripDisplayNames: boolean) {
+  const rows = streamBackupRowsById((cursor) =>
+    runSerialized(() =>
+      prisma.txRecord.findMany({
+        where: { householdId },
+        orderBy: { id: "asc" },
+        take: BACKUP_STREAM_BATCH_SIZE,
+        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+      }),
+    ),
+  );
+  for await (const row of rows) {
+    const record = row as unknown as Record<string, unknown>;
+    if (stripDisplayNames) {
+      for (const field of TRANSACTION_BACKUP_DISPLAY_NAME_FIELDS) delete record[field];
+    }
+    yield record;
+  }
+}
+
+async function* streamBackupFundTransactions(householdId: string) {
+  yield* streamBackupRowsById((cursor) =>
+    runSerialized(() =>
+      prisma.fundTransaction.findMany({
+        where: { householdId },
+        orderBy: { id: "asc" },
+        take: BACKUP_STREAM_BATCH_SIZE,
+        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+      }),
+    ),
+  );
+}
+
+async function* streamBackupEntryBusinessLinks(householdId: string) {
+  yield* streamBackupRowsById((cursor) =>
+    runSerialized(() =>
+      prisma.entryBusinessLink.findMany({
+        where: { householdId },
+        orderBy: { id: "asc" },
+        take: BACKUP_STREAM_BATCH_SIZE,
+        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+      }),
+    ),
+  );
+}
+
+async function* streamBackupDataEntries(
+  payload: HouseholdBackupPayload,
+  householdId: string,
+  options: { stripTransactionDisplayNames: boolean; counts: Record<string, number> },
+): AsyncGenerator<string> {
+  const data = payload.data as unknown as Record<string, unknown>;
+  let firstKey = true;
+  for (const [key, value] of Object.entries(data)) {
+    if (!firstKey) yield ",";
+    firstKey = false;
+    if (!STREAMED_BACKUP_COLLECTION_KEYS.has(key)) {
+      const serialized = JSON.stringify(value);
+      yield `${JSON.stringify(key)}:${serialized ?? "null"}`;
+      continue;
+    }
+    yield `${JSON.stringify(key)}:[`;
+    let firstRow = true;
+    let rowCount = 0;
+    const emitRow = (row: unknown) => {
+      const text = `${firstRow ? "" : ","}${JSON.stringify(row)}`;
+      firstRow = false;
+      rowCount += 1;
+      return text;
+    };
+    if (key === "transactions") {
+      for await (const row of streamBackupTransactions(householdId, options.stripTransactionDisplayNames)) {
+        yield emitRow(row);
+      }
+      options.counts.transactions = rowCount;
+    } else if (key === "fundTransactions") {
+      for await (const row of streamBackupFundTransactions(householdId)) {
+        yield emitRow(row);
+      }
+      options.counts.businessTransactions =
+        (Number(options.counts.businessTransactions) || 0) + rowCount;
+    } else {
+      for await (const row of streamBackupEntryBusinessLinks(householdId)) {
+        yield emitRow(row);
+      }
+    }
+    yield "]";
+  }
+}
+
+async function* streamHouseholdBackupObjectContent(
+  payload: HouseholdBackupPayload,
+  householdId: string,
+  options: { includeEnvelope: boolean; stripTransactionDisplayNames: boolean },
+): AsyncGenerator<string> {
+  const counts: Record<string, number> = { ...payload.counts };
+  if (options.includeEnvelope) {
+    yield `{"app":${JSON.stringify(payload.app)},"formatVersion":${payload.formatVersion},"exportedAt":${JSON.stringify(payload.exportedAt)},"exportedBy":${JSON.stringify(payload.exportedBy)},"scope":${JSON.stringify(payload.scope)},"data":{`;
+  } else {
+    yield `{"scope":${JSON.stringify(payload.scope)},"data":{`;
+  }
+  yield* streamBackupDataEntries(payload, householdId, {
+    stripTransactionDisplayNames: options.stripTransactionDisplayNames,
+    counts,
+  });
+  // counts 放在 data 之后写出：大表行数在流式读取时累计，不必为了计数整表驻留内存。
+  yield `},"counts":${JSON.stringify(counts)}`;
+}
+
+export async function createHouseholdBackupJsonStream(
+  householdId: string,
+  exportedBy: ExportedBy,
+  options: {
+    backupScope?: BackupScope;
+    plainPackage?: boolean;
+    omitTransactionDisplayNames?: boolean;
+  } = {},
+): Promise<BackupJsonStreamHandle> {
+  const payload = await buildHouseholdBackupPayload(householdId, exportedBy, {
+    backupScope: options.backupScope,
+    omitStreamedCollections: true,
+    omitTransactionDisplayNames: options.omitTransactionDisplayNames,
+  });
+  const stripTransactionDisplayNames = options.omitTransactionDisplayNames !== false;
+  const json = bufferBackupJsonChunks(
+    (async function* () {
+      yield* streamHouseholdBackupObjectContent(payload, householdId, {
+        includeEnvelope: true,
+        stripTransactionDisplayNames,
+      });
+      if (options.plainPackage) yield `,"encrypted":false`;
+      yield "}";
+    })(),
+  );
+  return { exportedAt: payload.exportedAt, scope: payload.scope, json };
+}
+
+export async function createSystemBackupJsonStream(
+  householdId: string,
+  exportedBy: ExportedBy,
+  options: { plainPackage?: boolean; omitTransactionDisplayNames?: boolean } = {},
+): Promise<BackupJsonStreamHandle> {
+  const households = await prisma.household.findMany({ orderBy: [{ createdAt: "asc" }] });
+  const primary = await buildHouseholdBackupPayload(householdId, exportedBy, {
+    backupScope: "system",
+    omitStreamedCollections: true,
+    omitTransactionDisplayNames: options.omitTransactionDisplayNames,
+  });
+  const stripTransactionDisplayNames = options.omitTransactionDisplayNames !== false;
+  const otherHouseholds = households.filter((household) => household.id !== householdId);
+  const json = bufferBackupJsonChunks(
+    (async function* () {
+      yield* streamHouseholdBackupObjectContent(primary, householdId, {
+        includeEnvelope: true,
+        stripTransactionDisplayNames,
+      });
+      yield `,"households":[`;
+      let firstGroup = true;
+      for (const household of otherHouseholds) {
+        if (!firstGroup) yield ",";
+        firstGroup = false;
+        const groupPayload = await buildHouseholdBackupPayload(household.id, exportedBy, {
+          backupScope: "system",
+          ensureBackupPackageKey: false,
+          groupOnly: true,
+          omitStreamedCollections: true,
+          omitTransactionDisplayNames: options.omitTransactionDisplayNames,
+        });
+        yield* streamHouseholdBackupObjectContent(groupPayload, household.id, {
+          includeEnvelope: false,
+          stripTransactionDisplayNames,
+        });
+        yield "}";
+      }
+      yield "]";
+      if (options.plainPackage) yield `,"encrypted":false`;
+      yield "}";
+    })(),
+  );
+  return { exportedAt: primary.exportedAt, scope: primary.scope, json };
 }
 
 /**
