@@ -5,7 +5,7 @@
  *   1. 账单清单   —— 每月一张账单的汇总（应还/最低/到期日/额度/周期）
  *   2. 导入MMH    —— MMH 账单导入认得的表头（交易日期/入账日期/卡号末四位/收支大类/
  *                    金额/币种/备注），金额按信用卡口径带符号（支出为正、收入为负），
- *                    备注 = 原交易摘要 + 该笔独有的原始字段（列:值; ...）
+ *                    备注只用原交易摘要（不拼接时间/金额/字段:值 等结构化信息）
  *                    表头名字不能乱改：交易日/记账日/收支 都不在 MMH 别名表里，或者会被
  *                    微信识别器抢走（交易日期+收支+金额 正好命中微信表头打分）
  *   3. 原始明细   —— 该银行所有账单的原始列并集 + 原始整行，逐字保留原表信息
@@ -25,6 +25,7 @@ const { parseAllTables } = require("../tmp-parse-lib.cjs");
 
 const EML_ROOT = "e:/fs/wiseme/.mh8/账单/eml";
 const OUT_DIR = "e:/fs/wiseme/.mh8/账单/_账单库";
+const FULL_OUT = "e:/fs/wiseme/.mh8/邮箱账单_全量交易明细.xlsx";
 
 /** eml 根目录里不是信用卡账单的子目录：话费账单、购物/支付平台通知、广告、邮件归档。 */
 const NON_CARD_DIRS = new Set(["江苏移动", "中国移动和包", "京东", "唯品会", "微信支付", "酒店", "广告邮件", "139邮箱", "东方红资产管理", "中盾信安"]);
@@ -32,6 +33,8 @@ const NON_CARD_DIRS = new Set(["江苏移动", "中国移动和包", "京东", "
 const args = process.argv.slice(2);
 const only = args.includes("--only") ? args[args.indexOf("--only") + 1] : "";
 const dry = args.includes("--dry");
+const full = args.includes("--full");
+const outArg = args.includes("--out") ? args[args.indexOf("--out") + 1] : "";
 
 // ────────────────────────── 文本/金额/日期工具 ──────────────────────────
 
@@ -81,6 +84,8 @@ function normDate(value: string) {
   if (m) return valid(m[2], m[3]) ? `${m[1]}-${m[2]}-${m[3]}` : "";
   m = s.match(/^(\d{2})(\d{2})$/);
   if (m && valid(m[1], m[2])) return `${m[1]}-${m[2]}`;
+  m = s.match(/^(\d{1,2})[-/.](\d{1,2})$/);
+  if (m && valid(m[1], m[2])) return `${m[1].padStart(2, "0")}-${m[2].padStart(2, "0")}`;
   m = s.match(/^(\d{2})[-/.](\d{1,2})[-/.](\d{1,2})$/);
   if (m && valid(m[2], m[3])) {
     const yy = Number(m[1]);
@@ -269,7 +274,7 @@ type ParsedRow = DetailRow | null;
 const FOOTER_TOKEN_RE = /^(【温馨提示】|温馨提示|亲爱的用户|如果您对账单|如有任何问题|欢迎您登录|具体积分细则|持.{0,8}信用卡刷卡|.{0,4}小时客服热线|.{0,4}客服热线|以上(?:信息|内容)|本(?:账单|邮件)仅供)/;
 
 /** 摘要格内粘上的说明文字（整格一个字符串，token 截断吃不掉） */
-const DESC_FOOTER_RE = /【温馨提示】|温馨提示|如有任何问题|欢迎您登录|账单分期申请办理成功后|\*{3,}|★|客服热线/;
+const DESC_FOOTER_RE = /【温馨提示】|温馨提示|消费者权益保护|按照《征信业管理条例》|平安银行信用卡中心|平安银行在此温馨提醒|尊敬的客户|如有任何问题|欢迎您登录|账单分期申请办理成功后|\*{3,}|★|客服热线|退订/;
 
 /** 账单摘要区词汇：出现即不是明细行 */
 const SUMMARY_AREA_RE = /本期应还款额|账户账单金额|信用额度为您|积分余额|Transaction\s*Details|Statement\s*Balance|Minimum\s*Payment/i;
@@ -286,6 +291,7 @@ function makeRow(rawVisible: string[], header: string[], cells: string[], aligne
   if (visible.length <= 2 && !visible.some(isDateToken)) return null;
   if (/^(小计|总计|合计|Total|Subtotal)/i.test(joined)) return null;
   if (/账单说明|金额符号说明|温馨提示/.test(joined) && visible.length < 10) return null;
+  if (/分期总额\s*[（(]\s*不计入账单\s*[)）]/.test(joined)) return null;
   // 账单摘要区（本期余额/应还款额/积分）里的数字会被当成金额、日期被当成交易日，
   // 出来就是一条「本期应还款 3729.89」的假流水；摘要区词汇一律不当明细行。
   if (SUMMARY_AREA_RE.test(joined)) return null;
@@ -333,6 +339,9 @@ function makeRow(rawVisible: string[], header: string[], cells: string[], aligne
       pool.find((x) => x.role === "deposit") ??
       pool.find((x) => x.role === "expend") ??
       pool[pool.length - 1];
+    // 未对齐的多币种行（原币金额 + 入账金额）：入账金额在最后一列；
+    // 取最后一列金额，避免误拿「2520.00 THB」这类原币金额，也避免把 0 元优惠行算成交易。
+    if (!colAmounts.length) picked = pool[pool.length - 1];
   }
   if (!picked) return null;
 
@@ -404,8 +413,13 @@ export function extractRows(rows: string[][], headerAt: number): { rows: DetailR
     const { tokens, blob } = rowTokens(cells);
     const visible = tokens.filter(Boolean);
     if (!visible.length) continue;
-    const sectionMatch = visible.join(" ").match(/(?:卡号末四位|卡号后四位|卡尾号|末四位|后四位)\s*[:：]?\s*(\d{4})/);
-    if (sectionMatch) sectionCard = sectionMatch[1];
+    const sectionMatch =
+      visible.join(" ").match(/（(\d{4})）\s*(?:主卡|附属卡|副卡)/) ||
+      visible.join(" ").match(/(?:卡号末四位|卡号后四位|卡尾号|末四位|后四位)\s*[:：]?\s*(\d{4})|[*＊]{2,}\s*(\d{4,})(?!\d)/);
+    if (sectionMatch) {
+      const raw = sectionMatch[1] || sectionMatch[2] || "";
+      sectionCard = raw.length > 4 ? raw.slice(-4) : raw;
+    }
     const row = makeRow(visible, header, cells, !blob && cells.length === header.length, sectionCard);
     if (row) out.push(row);
   }
@@ -447,8 +461,11 @@ export function extractBlobFlow(rows: string[][], headerAt: number): { rows: Det
   const out: DetailRow[] = [];
   let sectionCard = "";
   for (const seg of segments) {
-    const sectionMatch = seg.join(" ").match(/(?:卡号末四位|卡号后四位|卡尾号|末四位|后四位)\s*[:：]?\s*(\d{4})/);
-    if (sectionMatch) sectionCard = sectionMatch[1];
+    const sectionMatch = seg.join(" ").match(/(?:卡号末四位|卡号后四位|卡尾号|末四位|后四位)\s*[:：]?\s*(\d{4})|[*＊]{2,}\s*(\d{4,})(?!\d)/);
+    if (sectionMatch) {
+      const raw = sectionMatch[1] || sectionMatch[2] || "";
+      sectionCard = raw.length > 4 ? raw.slice(-4) : raw;
+    }
     const row = makeRow(seg, header, seg, false, sectionCard);
     if (row) out.push(row);
   }
@@ -566,18 +583,26 @@ export async function parseStatement(file: string): Promise<Statement | null> {
   const leafTables = collectLeafTables(html);
   if (!tables.length && !leafTables.length) return null;
 
-  let best: { header: string[]; rows: DetailRow[]; score: number } | null = null;
+  let best: { header: string[]; rows: DetailRow[]; score: number; quality: number } | null = null;
+  const hasDateRole = (header: string[]) => header.some((h) => headerRole(h) === "date" || headerRole(h) === "post");
   const consider = (rows: string[][]) => {
     for (let i = 0; i < rows.length; i++) {
-      const headerTokens = rowTokens(rows[i]).tokens;
+      const rowTokenInfo = rowTokens(rows[i] ?? []);
+      const headerTokens = rowTokenInfo.tokens;
       if (headerScore(headerTokens) < 6) continue;
-      // 表头与明细挤在同一格文本里（招行/中信老版式）→ 按 token 流切行
+      // 表头与明细挤在同一格文本里（招行/中信老版式），或每行都是整格文本（平安 sohu 新模板）→ 按 token 流切行
       const sameRowData = headerTokens.some(isDateToken);
-      const parsed = sameRowData ? extractBlobFlow(rows, i) : extractRows(rows, i);
-      if (!parsed.rows.length) continue;
+      const parsed = sameRowData || rowTokenInfo.blob ? extractBlobFlow(rows, i) : extractRows(rows, i);
+      if (!parsed.rows.length || !hasDateRole(parsed.header)) continue;
       const score = parsed.rows.length * 10 + headerScore(headerTokens);
-      if (!best || score > best.score || (score === best.score && parsed.rows.length > best.rows.length))
-        best = { header: parsed.header, rows: parsed.rows, score };
+      // 嵌套布局表会把整封邮件塞进一个格子里；同样的内容一旦有正常多列候选就优先用后者
+      const quality = rowTokenInfo.blob ? 0 : 1;
+      if (
+        !best ||
+        quality > best.quality ||
+        (quality === best.quality && (score > best.score || (score === best.score && parsed.rows.length > best.rows.length)))
+      )
+        best = { header: parsed.header, rows: parsed.rows, score, quality };
       return;
     }
   };
@@ -587,6 +612,65 @@ export async function parseStatement(file: string): Promise<Statement | null> {
   consider(stream);
   // 2) 整表模式（明细本来就在一张表里）
   for (const table of tables) consider(table.map((r) => r.map((c) => String(c ?? "").trim())));
+  // 3) 表头与每条明细各是一张独立的窄表（民生/平安 sohu 版式）：把独立表头补给明细表。
+  //    整格 blob 候选（整封邮件被塞进一个格子）常常只凑出一两条假行，不能拦住这条分支。
+  if (!best || best.quality === 0) {
+    const headerCandidates: Array<{ header: string[]; row: string[]; nonBlob: boolean; score: number; tableIndex: number }> = [];
+    for (let ti = 0; ti < tables.length; ti++) {
+      const table = tables[ti];
+      for (const raw of table) {
+        const row = raw.map((c) => String(c ?? "").trim());
+        if (Math.max(0, ...row.map((c) => c.length)) > 400) continue;
+        const rt = rowTokens(row);
+        if (headerScore(rt.tokens) < 6) continue;
+        if (rt.tokens.some(isDateToken)) continue;
+        const roles = rt.tokens.map(headerRole);
+        if (!roles.includes("date") && !roles.includes("post")) continue;
+        if (!roles.includes("desc") && !roles.includes("type") && !roles.includes("amount")) continue;
+        headerCandidates.push({ header: rt.tokens, row, nonBlob: !rt.blob, score: headerScore(rt.tokens), tableIndex: ti });
+      }
+    }
+    headerCandidates.sort((a, b) => Number(b.nonBlob) - Number(a.nonBlob) || b.score - a.score || b.row.length - a.row.length);
+    const headerPick = headerCandidates[0];
+    if (headerPick) {
+      let splitBest: { header: string[]; rows: DetailRow[]; score: number; quality: number } | null = null;
+      for (let ti = headerPick.tableIndex + 1; ti < tables.length; ti++) {
+        const table = tables[ti];
+        const rows = table.map((r) => r.map((c) => String(c ?? "").trim()));
+        if (Math.max(0, ...rows.flat().map((c) => c.length)) > 5000) continue;
+        const dataRows = rows.filter((row) => {
+          const rt = rowTokens(row);
+          return rt.tokens.some(isDateToken) && rt.tokens.some((t) => parseAmountCell(t));
+        });
+        if (!dataRows.length) continue;
+        // 缺的“行”只能是无日期/金额的标题、分组卡头、空行或页脚，否则说明这不是明细表
+        const benign = rows
+          .filter((row) => {
+            const rt = rowTokens(row);
+            return !(rt.tokens.some(isDateToken) && rt.tokens.some((t) => parseAmountCell(t)));
+          })
+          .every((row) => {
+            const joined = row.join(" ").trim();
+            if (!joined) return true;
+            const tokens = rowTokens(row).tokens.filter(Boolean);
+            if (tokens.length <= 1) return true;
+            return /（\d{4}）|主卡|附属卡|副卡|其他\s*Other|合计|小计|总计|Total/i.test(joined);
+          });
+        if (!benign && dataRows.length / rows.length < 0.8) continue;
+        // 保留分组/卡号标题行，extractRows 靠它们切换每笔归属的卡号末四位
+        const combined = [headerPick.row, ...rows];
+        const parsed = extractRows(combined, 0);
+        if (!parsed.rows.length || !hasDateRole(parsed.header)) continue;
+        if (!splitBest || parsed.rows.length > splitBest.rows.length) {
+          splitBest = { header: headerPick.header, rows: parsed.rows, score: parsed.rows.length * 10, quality: 0 };
+        }
+      }
+      if (splitBest) {
+        const sbest = splitBest as { header: string[]; rows: DetailRow[]; score: number; quality: number };
+        if (!best || sbest.rows.length >= (best as { rows: DetailRow[] }).rows.length) best = sbest;
+      }
+    }
+  }
   if (!best) return null;
 
   const month = monthFromSubject(subject, date, path.basename(file));
@@ -599,7 +683,16 @@ export async function parseStatement(file: string): Promise<Statement | null> {
     return `${mm > billMonth + 1 ? billYear - 1 : billYear}-${String(mm).padStart(2, "0")}-${m[2].padStart(2, "0")}`;
   };
   // best 只在闭包里赋值，TS 的控制流分析看不到，这里显式断言成已筛掉的非空类型。
-  const picked = best as { header: string[]; rows: DetailRow[]; score: number };
+  const picked = best as { header: string[]; rows: DetailRow[]; score: number; quality: number };
+  const plainText = html.replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ");
+  const fallbackCard =
+    plainText.match(/(?:卡号末四位|卡号后四位|卡尾号|末四位|后四位)\s*[:：]?\s*(\d{4})/)?.[1] ||
+    plainText.match(/[*＊]{2,}\s*(\d{4})(?!\d)/)?.[1] ||
+    plainText.match(/卡号[^0-9]{0,12}\d{4,}\s*[*＊]+\s*(\d{4})(?!\d)/)?.[1] ||
+    "";
+  if (fallbackCard) {
+    for (const r of picked.rows) if (!r.card4) r.card4 = fallbackCard;
+  }
   const rows = dedupeRows(picked.rows).map((r) => ({ ...r, tradeDate: completeYear(r.tradeDate), postDate: completeYear(r.postDate) }));
   const summary = summaryOf(tables);
   const cardCount = new Map<string, number>();
@@ -658,6 +751,9 @@ function classifyExpense(row: DetailRow, direction: "positive" | "negative") {
 // ────────────────────────── 主流程 ──────────────────────────
 type BankResult = { bank: string; statements: Statement[]; duplicates: number; skippedNoRows: number };
 
+/** 跨银行目录的同一封邮件（如「其他」目录里的中国银行副本）只处理一次 */
+const GLOBAL_FILE_HASHES = new Set<string>();
+
 async function runBank(dirName: string): Promise<BankResult> {
   const dir = path.join(EML_ROOT, dirName);
   const files = fs.readdirSync(dir).filter((f) => f.toLowerCase().endsWith(".eml")).sort();
@@ -668,9 +764,16 @@ async function runBank(dirName: string): Promise<BankResult> {
 
   for (let i = 0; i < files.length; i++) {
     if ((i + 1) % 50 === 0) process.stderr.write(`  ${dirName}: ${i + 1}/${files.length}\n`);
+    const filePath = path.join(dir, files[i]);
     let st: Statement | null = null;
     try {
-      st = await parseStatement(path.join(dir, files[i]));
+      const fh = crypto.createHash("md5").update(fs.readFileSync(filePath)).digest("hex");
+      if (GLOBAL_FILE_HASHES.has(fh)) {
+        duplicates++;
+        continue;
+      }
+      GLOBAL_FILE_HASHES.add(fh);
+      st = await parseStatement(filePath);
     } catch {
       st = null;
     }
@@ -680,7 +783,12 @@ async function runBank(dirName: string): Promise<BankResult> {
     }
     const sig = crypto
       .createHash("sha1")
-      .update(`${st.month}|${st.card4}|${st.amount}|${st.rows.length}|${st.rows.map((r) => `${r.tradeDate}|${r.desc}|${r.amount}|${r.sign}`).join(";")}`)
+      .update(
+        `${st.card4}|${st.rows
+          .map((r) => `${r.tradeDate}|${r.postDate}|${r.card4}|${r.desc}|${r.amount}|${r.sign}|${r.explicit}|${r.currency}`)
+          .sort()
+          .join(";")}`,
+      )
       .digest("hex");
     if (seen.has(sig)) {
       duplicates++;
@@ -689,7 +797,85 @@ async function runBank(dirName: string): Promise<BankResult> {
     seen.add(sig);
     statements.push(st);
   }
+  // 同一银行相邻账单有重叠交易（或同一笔被拆分/重发）时按整行去重，保留各账单中出现过的最大重复次数
+  const rowKey = (r: DetailRow) =>
+    `${r.tradeDate}|${r.postDate}|${r.card4}|${r.desc}|${r.amount}|${r.sign}|${r.explicit}|${r.currency}`;
+  const maxCount = new Map<string, number>();
+  for (const st of statements) {
+    const c = new Map<string, number>();
+    for (const r of st.rows) c.set(rowKey(r), (c.get(rowKey(r)) || 0) + 1);
+    for (const [k, n] of c) maxCount.set(k, Math.max(maxCount.get(k) ?? 0, n));
+  }
+  const used = new Map<string, number>();
+  for (const st of statements) {
+    st.rows = st.rows.filter((r) => {
+      const k = rowKey(r);
+      const n = used.get(k) ?? 0;
+      if (n >= (maxCount.get(k) ?? 1)) return false;
+      used.set(k, n + 1);
+      return true;
+    });
+  }
   return { bank: dirName, statements, duplicates, skippedNoRows };
+}
+
+export function statementImportRows(st: Statement, bank: string, accountNameFor: (card4: string, bank: string) => string) {
+  const direction = resolveDirection(st.rows, st.header);
+  const out: any[][] = [];
+  for (const row of st.rows) {
+    // 0 元行（「已享受优惠」之类）没有金额可导入，MMH 也会丢；只在「原始明细」里保留。
+    if (!row.amount) continue;
+    const isExpense = classifyExpense(row, direction);
+    const remark = cleanRemark(row.desc);
+    if (!row.tradeDate || !/^\d{4}-\d{2}-\d{2}$/.test(row.tradeDate)) continue;
+    const account = accountNameFor(row.card4, bank);
+    out.push([
+      row.tradeDate,
+      isExpense ? "支出" : "收入",
+      isExpense ? row.amount : "",
+      isExpense ? "" : row.amount,
+      account,
+      "",
+      "",
+      "",
+      "eml导入",
+      remark,
+      `${st.month} | ${st.file} | 账单库`,
+    ]);
+  }
+  return out;
+}
+
+/** 备注里残留的银行页脚/活动说明一律截掉；HTML 实体转义也顺手还原。 */
+function cleanRemark(text: string) {
+  let s = String(text || "")
+    .replace(/&gt;/g, ">")
+    .replace(/&lt;/g, "<")
+    .replace(/&amp;/g, "&")
+    .replace(/&nbsp;/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const cutAt = [
+    /本(?:期|月)欠款\s*Closing/i,
+    /交易摘要仅供/,
+    /账单说明/,
+    /-{5,}END/,
+    /精彩活动/,
+    /欢迎登录.*信用卡/,
+    /更多活动\s*>>?/,
+    /【温馨提示】/,
+    /温馨提示/,
+    /客服热线/,
+    /如有任何问题/,
+    /欢迎您登录/,
+    /账单分期申请办理成功后/,
+    /★/,
+  ]
+    .map((re) => s.search(re))
+    .filter((i) => i > 0)
+    .sort((a, b) => a - b)[0];
+  if (cutAt != null) s = s.slice(0, cutAt).trim();
+  return s;
 }
 
 function buildWorkbook(result: BankResult) {
@@ -702,10 +888,6 @@ function buildWorkbook(result: BankResult) {
   const rawBodyRows: Array<[string, string, string[], string[]]> = [];
 
   for (const st of statements) {
-    const colValues = st.header.map(() => new Set<string>());
-    st.rows.forEach((r) => {
-      r.cells.forEach((v, i) => colValues[i]?.add(String(v ?? "").trim()));
-    });
     const direction = resolveDirection(st.rows, st.header);
 
     summaryRows.push([
@@ -725,13 +907,8 @@ function buildWorkbook(result: BankResult) {
       // 0 元行（「已享受优惠」之类）没有金额可导入，MMH 也会丢；只在「原始明细」里保留。
       if (!row.amount) continue;
       const isExpense = classifyExpense(row, direction);
-      const extras = row.extras.filter(([k, v]) => {
-        if (!v) return false;
-        const idx = st.header.findIndex((h) => shortLabel(h) === k);
-        const values = idx >= 0 ? colValues[idx] : null;
-        return !values || values.size > 1; // 整份账单恒定的列 = 账户属性，不写进每条备注
-      });
-      const remark = [row.desc, ...extras.map(([k, v]) => `${k}:${v}`)].filter(Boolean).join("; ");
+      // 备注只保留原交易摘要；其他原始列在「原始明细」表里逐字保留，不再拼成「字段:值」。
+      const remark = cleanRemark(row.desc);
       // 金额带符号：支出为正、收入为负 —— 信用卡账单的口径，也是 MMH 标准通道
       // （单列金额 + 无流入/流出列）默认的「正数=支出」约定，方向不会被关键词推断翻掉。
       importRows.push([
@@ -770,7 +947,7 @@ function buildWorkbook(result: BankResult) {
   XLSX.utils.book_append_sheet(
     wb,
     XLSX.utils.aoa_to_sheet([
-      ["说明：金额按信用卡口径带符号（支出为正、收入为负）；备注 = 原交易摘要 + 该笔独有的原始字段（列:值），整份账单恒定的列（卡号/持卡人/交易类型等）不重复"],
+      ["说明：金额按信用卡口径带符号（支出为正、收入为负）；备注只保留原交易摘要，其余原始列见「原始明细」表"],
       ["账单月份", "交易日期", "入账日期", "卡号末四位", "收支大类", "金额", "币种", "备注", "来源邮件"],
       ...importRows,
     ]),
@@ -797,8 +974,68 @@ function buildWorkbook(result: BankResult) {
   return { wb, importCount: importRows.length, summaryCount: summaryRows.length, rawCount: rawBodyRows.length };
 }
 
+async function loadCreditAccountMap() {
+  await import("dotenv/config");
+  const { prisma } = await import("../src/lib/db/prisma");
+  const accounts = await prisma.account.findMany({
+    where: { kind: "bank_credit" },
+    select: { name: true, numberMasked: true },
+    orderBy: { createdAt: "asc" },
+  });
+  await prisma.$disconnect();
+  const byLast4 = new Map<string, string>();
+  for (const a of accounts) {
+    const masked = String(a.numberMasked || "").replace(/\s+/g, "");
+    const last4 = masked.match(/(\d{4})$/)?.[1];
+    if (last4 && !byLast4.has(last4)) byLast4.set(last4, a.name);
+  }
+  return byLast4;
+}
+
+async function runFull(dirs: string[]) {
+  const byLast4 = await loadCreditAccountMap();
+  const accountNameFor = (card4: string, bank: string) => (card4 ? byLast4.get(card4) ?? card4 : `(${bank})`);
+  const fullRows: any[][] = [];
+  const overview: any[][] = [];
+  for (const dirName of dirs) {
+    const result = await runBank(dirName);
+    if (!result.statements.length) {
+      console.log(`- ${dirName}: 无可解析明细（跳过 ${result.skippedNoRows} 封）`);
+      continue;
+    }
+    if (result.statements.filter((s) => s.month).length / result.statements.length < 0.5) {
+      console.log(`- ${dirName}: 非信用卡账单（推不出账单月份，跳过 ${result.statements.length} 条）`);
+      continue;
+    }
+    const statements = result.statements.slice().sort((a, b) => (a.month + a.card4).localeCompare(b.month + b.card4));
+    let bankRows = 0;
+    for (const st of statements) {
+      const rows = statementImportRows(st, dirName, accountNameFor);
+      bankRows += rows.length;
+      fullRows.push(...rows);
+    }
+    overview.push([dirName, result.statements.length, bankRows, result.duplicates, result.skippedNoRows]);
+    console.log(`${dirName}: 账单 ${result.statements.length} / 明细 ${bankRows} 行 / 去重 ${result.duplicates} / 无明细 ${result.skippedNoRows}`);
+  }
+  console.log(`\n全量合计: ${fullRows.length} 行`);
+  overview.forEach((r) => console.log(r.join("  ")));
+  if (!dry) {
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.aoa_to_sheet([
+        ["日期", "收支大类", "流出", "流入", "账户", "对向账户", "分类", "收支机构", "标签", "备注", "第二备注"],
+        ...fullRows,
+      ]),
+      "导入-交易明细",
+    );
+    const out = outArg || FULL_OUT;
+    XLSX.writeFile(wb, out);
+    console.log(`已写出 ${out}`);
+  }
+}
+
 export async function main() {
-  fs.mkdirSync(OUT_DIR, { recursive: true });
   const dirs = fs
     .readdirSync(EML_ROOT, { withFileTypes: true })
     .filter((d) => d.isDirectory())
@@ -807,6 +1044,12 @@ export async function main() {
     .filter((n) => !NON_CARD_DIRS.has(n))
     .sort();
 
+  if (full) {
+    await runFull(dirs);
+    return;
+  }
+
+  fs.mkdirSync(OUT_DIR, { recursive: true });
   const overview: any[][] = [];
   for (const dirName of dirs) {
     const result = await runBank(dirName);
