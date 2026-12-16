@@ -1368,6 +1368,36 @@ sudo docker compose -p mmh up -d app updater`}</pre>
 
       {!windowsManaged && (updating || updateDone) && steps.length > 0 ? (
         <section className="rounded-lg border border-slate-200 bg-white p-4">
+          {updateDone ? (
+            <div className="mb-3">
+              {updateOk ? (
+                <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3">
+                  <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-500" />
+                  <div className="text-sm font-medium text-emerald-800">{t("settings.systemUpdate.updateComplete")}</div>
+                  <button
+                    onClick={() => window.location.reload()}
+                    className="ml-auto h-8 rounded-md bg-emerald-600 px-3 text-xs text-white hover:bg-emerald-700"
+                  >
+                    {t("settings.systemUpdate.reloadPage")}
+                  </button>
+                </div>
+              ) : (
+                <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-3">
+                  <XCircle className="mt-0.5 h-5 w-5 shrink-0 text-red-500" />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-medium text-red-800">{t("settings.systemUpdate.updateFailed")}</div>
+                    {updateError ? <div className="mt-1 break-all text-xs text-red-600">{updateError}</div> : null}
+                  </div>
+                  <button
+                    onClick={() => window.location.reload()}
+                    className="ml-auto h-8 shrink-0 rounded-md border border-red-300 px-3 text-xs text-red-700 hover:bg-red-100"
+                  >
+                    {t("settings.systemUpdate.reloadPage")}
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : null}
           <div className="mb-3 text-sm font-medium text-slate-800">{t("settings.systemUpdate.updateProgress")}</div>
 
           <div className="space-y-2">
@@ -1406,37 +1436,6 @@ sudo docker compose -p mmh up -d app updater`}</pre>
           {dockerManaged && (updating || consoleLines.length > 0) ? (
             <div className="mt-4">
               <UpdateConsole lines={consoleLines} running={updating} t={t} />
-            </div>
-          ) : null}
-
-          {updateDone ? (
-            <div className="mt-4">
-              {updateOk ? (
-                <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3">
-                  <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-500" />
-                  <div className="text-sm font-medium text-emerald-800">{t("settings.systemUpdate.updateComplete")}</div>
-                  <button
-                    onClick={() => window.location.reload()}
-                    className="ml-auto h-8 rounded-md bg-emerald-600 px-3 text-xs text-white hover:bg-emerald-700"
-                  >
-                    {t("settings.systemUpdate.reloadPage")}
-                  </button>
-                </div>
-              ) : (
-                <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-3">
-                  <XCircle className="mt-0.5 h-5 w-5 shrink-0 text-red-500" />
-                  <div className="min-w-0 flex-1">
-                    <div className="text-sm font-medium text-red-800">{t("settings.systemUpdate.updateFailed")}</div>
-                    {updateError ? <div className="mt-1 break-all text-xs text-red-600">{updateError}</div> : null}
-                  </div>
-                  <button
-                    onClick={() => window.location.reload()}
-                    className="ml-auto h-8 shrink-0 rounded-md border border-red-300 px-3 text-xs text-red-700 hover:bg-red-100"
-                  >
-                    {t("settings.systemUpdate.reloadPage")}
-                  </button>
-                </div>
-              )}
             </div>
           ) : null}
         </section>

@@ -216,6 +216,8 @@ function formatFxQuoteAmount(value: number, locale: string) {
 }
 
 const BASE_CASH_CURRENCY = "CNY";
+/** 券包是次要输入（默认不改写、不抢焦点），用弱化底色与实付金额区分。 */
+const VOUCHER_INPUT_CLASS = "!bg-slate-50 !text-slate-600";
 
 function isForeignCurrency(value: string | null | undefined) {
   return normalizeCurrencyLabel(value) !== BASE_CASH_CURRENCY;
@@ -1600,15 +1602,17 @@ export function TransactionFormModal({
   // 信用卡消费的「分期」开关放在金额输入框前面（金额行内占一列），不单独占一行。
   const showInstallmentToggle = txType === "expense" && selectedAccountIsCreditCard;
   // 金额行布局：固定资产开关 | 交易货币 | 券包 | 实付金额 | [分期开关] | [外币入账金额+换算按钮]
-  // 券包 / 实付是两个并列的输入框；「合计金额」（实付 + 券包）是派生汇总值，单独一行显示在金额行下方
-  // （收据式的「小计 → 分隔线 → 合计」结构，2026-12-05 用户定，不再与前两者同排）。
+  // 券包 / 实付是两个并列的输入框；券包是次要字段，宽屏下给固定窄列（6.5rem），
+  // 窄屏下保持等分避免挤坏实付输入框；「合计金额」（实付 + 券包）是派生汇总值，单独一行
+  // 显示在金额行下方（收据式的「小计 → 分隔线 → 合计」结构，2026-12-05 用户定，不再与前两者同排）。
+  // 默认焦点始终落在实付 / 还款金额格（amountInputRef），不落在券包。
   const expenseAmountRowClass = showInstallmentToggle
     ? showPostedAmount
-      ? "grid grid-cols-[3.5rem_5.33rem_minmax(0,1fr)_minmax(0,1fr)_auto_minmax(0,1fr)_auto] items-end gap-3"
-      : "grid grid-cols-[3.5rem_5.33rem_minmax(0,1fr)_minmax(0,1fr)_auto] items-end gap-3"
+      ? "grid grid-cols-[3.5rem_5.33rem_minmax(0,1fr)_minmax(0,1fr)_auto_minmax(0,1fr)_auto] sm:grid-cols-[3.5rem_5.33rem_6.5rem_minmax(0,1fr)_auto_minmax(0,1fr)_auto] items-end gap-3"
+      : "grid grid-cols-[3.5rem_5.33rem_minmax(0,1fr)_minmax(0,1fr)_auto] sm:grid-cols-[3.5rem_5.33rem_6.5rem_minmax(0,1fr)_auto] items-end gap-3"
     : showPostedAmount
-      ? "grid grid-cols-[3.5rem_5.33rem_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] items-end gap-3"
-      : "grid grid-cols-[3.5rem_5.33rem_minmax(0,1fr)_minmax(0,1fr)] items-end gap-3";
+      ? "grid grid-cols-[3.5rem_5.33rem_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] sm:grid-cols-[3.5rem_5.33rem_6.5rem_minmax(0,1fr)_minmax(0,1fr)_auto] items-end gap-3"
+      : "grid grid-cols-[3.5rem_5.33rem_minmax(0,1fr)_minmax(0,1fr)] sm:grid-cols-[3.5rem_5.33rem_6.5rem_minmax(0,1fr)] items-end gap-3";
   // FT 页签（窗口顶部）：支出 / 收入 / 代付 / 转账。外汇窗没有页签；
   // 从某类账户进来时类型被锁定，只保留当前一个页签（不可切换）。
   const entryTabs = useMemo<FolderTabsCardItem[]>(() => {
@@ -3715,7 +3719,7 @@ export function TransactionFormModal({
                     : txType === "income"
                       ? "grid grid-cols-[5.33rem_minmax(0,1fr)] items-end gap-3"
                       : txType === "advance"
-                        ? "grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-end gap-3"
+                        ? "grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-end gap-3 sm:grid-cols-[6.5rem_minmax(0,1fr)]"
                         : "space-y-1"}>
                     {txType === "expense" ? (
                       <div className="space-y-1">
@@ -3795,6 +3799,7 @@ export function TransactionFormModal({
                           placeholder={t("txForm.voucherAmountPlaceholder")}
                           label={t("txForm.voucherAmount")}
                           precision={2}
+                          inputClassName={VOUCHER_INPUT_CLASS}
                         />
                       </div>
                     ) : null}
@@ -3815,6 +3820,7 @@ export function TransactionFormModal({
                           placeholder={t("txForm.voucherAmountPlaceholder")}
                           label={t("txForm.voucherAmount")}
                           precision={2}
+                          inputClassName={VOUCHER_INPUT_CLASS}
                         />
                       </div>
                     ) : null}
@@ -4268,6 +4274,7 @@ export function TransactionFormModal({
                     <div className="space-y-1">
                       <div className="form-label">{t("txForm.repayAmount")}</div>
                       <CalcInput
+                        ref={amountInputRef}
                         value={amount}
                         onChange={(value) => {
                           // 手填还款金额后，分行改动不再回写这个数；清空则回到自动倒算。
@@ -4316,6 +4323,7 @@ export function TransactionFormModal({
                               placeholder={t("txForm.voucherAmountPlaceholder")}
                               label={t("txForm.voucherAmount")}
                               precision={2}
+                              inputClassName={VOUCHER_INPUT_CLASS}
                             />
                           </div>
                           <div className="hidden sm:block">
@@ -4359,6 +4367,7 @@ export function TransactionFormModal({
                               placeholder={t("txForm.voucherAmountPlaceholder")}
                               label={t("txForm.voucherAmount")}
                               precision={2}
+                              inputClassName={VOUCHER_INPUT_CLASS}
                             />
                           </div>
                           <div className="min-w-0 flex-[1.4] space-y-1">
@@ -4557,8 +4566,8 @@ export function TransactionFormModal({
                     </div>
                   </div>
 
-                  {/* Row 4: 券包 + 实付金额并排；合计金额（实付 + 券包）是汇总值，单独一行（2026-12-05 用户定） */}
-                  <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-end gap-3">
+                  {/* Row 4: 券包（窄列、弱化）+ 实付金额；合计金额（实付 + 券包）是汇总值，单独一行（2026-12-05 用户定） */}
+                  <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-end gap-3 sm:grid-cols-[6.5rem_minmax(0,1fr)]">
                     <div className="space-y-1">
                       <div className="form-label">{t("txForm.voucherAmount")}</div>
                       <CalcInput
@@ -4567,6 +4576,7 @@ export function TransactionFormModal({
                         placeholder={t("txForm.voucherAmountPlaceholder")}
                         label={t("txForm.voucherAmount")}
                         precision={2}
+                        inputClassName={VOUCHER_INPUT_CLASS}
                       />
                     </div>
                     <div className="space-y-1">

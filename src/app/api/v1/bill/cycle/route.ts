@@ -293,7 +293,7 @@ export async function PATCH(req: Request) {
         });
       }
       await recordCreditCardBillingDayChange(tx, {
-        accountIds: settingsAccountIds,
+        accountIds: [storageAccountId],
         billingDay,
         effectiveDate: periodStart,
       });

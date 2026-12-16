@@ -500,7 +500,17 @@ function sortLiabilityTreeRows(
   const direction = sortState.direction === "asc" ? 1 : -1;
   const originalIndexByKey = new Map(rows.map((row, index) => [row.key, index]));
   const compareRows = (left: LiabilityRow, right: LiabilityRow) => {
-    const compared = compareLiabilitySortValues(readValue(left), readValue(right));
+    const leftValue = readValue(left);
+    const rightValue = readValue(right);
+    const leftEmpty = leftValue == null || leftValue === "";
+    const rightEmpty = rightValue == null || rightValue === "";
+    if (leftEmpty || rightEmpty) {
+      if (leftEmpty && rightEmpty) {
+        return (originalIndexByKey.get(left.key) ?? 0) - (originalIndexByKey.get(right.key) ?? 0);
+      }
+      return leftEmpty ? 1 : -1;
+    }
+    const compared = compareLiabilitySortValues(leftValue, rightValue);
     if (compared !== 0) return compared * direction;
     return (originalIndexByKey.get(left.key) ?? 0) - (originalIndexByKey.get(right.key) ?? 0);
   };
@@ -1875,6 +1885,7 @@ export function LiabilityShell({
         defaultHidden: true,
         filterKind: "dateRange",
         filterText: (entry) => entry.postedAt ?? "",
+        sortValue: (entry) => entry.postedAt ?? "",
         render: (entry) => <span className="tabular-nums text-slate-500">{entry.postedAt ? formatDateDisplay(entry.postedAt) : "-"}</span>,
       },
       { key: "note", label: t("detail.column.remark"), width: 260, minWidth: 120, hideable: true, filterText: (entry) => entry.note, render: (entry) => <span className="block truncate text-slate-600" title={entry.note}>{entry.note || "-"}</span> },

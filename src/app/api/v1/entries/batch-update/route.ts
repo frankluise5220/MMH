@@ -415,8 +415,10 @@ export async function POST(req: NextRequest) {
       if (item.postedAt !== undefined) {
         const postedAtValue = String(item.postedAt).trim();
         if (postedAtValue && !/^\d{4}-\d{2}-\d{2}$/.test(postedAtValue)) return NextResponse.json({ ok: false, code: "INVALID_DATE", error: "入账日期格式必须是 YYYY-MM-DD" }, { status: 400 });
-        data.postedAt = postedAtValue ? new Date(`${postedAtValue}T00:00:00.000Z`) : null;
-        changed.push({ id, date: ymd(existing.date), oldValue: existing.postedAt ? ymd(existing.postedAt) : "", newValue: postedAtValue, field: "postedAt" });
+        // 清空入账日期 = 没填入账日期：落库替换成交易日期（若本批同时改了 date，用新日期）。
+        const fallbackPostedAt = data.date instanceof Date ? data.date : existing.date;
+        data.postedAt = postedAtValue ? new Date(`${postedAtValue}T00:00:00.000Z`) : fallbackPostedAt;
+        changed.push({ id, date: ymd(existing.date), oldValue: existing.postedAt ? ymd(existing.postedAt) : "", newValue: postedAtValue || ymd(fallbackPostedAt), field: "postedAt" });
       }
 
       if (item.type !== undefined) {

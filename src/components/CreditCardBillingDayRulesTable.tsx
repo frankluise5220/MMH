@@ -9,6 +9,7 @@ import {
   billingDayDisplayValue,
   billingDayRuleKey,
   currentBillingDayFromRules,
+  currentBillingDayRuleFromRules,
   type CreditBillingDayRuleView,
 } from "@/lib/credit/billing-day-rules";
 import { CREDIT_CARD_MAX_REPAYMENT_OFFSET_DAYS } from "@/lib/credit/rules";
@@ -62,6 +63,14 @@ export function CreditCardBillingDayRulesTable({
     : repaymentDay
       ? billingDayDisplayValue(repaymentDay, t)
       : "";
+
+  // 当前生效还款日跟着当前生效的那条记录走，记录没写才回退账户默认值。
+  const activeRule = currentBillingDayRuleFromRules(rules);
+  const currentRepaymentText = activeRule?.repaymentOffsetDays != null
+    ? t("creditBill.billingDayRuleRepaymentOffsetValue", { days: activeRule.repaymentOffsetDays })
+    : activeRule?.repaymentDay != null
+      ? billingDayDisplayValue(activeRule.repaymentDay, t)
+      : accountRepaymentText;
 
   function ruleRepaymentMode(rule: CreditBillingDayRuleView): RepaymentMode {
     if (rule.repaymentOffsetDays != null) return "offset";
@@ -224,9 +233,9 @@ export function CreditCardBillingDayRulesTable({
                 {t("creditBill.billingDayRuleCurrent", { day: billingDayDisplayValue(effectiveBillingDay, t) })}
               </span>
             ) : null}
-            {accountRepaymentText ? (
+            {currentRepaymentText ? (
               <span className="truncate text-[11px] tabular-nums text-slate-400">
-                {t("creditBill.billingDayRuleRepaymentCurrent", { day: accountRepaymentText })}
+                {t("creditBill.billingDayRuleRepaymentCurrent", { day: currentRepaymentText })}
               </span>
             ) : null}
           </span>
@@ -256,10 +265,10 @@ export function CreditCardBillingDayRulesTable({
           <table className="min-w-full table-fixed text-sm">
             <thead className="sticky top-0 bg-slate-50 text-xs font-medium text-slate-500 shadow-[0_1px_0_0_#e2e8f0]">
               <tr>
-                <th className="w-[28%] px-3 py-2 text-left">{t("creditBill.billingDayRuleDate")}</th>
-                <th className="w-[18%] px-2 py-2 text-right">{t("creditBill.billingDayRuleDay")}</th>
-                <th className="w-[24%] px-2 py-2 text-right">{t("creditBill.billingDayRuleRepaymentDay")}</th>
-                <th className="w-[30%] px-3 py-2 text-right">{t("creditBill.billingDayRuleActions")}</th>
+                <th className="w-[26%] px-3 py-2 text-left">{t("creditBill.billingDayRuleDate")}</th>
+                <th className="w-[14%] px-2 py-2 text-right">{t("creditBill.billingDayRuleDay")}</th>
+                <th className="w-[34%] px-2 py-2 text-right">{t("creditBill.billingDayRuleRepaymentDay")}</th>
+                <th className="w-[26%] px-3 py-2 text-right">{t("creditBill.billingDayRuleActions")}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -287,16 +296,31 @@ export function CreditCardBillingDayRulesTable({
                       />
                     </td>
                     <td className="px-2 py-2 text-right align-middle">
-                      <input
-                        value={billingDayRuleForm.repayment}
-                        onChange={(event) => setBillingDayRuleForm((current) => ({ ...current, repayment: event.target.value }))}
-                        inputMode="numeric"
-                        placeholder={billingDayRuleForm.repaymentMode === "offset"
-                          ? t("creditBill.repaymentOffsetDaysPlaceholder")
-                          : t("creditBill.repaymentDayPlaceholder")}
-                        title={t("creditBill.billingDayRuleRepaymentHint")}
-                        className="form-input text-right"
-                      />
+                      <div className="flex flex-col gap-1">
+                        <select
+                          value={billingDayRuleForm.repaymentMode}
+                          onChange={(event) => setBillingDayRuleForm((current) => ({
+                            ...current,
+                            repaymentMode: event.target.value === "offset" ? "offset" : "fixed",
+                            repayment: "",
+                          }))}
+                          className="form-input w-full text-xs"
+                          aria-label={t("creditBill.billingDayRuleRepaymentDay")}
+                        >
+                          <option value="fixed">{t("entityForm.repaymentDayMode.fixed")}</option>
+                          <option value="offset">{t("entityForm.repaymentDayMode.offset")}</option>
+                        </select>
+                        <input
+                          value={billingDayRuleForm.repayment}
+                          onChange={(event) => setBillingDayRuleForm((current) => ({ ...current, repayment: event.target.value }))}
+                          inputMode="numeric"
+                          placeholder={billingDayRuleForm.repaymentMode === "offset"
+                            ? t("creditBill.repaymentOffsetDaysPlaceholder")
+                            : t("creditBill.repaymentDayPlaceholder")}
+                          title={t("creditBill.billingDayRuleRepaymentHint")}
+                          className="form-input w-full text-right text-xs"
+                        />
+                      </div>
                     </td>
                     <td className="px-3 py-2 text-right align-middle">
                       <div className="inline-flex items-center gap-1.5">
@@ -389,16 +413,31 @@ export function CreditCardBillingDayRulesTable({
                     />
                   </td>
                   <td className="px-2 py-2 text-right align-middle">
-                    <input
-                      value={billingDayRuleForm.repayment}
-                      onChange={(event) => setBillingDayRuleForm((current) => ({ ...current, repayment: event.target.value }))}
-                      inputMode="numeric"
-                      placeholder={billingDayRuleForm.repaymentMode === "offset"
-                        ? t("creditBill.repaymentOffsetDaysPlaceholder")
-                        : t("creditBill.repaymentDayPlaceholder")}
-                      title={t("creditBill.billingDayRuleRepaymentHint")}
-                      className="form-input text-right"
-                    />
+                    <div className="flex flex-col gap-1">
+                      <select
+                        value={billingDayRuleForm.repaymentMode}
+                        onChange={(event) => setBillingDayRuleForm((current) => ({
+                          ...current,
+                          repaymentMode: event.target.value === "offset" ? "offset" : "fixed",
+                          repayment: "",
+                        }))}
+                        className="form-input w-full text-xs"
+                        aria-label={t("creditBill.billingDayRuleRepaymentDay")}
+                      >
+                        <option value="fixed">{t("entityForm.repaymentDayMode.fixed")}</option>
+                        <option value="offset">{t("entityForm.repaymentDayMode.offset")}</option>
+                      </select>
+                      <input
+                        value={billingDayRuleForm.repayment}
+                        onChange={(event) => setBillingDayRuleForm((current) => ({ ...current, repayment: event.target.value }))}
+                        inputMode="numeric"
+                        placeholder={billingDayRuleForm.repaymentMode === "offset"
+                          ? t("creditBill.repaymentOffsetDaysPlaceholder")
+                          : t("creditBill.repaymentDayPlaceholder")}
+                        title={t("creditBill.billingDayRuleRepaymentHint")}
+                        className="form-input w-full text-right text-xs"
+                      />
+                    </div>
                   </td>
                   <td className="px-3 py-2 text-right align-middle">
                     <div className="inline-flex items-center gap-1.5">

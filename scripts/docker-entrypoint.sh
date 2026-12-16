@@ -853,6 +853,54 @@ ensure_account_balance_recomputed_at_column() {
   return 1
 }
 
+ensure_voucher_account_outflow() {
+  # 2026-12-16 券 / 包收入腿（source=voucher）归属从到达账户改为资金流出账户：
+  # 收入报表 / 全部收支按 accountId 归户，券包算作付款账户的收入。以
+  # voucherSourceEntryId 指向的主交易为准，只更新归属不同的行（幂等）。
+  # Fresh databases have no transactions table yet (prisma db push runs below);
+  # old databases upgrading from before voucher columns have no voucher rows.
+  local ready
+  ready="$(psql_mmh -tAc "SELECT CASE WHEN to_regclass('public.transactions') IS NOT NULL AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'transactions' AND column_name = 'voucherSourceEntryId') THEN '1' ELSE '0' END" 2>/dev/null | tr -d '[:space:]')"
+  if [ "$ready" != "1" ]; then
+    return 0
+  fi
+  if psql_mmh -v ON_ERROR_STOP=1 <<'SQL'; then
+UPDATE "transactions" AS v
+SET "accountId" = m."accountId",
+    "accountName" = m."accountName"
+FROM "transactions" AS m
+WHERE v."source" = 'voucher'
+  AND v."voucherSourceEntryId" IS NOT NULL
+  AND m."id" = v."voucherSourceEntryId"
+  AND (
+    v."accountId" IS DISTINCT FROM m."accountId"
+    OR v."accountName" IS DISTINCT FROM m."accountName"
+  );
+SQL
+    mmh_log "ensured voucher income legs are attributed to the outflow account"
+    return 0
+  fi
+  mmh_log "WARNING: could not re-attribute voucher income legs to the outflow account; continuing."
+  return 1
+}
+
+ensure_posted_at_backfill() {
+  # 2026-12-16 入账日期（postedAt）落库兜底：未填 postedAt 的历史行回填为交易日期 date
+  # （写库侧已统一保证 postedAt 缺失时按 date 落库；幂等）。
+  # Fresh databases have no transactions table yet (prisma db push runs below).
+  local ready
+  ready="$(psql_mmh -tAc "SELECT CASE WHEN to_regclass('public.transactions') IS NOT NULL AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'transactions' AND column_name = 'postedAt') THEN '1' ELSE '0' END" 2>/dev/null | tr -d '[:space:]')"
+  if [ "$ready" != "1" ]; then
+    return 0
+  fi
+  if psql_mmh -v ON_ERROR_STOP=1 -c 'UPDATE "transactions" SET "postedAt" = "date" WHERE "postedAt" IS NULL AND "date" IS NOT NULL;' >/dev/null 2>&1; then
+    mmh_log "ensured transactions.postedAt falls back to date"
+    return 0
+  fi
+  mmh_log "WARNING: could not backfill transactions.postedAt from date; continuing."
+  return 1
+}
+
 ensure_unique_index() {
   # Idempotent pre-creation of an additive unique constraint, so `prisma db
   # push` never has to plan it. Shared by every ensure_*_unique function below
@@ -1094,6 +1142,8 @@ ensure_liability_terminology || true
 # crash loop shipped in 0.1.63).
 ensure_auth_version_column || true
 ensure_account_balance_recomputed_at_column || true
+ensure_voucher_account_outflow || true
+ensure_posted_at_backfill || true
 # Additive-only @unique / @@unique constraints must be pre-created here:
 # prisma db push prints the same "There might be data loss" warning for
 # "add a unique constraint" as for a destructive drop, and the guard below

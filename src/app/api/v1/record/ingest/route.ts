@@ -942,8 +942,9 @@ export async function POST(req: Request) {
           const toName = toId && toMeta ? toMeta.name : normalizeAccountCell(item.toAccount);
           const stmtMonth = sourceId ? statementMonthForAccountMeta(ctx, sourceId, date) : null;
           const currency = normalizeCurrency(fromMeta?.currency ?? toMeta?.currency);
+          const postedAt = parseOptionalDateTime(item.postedAt) ?? date;
           batchData.push({
-            type: "transfer", amount: -Math.abs(item.amount), date, postedAt: null,
+            type: "transfer", amount: -Math.abs(item.amount), date, postedAt,
             accountId: sourceId || "", accountName: fromName || "未指定账户",
             toAccountId: toId || "", toAccountName: toName || null, categoryId: null, categoryName: null,
             note, toNote: String(item.secondRemark ?? "").trim() || note || null,
@@ -960,7 +961,7 @@ export async function POST(req: Request) {
           assertImportAccountIdentity(ctx, accountId, item.importSourceAccount || item.importSourceStatementAccount, "账户", i, item);
           const meta = ctx.accountMetaById.get(accountId ?? "") ?? null;
           const storedName = accountId && meta ? meta.name : accountName;
-          const postedAt = item.type === "expense" || item.type === "income" ? (parseOptionalDateTime(item.postedAt) ?? date) : null;
+          const postedAt = parseOptionalDateTime(item.postedAt) ?? date;
           const cat = resolveCategorySnapshotFromContext(ctx, { categoryName: item.category, type: item.type === "income" ? "income" : item.type === "expense" ? "expense" : null });
           const stmtMonth = accountId ? statementMonthForAccountMeta(ctx, accountId, date, item.type, postedAt) : null;
           batchData.push({

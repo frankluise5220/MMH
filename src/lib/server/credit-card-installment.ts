@@ -11,10 +11,10 @@ import {
   parseInstallmentPrincipalSchedule,
   type CreditCardInstallmentRateType,
 } from "@/lib/credit/installment";
-import type { CreditCardBillingDayRule } from "@/lib/credit/billing";
 import { formatDateUtc, toStatementMonth } from "@/lib/date-utils";
 import { ensureInstallmentFeeExpenseCategory } from "@/lib/default-categories";
 import { attachEntryTags } from "@/lib/server/entry-tags";
+import { loadCreditBillBillingDayRulesForAccounts } from "@/lib/server/credit-card-billing-day-rules";
 
 type InstallmentWriter = Prisma.TransactionClient;
 
@@ -42,25 +42,12 @@ type CreateCreditCardInstallmentInput = {
   principalOverrides?: readonly number[] | null;
 };
 
-/** 分期归属口径需要的账单日规则历史（按账户分组），两个入口共用。 */
+/** 分期归属口径需要的账单日规则历史（按账户分组，同账单共用账单主账户那份），两个入口共用。 */
 async function loadBillingDayRulesByAccountIds(
   db: InstallmentWriter,
   accountIds: readonly string[],
 ) {
-  const ids = Array.from(new Set(accountIds.filter(Boolean)));
-  const byAccountId = new Map<string, CreditCardBillingDayRule[]>();
-  if (ids.length === 0) return byAccountId;
-  const rows = await db.creditCardBillingDay.findMany({
-    where: { accountId: { in: ids } },
-    select: { accountId: true, effectiveDate: true, billingDay: true },
-    orderBy: [{ effectiveDate: "asc" }],
-  });
-  for (const row of rows) {
-    const list = byAccountId.get(row.accountId) ?? [];
-    list.push({ effectiveDate: row.effectiveDate, billingDay: row.billingDay });
-    byAccountId.set(row.accountId, list);
-  }
-  return byAccountId;
+  return loadCreditBillBillingDayRulesForAccounts(db, accountIds);
 }
 
 export async function normalizeCreditCardInstallmentStatementMonths(

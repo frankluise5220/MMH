@@ -295,8 +295,9 @@ export function parseStatementTemplateRows(
   const dataRows = stripTemplateRows(rawDataRows, headers, guideTitle);
   const spdbIndexes = matchStatementHeaderProfile(headers, SPDB_CREDIT_CARD_TRANSACTION_REPORT_PROFILE);
   const knownInstitutionName = spdbIndexes ? SPDB_CREDIT_CARD_TRANSACTION_REPORT_PROFILE.institutionName : undefined;
-  // 账单摘要与 PDF/文本通道共用同一份词表（credit-card-summary.ts）：信用卡账单里若带
-  // 「本期应还金额」，每一行都挂上，导入时就能走共用的 BillOverride 把该账期账单金额锁住。
+  // 账单摘要与 PDF/文本通道共用同一份词表（credit-card-summary.ts）：Excel 里若带
+  // 「本期应还金额」等摘要字段，用于预览展示与账户档案补齐；BillOverride 金额锁定只认
+  // 完整的邮件账单导入（/statement/import 的 mailSource），Excel 导入不锁定账单金额。
   const statementSummaryMeta = creditCardSummaryMeta(
     extractCreditCardStatementSummary(rows.map((row) => row.join(" ")).join("\n")),
   );

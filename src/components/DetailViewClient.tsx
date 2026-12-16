@@ -2231,6 +2231,7 @@ export function DetailViewClient({
       hideable: true,
       filterKind: "dateRange",
       filterText: (e) => (e.postedAt ?? "").slice(0, 10),
+      sortValue: (e) => (e.postedAt ?? "").slice(0, 10),
       render: (e) => (
         <span className="tabular-nums text-slate-500">
           {e.postedAt ? formatDateDisplay(e.postedAt, dateDisplayFormat) : ""}

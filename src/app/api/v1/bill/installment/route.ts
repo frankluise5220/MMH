@@ -141,18 +141,31 @@ export async function POST(req: Request) {
     });
     if (!account) return NextResponse.json({ ok: false, code: "CREDIT_CARD_ACCOUNT_NOT_FOUND", error: "信用卡账户不存在" }, { status: 404 });
     const billAccountIds = await getCreditBillAccountIds(prisma, account);
-    // 与账单视图同口径：账单日优先取账单组（合并账单的同机构卡）规则历史，
-    // 组内无规则时才回退账户本体字段。仅查账户字段会漏掉「规则挂在同机构
-    // 其它卡上、本卡 billingDay 为空」的合并账单组（2026-09-14 招行3710 案例）。
-    const billingDayRules = await prisma.creditCardBillingDay.findMany({
-      where: { accountId: { in: billAccountIds } },
+    const storageAccountId = billAccountIds[0] ?? account.id;
+    // 账单日属于整张账单（合并账单组共用一份规则，存放在账单主账户；
+    // 历史数据若只在其它卡上，老口径仍在组内兜底读取一次）。
+    let billingDayRules = await prisma.creditCardBillingDay.findMany({
+      where: { accountId: storageAccountId },
       select: { effectiveDate: true, billingDay: true },
     });
+    if (billingDayRules.length === 0) {
+      const groupRules = await prisma.creditCardBillingDay.findMany({
+        where: { accountId: { in: billAccountIds } },
+        select: { effectiveDate: true, billingDay: true },
+        orderBy: [{ effectiveDate: "asc" }],
+      });
+      const seenDates = new Set<string>();
+      billingDayRules = groupRules.filter((rule) => {
+        const key = rule.effectiveDate.toISOString().slice(0, 10);
+        if (seenDates.has(key)) return false;
+        seenDates.add(key);
+        return true;
+      });
+    }
     const billingDay = billingDayAtDate(billingDayRules, new Date(), account.billingDay);
     if (!billingDay) {
       return NextResponse.json({ ok: false, code: "BILLING_DAY_MISSING", error: "信用卡缺少账单日，无法创建账单分期" }, { status: 400 });
     }
-    const storageAccountId = billAccountIds[0] ?? account.id;
     // 账单期只从唯一入口读：库里结束日写坏的周期（落在邻月）会被丢掉，不能拿它
     // 反推分期日期归属的账单月，否则分期计划会挂到错误的 sourceStatementMonth 上，
     // 连带让「同账单月已分期」的去重失效。

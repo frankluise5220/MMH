@@ -75,11 +75,19 @@ function cleanupMerchantName(value: string) {
     .trim();
 }
 
+function trimStatementRowNoise(value: string) {
+  return value
+    .replace(/\s+\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}(?:日)?.*$/u, "")
+    .replace(/\s+[+-]?\d[\d,]*(?:\.\d{1,2})?\s*\/\s*[A-Z]{2,5}\b.*$/u, "")
+    .replace(/(?:\s+|[（(]\s*)(?:支出|存入|收入|转出|转入)(?:\s*[）)]|\s.*)?$/u, "")
+    .trim();
+}
+
 function extractMerchant(text: string) {
   const split = text.split(/--|－|—/).map((item) => item.trim()).filter(Boolean);
-  if (split.length >= 2) return cleanupMerchantName(split.slice(1).join("-"));
+  if (split.length >= 2) return cleanupMerchantName(trimStatementRowNoise(split.slice(1).join("-")));
   const jd = text.match(/京东支付[-—]?(.+)/);
-  if (jd?.[1]) return cleanupMerchantName(jd[1]);
+  if (jd?.[1]) return cleanupMerchantName(trimStatementRowNoise(jd[1]));
   return "";
 }
 
@@ -121,6 +129,9 @@ function inferCategoryFromRemark(text: string) {
 }
 
 export function inferKnownStatementMerchant(item: MerchantSource) {
+  const orderedFields = [item.remark, item.counterparty, item.institution, item.rawText]
+    .map((value) => cleanOptionalText(value))
+    .filter((value): value is string => Boolean(value));
   const source = [item.institution, item.counterparty, item.remark, item.rawText]
     .map((value) => cleanOptionalText(value))
     .filter(Boolean)
@@ -130,10 +141,14 @@ export function inferKnownStatementMerchant(item: MerchantSource) {
   const prefixInstitution = inferInstitutionFromPrefix(normalizedText);
   const remarkCategory = inferCategoryFromRemark(normalizedText);
   const labeledMerchant = extractLabeledMerchant(source);
+  const extractExtraMerchant = () =>
+    orderedFields
+      .map((value) => cleanupMerchantName(stripPostingDateNote(extractMerchant(value))))
+      .find(Boolean) ?? "";
   for (const { pattern, counterparty, category, institution } of MERCHANT_RULES) {
     const matchText = pattern.test(normalizedText) ? normalizedText : source;
     if (!pattern.test(matchText)) continue;
-    const extra = cleanupMerchantName(extractMerchant(matchText));
+    const extra = extractExtraMerchant();
     if (counterparty === "\u652f\u4ed8\u5b9d" && (labeledMerchant || !extra)) continue;
     const broadPlatformCategory = counterparty === "\u652f\u4ed8\u5b9d" ? undefined : category;
     return {

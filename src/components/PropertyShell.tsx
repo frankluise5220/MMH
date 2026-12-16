@@ -1109,6 +1109,7 @@ export function PropertyShell({
         hideable: true,
         filterKind: "dateRange",
         filterText: (entry) => (entry.postedAt ?? "").slice(0, 10),
+        sortValue: (entry) => (entry.postedAt ?? "").slice(0, 10),
         render: (entry) => <span className="whitespace-nowrap tabular-nums text-slate-500">{entry.postedAt ? formatDateDisplay(entry.postedAt) : ""}</span>,
       },
       {

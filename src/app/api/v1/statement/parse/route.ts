@@ -141,11 +141,19 @@ function cleanupMerchantName(value: string) {
     .trim();
 }
 
+function trimStatementRowNoise(value: string) {
+  return value
+    .replace(/\s+\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}(?:日)?.*$/u, "")
+    .replace(/\s+[+-]?\d[\d,]*(?:\.\d{1,2})?\s*\/\s*[A-Z]{2,5}\b.*$/u, "")
+    .replace(/(?:\s+|[（(]\s*)(?:支出|存入|收入|转出|转入)(?:\s*[）)]|\s.*)?$/u, "")
+    .trim();
+}
+
 function extractMerchant(text: string) {
   const split = text.split(/--|－|—/).map((item) => item.trim()).filter(Boolean);
-  if (split.length >= 2) return cleanupMerchantName(split.slice(1).join("-"));
+  if (split.length >= 2) return cleanupMerchantName(trimStatementRowNoise(split.slice(1).join("-")));
   const jd = text.match(/京东支付[-—]?(.+)/);
-  if (jd?.[1]) return cleanupMerchantName(jd[1]);
+  if (jd?.[1]) return cleanupMerchantName(trimStatementRowNoise(jd[1]));
   return "";
 }
 
@@ -372,6 +380,8 @@ function extractTableCells(rowHtml: string) {
 function parseMoney(value: string) {
   const normalized = value
     .replace(/,/g, "")
+    // 个别银行对账单 HTML 会输出「1,997..00」这类重复小数点笔误
+    .replace(/\.{2,}/g, ".")
     .replace(/&yen;|[￥¥]/gi, "")
     .replace(/\/?\s*\b(?:RMB|CNY|USD|HKD)\b/gi, "")
     .replace(/[（(]\s*(?:支出|存入|收入|转入|转出)\s*[）)]/g, "")
@@ -651,6 +661,9 @@ function extractCreditCardLast4(text: string, fallbackInstitutionName?: string) 
 }
 
 function extractCreditCardMeta(text: string): ParsedItemMeta & { accountName?: string } {
+  // 工行 HTML 账单走通用 HTML 交易表解析，但账单摘要（需还款明细 / 本期交易汇总）必须走
+  // 工行专用提取：通用词表读不到跨行的「应还款额」与 2018 版式的「本期余额」。
+  if (isIcbcCreditCardStatement(text)) return extractIcbcCreditCardMeta(text);
   const plain = stripHtml(text);
   const institutionName = detectBankName(plain);
   // 「尊敬的付斌先生您好」「尊敬的 付斌 先生：」和另起一行的「付斌 先生」都是持卡人写法
@@ -799,6 +812,8 @@ function parseBankOfCommunicationsCreditCardStatement(text: string): ParsedItem[
     institutionName,
     ownerName: meta.ownerName,
     cardNumberMasked: meta.cardNumberMasked,
+    statementCurrency: meta.statementCurrency,
+    minimumPayment: meta.minimumPayment,
     creditLimit: meta.creditLimit,
     billingDay: meta.billingDay,
     repaymentDay: meta.repaymentDay,
@@ -1313,90 +1328,80 @@ function parseStatementAmountWithCurrency(value: string): StatementAmountWithCur
   };
 }
 
-function parseIcbcCurrencyAmounts(value: string) {
-  return [...value.matchAll(/-?[\d,]+(?:\.\d+)?\s*\/\s*(?:RMB|CNY|USD|HKD|JPY|EUR|GBP)\b(?:\s*[（(][^）)]*[）)])?/gi)]
-    .map((match) => parseStatementAmountWithCurrency(match[0]))
-    .filter((amount): amount is StatementAmountWithCurrency => amount !== null);
-}
-
-function parseIcbcPaymentSummaryAmounts(value: string) {
-  const currencyAmounts = parseIcbcCurrencyAmounts(value);
-  if (currencyAmounts.length >= 3) return currencyAmounts;
-
-  return splitDelimitedStatementCells(value)
-    .map(stripStatementMarkup)
-    .filter((cell) => {
-      const compact = cell.replace(/\s+/g, "");
-      if (!compact) return false;
-      if (/^\d{4}(?:[（(].*?[）)])?$/.test(compact)) return false;
-      if (/(卡号|后四位|末四位|贷记卡|币种|本位币|应还款额|最低还款额|信用额度|合计)/.test(compact)) return false;
-      return true;
-    })
-    .map((cell) => parseStatementAmountWithCurrency(cell))
-    .filter((amount): amount is StatementAmountWithCurrency => amount !== null);
-}
-
 function isIcbcCreditCardStatement(text: string) {
   const compact = compactStatementText(text);
   return /(中国工商银行|工商银行|ICBC|工银|牡丹贷记卡)/i.test(compact) &&
     /(卡号后四位|交易金额\/币种|记账金额\/币种|需还款明细|本期交易汇总)/i.test(compact);
 }
 
+function icbcStatementCells(lines: string[]) {
+  return lines.flatMap((line) => {
+    const cells = splitDelimitedStatementCells(line).map(stripStatementMarkup).filter(Boolean);
+    return cells.length > 0 ? cells : [stripStatementMarkup(line)].filter(Boolean);
+  });
+}
+
 function extractIcbcPaymentSummary(text: string): IcbcPaymentSummary {
-  const lines = normalizeDelimitedStatementLines(text).map(stripStatementMarkup);
-  const paymentSection = lines.join("\n").match(/需\s*还\s*款\s*明\s*细[\s\S]*?(?=本\s*期\s*交\s*易\s*汇\s*总|本\s*期\s*交\s*易\s*明\s*细|人民币.*交\s*易\s*明\s*细|工\s*银\s*i\s*豆|$)/i)?.[0];
-  if (paymentSection) {
-    const cardNumberMasked = paymentSection.match(/(?:^|\D)(\d{4})(?=\D)/)?.[1];
-    const amounts = parseIcbcPaymentSummaryAmounts(paymentSection);
-    if (cardNumberMasked && amounts.length >= 3) {
-      return {
-        cardNumberMasked,
-        currency: amounts[0].currency ?? amounts[2].currency,
-        statementAmount: Math.abs(amounts[0].amount),
-        minimumPayment: Math.abs(amounts[1].amount),
-        creditLimit: amounts[2].amount > 0 ? amounts[2].amount : undefined,
-      };
+  const cells = icbcStatementCells(normalizeDelimitedStatementLines(text).map(stripStatementMarkup));
+  const compactCells = cells.map((cell) => cell.replace(/\s+/g, ""));
+
+  // 2019+ 版式的「需还款明细」是独立小节标题；正文提示语里也有「需还款明细」四个字，
+  // 必须按整个单元格精确匹配标题（并限定后面紧跟账户行），否则会从提示语开始截取，
+  // 把账单周期年份当卡号、把应还/最低还款额错位。
+  const paymentHeaderIndex = compactCells.indexOf("需还款明细");
+  if (paymentHeaderIndex >= 0) {
+    for (let index = paymentHeaderIndex + 1; index < cells.length; index += 1) {
+      const compact = compactCells[index];
+      if (/^(本期交易汇总|本期交易明细|交易明细|工银i豆)/.test(compact)) break;
+      const cardMatch = compact.match(/^(\d{4})(?:[（(]|$)/);
+      if (!cardMatch) continue;
+      const amounts: StatementAmountWithCurrency[] = [];
+      for (let cursor = index + 1; cursor < cells.length; cursor += 1) {
+        const cellCompact = compactCells[cursor];
+        if (/^合计/.test(cellCompact) || /^(本期交易汇总|本期交易明细|交易明细|工银i豆)/.test(cellCompact)) break;
+        const parsed = parseStatementAmountWithCurrency(cells[cursor]);
+        if (parsed) amounts.push(parsed);
+        if (amounts.length >= 3) break;
+      }
+      if (amounts.length >= 3) {
+        return {
+          cardNumberMasked: cardMatch[1],
+          currency: amounts[0].currency ?? amounts[2].currency,
+          statementAmount: Math.abs(amounts[0].amount),
+          minimumPayment: Math.abs(amounts[1].amount),
+          creditLimit: amounts[2].amount > 0 ? amounts[2].amount : undefined,
+        };
+      }
     }
   }
 
-  let inPaymentSummary = false;
-
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index];
-    const compactLine = line.replace(/\s+/g, "");
-    if (/需还款明细/.test(compactLine)) {
-      inPaymentSummary = true;
-      continue;
-    }
-    if (inPaymentSummary && /(本期交易汇总|本期交易明细|交易明细|工银i豆)/.test(compactLine)) {
-      inPaymentSummary = false;
-      continue;
-    }
-
-    const cardNumberMasked = line.match(/^(\d{4})/)?.[1];
-    if (!cardNumberMasked || /合计|---/.test(compactLine)) continue;
-    if (!inPaymentSummary && !/贷记卡/.test(compactLine)) continue;
-
-    const windowLines = [line];
-    for (let nextIndex = index + 1; nextIndex < Math.min(lines.length, index + 8); nextIndex += 1) {
-      const nextLine = lines[nextIndex];
-      const compactNextLine = nextLine.replace(/\s+/g, "");
-      if (/(合计|本期交易汇总|本期交易明细|交易明细|工银i豆)/.test(compactNextLine)) break;
-      windowLines.push(nextLine);
-      if (parseIcbcPaymentSummaryAmounts(windowLines.join("\t")).length >= 3) break;
-    }
-
-    const amounts = parseIcbcPaymentSummaryAmounts(windowLines.join("\t"));
-    if (amounts.length >= 3) {
-      return {
-        cardNumberMasked,
-        currency: amounts[0].currency ?? amounts[2].currency,
-        statementAmount: Math.abs(amounts[0].amount),
-        minimumPayment: Math.abs(amounts[1].amount),
-        creditLimit: amounts[2].amount > 0 ? amounts[2].amount : undefined,
-      };
+  // 2018 及更早版式没有「需还款明细」，只有「本期交易汇总」：
+  // 卡号 上期余额 本期收入 本期支出 本期余额。工行对账单「本期余额」正数为存款余额（溢缴），
+  // 负数为欠款余额（见工行对账单说明）；本期应还金额取欠款部分，溢缴/零余额时为 0。
+  const summaryHeaderIndex = compactCells.indexOf("本期交易汇总");
+  if (summaryHeaderIndex >= 0) {
+    for (let index = summaryHeaderIndex + 1; index < cells.length; index += 1) {
+      const compact = compactCells[index];
+      if (/^(本期交易明细|交易明细)/.test(compact)) break;
+      if (!/^\d{4}$/.test(compact)) continue;
+      const amounts: StatementAmountWithCurrency[] = [];
+      for (let cursor = index + 1; cursor < cells.length; cursor += 1) {
+        const cellCompact = compactCells[cursor];
+        if (/^合计/.test(cellCompact) || /^(本期交易明细|交易明细|---)/.test(cellCompact)) break;
+        const parsed = parseStatementAmountWithCurrency(cells[cursor]);
+        if (parsed) amounts.push(parsed);
+        if (amounts.length >= 4) break;
+      }
+      if (amounts.length >= 4) {
+        const balance = amounts[3].amount;
+        return {
+          currency: amounts[3].currency ?? amounts[0].currency,
+          statementAmount: balance < 0 ? Math.abs(balance) : 0,
+        };
+      }
     }
   }
+
   return {};
 }
 
@@ -2427,6 +2432,8 @@ function parseCreditCardHtmlStatement(text: string): ParsedItem[] {
     institutionName: meta.institutionName,
     ownerName: meta.ownerName,
     cardNumberMasked: meta.cardNumberMasked,
+    statementCurrency: meta.statementCurrency,
+    minimumPayment: meta.minimumPayment,
     creditLimit: meta.creditLimit,
     billingDay: meta.billingDay,
     repaymentDay: meta.repaymentDay,
@@ -2596,6 +2603,8 @@ function parseGenericCreditCardHtmlStatement(text: string): ParsedItem[] {
     institutionName,
     ownerName: meta.ownerName,
     cardNumberMasked: meta.cardNumberMasked,
+    statementCurrency: meta.statementCurrency,
+    minimumPayment: meta.minimumPayment,
     creditLimit: meta.creditLimit,
     billingDay: meta.billingDay,
     repaymentDay: meta.repaymentDay,
@@ -2753,6 +2762,8 @@ function parseStructuredStatement(text: string): ParsedItem[] {
         institutionName: creditCardMeta.institutionName,
         ownerName: creditCardMeta.ownerName,
         cardNumberMasked: creditCardMeta.cardNumberMasked,
+        statementCurrency: creditCardMeta.statementCurrency,
+        minimumPayment: creditCardMeta.minimumPayment,
         creditLimit: creditCardMeta.creditLimit,
         billingDay: creditCardMeta.billingDay,
         repaymentDay: creditCardMeta.repaymentDay,

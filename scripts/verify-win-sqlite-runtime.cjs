@@ -64,7 +64,7 @@ fs.writeFileSync(
     // type / deletedAt / accountId / date / categoryId / categoryName / householdId。
     // 真实存量库这些列早就在，夹具若只建 id/source 会让 applyRuntimeMigrations 以
     // "no such column: deletedAt" 失败——失败的是夹具，不是迁移代码。
-    'CREATE TABLE "transactions" ("id" TEXT NOT NULL PRIMARY KEY, "source" TEXT, "type" TEXT NOT NULL DEFAULT \'expense\', "accountId" TEXT, "date" DATETIME, "deletedAt" DATETIME, "householdId" TEXT, "categoryId" TEXT, "categoryName" TEXT, "fundSubtype" TEXT);',
+    'CREATE TABLE "transactions" ("id" TEXT NOT NULL PRIMARY KEY, "source" TEXT, "type" TEXT NOT NULL DEFAULT \'expense\', "accountId" TEXT, "accountName" TEXT, "date" DATETIME, "deletedAt" DATETIME, "householdId" TEXT, "categoryId" TEXT, "categoryName" TEXT, "fundSubtype" TEXT);',
     'CREATE TABLE "precious_metal_transactions" ("id" TEXT NOT NULL PRIMARY KEY, "date" DATETIME NOT NULL);',
     'CREATE TABLE "FundConfirmDays" ("id" TEXT NOT NULL PRIMARY KEY);',
     'CREATE TABLE "UserSettings" ("id" TEXT NOT NULL PRIMARY KEY, "sessionDays" INTEGER NOT NULL DEFAULT 30);',

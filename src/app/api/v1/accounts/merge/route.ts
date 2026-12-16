@@ -165,6 +165,32 @@ export async function POST(req: NextRequest) {
       // keys); they are recomputable from the moved transactions or belong to
       // the merged card only.
       await tx.billOverride.deleteMany({ where: { accountId: mergeId } });
+      // 账单日规则现在只挂在账单主账户上：合并的是同账单卡片时把规则历史
+      // 留给保留账户，避免合并后整组规则丢失（同日期保留账户优先）。
+      const mergeBillingDayRules = await tx.creditCardBillingDay.findMany({
+        where: { accountId: mergeId },
+        select: { effectiveDate: true, billingDay: true, repaymentDay: true, repaymentOffsetDays: true },
+      });
+      if (mergeBillingDayRules.length > 0) {
+        const keepRuleDates = new Set(
+          (await tx.creditCardBillingDay.findMany({
+            where: { accountId: keepId },
+            select: { effectiveDate: true },
+          })).map((row) => row.effectiveDate.getTime()),
+        );
+        for (const rule of mergeBillingDayRules) {
+          if (keepRuleDates.has(rule.effectiveDate.getTime())) continue;
+          await tx.creditCardBillingDay.create({
+            data: {
+              accountId: keepId,
+              effectiveDate: rule.effectiveDate,
+              billingDay: rule.billingDay,
+              repaymentDay: rule.repaymentDay,
+              repaymentOffsetDays: rule.repaymentOffsetDays,
+            },
+          });
+        }
+      }
       await tx.creditCardBillingDay.deleteMany({ where: { accountId: mergeId } });
       await tx.creditCardCycle.deleteMany({ where: { accountId: mergeId } });
       await tx.fundConfirmDays.deleteMany({ where: { accountId: mergeId } });

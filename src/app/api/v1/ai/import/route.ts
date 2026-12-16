@@ -552,10 +552,8 @@ export async function POST(req: NextRequest) {
         : new Date();
 
       const rawPostedAt = item.postedAt?.trim();
-      const postedAt = item.type === "expense" || item.type === "income"
-        ? (rawPostedAt ? new Date(rawPostedAt.replace(/\//g, "-")) : new Date(date))
-        : null;
-      if (Number.isNaN(date.getTime()) || (postedAt && Number.isNaN(postedAt.getTime()))) {
+      const postedAt = rawPostedAt ? new Date(rawPostedAt.replace(/\//g, "-")) : new Date(date);
+      if (Number.isNaN(date.getTime()) || Number.isNaN(postedAt.getTime())) {
         errors.push({ index: i, rawText: item.rawText.slice(0, 60), error: "日期格式无效，无法导入" });
         continue;
       }
@@ -630,6 +628,7 @@ export async function POST(req: NextRequest) {
           householdId,
           type: "transfer",
           date,
+          postedAt,
           amount: -entryAmount,
           account: from,
           toAccount: to,
@@ -675,6 +674,7 @@ export async function POST(req: NextRequest) {
               type: "investment" as any,
               status: "posted",
               date,
+              postedAt,
               amount: -entryAmount,
               accountId: single.id,
               accountName: single.name,
@@ -701,6 +701,7 @@ export async function POST(req: NextRequest) {
               type: "investment" as any,
               status: "posted",
               date,
+              postedAt,
               amount: -entryAmount,
               accountId: from.id,
               accountName: from.name,

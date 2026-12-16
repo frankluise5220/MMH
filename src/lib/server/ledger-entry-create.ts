@@ -70,8 +70,10 @@ export async function createPlainLedgerEntry(
   tx: DbWriter,
   input: CreatePlainLedgerEntryInput,
 ): Promise<TxRecord> {
+  // 没填写入账日期时落库为交易日期（与 Prisma 扩展的全局兜底同口径）。
+  const postedAt = input.postedAt ?? input.date;
   const statementMonth = input.statementMonth === undefined || input.statementMonth === "auto"
-    ? resolvePlainStatementMonth(input.account, input.type, input.date, input.postedAt ?? null)
+    ? resolvePlainStatementMonth(input.account, input.type, input.date, postedAt)
     : input.statementMonth;
   const institution = input.counterpartyInstitution;
   const data: Record<string, unknown> = {
@@ -90,7 +92,7 @@ export async function createPlainLedgerEntry(
     ...(input.toAccount
       ? { toAccountId: input.toAccount.id, toAccountName: input.toAccount.name }
       : {}),
-    ...(input.postedAt !== undefined ? { postedAt: input.postedAt } : {}),
+    postedAt,
     ...(input.currency != null ? { currency: normalizeCurrency(input.currency) } : {}),
     ...(input.source ? { source: input.source } : {}),
     ...(input.entryOrigin ? { entryOrigin: input.entryOrigin } : {}),
