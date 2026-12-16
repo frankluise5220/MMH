@@ -25,6 +25,7 @@ import { BALANCE_INITIALIZATION_SOURCE, BALANCE_RECONCILE_SOURCE } from "@/lib/b
 import { isLiabilityAccountKind, liabilityFlowSides, type LiabilityFlowSide } from "@/lib/liability";
 import { addTradingDaysUtc, toStatementMonth } from "@/lib/date-utils";
 import { isDepositAccount, isDepositPostingCategoryAllowed, isIncomeExpensePostingAccount } from "@/lib/account-kind-utils";
+import { planBatchToAccountUpdate } from "@/lib/batch-to-account-plan";
 
 /**
  * Batch-updates transaction records.
@@ -40,7 +41,8 @@ import { isDepositAccount, isDepositPostingCategoryAllowed, isIncomeExpensePosti
  *     outflow?: string | number;// outflow amount, becomes a negative outflow from the current account view
  *     account?: string;        // source account Account.id
  *     viewAccount?: string;    // account on the current detail-view side; for credit bills this may be accountId or toAccountId
- *     toAccount?: string;      // destination account Account.id
+ *     toAccount?: string;      // 去向/对向账户 Account.id；按该行界面显示的本方账户侧换另一侧
+ *     viewAccountSide?: string; // 该行界面「账户」列显示的是哪一侧："account" | "toAccount"
  *     outflowAccount?: string; // 往来明细「流出账户」：按行方向落到 accountId 或 toAccountId
  *     inflowAccount?: string;  // 往来明细「流入账户」：按行方向落到 accountId 或 toAccountId
  *     liabilityAccount?: string;    // 往来明细「往来款账户」：往来款那一侧（按行方向定位，不看字段位置）
@@ -75,6 +77,7 @@ type BatchUpdateItem = {
   account?: string;
   viewAccount?: string;
   toAccount?: string;
+  viewAccountSide?: string;
   outflowAccount?: string;
   inflowAccount?: string;
   liabilityAccount?: string;
@@ -398,7 +401,7 @@ export async function POST(req: NextRequest) {
       const appendTagId = item.appendTagId === undefined ? "" : String(item.appendTagId).trim();
       const tagUpdateRequested = item.tagId !== undefined || (item.appendTagId !== undefined && appendTagId !== "");
       let nextTagIds: string[] | null = null;
-      let skipAutoRepaymentCategory = false;
+      let convertedFromIncomeExpense = false;
       if (existing.accountId) balanceAccountIds.add(existing.accountId);
       if (existing.toAccountId) balanceAccountIds.add(existing.toAccountId);
 
@@ -477,50 +480,54 @@ export async function POST(req: NextRequest) {
         const toAccountId = String(item.toAccount).trim();
         const account = accountById.get(toAccountId);
         if (!account) return NextResponse.json({ ok: false, code: "ACCOUNT_NOT_FOUND", error: `去向账户不存在：${toAccountId}` }, { status: 400 });
-        const finalTypeForAccountSide = String(data.type ?? existing.type);
-        const amountN = Number(existing.amount);
-        const amountAbs = Number.isFinite(amountN) ? Math.abs(amountN) : null;
-        const contextIsSource = !!existing.accountId && contextAccountIdSet.has(existing.accountId);
-        const contextIsTarget = !!existing.toAccountId && contextAccountIdSet.has(existing.toAccountId);
-        const currentAccountId = contextIsTarget
-          ? existing.toAccountId
-          : contextIsSource
-            ? existing.accountId
-            : existing.accountId;
-        const currentAccountName = contextIsTarget
-          ? existing.toAccountName
-          : contextIsSource
-            ? existing.accountName
-            : existing.accountName;
-        const originalCurrentSideWasInflow =
-          existing.type === TransactionType.income ||
-          (Number.isFinite(amountN) && amountN > 0);
-        const keepCurrentAccountAsTransferTarget =
-          finalTypeForAccountSide === TransactionType.transfer &&
-          item.account === undefined &&
-          (contextIsTarget || originalCurrentSideWasInflow);
-
-        if (finalTypeForAccountSide === TransactionType.transfer && item.account === undefined && keepCurrentAccountAsTransferTarget) {
-          if (!currentAccountId) return NextResponse.json({ ok: false, code: "TRANSFER_NEEDS_CURRENT_ACCOUNT", error: "转账需要保留当前账户" }, { status: 400 });
-          if (account.id === currentAccountId) return NextResponse.json({ ok: false, code: "SAME_ACCOUNT_NOT_ALLOWED", error: "对向账户不能和当前账户相同" }, { status: 400 });
-          data.accountId = account.id;
-          data.accountName = account.name;
-          data.toAccountId = currentAccountId;
-          data.toAccountName = currentAccountName ?? null;
-          if (amountAbs != null) data.amount = -amountAbs;
-          balanceAccountIds.add(currentAccountId);
-          skipAutoRepaymentCategory = originalCurrentSideWasInflow;
-          changed.push({ id, date: ymd(existing.date), oldValue: existing.accountName ?? "-", newValue: account.name, field: "toAccount" });
-        } else {
-          if (finalTypeForAccountSide === TransactionType.transfer && currentAccountId && account.id === currentAccountId) {
-            return NextResponse.json({ ok: false, code: "SAME_ACCOUNT_NOT_ALLOWED", error: "对向账户不能和当前账户相同" }, { status: 400 });
-          }
+        const effectiveAccountId = typeof data.accountId === "string" ? data.accountId : existing.accountId;
+        const effectiveToAccountId = typeof data.toAccountId === "string" ? data.toAccountId : existing.toAccountId;
+        const plan = planBatchToAccountUpdate({
+          existing: {
+            accountId: effectiveAccountId,
+            toAccountId: effectiveToAccountId,
+            type: String(data.type ?? existing.type),
+            amount: Number(existing.amount),
+          },
+          counterpartyId: account.id,
+          requestedType: item.type !== undefined ? String(item.type) : null,
+          explicitViewSide: item.viewAccountSide,
+          contextAccountIds: contextAccountIdSet,
+          hasAccountUpdate: item.account !== undefined,
+        });
+        if (!plan.ok) {
+          return NextResponse.json({ ok: false, code: plan.code, error: plan.error }, { status: 400 });
+        }
+        const ownName = plan.ownAccountId
+          ? resolveAccountMeta(plan.ownAccountId)?.name
+            ?? (plan.ownSide === "toAccount" ? existing.toAccountName : existing.accountName)
+          : null;
+        if (plan.ownAccountId && plan.ownFinalSide === "account") {
+          data.accountId = plan.ownAccountId;
+          data.accountName = ownName;
           data.toAccountId = account.id;
           data.toAccountName = account.name;
-          if (finalTypeForAccountSide === TransactionType.transfer && amountAbs != null) data.amount = -amountAbs;
-          changed.push({ id, date: ymd(existing.date), oldValue: existing.toAccountName ?? "-", newValue: account.name, field: "toAccount" });
+        } else if (plan.ownAccountId) {
+          data.toAccountId = plan.ownAccountId;
+          data.toAccountName = ownName;
+          data.accountId = account.id;
+          data.accountName = account.name;
+        } else if (plan.counterpartySide === "account") {
+          data.accountId = account.id;
+          data.accountName = account.name;
+        } else {
+          data.toAccountId = account.id;
+          data.toAccountName = account.name;
         }
+        if (plan.nextType !== String(data.type ?? existing.type)) data.type = plan.nextType;
+        if (plan.amount != null) data.amount = plan.amount;
+        convertedFromIncomeExpense = plan.convertedFromIncomeExpense;
+        if (plan.ownAccountId) balanceAccountIds.add(plan.ownAccountId);
         balanceAccountIds.add(account.id);
+        const previousName = plan.previousCounterpartySide === "toAccount"
+          ? existing.toAccountName
+          : existing.accountName;
+        changed.push({ id, date: ymd(existing.date), oldValue: previousName ?? "-", newValue: account.name, field: "toAccount" });
       }
 
       // 往来明细的账户字段（2026-11-17 用户口径，与表头「往来款账户 / 对手账户」同名）：
@@ -1115,14 +1122,15 @@ export async function POST(req: NextRequest) {
             ? toStatementMonth(creditBillEffectiveDate({ type: finalType, date: finalDate, postedAt: finalPostedAt }) ?? finalDate, finalAccount.billingDay, finalAccount.billingDayTxPeriod)
             : null;
       }
-      if (!skipAutoRepaymentCategory && isCreditCardRepaymentTransfer({
+      if (isCreditCardRepaymentTransfer({
         type: finalType,
         accountKind: finalAccount?.kind,
         toAccountKind: finalToAccount?.kind,
       })) {
         data.categoryId = repaymentCategory?.id ?? null;
         data.categoryName = repaymentCategory?.name ?? CREDIT_CARD_REPAYMENT_CATEGORY_NAME;
-      } else if (skipAutoRepaymentCategory) {
+      } else if (convertedFromIncomeExpense && item.categoryId === undefined) {
+        // 收支行按对向账户改成转账，且不是信用卡还款：原来的收支分类不再适用。
         data.categoryId = null;
         data.categoryName = null;
       } else if (

@@ -34,7 +34,7 @@ import { dispatchFinanceDataChanged } from "@/lib/client/refresh";
 import { recordRecentAccounts } from "@/lib/client/recentAccounts";
 import { showConfirmDialog } from "@/lib/client/confirm-dialog";
 import { BATCH_ACCOUNT_SELECT_BEHAVIOR, BATCH_TAG_SELECT_BEHAVIOR } from "@/lib/batch-account-options";
-import { batchReplaceEntries, type BatchReplaceField } from "@/lib/client/batchReplaceEntries";
+import { batchReplaceEntries, type BatchReplaceField, type BatchViewAccountSide } from "@/lib/client/batchReplaceEntries";
 import { translate, useI18n } from "@/lib/i18n";
 
 type SelectionContextValue = {
@@ -201,6 +201,7 @@ export function BasicDetailBatchReplaceButton({
   targetLabel,
   contextAccountId,
   contextAccountIds,
+  viewAccountSides,
   hint,
 }: {
   accountOptions: AccountOption[];
@@ -218,6 +219,8 @@ export function BasicDetailBatchReplaceButton({
   targetLabel?: string;
   contextAccountId?: string | null;
   contextAccountIds?: string[];
+  /** 每行在界面上「账户」列显示的是哪一侧（批量改对向账户时按它定位本方）。 */
+  viewAccountSides?: Record<string, BatchViewAccountSide>;
   /** 表格语境说明（例如往来款表的红绿/负数含义），显示在字段选择之上。 */
   hint?: ReactNode;
 }) {
@@ -361,7 +364,15 @@ export function BasicDetailBatchReplaceButton({
 
   async function applyReplace(field: BatchReplaceField, value: string) {
     const entryIds = Array.from(selectedIds);
-    const result = await batchReplaceEntries({ ids: entryIds, field, value, contextAccountId, contextAccountIds });
+    const scopedViewAccountSides = field === "toAccount" && viewAccountSides
+      ? Object.fromEntries(
+          entryIds.flatMap((id) => {
+            const side = viewAccountSides[id];
+            return side ? [[id, side] as const] : [];
+          }),
+        )
+      : undefined;
+    const result = await batchReplaceEntries({ ids: entryIds, field, value, contextAccountId, contextAccountIds, viewAccountSides: scopedViewAccountSides });
     if (!result.ok) {
       const message = result.code === "INVALID_AMOUNT"
         ? t("basicDetailSelection.invalidAmountExpression")
