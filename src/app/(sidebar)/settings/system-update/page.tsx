@@ -775,8 +775,8 @@ export default function SystemUpdatePage() {
           // 同 streamed 版本：作废通知栏缓存里的「有新版本」，重新加载后不再提示。
           clearCachedUpdateNotice();
           // No auto-reload here on purpose: reloading would wipe the console
-          // panel the operator just asked for. The success card offers a manual
-          // reload button instead.
+          // panel the operator just asked for. The update action slot turns
+          // into a manual reload button instead.
         } else if (task.status === "rolledback") {
           // The updater restored the previous application image and the database
           // snapshot, so the service this page is talking to is the old version
@@ -916,6 +916,8 @@ export default function SystemUpdatePage() {
       ? t("settings.systemUpdate.isLatest")
       : t("settings.systemUpdate.unconfirmed");
   const canStartUpdate = !packageManaged && needsUpdate && (!dockerManaged || versionInfo.updaterEnabled);
+  // 更新结束（成功或失败）后，刷新按钮接替「更新」按钮的位置，不再另放在进度卡片里。
+  const updateSlotShowsReload = Boolean(versionInfo?.ok) && !packageManaged && !windowsManaged && !isLatest && updateDone;
   // Gated on !windowsManaged: that build has no remote git commit to compare, so
   // the generic branch below would only ever say "无法确认远端版本".
   const updateActionPanel = !windowsManaged && !updating && !updateDone && versionInfo?.ok && !canStartUpdate ? (
@@ -1196,23 +1198,38 @@ sudo docker compose -p mmh up -d app updater`}</pre>
 
             {!packageManaged && !windowsManaged && !isLatest ? (
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span
-                    className={`rounded px-2 py-0.5 text-xs ${
-                      needsUpdate
-                        ? "bg-amber-50 text-amber-700"
-                        : "bg-slate-100 text-slate-600"
+                {!updateDone ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`rounded px-2 py-0.5 text-xs ${
+                        needsUpdate
+                          ? "bg-amber-50 text-amber-700"
+                          : "bg-slate-100 text-slate-600"
+                      }`}
+                    >
+                      {updateStatusText}
+                    </span>
+                    {needsUpdate ? (
+                      <span className="text-xs text-slate-500">
+                        {dockerManaged ? t("settings.systemUpdate.willPullImage") : t("settings.systemUpdate.willUpdateTo", { version: availableVersionText || versionInfo.remoteCommit })}
+                      </span>
+                    ) : null}
+                  </div>
+                ) : null}
+                {updateDone ? (
+                  <button
+                    type="button"
+                    onClick={() => window.location.reload()}
+                    className={`ml-auto inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-xs font-medium ${
+                      updateOk
+                        ? "bg-emerald-600 text-white hover:bg-emerald-700"
+                        : "border border-red-300 bg-white text-red-700 hover:bg-red-50"
                     }`}
                   >
-                    {updateStatusText}
-                  </span>
-                  {needsUpdate ? (
-                    <span className="text-xs text-slate-500">
-                      {dockerManaged ? t("settings.systemUpdate.willPullImage") : t("settings.systemUpdate.willUpdateTo", { version: availableVersionText || versionInfo.remoteCommit })}
-                    </span>
-                  ) : null}
-                </div>
-                {canStartUpdate ? (
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    {t("settings.systemUpdate.reloadPage")}
+                  </button>
+                ) : !updating && canStartUpdate ? (
                   <button
                     onClick={startUpdate}
                     className="inline-flex h-8 items-center gap-1.5 rounded-md bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-700"
@@ -1374,12 +1391,14 @@ sudo docker compose -p mmh up -d app updater`}</pre>
                 <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3">
                   <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-500" />
                   <div className="text-sm font-medium text-emerald-800">{t("settings.systemUpdate.updateComplete")}</div>
-                  <button
-                    onClick={() => window.location.reload()}
-                    className="ml-auto h-8 rounded-md bg-emerald-600 px-3 text-xs text-white hover:bg-emerald-700"
-                  >
-                    {t("settings.systemUpdate.reloadPage")}
-                  </button>
+                  {!updateSlotShowsReload ? (
+                    <button
+                      onClick={() => window.location.reload()}
+                      className="ml-auto h-8 rounded-md bg-emerald-600 px-3 text-xs text-white hover:bg-emerald-700"
+                    >
+                      {t("settings.systemUpdate.reloadPage")}
+                    </button>
+                  ) : null}
                 </div>
               ) : (
                 <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-3">
@@ -1388,12 +1407,14 @@ sudo docker compose -p mmh up -d app updater`}</pre>
                     <div className="text-sm font-medium text-red-800">{t("settings.systemUpdate.updateFailed")}</div>
                     {updateError ? <div className="mt-1 break-all text-xs text-red-600">{updateError}</div> : null}
                   </div>
-                  <button
-                    onClick={() => window.location.reload()}
-                    className="ml-auto h-8 shrink-0 rounded-md border border-red-300 px-3 text-xs text-red-700 hover:bg-red-100"
-                  >
-                    {t("settings.systemUpdate.reloadPage")}
-                  </button>
+                  {!updateSlotShowsReload ? (
+                    <button
+                      onClick={() => window.location.reload()}
+                      className="ml-auto h-8 shrink-0 rounded-md border border-red-300 px-3 text-xs text-red-700 hover:bg-red-100"
+                    >
+                      {t("settings.systemUpdate.reloadPage")}
+                    </button>
+                  ) : null}
                 </div>
               )}
             </div>
