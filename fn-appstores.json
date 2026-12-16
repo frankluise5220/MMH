@@ -3,28 +3,28 @@
     "id": "mmh",
     "_manual": {
       "name": "MMH 记账",
-      "version": "0.2.02",
+      "version": "0.2.03",
       "platform": "x86",
       "platforms": [
         "x86",
         "arm"
       ],
       "author": "frankluise5220",
-      "desc": "【本版更新】<br>【Bug 修复】<br>• 修复账簿数据量大时自动备份占用内存过高、导致应用进程反复崩溃重启：备份改为分块流式生成并压缩加密，数据量增长时内存占用保持平稳；备份未完成时进程意外退出也不会在每次重启后无限重试同一份备份。<br>完整说明见 GitHub Release v0.2.02<br><br>【软件简介】MMH 家庭记账与全资产管理，本地优先，程序和账本数据只保存在你自己的设备或 NAS 上，不经过第三方云端。记账：支出、收入、转账、代付、借贷与还款，多账本、多币种、分类标签与成员。资产：信用卡分期、房贷重算、基金定投、股票盈亏、存款理财、房产保险。功能：报表对账、周期自动记账、导入导出、AI 识别、附件、撤销恢复与备份。多端：PC 与手机浏览器、Windows 桌面端、Android App 与开放 API。安装形态：飞牛 fnOS、群晖 DSM、Docker。",
+      "desc": "【本版更新】<br>【Bug 修复】<br>• 修复账簿数据量大时自动备份占用内存过高、导致应用进程反复崩溃重启：备份改为分块流式生成并压缩加密，数据量增长时内存占用保持平稳；备份未完成时进程意外退出也不会在每次重启后无限重试同一份备份。<br>• 修复高负载时健康检查因业务连接池排队超时而误判数据库不可用、主动退出重启：健康探测改为独立直连数据库，只在数据库确实不可达时才触发自愈重启。<br>完整说明见 GitHub Release v0.2.03<br><br>【软件简介】MMH 家庭记账与全资产管理，本地优先，程序和账本数据只保存在你自己的设备或 NAS 上，不经过第三方云端。记账：支出、收入、转账、代付、借贷与还款，多账本、多币种、分类标签与成员。资产：信用卡分期、房贷重算、基金定投、股票盈亏、存款理财、房产保险。功能：报表对账、周期自动记账、导入导出、AI 识别、附件、撤销恢复与备份。多端：PC 与手机浏览器、Windows 桌面端、Android App 与开放 API。安装形态：飞牛 fnOS、群晖 DSM、Docker。",
       "icon": "https://raw.githubusercontent.com/frankluise5220/MMH/main/public/branding/mmh-logo-pageflip-192.png.1.72",
-      "download_url": "http://fnapp.floatingice.win/apps/mmh-0.2.02.fpk",
+      "download_url": "http://fnapp.floatingice.win/apps/mmh-0.2.03.fpk",
       "download_urls": {
-        "x86_64": "http://fnapp.floatingice.win/apps/mmh-0.2.02.fpk",
-        "arm64": "https://github.com/frankluise5220/MMH/releases/download/v0.2.02/mmh-fnos-v0.2.02-arm64-external-node.fpk"
+        "x86_64": "http://fnapp.floatingice.win/apps/mmh-0.2.03.fpk",
+        "arm64": "https://github.com/frankluise5220/MMH/releases/download/v0.2.03/mmh-fnos-v0.2.03-arm64-external-node.fpk"
       },
       "screenshots": [],
       "tags": [
         "财务",
         "记账"
       ],
-      "changelog": "修复账簿数据量大时自动备份占用内存过高导致应用进程反复崩溃重启：备份改为分块流式生成并压缩加密，内存占用保持平稳；备份未完成时意外退出也不会在每次重启后无限重试同一份备份。完整说明见 GitHub Release v0.2.02",
+      "changelog": "修复账簿数据量大时自动备份占用内存过高导致崩溃循环（备份改为分块流式压缩加密），以及高负载时健康检查因连接池排队误判数据库不可用而主动重启（改为独立直连探测）。完整说明见 GitHub Release v0.2.03",
       "updated_at": "2026-09-02"
     },
-    "changelog": "修复账簿数据量大时自动备份占用内存过高导致应用进程反复崩溃重启：备份改为分块流式生成并压缩加密，内存占用保持平稳；备份未完成时意外退出也不会在每次重启后无限重试同一份备份。完整说明见 GitHub Release v0.2.02"
+    "changelog": "修复账簿数据量大时自动备份占用内存过高导致崩溃循环（备份改为分块流式压缩加密），以及高负载时健康检查因连接池排队误判数据库不可用而主动重启（改为独立直连探测）。完整说明见 GitHub Release v0.2.03"
   }
 ]
