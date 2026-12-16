@@ -12,7 +12,8 @@ import { CalcInput } from "@/components/CalcInput";
 import { ClearableNoteField } from "@/components/ClearableNoteField";
 import { notifySmartSelectOptionCreated, SmartSelect, type SmartSelectOption } from "@/components/SmartSelect";
 import { CurrencySmartSelect } from "@/components/CurrencySmartSelect";
-import { notifySettingsDataChanged, type SettingsDataScope } from "@/lib/client/settingsCache";
+import { fetchSettingsAccountData, notifySettingsDataChanged, type SettingsDataScope } from "@/lib/client/settingsCache";
+import { accountNumberTail } from "@/lib/account-display";
 import { dispatchFinanceDataChanged } from "@/lib/client/refresh";
 import { CURRENCY_OPTIONS, normalizeCurrency } from "@/lib/currency";
 import { institutionFullName } from "@/lib/institution-display";
@@ -804,8 +805,13 @@ export function EntityCreateForm(props: EntityCreateFormProps) {
   }, [mode, open, initSignature, runInitForm]);
 
   useEffect(() => {
-    // 只同步下拉数据源，不碰用户已填内容。
-    if (mode === "compact" && compactNestedFieldData) setNestedFieldData(compactNestedFieldData);
+    // 只同步下拉数据源，不碰用户已填内容；调用方未提供主卡列表时保留兜底拉取的结果。
+    if (mode !== "compact" || !compactNestedFieldData) return;
+    setNestedFieldData((prev) => (
+      "primaryCardId" in compactNestedFieldData || !prev.primaryCardId
+        ? compactNestedFieldData
+        : { ...compactNestedFieldData, primaryCardId: prev.primaryCardId }
+    ));
   }, [mode, compactNestedFieldData]);
 
   useEffect(() => {
@@ -821,9 +827,52 @@ export function EntityCreateForm(props: EntityCreateFormProps) {
   }, [mode, layout, props.open, initSignature, runInitForm]);
 
   useEffect(() => {
-    // 只同步下拉数据源，不碰用户已填内容。
-    if (mode === "full" && fieldData) setNestedFieldData(fieldData);
+    // 只同步下拉数据源，不碰用户已填内容；调用方未提供主卡列表时保留兜底拉取的结果。
+    if (mode !== "full" || !fieldData) return;
+    setNestedFieldData((prev) => (
+      "primaryCardId" in fieldData || !prev.primaryCardId
+        ? fieldData
+        : { ...fieldData, primaryCardId: prev.primaryCardId }
+    ));
   }, [mode, fieldData]);
+
+  // 附属卡主卡候选：设置页会显式传 primaryCardId；记账弹窗等嵌套入口只传机构/分组等，
+  // 缺主卡列表时统一从设置账户数据兜底（口径同设置页：同账簿非附属卡信用卡，带机构 id）。
+  const accountFormVisible = entityType === "account" && (
+    mode === "compact" ? Boolean(open) : layout === "modal" ? Boolean(props.open) : true
+  );
+  const providedPrimaryCards = (fieldData ?? compactNestedFieldData)?.primaryCardId;
+  useEffect(() => {
+    if (!accountFormVisible || providedPrimaryCards) return;
+    let cancelled = false;
+    fetchSettingsAccountData()
+      .then((data) => {
+        if (cancelled) return;
+        const accounts = (data.accounts ?? []) as Array<{
+          id: string;
+          name?: string | null;
+          kind?: string | null;
+          creditBillMode?: string | null;
+          cardRole?: string | null;
+          numberMasked?: string | null;
+          institutionId?: string | null;
+        }>;
+        const primaryCards = accounts
+          .filter((account) => account.kind === "bank_credit" && account.creditBillMode !== "supplementary" && account.cardRole !== "supplementary")
+          .map((account) => {
+            const name = String(account.name ?? "");
+            const tail = accountNumberTail(account.numberMasked);
+            return {
+              id: account.id,
+              name: tail && !name.includes(tail) ? `${name} · ${tail}` : name,
+              institutionId: account.institutionId ?? null,
+            };
+          });
+        setNestedFieldData((prev) => (prev.primaryCardId ? prev : { ...prev, primaryCardId: primaryCards }));
+      })
+      .catch(() => null);
+    return () => { cancelled = true; };
+  }, [accountFormVisible, providedPrimaryCards]);
 
   /** Determine if the type selector should be shown in compact mode */
   const shouldHideType = !typeKey

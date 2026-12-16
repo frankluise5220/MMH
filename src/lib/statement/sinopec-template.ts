@@ -5,8 +5,7 @@
  *   A. 官网邮件账单（.eml 的 HTML 表格转 xlsx）：
  *      - 「交易信息」11 列：卡号|持卡人|交易时间|交易类型|油品|数量(升)|单价(元)|金额(元)|奖励分值|余额(元)|地点
  *      - 「付费信息」5 列：序号|付费时间|付费地点|收款方式|充值金额(元)
- *      用户口径（2026-11-22）：原表格里的升数、地点、单价等字段都要保留到备注里。
- *      因此每张消费/充值行把所有原始列拼成「字段:值; ...」写进备注，不丢信息。
+ *      备注只用原表里的可读文本（油品/地点，充值地点/收款方式），不把各列拼成「字段:值」。
  *   B. 财智式导出（表头「日期|流入|流出|活动类型|标签|余额|备注」）：
  *      与财智8 明细同形，原先一律被财智识别器抢先命中、账户靠文件名猜；
  *      本识别器靠活动类型内容特征（YZ汽油/中石化/加油/充值）认领，账户固定钱包名。
@@ -173,13 +172,10 @@ function normalizeDate(value: unknown): string {
   return raw.slice(0, 10);
 }
 
-/** 把「字段:值」拼进备注，空值跳过；原始列的顺序即备注里的顺序。 */
-function buildRemark(parts: Array<[string, unknown]>): string {
-  return parts
-    .map(([label, value]) => [label, cleanText(value)] as const)
-    .filter(([, value]) => value !== "" && value !== "null" && value !== "0.0" && value !== "0")
-    .map(([label, value]) => `${label}:${value}`)
-    .join("; ");
+/** 原表可读文本：跳过空值与字面量 "null"。 */
+function readableText(value: unknown): string {
+  const text = cleanText(value);
+  return text && text !== "null" ? text : "";
 }
 
 function buildTypedIndex<T extends string>(
@@ -238,11 +234,10 @@ export function looksLikeSinopecRows(sheets: readonly { rows: string[][] }[]): b
 }
 
 /**
- * eml「交易信息」表 → 标准行（把交易特有字段写进备注）。
+ * eml「交易信息」表 → 标准行。
  *
- * 口径（2026-11-22 用户）：账户统一属性的信息不进备注——卡号、持卡人、交易类型
- * 对同一张卡每一行都一样，属于账户属性，不重复写进每条流水；只有油品、升数、
- * 单价、地点、奖励分值、余额这类「这笔交易才有」的字段才保留。
+ * 备注只保留原表可读的交易描述（油品 + 地点），不再把升数/单价/分值/余额等
+ * 结构化字段拼成「字段:值」；卡号/持卡人/交易类型是账户统一属性，也不写进备注。
  */
 function normalizeTradeRows(
   rows: string[][],
@@ -258,21 +253,13 @@ function normalizeTradeRows(
     const amount = parseAmount(row[idx.amount]);
     if (!date || amount === null) continue;
     count++;
-    const remark = buildRemark([
-      ["\u6cb9\u54c1", row[idx.product]],
-      ["\u6570\u91cf(\u5347)", row[idx.liters]],
-      ["\u5355\u4ef7(\u5143)", row[idx.unitPrice]],
-      ["\u5730\u70b9", row[idx.location]],
-      ["\u5956\u52b1\u5206\u503c", row[idx.points]],
-      ["\u4f59\u989d(\u5143)", row[idx.balance]],
-      // 卡号 / 持卡人 / 交易类型是账户统一属性，不进备注。
-    ]);
+    const remark = [readableText(row[idx.product]), readableText(row[idx.location])].filter(Boolean).join(" ");
     resultRows.push([date, "", "\u652f\u51fa", String(Math.abs(amount)), "", accountName, "", "\u52a0\u6cb9", "\u4e2d\u56fd\u77f3\u5316", "", remark]);
   }
   return count;
 }
 
-/** eml「付费信息」表 → 标准行（充值，含全部原始字段的备注）。 */
+/** eml「付费信息」表 → 标准行（充值，备注只留地点/收款方式）。 */
 function normalizePaymentRows(
   rows: string[][],
   idx: PaymentColumnIndex,
@@ -287,11 +274,7 @@ function normalizePaymentRows(
     const amount = parseAmount(row[idx.amount]);
     if (!date || amount === null) continue;
     count++;
-    const remark = buildRemark([
-      ["\u5730\u70b9", row[idx.location]],
-      ["\u6536\u6b3e\u65b9\u5f0f", row[idx.method]],
-      ["\u5e8f\u53f7", row[idx.seq]],
-    ]);
+    const remark = [readableText(row[idx.location]), readableText(row[idx.method])].filter(Boolean).join(" ");
     resultRows.push([date, "", "\u6536\u5165", "", String(Math.abs(amount)), accountName, "", "\u5145\u503c", "", "", remark]);
   }
   return count;
