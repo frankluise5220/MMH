@@ -392,7 +392,12 @@ async function statementBillLockForImportedRecord(tx: Db, householdId: string, i
     billAccountIds = await getCreditBillAccountIds(tx, account);
     cache?.billAccountIdsByAccountId.set(account.id, billAccountIds);
   }
-  const statementMonth = toStatementMonth(periodEnd ?? postedDateForStatement(item, parseDate(item.date)), account.billingDay);
+  // 账单月份以对账单周期结束日所在月为准（信用卡账期命名即「账单结束日所在月」）。
+  // 不能套用当前的 account.billingDay：历史账单日的变更（如 6147 的 2018 年账单
+  // 结束于 11 日/27 日，而账户现在的账单日是 8 日）会把月份推到下一期。
+  const statementMonth = periodEnd
+    ? `${periodEnd.getUTCFullYear()}-${String(periodEnd.getUTCMonth() + 1).padStart(2, "0")}`
+    : toStatementMonth(postedDateForStatement(item, parseDate(item.date)), account.billingDay);
   return {
     storageAccountId: billAccountIds[0] ?? account.id,
     billAccountIds,
@@ -1362,6 +1367,7 @@ async function buildTransferData(
   return {
     type: item.type,
     date,
+    postedAt: confirmDate,
     amount: -amountAbs,
     accountId: fromAccountId,
     accountName: fromAccountName || "未识别账户",
@@ -1497,6 +1503,7 @@ async function createTransactionFromItem(tx: Db, householdId: string, item: Pars
       data: {
         type: item.type as any,
         date,
+        postedAt: confirmDate,
         amount: -amountAbs,
         accountId: fromAccountId ?? undefined,
         accountName: fromAccountName || "未识别账户",
@@ -1567,7 +1574,7 @@ async function createTransactionFromItem(tx: Db, householdId: string, item: Pars
     data: {
       type: item.type as any,
       date,
-      postedAt: item.type === "expense" || item.type === "income" ? confirmDate : null,
+      postedAt: confirmDate,
       amount,
       accountId: accountId ?? "",
       accountName: currencyMeta?.name || accountName || "未识别账户",
@@ -1795,6 +1802,11 @@ export async function POST(req: Request) {
   const errors: Array<{ index: number; rawText: string; error: string }> = [];
   const statementBillLocks: StatementBillLock[] = [];
   const mailSource = parse.data.mailSource;
+  // 账单期金额锁定只认「完整的邮件账单导入」：mailSource 标识邮件账单，且该行必须带
+  // 本期应还金额（summary 完整解析才拿得到）。Excel / 手工上传文件（含 PDF/CSV）没有
+  // 完整账单摘要，无法确定本期应还金额，不能写入 BillOverride / 锁账期。
+  const canLockStatementBill = (item: ParsedItem) =>
+    Boolean(mailSource) && Number.isFinite(item._meta?.statementAmount);
   const statementFingerprint = mailSource ? buildStatementFingerprint(items, defaultAccountName) : "";
   let importBatchId: string | null = null;
 
@@ -1900,15 +1912,18 @@ export async function POST(req: Request) {
         });
         // 账单期锁定与插库解耦：插入是整批一条语句，锁只按「账户 + 账单月」去重后由
         // lockImportedStatementBills 统一 upsert；学习规则只对 edited 行补做。
-        // 这两步都在行已插入之后，失败只记日志，不能让整个导入 500（否则数据已入库却报错）。
+        // 非邮件导入（canLockStatementBill=false）不落任何锁；这两步在行已插入
+        // 之后，失败只记日志，不能让整个导入 500（否则数据已入库却报错）。
         for (let k = 0; k < chunkIdx.length; k += 1) {
           const item = items[chunkIdx[k]];
           try {
-            const statementBillLock = await statementBillLockForImportedRecord(prisma, householdId, item, {
-              accountId: (datas[k].accountId as string) ?? null,
-              toAccountId: (datas[k].toAccountId as string) ?? null,
-            }, options.lookupCache);
-            if (statementBillLock) statementBillLocks.push(statementBillLock);
+            if (canLockStatementBill(item)) {
+              const statementBillLock = await statementBillLockForImportedRecord(prisma, householdId, item, {
+                accountId: (datas[k].accountId as string) ?? null,
+                toAccountId: (datas[k].toAccountId as string) ?? null,
+              }, options.lookupCache);
+              if (statementBillLock) statementBillLocks.push(statementBillLock);
+            }
             await applyUserEditLearningRules(prisma, householdId, item, datas[k]);
           } catch (error) {
             console.warn("Failed to compute statement bill lock / learning rule after bulk import:", error);
@@ -1923,11 +1938,13 @@ export async function POST(req: Request) {
     try {
       const createdRecord = await createTransactionFromItem(prisma, householdId, item, defaultAccountName, options);
       pushCreatedRecord(item, createdRecord);
-      const statementBillLock = await statementBillLockForImportedRecord(prisma, householdId, item, {
-        accountId: createdRecord.accountId,
-        toAccountId: createdRecord.toAccountId,
-      }, options.lookupCache);
-      if (statementBillLock) statementBillLocks.push(statementBillLock);
+      if (canLockStatementBill(item)) {
+        const statementBillLock = await statementBillLockForImportedRecord(prisma, householdId, item, {
+          accountId: createdRecord.accountId,
+          toAccountId: createdRecord.toAccountId,
+        }, options.lookupCache);
+        if (statementBillLock) statementBillLocks.push(statementBillLock);
+      }
     } catch (e) {
       const msg = e instanceof Error ? e.message : "导入失败";
       errors.push({ index: i, rawText: item.rawText, error: msg });

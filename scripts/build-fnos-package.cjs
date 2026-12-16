@@ -3892,6 +3892,33 @@ const MIGRATIONS = [
       db.exec('CREATE INDEX IF NOT EXISTS "entry_business_links_exchangeFundTransactionId_idx" ON "entry_business_links"("exchangeFundTransactionId")');
     },
   },
+  {
+    // 2026-12-16 券 / 包收入腿（source=voucher）归属从到达账户改为资金流出账户：
+    // 收入报表 / 全部收支按 accountId 归户，券包算作付款账户的收入。以
+    // voucherSourceEntryId 指向的主交易为准，只更新归属不同的行（幂等）。
+    // 与 prisma/migrations/20261216_voucher_account_outflow 及
+    // build-win-desktop.cjs 的 applyRuntimeMigrations 同义。
+    version: "20261216_voucher_account_outflow",
+    description: "Re-attribute source=voucher income legs to the outflow (funding) account",
+    apply(db) {
+      if (!tableExists(db, "transactions")) return;
+      if (!columnExists(db, "transactions", "voucherSourceEntryId")) return;
+      db.exec("UPDATE transactions SET accountId = (SELECT m.accountId FROM transactions m WHERE m.id = transactions.voucherSourceEntryId), accountName = (SELECT m.accountName FROM transactions m WHERE m.id = transactions.voucherSourceEntryId) WHERE source = 'voucher' AND voucherSourceEntryId IS NOT NULL AND EXISTS (SELECT 1 FROM transactions m WHERE m.id = transactions.voucherSourceEntryId AND (transactions.accountId IS NOT m.accountId OR transactions.accountName IS NOT m.accountName))");
+    },
+  },
+  {
+    // 入账日期（postedAt）落库兜底（2026-12-16 用户裁定）：未填 postedAt 的历史行回填为
+    // 交易日期 date（写库侧已统一保证 postedAt 缺失时按 date 落库；幂等）。
+    // 与 prisma/migrations/20261216_backfill_posted_at 及
+    // build-win-desktop.cjs 的 applyRuntimeMigrations 同义。
+    version: "20261216_backfill_posted_at",
+    description: "Backfill transactions.postedAt from date where postedAt is null",
+    apply(db) {
+      if (!tableExists(db, "transactions")) return;
+      if (!columnExists(db, "transactions", "postedAt") || !columnExists(db, "transactions", "date")) return;
+      db.exec("UPDATE transactions SET postedAt = date WHERE postedAt IS NULL AND date IS NOT NULL");
+    },
+  },
 ];
 
 // 到期日「周年 − 1 天」→ 周年；返回 null 表示不是旧口径。

@@ -494,6 +494,20 @@ function applyRuntimeMigrations(db) {
   // 漏掉会让升级后的桌面库读写明细时报 "no such column: voucherAmount"。
   addColumnIfMissing(db, "transactions", "voucherAmount", "DECIMAL(18,2)");
   addColumnIfMissing(db, "transactions", "voucherSourceEntryId", "TEXT");
+  // 2026-12-16 券 / 包收入腿（source=voucher）归属从到达账户改为资金流出账户：
+  // 收入报表 / 全部收支按 accountId 归户，券包算作付款账户的收入。以
+  // voucherSourceEntryId 指向的主交易为准，只更新归属不同的行（幂等；本函数每次启动都跑）。
+  // 与 prisma/migrations/20261216_voucher_account_outflow 及
+  // build-fnos-package.cjs 的同名迁移同义。
+  if (tableExists(db, "transactions") && columnExists(db, "transactions", "voucherSourceEntryId")) {
+    db.exec("UPDATE transactions SET accountId = (SELECT m.accountId FROM transactions m WHERE m.id = transactions.voucherSourceEntryId), accountName = (SELECT m.accountName FROM transactions m WHERE m.id = transactions.voucherSourceEntryId) WHERE source = 'voucher' AND voucherSourceEntryId IS NOT NULL AND EXISTS (SELECT 1 FROM transactions m WHERE m.id = transactions.voucherSourceEntryId AND (transactions.accountId IS NOT m.accountId OR transactions.accountName IS NOT m.accountName))");
+  }
+  // 2026-12-16 入账日期（postedAt）落库兜底：未填 postedAt 的历史行回填为交易日期 date
+  // （写库侧已统一保证 postedAt 缺失时按 date 落库；幂等，本函数每次启动都跑）。
+  // 与 prisma/migrations/20261216_backfill_posted_at 及 build-fnos-package.cjs 的同名迁移同义。
+  if (tableExists(db, "transactions") && columnExists(db, "transactions", "postedAt") && columnExists(db, "transactions", "date")) {
+    db.exec("UPDATE transactions SET postedAt = date WHERE postedAt IS NULL AND date IS NOT NULL");
+  }
   // 2026-12-02 合并还款批次 id：同一次还款的几笔转账共用一个 id，明细据此折叠成一行。
   // 与 prisma/migrations/20261202_add_transfer_group_id、build-fnos-package.cjs 的
   // 20261202_add_transfer_group_id 同义（可空）。漏掉这段：升级后的桌面库读写明细会报

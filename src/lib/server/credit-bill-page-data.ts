@@ -207,7 +207,7 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
   }
   const billingDayRules = shouldUseCreditBillingRules
     ? await prisma.creditCardBillingDay.findMany({
-        where: { accountId: { in: billAccountIds } },
+        where: { accountId: billStorageAccountId },
         select: {
           id: true,
           accountId: true,

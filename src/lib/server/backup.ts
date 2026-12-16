@@ -733,7 +733,8 @@ function isSqliteRuntime() {
 const TRANSACTION_RESTORE_COLUMNS = [
   { name: "id", select: 'x."id"' },
   { name: "date", select: "NULLIF(x.\"date\", '')::timestamptz" },
-  { name: "postedAt", select: "NULLIF(x.\"postedAt\", '')::timestamptz" },
+  // 入账日期没填的报表/旧备份行，恢复时同样替换成交易日期。
+  { name: "postedAt", select: "COALESCE(NULLIF(x.\"postedAt\", '')::timestamptz, NULLIF(x.\"date\", '')::timestamptz)" },
   { name: "type", select: 'x."type"::"TransactionType"' },
   { name: "amount", select: "NULLIF(x.\"amount\", '')::numeric" },
   { name: "accountId", select: 'x."accountId"' },
@@ -4574,10 +4575,12 @@ async function restoreSingleHouseholdBackup(
             const categoryId = item.categoryId && importedCategories.has(String(item.categoryId))
               ? String(item.categoryId)
               : null;
+            const date = new Date(String(item.date));
+            const postedAtRaw = item.postedAt == null ? "" : String(item.postedAt).trim();
             return {
               id: String(item.id),
-              date: new Date(String(item.date)),
-              postedAt: item.postedAt == null ? null : new Date(String(item.postedAt)),
+              date,
+              postedAt: postedAtRaw ? new Date(postedAtRaw) : date,
               type: String(item.type ?? "expense") as never,
               amount: item.amount == null ? "0" : String(item.amount),
               accountId: String(item.accountId),

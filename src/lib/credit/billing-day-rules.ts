@@ -47,12 +47,14 @@ export function billingDayRuleKey(rule: CreditBillingDayRuleView) {
   return rule.id || rule.effectiveDate;
 }
 
-/** 按生效日期取「当前」账单日（未来生效的规则不参与）；规则为空时回退基础值。 */
-export function currentBillingDayFromRules(rules: readonly CreditBillingDayRuleView[], fallback: number | null) {
+/** 按生效日期取「当前」生效的规则（未来生效的规则不参与）；规则为空时返回 null。 */
+export function currentBillingDayRuleFromRules(
+  rules: readonly CreditBillingDayRuleView[],
+): CreditBillingDayRuleView | null {
   const validRules = rules
     .filter((rule) => /^\d{4}-\d{2}-\d{2}$/.test(rule.effectiveDate) && Number.isInteger(rule.billingDay))
     .sort((a, b) => a.effectiveDate.localeCompare(b.effectiveDate));
-  if (validRules.length === 0) return fallback;
+  if (validRules.length === 0) return null;
 
   // 这是纯函数，只在客户端组件里使用（账单日设置/汇总表），所以按用户本地日历取
   // 「今天」，不是部署时区；服务端的账单周期另有 businessTodayUtcStart(timeZone)。
@@ -62,7 +64,12 @@ export function currentBillingDayFromRules(rules: readonly CreditBillingDayRuleV
     if (rule.effectiveDate > today) break;
     active = rule;
   }
-  return active.billingDay;
+  return active;
+}
+
+/** 按生效日期取「当前」账单日（未来生效的规则不参与）；规则为空时回退基础值。 */
+export function currentBillingDayFromRules(rules: readonly CreditBillingDayRuleView[], fallback: number | null) {
+  return currentBillingDayRuleFromRules(rules)?.billingDay ?? fallback;
 }
 
 /** 账单日的用户可见文案（含「月末」）。 */

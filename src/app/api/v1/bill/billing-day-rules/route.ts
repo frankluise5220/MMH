@@ -1,11 +1,12 @@
 /**
  * API: /api/v1/bill/billing-day-rules
  *
- * Manages the per-credit-card billing-day history (CreditCardBillingDay).
- * All mutations are applied to every credit-card account of the same
- * institution bill group (mirrors recordCreditCardBillingDayChange) and
- * invalidate the persisted credit-card cycle cache so the bill view
- * recomputes from the new rules.
+ * Manages the billing-day history of a credit-card bill (CreditCardBillingDay).
+ * 合并账单组 / 附属卡并入主卡时整张账单共用一份历史：规则只存在账单主账户
+ * （billAccountIds[0]）上，不再按每张卡各存/各显示一条；成员账户的
+ * billingDay / 还款日由 syncCreditCardBillingDaysFromRules 从这份规则同步。
+ * Every mutation invalidates the persisted credit-card cycle cache so the bill
+ * view recomputes from the new rules.
  *
  * POST   { accountId, effectiveDate: "YYYY-MM-DD", billingDay: 1-31 | "month_end" }
  *        Upsert one rule (create, or overwrite the billing day of an
@@ -39,12 +40,15 @@ import {
 import { markInitialBillingDayRules } from "@/lib/credit/billing-day-rules";
 import { invalidateCreditCardCycleCacheForAccountIds } from "@/lib/server/credit-card-cycle-cache";
 import {
+  reconcileCreditCardBillingDayRulesFromAccounts,
   recordCreditCardBillingDayChange,
   syncCreditCardBillingDaysFromRules,
 } from "@/lib/server/credit-card-billing-day-rules";
 import { revalidateAfterSettingsChange } from "@/lib/server/revalidate";
 
 export const runtime = "nodejs";
+
+class EffectiveDateConflictError extends Error {}
 
 function parseDateOnly(value: unknown): Date | null {
   const raw = String(value ?? "").trim();
@@ -137,7 +141,8 @@ async function resolveBillGroup(householdId: string, accountId: string) {
   });
   if (!account) return null;
   const billAccountIds = await getCreditBillAccountIds(prisma, account);
-  return { account, billAccountIds };
+  const storageAccountId = billAccountIds[0] ?? account.id;
+  return { account, billAccountIds, storageAccountId };
 }
 
 type RuleRow = {
@@ -173,9 +178,9 @@ function serializeRules(rows: RuleRow[]) {
   );
 }
 
-async function loadRuleRows(accountId: string, billAccountIds: string[]): Promise<RuleRow[]> {
+async function loadRuleRows(storageAccountId: string): Promise<RuleRow[]> {
   const rows = await prisma.creditCardBillingDay.findMany({
-    where: { accountId: { in: billAccountIds.length > 0 ? billAccountIds : [accountId] } },
+    where: { accountId: storageAccountId },
     select: {
       id: true,
       accountId: true,
@@ -191,8 +196,8 @@ async function loadRuleRows(accountId: string, billAccountIds: string[]): Promis
   return rows;
 }
 
-async function listRules(accountId: string, billAccountIds: string[]): Promise<{ rules: ReturnType<typeof serializeRules> }> {
-  return { rules: serializeRules(await loadRuleRows(accountId, billAccountIds)) };
+async function listRules(storageAccountId: string): Promise<{ rules: ReturnType<typeof serializeRules> }> {
+  return { rules: serializeRules(await loadRuleRows(storageAccountId)) };
 }
 
 /**
@@ -213,7 +218,13 @@ export async function GET(req: Request) {
       return NextResponse.json({ ok: false, code: "CREDIT_ACCOUNT_NOT_FOUND", error: "信用卡账户不存在" }, { status: 404 });
     }
 
-    return NextResponse.json({ ok: true, data: await listRules(accountId, group.billAccountIds) });
+    await prisma.$transaction((tx) =>
+      reconcileCreditCardBillingDayRulesFromAccounts(tx, {
+        householdId,
+        accountIds: group.billAccountIds,
+      }),
+    );
+    return NextResponse.json({ ok: true, data: await listRules(group.storageAccountId) });
   } catch (error) {
     console.error("GET /api/v1/bill/billing-day-rules error:", error);
     return NextResponse.json({ ok: false, code: "INTERNAL_ERROR", error: error instanceof Error ? error.message : "读取账单日记录失败" }, { status: 500 });
@@ -239,8 +250,12 @@ export async function POST(req: Request) {
     if (!group) return NextResponse.json({ ok: false, code: "CREDIT_ACCOUNT_NOT_FOUND", error: "信用卡账户不存在" }, { status: 404 });
 
     await prisma.$transaction(async (tx) => {
-      await recordCreditCardBillingDayChange(tx, {
+      await reconcileCreditCardBillingDayRulesFromAccounts(tx, {
+        householdId,
         accountIds: group.billAccountIds,
+      });
+      await recordCreditCardBillingDayChange(tx, {
+        accountIds: [group.storageAccountId],
         effectiveDate,
         billingDay,
         repaymentDay: repayment.repaymentDay,
@@ -252,7 +267,7 @@ export async function POST(req: Request) {
     });
     await invalidateCreditCardCycleCacheForAccountIds(group.billAccountIds, { deleteManualCycles: false });
     revalidateAfterSettingsChange();
-    return NextResponse.json({ ok: true, data: await listRules(accountId, group.billAccountIds) });
+    return NextResponse.json({ ok: true, data: await listRules(group.storageAccountId) });
   } catch (error) {
     console.error("POST /api/v1/bill/billing-day-rules error:", error);
     return NextResponse.json({ ok: false, code: "INTERNAL_ERROR", error: error instanceof Error ? error.message : "保存账单日记录失败" }, { status: 500 });
@@ -279,24 +294,28 @@ export async function PUT(req: Request) {
     if (!group) return NextResponse.json({ ok: false, code: "CREDIT_ACCOUNT_NOT_FOUND", error: "信用卡账户不存在" }, { status: 404 });
 
     const moving = originalEffectiveDate.getTime() !== effectiveDate.getTime();
-    if (moving) {
-      const target = await prisma.creditCardBillingDay.findFirst({
-        where: { accountId: group.billAccountIds[0] ?? accountId, effectiveDate },
-        select: { id: true },
-      });
-      if (target) {
-        return NextResponse.json({ ok: false, code: "EFFECTIVE_DATE_CONFLICT", error: "该生效日期已存在账单日记录，请直接编辑那一条" }, { status: 409 });
-      }
-    }
 
     await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      await reconcileCreditCardBillingDayRulesFromAccounts(tx, {
+        householdId,
+        accountIds: group.billAccountIds,
+      });
+      if (moving) {
+        const target = await tx.creditCardBillingDay.findFirst({
+          where: { accountId: group.storageAccountId, effectiveDate },
+          select: { id: true },
+        });
+        if (target) {
+          throw new EffectiveDateConflictError();
+        }
+      }
       if (moving) {
         await tx.creditCardBillingDay.deleteMany({
-          where: { accountId: { in: group.billAccountIds }, effectiveDate: originalEffectiveDate },
+          where: { accountId: group.storageAccountId, effectiveDate: originalEffectiveDate },
         });
       }
       await recordCreditCardBillingDayChange(tx, {
-        accountIds: group.billAccountIds,
+        accountIds: [group.storageAccountId],
         effectiveDate,
         billingDay,
         repaymentDay: repayment.repaymentDay,
@@ -308,8 +327,11 @@ export async function PUT(req: Request) {
     });
     await invalidateCreditCardCycleCacheForAccountIds(group.billAccountIds, { deleteManualCycles: false });
     revalidateAfterSettingsChange();
-    return NextResponse.json({ ok: true, data: await listRules(accountId, group.billAccountIds) });
+    return NextResponse.json({ ok: true, data: await listRules(group.storageAccountId) });
   } catch (error) {
+    if (error instanceof EffectiveDateConflictError) {
+      return NextResponse.json({ ok: false, code: "EFFECTIVE_DATE_CONFLICT", error: "该生效日期已存在账单日记录，请直接编辑那一条" }, { status: 409 });
+    }
     console.error("PUT /api/v1/bill/billing-day-rules error:", error);
     return NextResponse.json({ ok: false, code: "INTERNAL_ERROR", error: error instanceof Error ? error.message : "更新账单日记录失败" }, { status: 500 });
   }
@@ -328,7 +350,13 @@ export async function DELETE(req: Request) {
     const group = await resolveBillGroup(householdId, accountId);
     if (!group) return NextResponse.json({ ok: false, code: "CREDIT_ACCOUNT_NOT_FOUND", error: "信用卡账户不存在" }, { status: 404 });
 
-    const markedRules = serializeRules(await loadRuleRows(accountId, group.billAccountIds));
+    await prisma.$transaction((tx) =>
+      reconcileCreditCardBillingDayRulesFromAccounts(tx, {
+        householdId,
+        accountIds: group.billAccountIds,
+      }),
+    );
+    const markedRules = serializeRules(await loadRuleRows(group.storageAccountId));
     if (ruleId) {
       const target = markedRules.find((rule) => rule.id === ruleId);
       if (!target) return NextResponse.json({ ok: false, code: "RULE_NOT_FOUND", error: "账单日记录不存在" }, { status: 404 });
@@ -362,7 +390,7 @@ export async function DELETE(req: Request) {
 
     await invalidateCreditCardCycleCacheForAccountIds(group.billAccountIds, { deleteManualCycles: false });
     revalidateAfterSettingsChange();
-    return NextResponse.json({ ok: true, data: await listRules(accountId, group.billAccountIds) });
+    return NextResponse.json({ ok: true, data: await listRules(group.storageAccountId) });
   } catch (error) {
     console.error("DELETE /api/v1/bill/billing-day-rules error:", error);
     return NextResponse.json({ ok: false, code: "INTERNAL_ERROR", error: error instanceof Error ? error.message : "删除账单日记录失败" }, { status: 500 });

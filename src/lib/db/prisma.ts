@@ -106,6 +106,63 @@ function logConfig(): Array<Prisma.LogLevel | Prisma.LogDefinition> {
   return queryLogEnabled ? [{ emit: "event", level: "query" }, { emit: "stdout", level: "error" }] : ["error"];
 }
 
+/**
+ * 入账日期（postedAt）落库兜底（2026-12-16 用户裁定）：
+ * 用户没写入账日期时，写库前替换为交易日期 date；用户明确写了就保留。
+ * 所有走共享 Prisma 实例的 TxRecord 写入（含事务、批量导入、createMany、
+ * createManyAndReturn）都在这里统一处理，路由与服务不必各自记得补。
+ */
+function resolveWriteFieldValue(value: unknown): unknown {
+  if (value && typeof value === "object" && !(value instanceof Date)) {
+    const record = value as Record<string, unknown>;
+    if (Object.prototype.hasOwnProperty.call(record, "set")) return record.set;
+  }
+  return value;
+}
+
+function withPostedAtFallback(dataRecord: unknown, create: boolean): unknown {
+  if (!dataRecord || typeof dataRecord !== "object") return dataRecord;
+  if (Array.isArray(dataRecord)) {
+    return dataRecord.map((item) => withPostedAtFallback(item, create));
+  }
+  const data = dataRecord as Record<string, unknown>;
+  const hasPostedAt = Object.prototype.hasOwnProperty.call(data, "postedAt");
+  const postedAt = hasPostedAt ? resolveWriteFieldValue(data.postedAt) : undefined;
+  if (postedAt != null && postedAt !== "") return data;
+  // 更新时没写 postedAt 字段表示不动这一列，不能拿 date 覆盖用户已写入账日期。
+  if (!create && !hasPostedAt) return data;
+  const date = resolveWriteFieldValue(data.date);
+  if (date == null || date === "") return data;
+  return { ...data, postedAt: date };
+}
+
+function createExtendedClient(client: PrismaClient) {
+  return client.$extends({
+    query: {
+      txRecord: {
+        async $allOperations({ operation, args, query }) {
+          if (!args || typeof args !== "object") return query(args);
+          const nextArgs = args as Record<string, unknown>;
+          if (operation === "create" || operation === "createMany" || operation === "createManyAndReturn") {
+            if (nextArgs.data !== undefined) {
+              nextArgs.data = withPostedAtFallback(nextArgs.data, true);
+            }
+          } else if (
+            operation === "update"
+            || operation === "updateMany"
+            || operation === "updateManyAndReturn"
+          ) {
+            if (nextArgs.data !== undefined) {
+              nextArgs.data = withPostedAtFallback(nextArgs.data, false);
+            }
+          }
+          return query(args);
+        },
+      },
+    },
+  });
+}
+
 function createClient(): PrismaClient {
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString) {
@@ -171,8 +228,10 @@ function createClient(): PrismaClient {
 // every hot reload creates a new PrismaClient -> a new node process, leading
 // to hundreds of zombie processes that never get cleaned up.
 // By caching on globalThis, we reuse the same PrismaClient across hot reloads.
-export const prisma = globalForPrisma.prisma ?? createClient();
-
+// 缓存的是未扩展的 base client，再套 query 扩展：避免热重载叠加多层扩展。
+const basePrisma = globalForPrisma.prisma ?? createClient();
 if (process.env.NODE_ENV !== "production") {
-  globalForPrisma.prisma = prisma;
+  globalForPrisma.prisma = basePrisma;
 }
+
+export const prisma = createExtendedClient(basePrisma) as unknown as PrismaClient;

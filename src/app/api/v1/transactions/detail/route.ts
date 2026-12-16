@@ -1627,6 +1627,9 @@ const DETAIL_LIST_ENTRY_FIELDS: ReadonlySet<string> = new Set([
   "dayOrder",
   "amount",
   "bookAmount",
+  // 券 / 包抵扣：到达账户明细要按 amount + voucherAmount 显示全额（客户端
+  // effectiveAmountForAccount 读取），裁掉它会让收款方只显示实付金额。
+  "voucherAmount",
   "currency",
   "displayAmount",
   "displayCurrency",
@@ -2850,9 +2853,7 @@ export async function POST(req: Request) {
       : [];
 
     const date = dateStr && !Number.isNaN(new Date(dateStr).getTime()) ? new Date(dateStr) : new Date();
-    const postedAt = type === "expense" || type === "income" || type === "transfer"
-      ? (toDateOrNull(body.postedAt) ?? date)
-      : null;
+    const postedAt = toDateOrNull(body.postedAt) ?? date;
     const { householdId } = ctx;
 
     // Accounts involved in this transaction: used to track usage frequency so
@@ -4144,9 +4145,7 @@ export async function PUT(req: Request) {
       : [];
 
     const date = dateStr && !Number.isNaN(new Date(dateStr).getTime()) ? new Date(dateStr) : new Date();
-    const postedAt = type === "expense" || type === "income" || type === "transfer"
-      ? (toDateOrNull(body.postedAt) ?? date)
-      : null;
+    const postedAt = toDateOrNull(body.postedAt) ?? date;
     const earlyFundSubtypeForEdit = String(body.fundSubtype ?? body.subtype ?? "").trim();
     const earlyFundUnitsForEdit = parseMoney(body.fundUnits);
     const allowsZeroAmountInvestmentEdit =
@@ -4765,7 +4764,7 @@ export async function PUT(req: Request) {
             depositSourceEntryId,
             source: sourceValue,
             date,
-            postedAt: null,
+            postedAt,
             type: TransactionType.investment,
             note: note || null,
           },
@@ -4990,7 +4989,7 @@ return;
             counterpartyInstitutionName: resolvedAdvance.objectName,
             statementMonth,
             date,
-            postedAt: null,
+            postedAt,
             type: TransactionType.transfer,
             source: "advance",
             note: note || transfer.defaultNote,

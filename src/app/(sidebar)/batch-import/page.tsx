@@ -1091,7 +1091,7 @@ function normalRowsToItems(
       importMode,
       statementAccount: importMode === "credit_card" ? account : undefined,
       date,
-      postedAt: type === "expense" || type === "income" ? postedAt : "",
+      postedAt: postedAt || "",
       amount: flow.amount,
       outflow: flow.outflow,
       inflow: flow.inflow,

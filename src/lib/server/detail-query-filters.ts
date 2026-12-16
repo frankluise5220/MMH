@@ -485,7 +485,7 @@ export function buildDetailOrderBySql(sort: DetailSortState | null | undefined):
     case "date":
       return Prisma.sql`o."dayKey" ${dir}, o."id" DESC`;
     case "postedAt":
-      return Prisma.sql`o."postedAt" ${dir}, o."id" DESC`;
+      return Prisma.sql`o."postedAt" ${dir} NULLS LAST, o."id" DESC`;
     case "amount":
       return Prisma.sql`o."amount" ${dir}, o."id" DESC`;
     case "inflow":

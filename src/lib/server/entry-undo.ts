@@ -334,6 +334,7 @@ function snapshotToUpdateData(snapshot: UndoSnapshot) {
     if (!(field in snapshot)) continue;
     data[field] = restoreValue(snapshot[field], type);
   }
+  if (data.postedAt == null && data.date != null) data.postedAt = data.date;
   return data;
 }
 

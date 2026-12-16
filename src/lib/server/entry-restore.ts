@@ -28,12 +28,18 @@ export async function restoreDeletedEntries(ctx: HouseholdContext, transactionId
   const { householdId } = ctx;
   const requestedRecords = await prisma.txRecord.findMany({
     where: { id: { in: transactionIds }, OR: [{ householdId }, { householdId: null }] },
-    select: { creditCardInstallmentPlanId: true },
+    select: { id: true, date: true, postedAt: true, creditCardInstallmentPlanId: true },
   });
   const res = await prisma.txRecord.updateMany({
     where: { id: { in: transactionIds } },
     data: { deletedAt: null },
   });
+  // 历史行没填入账日期（postedAt 为空）的，在恢复这次写入时补成交易日期。
+  for (const record of requestedRecords) {
+    if (record.postedAt == null) {
+      await prisma.txRecord.update({ where: { id: record.id }, data: { postedAt: record.date } });
+    }
+  }
   const affectedInstallmentPlans = await prisma.creditCardInstallmentPlan.findMany({
     where: {
       householdId,
