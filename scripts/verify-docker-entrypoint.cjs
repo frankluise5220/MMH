@@ -366,7 +366,11 @@ expect(/npm run check:docker/.test(workflow), "Docker image workflow must run ch
 expect(/tags:\s*\n\s*-\s*"v\*"/.test(workflow), "Docker image workflow must run on v* tag pushes.");
 // Since 2026-10-27 `latest` / the version tag belong to `release: published`
 // only; see the tag-ownership expectation further down for the v0.1.78 reason.
-expect(/type=raw,value=main,enable=\$\{\{\s*github\.event_name == 'push' &&\s*endsWith\(github\.ref,\s*'\/heads\/main'\)\s*\}\}/.test(workflow), "Docker workflow must publish main snapshots without moving latest.");
+expect(
+  (workflow.split("type=raw,value=main,enable=${{ steps.branch.outputs.publish_main == 'true' }}").length - 1) === 2 &&
+    /concurrency:\s*\n\s*group:\s*docker-build-\$\{\{\s*github\.event_name == 'push' && github\.sha \|\| github\.run_id\s*\}\}/.test(workflow),
+  "Docker workflow must publish main snapshots without moving latest, and collapse same-sha push runs via concurrency.",
+);
 
 expect(
   /\/releases\/latest/.test(systemUpdateSource) &&

@@ -81,19 +81,40 @@ jobs:
             # tag-less/shallow runner, so every run degraded to the 0.1.52
             # floor and the 0.1.65 -> 0.1.66 upgrade blocker was never
             # simulated (migration-failure-ledger section 23).
-            # 0.1.89 的镜像长到 135 层，超过 overlay2 的 128 层上限，任何机器都拉不
-            # 下来（failed to register layer: max depth exceeded）。拿它当基线会让
-            # 这个 gate 因为「基线自己不可用」而变红，掩盖真正的升级问题。
-            # 0.1.95 的 Release 一直是 draft、没有正式发布，因此 GHCR 上从来没有
-            # 0.1.95 标签（只有 sha-*）。按 tag 解析会把 0.1.95 当基线，于是
-            # 2026-12-10 的 gate 因 pull 失败而红——同样属于「基线自己不可用」。
-            prev="$(
-              {
-                git ls-remote --tags --refs origin 'refs/tags/v*' | sed 's#.*refs/tags/v##'
-                printf '%s\n' "${image_tag}"
-              } | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | grep -vx -e '0\.1\.89' -e '0\.1\.95' | sort -V -u \
-                | grep -B1 -x "${image_tag}" | head -n1
-            )"
+            # 基线必须是 GHCR 上真实存在的镜像，不能只看 git tag：0.1.95 的
+            # Release 一直是 draft、GHCR 从没有 0.1.95 标签；0.1.89 的镜像 135 层
+            # 超过 overlay2 上限，任何机器都拉不下来。拿这些 tag 当基线会让 gate
+            # 因「基线自己不可用」而变红，掩盖真正的升级问题。这里不再维护排除
+            # 名单，而是从高到低探测候选 tag 的 manifest，取第一个真实存在的。
+            repo="$(printf '%s' "${{ github.repository_owner }}/mmh" | tr '[:upper:]' '[:lower:]')"
+            registry_has_tag() {
+              local tag="$1" token code
+              token="$(curl -fsSL "https://ghcr.io/token?service=ghcr.io&scope=repository:${repo}:pull" 2>/dev/null | sed -n 's/.*"token":"\([^"]*\)".*/\1/p' || true)"
+              [ -n "${token}" ] || return 1
+              code="$(curl -s -o /dev/null -w '%{http_code}' \
+                -H "Authorization: Bearer ${token}" \
+                -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json" \
+                "https://ghcr.io/v2/${repo}/manifests/${tag}" || true)"
+              [ "${code}" = "200" ]
+            }
+            mapfile -t candidate_tags < <(
+              git ls-remote --tags --refs origin 'refs/tags/v*' | sed 's#.*refs/tags/v##' \
+                | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V -u
+            )
+            prev=""
+            for ((i=${#candidate_tags[@]}-1; i>=0; i--)); do
+              cand="${candidate_tags[$i]}"
+              [ "${cand}" = "${image_tag}" ] && continue
+              # 只考虑严格低于目标版本、且严格高于 floor 的 tag
+              [ "$(printf '%s\n%s\n' "${cand}" "${image_tag}" | sort -V | head -n1)" = "${cand}" ] || continue
+              [ "$(printf '%s\n%s\n' "${floor}" "${cand}" | sort -V | head -n1)" = "${floor}" ] || continue
+              [ "${cand}" != "${floor}" ] || continue
+              if registry_has_tag "${cand}"; then
+                prev="${cand}"
+                break
+              fi
+              echo "Candidate base ${cand} has no image in GHCR; skipping."
+            done
             # Only a base strictly above the floor is worth adding: GHCR has no
             # 0.1.49-0.1.51 image, so pulling one would fail the job for nothing.
             if [ -n "$prev" ] && [ "$prev" != "${floor}" ] \

@@ -299,20 +299,44 @@ expect(
     !/type=semver,pattern=\{\{version\}\}/.test(dockerWorkflow),
   "Docker workflow must publish the package version tag only from the `release: published` build, using package.json version verbatim (semver metadata rejects versions like 0.2.00).",
 );
-expect(/type=raw,value=main,enable=\$\{\{\s*github\.event_name == 'push' &&\s*endsWith\(github\.ref,\s*'\/heads\/main'\)\s*\}\}/.test(dockerWorkflow), "Docker workflow must publish main snapshots without moving latest.");
+expect(
+  (dockerWorkflow.split("type=raw,value=main,enable=${{ steps.branch.outputs.publish_main == 'true' }}").length - 1) === 2 &&
+    /Resolve main snapshot tag/.test(dockerWorkflow) &&
+    /main_sha=.*git ls-remote origin refs\/heads\/main/.test(dockerWorkflow),
+  "Docker workflow must publish main snapshots from the resolved main-snapshot flag (including when a same-sha tag push survives the concurrency merge).",
+);
+expect(
+  /concurrency:\s*\n\s*group:\s*docker-build-\$\{\{\s*github\.event_name == 'push' && github\.sha \|\| github\.run_id\s*\}\}\s*\n\s*cancel-in-progress:\s*\$\{\{\s*github\.event_name == 'push'\s*\}\}/.test(dockerWorkflow),
+  "Docker workflow must collapse same-sha push runs (main + tag) with a concurrency group keyed by sha, while keeping release/republish runs uncancelled.",
+);
 expect(!/type=raw,value=latest,enable=\$\{\{\s*startsWith\(github\.ref, 'refs\/tags\/v'\)/.test(dockerWorkflow), "Docker workflow must not go back to publishing latest on tag pushes.");
 
 for (const file of [".github/workflows/fnos-release.yml", ".github/workflows/fnos-stage.yml"]) {
   const workflow = read(file);
   expect(!/0\.1\.0-fnos/.test(workflow), `${file} must not default to the old 0.1.0-fnos version.`);
   expect(/default:\s*""/.test(workflow), `${file} manual package_version should default to blank so package.json owns the version.`);
+  if (file.endsWith("-stage.yml")) {
+    expect(!/^\s*push:/m.test(workflow), `${file} must be manual-only: its stage artifacts have no consumer, so push-triggered runs only waste runners.`);
+  }
 }
 
 for (const file of [".github/workflows/synology-release.yml", ".github/workflows/synology-stage.yml"]) {
   const workflow = read(file);
   expect(!/0\.1\.0-synology/.test(workflow), `${file} must not default to an old Synology package version.`);
   expect(/default:\s*""/.test(workflow), `${file} manual package_version should default to blank so package.json owns the version.`);
+  if (file.endsWith("-stage.yml")) {
+    expect(!/^\s*push:/m.test(workflow), `${file} must be manual-only: its stage artifacts have no consumer, so push-triggered runs only waste runners.`);
+  }
 }
+
+const upgradeSimWorkflow = read(".github/workflows/docker-upgrade-sim.yml");
+expect(
+  /registry_has_tag/.test(upgradeSimWorkflow) &&
+    /https:\/\/ghcr\.io\/v2\/\$\{repo\}\/manifests\/\$\{tag\}/.test(upgradeSimWorkflow) &&
+    !/0\\\.1\\\.89/.test(upgradeSimWorkflow) &&
+    !/0\\\.1\\\.95/.test(upgradeSimWorkflow),
+  "docker-upgrade-sim.yml must pick the previous base by probing GHCR for an existing manifest instead of a hard-coded tag exclusion list.",
+);
 
 const synologyReleaseWorkflow = read(".github/workflows/synology-release.yml");
 expect(/release-artifacts\/synology\/\*\.spk/.test(synologyReleaseWorkflow), "Synology release workflow must upload SPK assets.");

@@ -26,6 +26,13 @@ permissions:
   contents: read
   packages: write
 
+# main 与 v* tag 通常指向同一个 commit，两次 push 各触发一次构建会让同一份
+# 镜像（以及随后的升级模拟）跑两遍。push 事件按 sha 合并，后到的取消先到的；
+# release / workflow_dispatch 各自独立分组且不会被取消（发布必须写出 latest）。
+concurrency:
+  group: docker-build-${{ github.event_name == 'push' && github.sha || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
 jobs:
   build-push:
     runs-on: ubuntu-latest
@@ -69,6 +76,27 @@ jobs:
         run: |
           VERSION="$(node -p "require('./package.json').version")"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      # main push 与 tag push 同 sha 时只会保留一次 push 构建（见 concurrency）。
+      # 若后到的是 tag push、先到的 main push 被取消，这次构建必须补发 main 标签，
+      # 否则 main 快照会停在上一个 commit。tag 指向的不是 main tip 时不补发。
+      - name: Resolve main snapshot tag
+        id: branch
+        shell: bash
+        run: |
+          publish_main=false
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            if [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+              publish_main=true
+            elif [ "${GITHUB_REF#refs/tags/}" != "${GITHUB_REF}" ]; then
+              main_sha="$(git ls-remote origin refs/heads/main | awk '{print $1}')"
+              if [ -n "${main_sha}" ] && [ "${main_sha}" = "${GITHUB_SHA}" ]; then
+                publish_main=true
+              fi
+            fi
+          fi
+          echo "publish_main=${publish_main}" >> "$GITHUB_OUTPUT"
+          echo "publish_main=${publish_main}"
 
       # 重发入口（2026-11-05 v0.1.82 事件）：release v0.1.82 的 git tag 指向
       # b15e8f68，那个 commit 的 docker-entrypoint.sh 缺 ensure_category_type_name_unique，
@@ -131,7 +159,7 @@ jobs:
             type=raw,value=latest,enable=${{ github.event_name == 'release' || steps.republish.outputs.enabled == 'true' }}
             type=raw,value=${{ steps.republish.outputs.tag }},enable=${{ steps.republish.outputs.enabled == 'true' }}
             type=raw,value=${{ steps.package.outputs.version }},enable=${{ github.event_name == 'release' }}
-            type=raw,value=main,enable=${{ github.event_name == 'push' && endsWith(github.ref, '/heads/main') }}
+            type=raw,value=main,enable=${{ steps.branch.outputs.publish_main == 'true' }}
             type=sha,prefix=sha-,format=short
 
       # The prisma runtime layer is 190 MB uncompressed (50.65 MB compressed).
@@ -176,7 +204,7 @@ jobs:
             type=raw,value=latest,enable=${{ github.event_name == 'release' || steps.republish.outputs.enabled == 'true' }}
             type=raw,value=${{ steps.republish.outputs.tag }},enable=${{ steps.republish.outputs.enabled == 'true' }}
             type=raw,value=${{ steps.package.outputs.version }},enable=${{ github.event_name == 'release' }}
-            type=raw,value=main,enable=${{ github.event_name == 'push' && endsWith(github.ref, '/heads/main') }}
+            type=raw,value=main,enable=${{ steps.branch.outputs.publish_main == 'true' }}
             type=sha,prefix=sha-,format=short
 
       - name: Build and push updater
