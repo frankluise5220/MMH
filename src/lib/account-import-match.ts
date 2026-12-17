@@ -1257,6 +1257,13 @@ function buildImportAccountMatcher<T extends ImportAccountMatchSource>(
         const paymentSource = pickPaymentTailSource(byLast4);
         if (paymentSource) return result(paymentSource, [], { targetKind, targetBankNames });
       }
+      // 写了机构名 + 尾号、没写卡种（银行流水里的「付斌·招行·2758」）时，同机构同尾号
+      // 可能同时命中借记卡和名字里带同尾号的投资账户（「开放基金2758」）：按付款账户
+      // 优先级（借记卡 > 现金 > 电子钱包 > … > 投资）定案，避免对手账户变成歧义。
+      if (byLast4.length > 1 && !targetKind && targetBankKeys.length > 0) {
+        const paymentSource = pickPaymentTailSource(byLast4);
+        if (paymentSource) return result(paymentSource, [], { targetKind, targetBankNames });
+      }
       if (byLast4.length > 1) return result(null, byLast4, { targetKind, targetBankNames });
     }
 

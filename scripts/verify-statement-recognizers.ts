@@ -658,5 +658,64 @@ check("商户推断：京东支付不吞掉 rawText 的日期与金额", () => {
   assert.equal(fromRawRow.counterparty, "京东商城平台商户");
 });
 
+// 工行 0839 历史明细（PDF 转 Excel 后表头残缺：B 列表头是 `^`、`账户` 列整列为空、
+// 时间列叫 `入账日期`、金额在 `流入/流出` + `入账金额`、对手账户在 `对手账户`）。
+// 以前这类表本地解析 0 条 → 退回服务端按行文本兜底，整行 TSV 被拼进备注，对手账户也丢了。
+check("表头残缺的工行流水：按列解析，备注只留备注列，转账对手账户不丢", () => {
+  const rows = [
+    ["入账日期", "^", "账户", "", "交易币种", "流入", "流出", "入账币种", "入账金额", "", "", "", "对手账户", "类型", "分类", "备注", ""],
+    ["2019/06/12 10:51:07", "付斌·工行·0839", "", "借", "人民币", "", "4,988.00", "人民币", "4,988.00", "4,988.00", "-4,988.00", "", "", "支出", "", "苏宁易购", ""],
+    ["2022/01/22 21:23:38", "付斌·工行·0839", "", "贷", "人民币", "109.38 ", "", "人民币", "109.38 ", "109.38 ", "-55.00 ", "付斌", "付斌·招行·2758", "转账", "", "银联转账（云闪付）", ""],
+    ["2021/09/05 08:10:36", "付斌·工行·0847", "", "贷", "人民币", "1,169.00", "", "人民币", "1,169.00", "1,169.00", "-1,908.98", "", "", "支出", "", "", ""],
+  ];
+  const items = parseStatementTemplateRows(rows, "牡丹卡", STATEMENT_IMPORT_FIELD_HEADERS, TEMPLATE_GUIDE_TITLE_HINTS);
+  assert.equal(items.length, 3);
+  const expense = items[0];
+  assert.equal(expense.date, "2019-06-12 10:51:07");
+  assert.equal(expense.amount, 4988);
+  assert.equal(expense.account, "付斌·工行·0839");
+  assert.equal(expense.remark, "苏宁易购");
+  assert.ok(!/\t/.test(expense.remark ?? "") && !(expense.remark ?? "").includes("付斌"), "备注不能是整行拼接");
+  const transfer = items[1];
+  assert.equal(transfer.type, "transfer");
+  assert.equal(transfer.account, "付斌·工行·0839");
+  assert.equal(transfer.fromAccount, "付斌·招行·2758");
+  assert.equal(transfer.toAccount, "付斌·工行·0839");
+  assert.equal(transfer.transferDirection, "in");
+  assert.equal(transfer.rawCounterAccount, "付斌·招行·2758");
+  assert.equal(transfer.remark, "银联转账（云闪付）");
+  assert.equal(items[2].remark, "", "备注列为空时不能拿整行兜底");
+  assert.equal(items[2].type, "expense", "类型=支出的流入是退款冲抵，不能变成收入");
+  assert.equal(items[2].inflow, 1169);
+  assert.equal(items[2].outflow, undefined);
+});
+
+// 工行信用卡账单：借贷标志=贷、流入>0、类型=支出的行是退款/费用冲抵（支付宝、电话银行、
+// 减免年费等），不是收入；只有类型=转账且带对手账户的流入才是还款/资金账户转入。
+check("信用卡流入：退款行落支出+流入，还款行落转账，都不落收入", () => {
+  const rows = [
+    ["入账日期", "^", "账户", "", "交易币种", "流入", "流出", "入账币种", "入账金额", "", "", "", "对手账户", "类型", "分类", "备注", ""],
+    ["2026/02/02 22:23:01", "付斌·工行·0839", "", "贷", "人民币", "630.46", "", "人民币", "630.46", "630.46", "0.00", "", "", "支出", "", "支付宝", ""],
+    ["2025/08/11 13:57:53", "付斌·工行·0839", "", "贷", "人民币", "44.50", "", "人民币", "44.50", "44.50", "0.00", "", "", "支出", "", "支付宝", ""],
+    ["2020/07/31 15:54:02", "付斌·工行·0839", "", "贷", "人民币", "298.93", "", "人民币", "298.93", "298.93", "-984.07", "", "", "支出", "", "电话银行", ""],
+    ["2026/06/20 10:00:00", "付斌·工行·0839", "", "贷", "人民币", "100.00", "", "人民币", "100.00", "100.00", "0.00", "", "付斌·招行·2758", "转账", "", "银联转账（云闪付）", ""],
+  ];
+  const items = parseStatementTemplateRows(rows, "牡丹卡", STATEMENT_IMPORT_FIELD_HEADERS, TEMPLATE_GUIDE_TITLE_HINTS);
+  assert.equal(items.length, 4);
+  for (const refund of items.slice(0, 3)) {
+    assert.equal(refund.type, "expense");
+    assert.equal(refund.inflow, refund.amount);
+    assert.equal(refund.outflow, undefined);
+  }
+  assert.equal(items[0].inflow, 630.46);
+  assert.equal(items[2].inflow, 298.93);
+  const repayment = items[3];
+  assert.equal(repayment.type, "transfer");
+  assert.equal(repayment.transferDirection, "in");
+  assert.equal(repayment.fromAccount, "付斌·招行·2758");
+  assert.equal(repayment.toAccount, "付斌·工行·0839");
+  assert.ok(items.every((item) => item.type !== "income"), "信用卡账单不应出现收入行");
+});
+
 console.log(`\ncheck:recognizer ok（${assertionCount} 条断言）`);
 })();
