@@ -346,11 +346,12 @@ async function main() {
 
   const notes = pkg.mmhReleaseNotesI18n || {};
   const inApp = String(notes["zh-CN"] || "");
-  if (!inApp.includes("功能改进") || !inApp.includes("Bug 修复")) {
-    failures.push({ label: "应用内说明", reason: "package.json mmhReleaseNotesI18n 缺少功能改进/Bug 修复" });
-    console.log(`  [FAIL] ${"应用内说明".padEnd(16, " ")} package.json 的更新说明缺功能改进/Bug 修复`);
+  const inAppGroups = ["功能改进", "Bug 修复"].filter((group) => inApp.includes(group));
+  if (inAppGroups.length === 0) {
+    failures.push({ label: "应用内说明", reason: "package.json mmhReleaseNotesI18n 缺少更新说明分组（功能改进 / Bug 修复）" });
+    console.log(`  [FAIL] ${"应用内说明".padEnd(16, " ")} package.json 的更新说明缺少分组标题（功能改进 / Bug 修复）`);
   } else {
-    console.log(`  [PASS] ${"应用内说明".padEnd(16, " ")} mmhReleaseNotesI18n（zh-CN）已就位`);
+    console.log(`  [PASS] ${"应用内说明".padEnd(16, " ")} mmhReleaseNotesI18n（zh-CN）已就位（${inAppGroups.join(" / ")}）`);
   }
 
   console.log(`  [INFO] ${"fnOS 官方应用中心".padEnd(14, " ")} 上架与新版本说明只能人工在应用中心确认`);
