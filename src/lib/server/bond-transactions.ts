@@ -2,7 +2,7 @@ import { FundSubtype, TransactionType } from "@prisma/client";
 
 import { prisma } from "@/lib/db/prisma";
 import { normalizeCurrency } from "@/lib/currency";
-import { formatDateUtc, parseDateInputToUtc } from "@/lib/date-utils";
+import { formatDateUtc, parseDateInputToUtc, parseDateTimeInputToUtc } from "@/lib/date-utils";
 import { resolveCategorySnapshot } from "@/lib/default-categories";
 import { getInvestmentCategoryName } from "@/lib/investment-category";
 import { recalcWealthPositions } from "@/lib/wealth-position";
@@ -107,7 +107,7 @@ export function bondEntryInputFromFormData(
   const subtype = validSubtypes.includes(subtypeRaw as FundSubtype) ? (subtypeRaw as FundSubtype) : FundSubtype.buy;
   const amount = Math.abs(bondMoney(formData.get("amount")));
   const dateText = String(formData.get("date") ?? "").trim();
-  const date = dateText && !Number.isNaN(new Date(dateText).getTime()) ? new Date(dateText) : new Date();
+  const date = parseDateTimeInputToUtc(dateText) ?? new Date();
   const termDaysRaw = Number.parseInt(String(formData.get("bondTermDays") ?? ""), 10);
   const arrivalAmount = bondMoney(formData.get("fundArrivalAmount"));
   const isCashIn = CASH_IN_SUBTYPES.has(subtype);

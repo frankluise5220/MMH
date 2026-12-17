@@ -68,7 +68,7 @@ import { findRecentManualTransactionDuplicate } from "@/lib/server/transaction-d
 import { getServerT } from "@/lib/server/i18n";
 import { touchAccountUsage } from "@/lib/server/account-usage";
 import { creditBillEffectiveDate } from "@/lib/credit/billing";
-import { toStatementMonth, toNumber } from "@/lib/date-utils";
+import { parseDateTimeInputToUtc, toStatementMonth, toNumber } from "@/lib/date-utils";
 import { INCOME_EXPENSE_INSTITUTION_TYPES } from "@/lib/institution-rules";
 import {
   isPeriodicDepositInterestPayout,
@@ -500,7 +500,7 @@ async function createSplitWealthTransaction(
   householdId: string,
 ): Promise<string | null> {
   const dateStr = String(formData.get("date") ?? "").trim();
-  const date = dateStr && !Number.isNaN(new Date(dateStr).getTime()) ? new Date(dateStr) : new Date();
+  const date = parseDateTimeInputToUtc(dateStr) ?? new Date();
   const subtypeInput = String(formData.get("subtype") ?? "buy").trim();
   const validSubtypes = Object.values(FundSubtype);
   const subtype: FundSubtype = validSubtypes.includes(subtypeInput as FundSubtype) ? (subtypeInput as FundSubtype) : FundSubtype.buy;
@@ -703,7 +703,7 @@ export async function createTransaction(formData: FormData) {
   // 每期本金拆分（用户逐期调整分期金额）；不提交 = 等额分摊。
   const installmentPrincipalsRaw = formData.get("installmentPrincipals");
 
-  const date = dateStr && !Number.isNaN(new Date(dateStr).getTime()) ? new Date(dateStr) : new Date();
+  const date = parseDateTimeInputToUtc(dateStr) ?? new Date();
   const postedAt = postedAtInput ?? date;
   const ctx = await getHouseholdScope();
   const { householdId } = ctx;
@@ -1367,8 +1367,8 @@ export async function createTransaction(formData: FormData) {
       const depositInterestCalcBasisRaw = String(formData.get("depositInterestCalcBasis") ?? "").trim();
       const depositInterestCalcBasis = depositInterestCalcBasisRaw === "monthly" ? "monthly" : depositInterestCalcBasisRaw === "daily" ? "daily" : null;
       const cashAccountIdInput = String(formData.get("cashAccountId") ?? "").trim() || null;
-      const fundConfirmDate = fundConfirmDateStr ? new Date(fundConfirmDateStr) : null;
-      const fundArrivalDate = fundArrivalDateStr ? new Date(fundArrivalDateStr) : null;
+      const fundConfirmDate = fundConfirmDateStr ? parseDateTimeInputToUtc(fundConfirmDateStr) : null;
+      const fundArrivalDate = fundArrivalDateStr ? parseDateTimeInputToUtc(fundArrivalDateStr) : null;
       const fundArrivalAmount = Number.isFinite(fundArrivalAmountRaw) && fundArrivalAmountRaw > 0 ? fundArrivalAmountRaw : null;
       const refundAmount = Number.isFinite(refundAmountRaw) && refundAmountRaw > 0 ? Math.abs(refundAmountRaw) : null;
       const refundDate = refundDateStr ? new Date(`${refundDateStr.slice(0, 10)}T00:00:00.000Z`) : null;
@@ -1931,7 +1931,7 @@ async function editSplitWealthTransaction(
   const businessTransactionId = String(formData.get("businessTransactionId") ?? "").trim();
   const dateStr = String(formData.get("date") ?? "").trim();
   if (!dateStr) throw new Error(t("sidebar.action.applyDateRequired"));
-  const date = new Date(dateStr);
+  const date = parseDateTimeInputToUtc(dateStr) ?? new Date();
   const subtypeInput = String(formData.get("subtype") ?? "buy").trim();
   const validSubtypes = Object.values(FundSubtype);
   const subtype: FundSubtype = validSubtypes.includes(subtypeInput as FundSubtype) ? (subtypeInput as FundSubtype) : FundSubtype.buy;
@@ -2312,13 +2312,13 @@ export async function editInvestment(formData: FormData) {
   const metalUnitPrice: number | null = Number.isFinite(metalUnitPriceRaw) && metalUnitPriceRaw > 0 ? metalUnitPriceRaw : fundNav ?? null;
   const metalFee: number | null = Number.isFinite(metalFeeRaw) && metalFeeRaw > 0 ? metalFeeRaw : fundFee ?? null;
   const fundConfirmDate = hasFundConfirmDate
-    ? (fundConfirmDateStr ? new Date(fundConfirmDateStr) : null)
+    ? (fundConfirmDateStr ? parseDateTimeInputToUtc(fundConfirmDateStr) : null)
     : undefined;
   const cashAccountId = hasCashAccountId
     ? (cashAccountIdStr || null)
     : undefined;
   const fundArrivalDate = hasFundArrivalDate
-    ? (fundArrivalDateStr ? new Date(fundArrivalDateStr) : null)
+    ? (fundArrivalDateStr ? parseDateTimeInputToUtc(fundArrivalDateStr) : null)
     : undefined;
   const fundArrivalAmount: number | null | undefined = hasFundArrivalAmount
     ? (Number.isFinite(fundArrivalAmountRaw) && fundArrivalAmountRaw > 0 ? fundArrivalAmountRaw : null)
@@ -2347,7 +2347,7 @@ export async function editInvestment(formData: FormData) {
   if (!entryId) return { ok: false as const, error: t("sidebar.action.missingParams") };
   const amountAbs = Number.isFinite(amountRaw) ? Math.abs(amountRaw) : 0;
   if (!dateStr) return { ok: false as const, error: t("sidebar.action.applyDateRequired") };
-  const date = new Date(dateStr);
+  const date = parseDateTimeInputToUtc(dateStr) ?? new Date();
   const redeemLike = subtype === "redeem" || subtype === "switch_out";
   const validSubtypes = Object.values(FundSubtype);
   const fundSubtypeValue: FundSubtype = validSubtypes.includes(subtype as FundSubtype) ? (subtype as FundSubtype) : FundSubtype.buy;
@@ -3705,7 +3705,7 @@ export async function updateTransactionFromDialog(formData: FormData) {
   // 每期本金拆分；不提交 = 等额分摊。
   const editInstallmentPrincipalsRaw = formData.get("installmentPrincipals");
 
-  const date = dateStr && !Number.isNaN(new Date(dateStr).getTime()) ? new Date(dateStr) : new Date();
+  const date = parseDateTimeInputToUtc(dateStr) ?? new Date();
   const postedAt = postedAtInput ?? date;
   const earlyEditFundSubtype =
     String(formData.get("fundSubtype") ?? formData.get("subtype") ?? "").trim() ||
@@ -4512,7 +4512,7 @@ async function updateCombinedRepayGroupFromDialog(formData: FormData) {
   const targetAccountId = String(formData.get("toAccountId") ?? "").trim();
   if (!targetAccountId) return { ok: false as const, error: t("sidebar.action.combinedRepayTargetRequired") };
   const dateStr = String(formData.get("date") ?? "").trim();
-  const date = dateStr && !Number.isNaN(new Date(dateStr).getTime()) ? new Date(dateStr) : new Date();
+  const date = parseDateTimeInputToUtc(dateStr) ?? new Date();
   const postedAt = parseOptionalDateTimeInput(formData.get("postedAt")) ?? date;
   const amountAbs = Math.abs(parseMoneyInput(formData.get("amount") ?? null));
   // 还款金额 = 各行实付 + 券包，资金账户只付实付部分（与新建同一口径）。

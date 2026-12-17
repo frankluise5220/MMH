@@ -29,6 +29,8 @@ const SERVER_FORBIDDEN = [
   { re: /startOfDayUtc\(new Date\(\)\)/g, hint: "用 businessTodayUtcStart()" },
   { re: /utcDayStart\(new Date\(\)\)/g, hint: "用 businessTodayUtcStart()" },
   { re: /formatDateLocal\(/g, hint: "DB 日历日必须用 formatDateUtc()；真实时刻用 formatDateInTimeZone()" },
+  { re: /new Date\(\s*(?:dateStr|dateText|rawDate|fundConfirmDateStr|fundArrivalDateStr)\s*\)/g, hint: "业务日期/时刻用 parseDateTimeInputToUtc()，new Date(字符串) 随进程时区/格式漂移" },
+  { re: /new Date\(\s*(?:item|body)\.(?:date|postedAt)\s*\)/g, hint: "业务日期/时刻用 parseDateTimeInputToUtc()，new Date(字符串) 随进程时区/格式漂移" },
   { re: /new Date\(\s*\d{4}\s*,\s*[^,)]+,\s*[^,)]+\s*[,)]/g, hint: "用 Date.UTC(...) 构造日历日；本地构造在容器 TZ=UTC 时偏移一天" },
 ];
 

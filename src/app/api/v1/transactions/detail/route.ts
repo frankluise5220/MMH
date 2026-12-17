@@ -67,7 +67,7 @@ import { creditBillEffectiveDate } from "@/lib/credit/billing";
 import { loadCreditCardBillGroupBalances } from "@/lib/server/credit-card-display-balance";
 import { fundArrivalDate as computeFundArrivalDate, resolveFundDates } from "@/lib/fund/confirmDays";
 import { getFundFeeRateByDate } from "@/lib/fund/feeRate";
-import { toNumber, toStatementMonth, startOfDayUtc, formatDateUtc } from "@/lib/date-utils";
+import { toNumber, toStatementMonth, startOfDayUtc, formatDateUtc, parseDateTimeInputToUtc, preserveTimeOfDayUtc, resolvePostedAtUtc } from "@/lib/date-utils";
 import { logger } from "@/lib/logger";
 import { isAdvanceFundingAccount, isDepositAccount, isDepositPostingCategoryAllowed, isIncomeExpensePostingAccount, isInsuranceAccount, isLoanOrSettlementAccountKind, isPureInvestmentAccount, isSpecialCashTargetAccount } from "@/lib/account-kind-utils";
 import { inferTransferLiabilityMode, liabilitySourceForMode, ORDINARY_TRANSFER_SOURCE } from "@/lib/liability";
@@ -312,6 +312,8 @@ function toDateOrNull(val: unknown): Date | null {
   if (!val) return null;
   const s = String(val).trim();
   if (!s) return null;
+  const wallClock = parseDateTimeInputToUtc(s);
+  if (wallClock) return wallClock;
   const d = new Date(s);
   return Number.isNaN(d.getTime()) ? null : d;
 }
@@ -2852,8 +2854,8 @@ export async function POST(req: Request) {
       ? tagIdsRaw.filter((id): id is string => typeof id === "string" && id.length > 0)
       : [];
 
-    const date = dateStr && !Number.isNaN(new Date(dateStr).getTime()) ? new Date(dateStr) : new Date();
-    const postedAt = toDateOrNull(body.postedAt) ?? date;
+    const date = parseDateTimeInputToUtc(dateStr) ?? new Date();
+    const postedAt = resolvePostedAtUtc(date, toDateOrNull(body.postedAt));
     const { householdId } = ctx;
 
     // Accounts involved in this transaction: used to track usage frequency so
@@ -3216,8 +3218,8 @@ export async function POST(req: Request) {
       const refundDateStr = String(body.refundDate ?? "").trim();
       const depositSourceEntryId = String(body.depositSourceEntryId ?? "").trim() || null;
       const cashAccountIdInput = String(body.cashAccountId ?? "").trim() || null;
-      const fundConfirmDate = fundConfirmDateStr ? new Date(fundConfirmDateStr) : null;
-      const fundArrivalDate = fundArrivalDateStr ? new Date(fundArrivalDateStr) : null;
+      const fundConfirmDate = fundConfirmDateStr ? parseDateTimeInputToUtc(fundConfirmDateStr) : null;
+      const fundArrivalDate = fundArrivalDateStr ? parseDateTimeInputToUtc(fundArrivalDateStr) : null;
       const fundArrivalAmount = fundArrivalAmountRaw > 0 ? fundArrivalAmountRaw : null;
       const refundAmount = refundAmountRaw > 0 ? Math.abs(refundAmountRaw) : null;
       const refundDate = refundDateStr ? dateFromYmd(refundDateStr) : null;
@@ -4144,8 +4146,6 @@ export async function PUT(req: Request) {
       ? tagIdsRaw.filter((id): id is string => typeof id === "string" && id.length > 0)
       : [];
 
-    const date = dateStr && !Number.isNaN(new Date(dateStr).getTime()) ? new Date(dateStr) : new Date();
-    const postedAt = toDateOrNull(body.postedAt) ?? date;
     const earlyFundSubtypeForEdit = String(body.fundSubtype ?? body.subtype ?? "").trim();
     const earlyFundUnitsForEdit = parseMoney(body.fundUnits);
     const allowsZeroAmountInvestmentEdit =
@@ -4169,6 +4169,20 @@ export async function PUT(req: Request) {
           select: BALANCE_ENTRY_SELECT,
         })
       : null;
+    // An edit form only knows calendar days; a date-only value that keeps the
+    // same day must not wipe an imported clock time, otherwise same-day order
+    // silently changes on every unrelated edit.
+    const date = preserveTimeOfDayUtc(
+      parseDateTimeInputToUtc(dateStr) ?? new Date(),
+      previousBalanceEntry?.date ?? null,
+    );
+    const parsedPostedAt = toDateOrNull(body.postedAt);
+    const postedAt = resolvePostedAtUtc(
+      date,
+      parsedPostedAt
+        ? preserveTimeOfDayUtc(parsedPostedAt, previousBalanceEntry?.postedAt ?? null)
+        : null,
+    );
     const balanceChangesToApply = new Map<string, EntryBalanceChange>();
     if (entryId) {
       balanceChangesToApply.set(entryId, previousBalanceEntry

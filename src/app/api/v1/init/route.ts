@@ -44,7 +44,7 @@ import { recalcAndSaveAccountBalance } from "@/lib/server/account-balance";
 import { getHouseholdScope } from "@/lib/server/household-scope";
 import { logger } from "@/lib/logger";
 import { resolveFundTradingCalendar, setFundDateRuleAutoInTx } from "@/lib/fund/confirmDays";
-import { countTradingDaysUtc } from "@/lib/date-utils";
+import { countTradingDaysUtc, parseDateTimeInputToUtc } from "@/lib/date-utils";
 import { setFundFeeRateByDateInTx } from "@/lib/fund/feeRate";
 import { BALANCE_INITIALIZATION_SOURCE, encodeBalanceReconcileTarget } from "@/lib/balance-reconcile";
 import { isDepositAccount } from "@/lib/account-kind-utils";
@@ -85,7 +85,7 @@ export async function POST(req: NextRequest) {
             continue;
           }
 
-          const date = item.date ? new Date(item.date) : new Date();
+          const date = parseDateTimeInputToUtc(item.date) ?? new Date();
           const isCredit = acc.kind === AccountKind.bank_credit || acc.kind === AccountKind.loan || acc.kind === AccountKind.settlement;
           const targetBalance = isCredit ? -Math.abs(balance) : balance;
 
