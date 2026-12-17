@@ -280,20 +280,24 @@ function buildDistribution(rows: AccountListRow[], language: DisplayLanguage) {
     totals.set(row.kind, (totals.get(row.kind) ?? 0) + (row.convertedBalance ?? 0));
   }
 
-  const totalAbs = Array.from(totals.values()).reduce((sum, value) => sum + Math.abs(value), 0);
+  // 负数不是资产：既不进横条长度，也不进占比分母。
+  const totalPositive = DAILY_KIND_ORDER.reduce(
+    (sum, kind) => sum + Math.max(0, totals.get(kind) ?? 0),
+    0,
+  );
 
   return DAILY_KIND_ORDER
-    .filter((kind) => totals.get(kind) !== 0)
+    .filter((kind) => (totals.get(kind) ?? 0) > 0)
     .map((kind) => {
       const value = totals.get(kind) ?? 0;
       return {
         kind,
         label: translate(language, `account.kind.${kind}`),
         value,
-        pct: totalAbs > 0 ? (Math.abs(value) / totalAbs) * 100 : 0,
+        pct: totalPositive > 0 ? (value / totalPositive) * 100 : 0,
       };
     })
-    .sort((a, b) => Math.abs(b.value) - Math.abs(a.value));
+    .sort((a, b) => b.value - a.value);
 }
 
 export async function computeOverviewSummary(

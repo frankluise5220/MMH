@@ -531,7 +531,7 @@ export function OverviewDashboard({
                       scroll={false}
                       className="grid grid-cols-[minmax(0,1fr)_96px] items-center gap-3 px-4 py-3 hover:bg-slate-50 sm:grid-cols-[minmax(0,1fr)_96px_96px_72px]"
                     >
-                      <div className="min-w-0">
+                      <div className="flex min-w-0 items-baseline gap-1.5">
                         <div
                           title={[
                             item.hoverTitle,
@@ -543,9 +543,9 @@ export function OverviewDashboard({
                         >
                           {item.name}
                         </div>
-                        <div className="mt-1 truncate text-[11px] text-slate-400">
+                        <span className="shrink-0 text-[10px] text-slate-400">
                           {item.assetType ? t(`fixedAsset.type.${item.assetType}`) : t("account.kind.fixed_asset")}
-                        </div>
+                        </span>
                       </div>
                       <div title={baseMoneyText(item.marketValue, item.convertedMarketValue, item, baseCurrency)} className={`truncate text-right text-xs font-semibold tabular-nums ${directionalClass(item.convertedMarketValue ?? item.marketValue, isRedUp)}`}>{baseMoneyText(item.marketValue, item.convertedMarketValue, item, baseCurrency)}</div>
                       <div title={formatMoney(item.floatingPnL)} className={`hidden truncate text-right text-xs font-semibold tabular-nums sm:block ${directionalClass(item.floatingPnL, isRedUp)}`}>{formatMoney(item.floatingPnL)}</div>
@@ -608,13 +608,13 @@ export function OverviewDashboard({
                 <MetricCard label={t("overview.owedToMe")} value={formatMoneyYuan(totals.loanReceivable)} valueClass={directionalClass(totals.loanReceivable, isRedUp)} />
                 <MetricCard label={t("overview.accountCount")} value={t("overview.accountCountValue", { count: liabilityAccounts.length })} />
               </div>
-              <div className="grid grid-cols-1 gap-3 px-4 pb-4 sm:grid-cols-2">
+              <div className="divide-y divide-slate-100 border-t border-slate-100">
                 {liabilityAccounts.slice(0, 4).map((account) => (
                   <Link
                     key={account.id}
                     href={`/?accountId=${account.id}&view=detail`}
                     scroll={false}
-                    className="rounded-lg border border-slate-100 bg-slate-50/80 px-3 py-3 transition-colors hover:border-rose-200 hover:bg-rose-50/30"
+                    className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-slate-50"
                   >
                     <div
                       title={[
@@ -623,13 +623,13 @@ export function OverviewDashboard({
                           ? t("overview.originalAmount", { amount: originalMoneyText(account.balance, account.currency) })
                           : null,
                       ].filter(Boolean).join(" · ") || undefined}
-                      className="line-clamp-2 min-h-[40px] text-sm font-semibold leading-5 text-slate-800"
+                      className="min-w-0 truncate text-sm font-semibold text-slate-800"
                     >
                       {account.name}
                     </div>
                     {/* 往来款行只显示金额：负数=我欠别人，正数=别人欠我（2026-11-12 用户：
                         不要显示「我欠别人 / 别人欠我」这种文字，方向看金额正负号就够）。 */}
-                    <div title={baseMoneyText(account.balance, account.convertedBalance, account, baseCurrency)} className={`mt-3 truncate text-base font-semibold tabular-nums ${directionalClass(baseAmount(account), isRedUp)}`}>{baseMoneyText(account.balance, account.convertedBalance, account, baseCurrency)}</div>
+                    <div title={baseMoneyText(account.balance, account.convertedBalance, account, baseCurrency)} className={`max-w-[55%] shrink-0 truncate text-sm font-semibold tabular-nums ${directionalClass(baseAmount(account), isRedUp)}`}>{baseMoneyText(account.balance, account.convertedBalance, account, baseCurrency)}</div>
                   </Link>
                 ))}
               </div>
@@ -710,7 +710,9 @@ function InvestmentCostProfitBar({
 
 function DailyAccountDistributionBar({ items }: { items: AssetDistItem[] }) {
   const { t } = useI18n();
-  if (items.length === 0) {
+  // 负数（如负现金）不是资产：横条与图例都不给它任何长度/占比。
+  const visibleItems = items.filter((item) => item.value > 0 && item.pct > 0);
+  if (visibleItems.length === 0) {
     return (
       <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50/80 px-4 py-3 text-sm text-slate-400">
         {t("overview.noDailyDistribution")}
@@ -721,7 +723,7 @@ function DailyAccountDistributionBar({ items }: { items: AssetDistItem[] }) {
   return (
     <div className="space-y-2">
       <div className="flex h-3 overflow-hidden rounded-full bg-slate-100">
-        {items.map((item, index) => (
+        {visibleItems.map((item, index) => (
           <div
             key={item.kind}
             className={`${distributionBarClass(index)} transition-all`}
@@ -731,7 +733,7 @@ function DailyAccountDistributionBar({ items }: { items: AssetDistItem[] }) {
         ))}
       </div>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-500">
-        {items.map((item, index) => (
+        {visibleItems.map((item, index) => (
           <span key={item.kind} className="inline-flex items-center gap-1">
             <span className={`h-2 w-2 rounded-full ${distributionBarClass(index)}`} />
             <span>{item.label}</span>
