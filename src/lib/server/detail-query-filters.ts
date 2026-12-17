@@ -483,9 +483,12 @@ export function buildDetailOrderBySql(sort: DetailSortState | null | undefined):
   const dir = sort.direction === "asc" ? Prisma.sql`ASC` : Prisma.sql`DESC`;
   switch (sort.key) {
     case "date":
-      return Prisma.sql`o."dayKey" ${dir}, o."id" DESC`;
+      // Day first, then the effective clock time (posted time, else the trade
+      // time carried onto that day), so both dates participate in ordering.
+      return Prisma.sql`o."dayKey" ${dir}, o."displayAt" ${dir}, o."id" DESC`;
     case "postedAt":
-      return Prisma.sql`o."postedAt" ${dir} NULLS LAST, o."id" DESC`;
+      // Posted time, then the trade date as the same-day tie-break.
+      return Prisma.sql`o."postedAt" ${dir} NULLS LAST, o."date" ${dir}, o."id" DESC`;
     case "amount":
       return Prisma.sql`o."amount" ${dir}, o."id" DESC`;
     case "inflow":

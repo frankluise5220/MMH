@@ -251,6 +251,83 @@ export function parseDateInputToUtc(value: string): Date | null {
   return Number.isFinite(date.getTime()) ? date : null;
 }
 
+/**
+ * Parse a business date or wall-clock date-time text into a Date that keeps
+ * the entered wall-clock parts in UTC (no timezone conversion).
+ *
+ * Business dates and times are not instants: `2026-12-16 14:30` is the
+ * household's own clock reading and must be stored as 14:30Z whatever the
+ * server or browser timezone is. Date-only input yields 00:00:00Z. Accepts
+ * `YYYY-MM-DD` / `/` / `.` / `年月日` plus an optional ` HH:mm[:ss]` or
+ * `THH:mm[:ss]` clock part; returns null when the text is not a valid date.
+ */
+export function parseDateTimeInputToUtc(value: unknown): Date | null {
+  const raw = String(value ?? "").trim();
+  if (!raw) return null;
+  const match = /^(\d{4})[-/.\u5e74](\d{1,2})[-/.\u6708](\d{1,2})\u65e5?(?:[T\s]+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?/.exec(raw);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4] ?? 0);
+  const minute = Number(match[5] ?? 0);
+  const second = Number(match[6] ?? 0);
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return null;
+  const date = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  if (
+    date.getUTCFullYear() !== year
+    || date.getUTCMonth() !== month - 1
+    || date.getUTCDate() !== day
+    || date.getUTCHours() !== hour
+    || date.getUTCMinutes() !== minute
+    || date.getUTCSeconds() !== second
+  ) return null;
+  return date;
+}
+
+/** Whether a stored business date carries a wall-clock time-of-day. */
+export function hasTimeOfDayUtc(date: Date | null | undefined): boolean {
+  if (!date || !Number.isFinite(date.getTime())) return false;
+  return date.getUTCHours() !== 0
+    || date.getUTCMinutes() !== 0
+    || date.getUTCSeconds() !== 0
+    || date.getUTCMilliseconds() !== 0;
+}
+
+/**
+ * Effective posting timestamp for an expense/income row (the row's 生效日):
+ * - postedAt missing → the trade date, keeping its clock;
+ * - postedAt carries its own clock → postedAt;
+ * - postedAt is date-only while the trade date carries a clock → postedAt's
+ *   calendar day at the trade clock, so the imported time still decides the
+ *   order inside that day.
+ */
+export function resolvePostedAtUtc(date: Date, postedAt?: Date | null): Date {
+  if (!postedAt || !Number.isFinite(postedAt.getTime())) return date;
+  if (hasTimeOfDayUtc(postedAt) || !hasTimeOfDayUtc(date)) return postedAt;
+  return new Date(Date.UTC(
+    postedAt.getUTCFullYear(),
+    postedAt.getUTCMonth(),
+    postedAt.getUTCDate(),
+    date.getUTCHours(),
+    date.getUTCMinutes(),
+    date.getUTCSeconds(),
+    date.getUTCMilliseconds(),
+  ));
+}
+
+/**
+ * Editing through a date-only form must not erase an imported clock time.
+ * A date-only input that names the same calendar day keeps the stored value;
+ * a different day (or an input carrying its own clock) replaces it.
+ */
+export function preserveTimeOfDayUtc(next: Date, stored?: Date | null): Date {
+  if (!stored || !Number.isFinite(stored.getTime())) return next;
+  if (hasTimeOfDayUtc(next) || !hasTimeOfDayUtc(stored)) return next;
+  if (formatDateUtc(next) !== formatDateUtc(stored)) return next;
+  return stored;
+}
+
 const FLEXIBLE_DATE_ISO_RE = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s].*)?$/;
 const FLEXIBLE_DATE_CN_RE = /^(\d{4})\s*\u5e74\s*(\d{1,2})\s*\u6708\s*(\d{1,2})\s*\u65e5?(?:[T\s].*)?$/;
 const FLEXIBLE_DATE_COMPACT_RE = /^(\d{4})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?:[T\s].*)?$/;

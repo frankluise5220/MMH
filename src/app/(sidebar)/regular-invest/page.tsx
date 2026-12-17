@@ -11,7 +11,7 @@ import { ACTIVE_LIABILITY_EPSILON, buildLiabilityRepaymentScheduleRows } from "@
 import { AccountKind, TransactionType } from "@prisma/client";
 import { recalcAndSaveAccountBalance } from "@/lib/server/account-balance";
 import { revalidateAfterTxChange } from "@/lib/server/revalidate";
-import { formatDateUtc, toStatementMonth } from "@/lib/date-utils";
+import { formatDateUtc, parseDateTimeInputToUtc, toStatementMonth } from "@/lib/date-utils";
 import { listLoanRateAdjustmentsByAccountIds } from "@/lib/server/loan-rate-adjustments";
 import { allocateBuyFailedRefunds, getConfirmedBuyAmount } from "@/lib/fund/refund-link";
 import { getFundProfileNameMap, normalizeFundDisplayName } from "@/lib/fund/fundProfile";
@@ -42,14 +42,14 @@ async function updateScheduledTransferRecord(formData: FormData) {
   const toNote = String(formData.get("toNote") ?? "").trim();
 
   if (!entryId) return { ok: false as const, error: "Missing record ID" };
-  if (!dateStr || Number.isNaN(new Date(dateStr).getTime())) return { ok: false as const, error: "Invalid date" };
+  if (!dateStr || !parseDateTimeInputToUtc(dateStr)) return { ok: false as const, error: "Invalid date" };
   const amountAbs = Number.isFinite(amountRaw) ? Math.abs(amountRaw) : 0;
   if (amountAbs <= 0) return { ok: false as const, error: "Invalid amount" };
   if (!fromAccountId || !toAccountId) return { ok: false as const, error: "Transfer requires both from and to accounts" };
   if (fromAccountId === toAccountId) return { ok: false as const, error: "From and to accounts must differ" };
 
   try {
-    const date = new Date(dateStr);
+    const date = parseDateTimeInputToUtc(dateStr) ?? new Date();
     const updated = await prisma.$transaction(async (tx) => {
       const entry = await tx.txRecord.findUnique({ where: { id: entryId } });
       if (!entry) throw new Error("Record not found");

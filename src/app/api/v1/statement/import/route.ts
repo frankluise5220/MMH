@@ -3,7 +3,7 @@ import { z } from "zod";
 import { TransactionType, AccountKind } from "@prisma/client";
 import { createHash } from "node:crypto";
 import { prisma } from "@/lib/db/prisma";
-import { addDaysUtc, parseFlexibleDateToYmd, toStatementMonth, businessTodayUtcStart } from "@/lib/date-utils";
+import { addDaysUtc, parseDateTimeInputToUtc, parseFlexibleDateToYmd, resolvePostedAtUtc, toStatementMonth, businessTodayUtcStart } from "@/lib/date-utils";
 import { getCurrentUser } from "@/lib/server/auth";
 import { getHouseholdScope } from "@/lib/server/household-scope";
 import { getHouseholdTimeZone } from "@/lib/server/household-preferences";
@@ -240,21 +240,10 @@ function buildStatementFingerprint(items: ParsedItem[], defaultAccountName?: str
 function parseDate(date?: string) {
   const raw = String(date ?? "").trim();
   if (!raw) return new Date();
-  const match = raw.match(/^(\d{4})[-\/.年](\d{1,2})[-\/.月](\d{1,2})(?:日)?(?:[ T]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
-  if (match) {
-    return new Date(Date.UTC(
-      Number(match[1]),
-      Number(match[2]) - 1,
-      Number(match[3]),
-      Number(match[4] ?? 0),
-      Number(match[5] ?? 0),
-      Number(match[6] ?? 0),
-    ));
-  }
-  const d = new Date(raw);
-  if (!Number.isNaN(d.getTime())) return d;
+  const parsed = parseDateTimeInputToUtc(raw);
+  if (parsed) return parsed;
   // Lenient fallback for day-first ("26-02-2026") and other shapes that the
-  // year-first regex above misses; avoids silently mapping invalid dates to
+  // year-first parser misses; avoids silently mapping invalid dates to
   // "today".
   const ymd = parseFlexibleDateToYmd(raw);
   if (ymd) {
@@ -511,7 +500,10 @@ async function accountCurrencyMeta(tx: Db, accountId: string | null, cache?: Sta
 function postedDateForStatement(item: ParsedItem, fallbackDate: Date) {
   const postedDateText = normalizeDateOnlyText(item.postedDate);
   const postedDate = postedDateText ? parseDate(postedDateText) : null;
-  return postedDate && !Number.isNaN(postedDate.getTime()) ? postedDate : fallbackDate;
+  if (!postedDate || Number.isNaN(postedDate.getTime())) return fallbackDate;
+  // A statement posting date is date-only; keep the trade clock so both dates
+  // still participate in same-day ordering.
+  return resolvePostedAtUtc(fallbackDate, postedDate);
 }
 
 function normalizeAccountCell(value?: string) {

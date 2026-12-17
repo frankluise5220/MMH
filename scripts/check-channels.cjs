@@ -325,7 +325,7 @@ async function main() {
   const version = String(args.version || pkg.version || "").trim();
   const repo = String(args.repo || DEFAULT_REPO);
   if (!/^\d+\.\d+\.\d+$/.test(version)) {
-    console.error(`用法：node scripts/check-channels.cjs [--version 0.1.x] [--repo owner/repo]`);
+    console.error(`用法：node scripts/check-channels.cjs [--version X.Y.Z] [--repo owner/repo]`);
     console.error(`版本号不合法：${version || "(空)"}`);
     process.exit(2);
   }

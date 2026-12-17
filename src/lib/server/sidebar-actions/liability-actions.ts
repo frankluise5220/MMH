@@ -32,7 +32,7 @@ import {
   shouldPreferLoanScheduledPlan,
 } from "@/lib/scheduled-task";
 import { calcInitialScheduledRunDate, calcNextScheduledRunDate } from "@/lib/scheduled-task-date";
-import { formatDateUtc, toNumber, toStatementMonth } from "@/lib/date-utils";
+import { formatDateUtc, parseDateTimeInputToUtc, toNumber, toStatementMonth } from "@/lib/date-utils";
 import { linkExpenseToFixedAsset, recalcPropertyAssetsFromTransactions } from "@/lib/property/transactions";
 import { releaseMortgagedAssetsForSettledLoanAccounts } from "@/lib/server/collateral-mortgage";
 import { ACTIVE_LIABILITY_EPSILON } from "@/lib/server/liability-view-data";
@@ -464,7 +464,7 @@ export async function createLiabilityTransaction(formData: FormData) {
   const liabilityPrincipalForRecord = principalAbs;
   const realizedProfitForRecord = liabilityRealizedProfitForRecord(mode, interest);
 
-  const date = dateStr && !Number.isNaN(new Date(dateStr).getTime()) ? new Date(dateStr) : new Date();
+  const date = parseDateTimeInputToUtc(dateStr) ?? new Date();
   const mortgageLprDiscount = isHomeLoanTypeValue && mortgageLprDiscountRaw
     ? parseFloat(mortgageLprDiscountRaw)
     : null;

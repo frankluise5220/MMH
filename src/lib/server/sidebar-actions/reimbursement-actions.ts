@@ -8,6 +8,7 @@ import { getHouseholdScope } from "@/lib/server/household-scope";
 import { revalidateAfterReimbursementChange, revalidateAfterTxChange } from "@/lib/server/revalidate";
 import { statementMonthForTransfer } from "@/lib/transaction-semantics";
 import { evaluateArithmeticExpression } from "@/lib/arithmetic-expression";
+import { parseDateTimeInputToUtc } from "@/lib/date-utils";
 import {
   SYSTEM_REIMBURSEMENT_ALLOWANCE_CATEGORY,
   SYSTEM_REIMBURSEMENT_GENERAL_SHORTFALL_CATEGORY,
@@ -232,13 +233,7 @@ function reimbursementLinkedTransactionAmount(
 }
 
 function parseDateValue(value: FormDataEntryValue | string | null | undefined): Date | null {
-  const raw = String(value ?? "").trim();
-  if (!raw) return null;
-  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
-  const parsed = dateOnly
-    ? new Date(Date.UTC(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3])))
-    : new Date(raw);
-  return Number.isNaN(parsed.getTime()) ? null : parsed;
+  return parseDateTimeInputToUtc(value);
 }
 
 function parseReimbursementKind(value: FormDataEntryValue | null): ReimbursementKind {
@@ -930,7 +925,7 @@ export async function reimburseReimbursement(
   if (!cashAccountId) return { ok: false as const, error: "REIMBURSEMENT_CASH_ACCOUNT_REQUIRED" };
   if (actualAmount <= 0) return { ok: false as const, error: "REIMBURSEMENT_ACTUAL_AMOUNT_INVALID" };
   if (balanceDiffMode !== "loss" && balanceDiffMode !== "remain") return { ok: false as const, error: "REIMBURSEMENT_BALANCE_DIFF_MODE_INVALID" };
-  const date = dateStr && !Number.isNaN(new Date(dateStr).getTime()) ? new Date(dateStr) : null;
+  const date = parseDateTimeInputToUtc(dateStr);
   if (!date) return { ok: false as const, error: "REIMBURSEMENT_DATE_INVALID" };
 
   const accountIdsToRefresh: string[] = [];
@@ -1202,7 +1197,7 @@ export async function updateReimbursementSettlement(formData: FormData): Promise
   if (!cashAccountId) return { ok: false, error: "REIMBURSEMENT_CASH_ACCOUNT_REQUIRED" };
   if (actualAmount <= 0) return { ok: false, error: "REIMBURSEMENT_ACTUAL_AMOUNT_INVALID" };
   if (balanceDiffMode !== "loss" && balanceDiffMode !== "remain") return { ok: false, error: "REIMBURSEMENT_BALANCE_DIFF_MODE_INVALID" };
-  const date = dateStr && !Number.isNaN(new Date(dateStr).getTime()) ? new Date(dateStr) : null;
+  const date = parseDateTimeInputToUtc(dateStr);
   if (!date) return { ok: false, error: "REIMBURSEMENT_DATE_INVALID" };
 
   const accountIds = new Set<string>();

@@ -3,7 +3,7 @@ import { generateObject } from "ai";
 import { z } from "zod";
 import { AccountKind, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db/prisma";
-import { toStatementMonth } from "@/lib/date-utils";
+import { parseDateInputToUtc, parseDateTimeInputToUtc, parseFlexibleDateToYmd, resolvePostedAtUtc, toStatementMonth } from "@/lib/date-utils";
 import { normalizeDefaultCategoryHierarchyForHousehold, type CategorySnapshot, type ResolveCategorySnapshotInput } from "@/lib/default-categories";
 import { defaultModel, localProvider } from "@/lib/ai/config";
 import { aiFailurePayload, classifyAiFailure, describeAiFailureForLog } from "@/lib/ai/errors";
@@ -221,17 +221,22 @@ function accountSideAmountForImportItem(item: ParsedItem) {
 }
 
 function parseDate(date?: string) {
-  if (!date) return new Date();
-  const d = new Date(date);
-  if (Number.isNaN(d.getTime())) return new Date();
-  return d;
+  const raw = String(date ?? "").trim();
+  if (!raw) return new Date();
+  const wallClock = parseDateTimeInputToUtc(raw);
+  if (wallClock) return wallClock;
+  const ymd = parseFlexibleDateToYmd(raw);
+  const fallback = ymd ? parseDateInputToUtc(ymd) : null;
+  return fallback ?? new Date();
 }
 
 function parseOptionalDateTime(value?: string) {
   const text = String(value ?? "").trim();
   if (!text) return null;
-  const d = new Date(text);
-  return Number.isNaN(d.getTime()) ? null : d;
+  const wallClock = parseDateTimeInputToUtc(text);
+  if (wallClock) return wallClock;
+  const ymd = parseFlexibleDateToYmd(text);
+  return ymd ? parseDateInputToUtc(ymd) : null;
 }
 
 function normalizeAccountCell(value?: string) {
@@ -942,7 +947,7 @@ export async function POST(req: Request) {
           const toName = toId && toMeta ? toMeta.name : normalizeAccountCell(item.toAccount);
           const stmtMonth = sourceId ? statementMonthForAccountMeta(ctx, sourceId, date) : null;
           const currency = normalizeCurrency(fromMeta?.currency ?? toMeta?.currency);
-          const postedAt = parseOptionalDateTime(item.postedAt) ?? date;
+          const postedAt = resolvePostedAtUtc(date, parseOptionalDateTime(item.postedAt));
           batchData.push({
             type: "transfer", amount: -Math.abs(item.amount), date, postedAt,
             accountId: sourceId || "", accountName: fromName || "未指定账户",
@@ -961,7 +966,7 @@ export async function POST(req: Request) {
           assertImportAccountIdentity(ctx, accountId, item.importSourceAccount || item.importSourceStatementAccount, "账户", i, item);
           const meta = ctx.accountMetaById.get(accountId ?? "") ?? null;
           const storedName = accountId && meta ? meta.name : accountName;
-          const postedAt = parseOptionalDateTime(item.postedAt) ?? date;
+          const postedAt = resolvePostedAtUtc(date, parseOptionalDateTime(item.postedAt));
           const cat = resolveCategorySnapshotFromContext(ctx, { categoryName: item.category, type: item.type === "income" ? "income" : item.type === "expense" ? "expense" : null });
           const stmtMonth = accountId ? statementMonthForAccountMeta(ctx, accountId, date, item.type, postedAt) : null;
           batchData.push({

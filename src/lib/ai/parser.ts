@@ -1,4 +1,5 @@
 // AI response parsing: extract items from LLM output, text detection, and fund trade parsing
+import { parseDateTimeInputToUtc } from "@/lib/date-utils";
 
 export interface ParsedItem {
   rawText: string;
@@ -161,8 +162,19 @@ export function normalizeDate(dateInput: unknown, rawText: string, now: Date) {
   if (rel && hasRelativeDateToken(rawText)) return rel;
   const dateStr = typeof dateInput === "string" ? dateInput.trim() : "";
   if (dateStr) {
-    const d = new Date(dateStr.replace(/[年/.]/g, "-").replace(/[月]/g, "-").replace(/[日]/g, ""));
-    if (!Number.isNaN(d.getTime())) return formatYmd(d);
+    const parsed = parseDateTimeInputToUtc(dateStr);
+    if (parsed) {
+      const ymd = formatYmd(parsed);
+      const hour = parsed.getUTCHours();
+      const minute = parsed.getUTCMinutes();
+      const second = parsed.getUTCSeconds();
+      if (hour || minute || second) {
+        const hh = String(hour).padStart(2, "0");
+        const mm = String(minute).padStart(2, "0");
+        return second ? `${ymd} ${hh}:${mm}:${String(second).padStart(2, "0")}` : `${ymd} ${hh}:${mm}`;
+      }
+      return ymd;
+    }
   }
   return rel ?? formatYmd(now);
 }

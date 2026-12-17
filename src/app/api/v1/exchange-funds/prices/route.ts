@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { prisma } from "@/lib/db/prisma";
+import { todayDateBusinessYmd } from "@/lib/date-utils";
 import { getApiHouseholdScope } from "@/lib/server/api-auth";
 import { getExchangeFundClosePriceByDate } from "@/lib/exchange-fund/priceCache";
 
@@ -28,7 +29,7 @@ export async function GET(req: NextRequest) {
     await getApiHouseholdScope(req);
     const code = (req.nextUrl.searchParams.get("code") ?? "").trim();
     const market = req.nextUrl.searchParams.get("market")?.trim() || undefined;
-    const date = (req.nextUrl.searchParams.get("date") ?? "").trim() || new Date().toISOString().slice(0, 10);
+    const date = (req.nextUrl.searchParams.get("date") ?? "").trim() || todayDateBusinessYmd();
     if (!code) {
       return NextResponse.json({ ok: false, code: "CODE_REQUIRED", error: "code 不能为空" }, { status: 400, headers: corsHeaders() });
     }
