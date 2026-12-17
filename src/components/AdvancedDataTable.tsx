@@ -25,8 +25,11 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { useI18n } from "@/lib/i18n";
 import {
   APP_PREFS_EVENT,
+  APP_PREFS_SETTLED_EVENT,
+  areRemotePreferencesSettled,
   DEFAULT_ROW_HEIGHT_MODE,
   getRowHeightModePreference,
+  hasStoredRowHeightModePreference,
   ROW_HEIGHT_PRESETS,
   type RowHeightMode,
 } from "@/lib/client/appPreferences";
@@ -1455,6 +1458,8 @@ export function AdvancedDataTable<T>({
     beforeLastKey?: string | null;
   } | null>(null);
   const [rowHeightMode, setRowHeightMode] = useState<RowHeightMode>(DEFAULT_ROW_HEIGHT_MODE);
+  /** 行高偏好是否已同步到位；未到位前不做自适应测量，避免按默认行高量出错误行数。 */
+  const [rowSizingSynced, setRowSizingSynced] = useState(false);
   const rowHeightPreset = ROW_HEIGHT_PRESETS[rowHeightMode];
   const rowHeight = compactRows ? COMPACT_ROW_HEIGHT : rowHeightPreset.height;
   const rowPaddingY = compactRows
@@ -1530,12 +1535,38 @@ export function AdvancedDataTable<T>({
   // 必须在同一个绘制周期里统一，否则会先按 35px 量一次、再按 31px 量一次，
   // 页数连着跳两下。
   usePaintEffect(() => {
-    const syncRowSizing = () => {
+    let fallbackTimer: number | null = null;
+    const applyRowSizing = () => {
       setRowHeightMode(getRowHeightModePreference());
+      setRowSizingSynced(true);
+    };
+    const syncRowSizing = () => {
+      // 本机还没有行高镜像时（首次打开 / 清了站点数据），先等 PreferencesSync
+      // 从数据库拉回真值再测，否则会按默认 35px 量出 20 行、再按偏好 31px
+      // 量出 23 行，连发两次整页请求。拿不到远端（或组件独立使用）时兜底放行。
+      if (!hasStoredRowHeightModePreference() && !areRemotePreferencesSettled()) {
+        if (fallbackTimer == null) {
+          fallbackTimer = window.setTimeout(() => {
+            fallbackTimer = null;
+            syncRowSizing();
+          }, 1500);
+        }
+        return;
+      }
+      if (fallbackTimer != null) {
+        window.clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
+      applyRowSizing();
     };
     syncRowSizing();
     window.addEventListener(APP_PREFS_EVENT, syncRowSizing);
-    return () => window.removeEventListener(APP_PREFS_EVENT, syncRowSizing);
+    window.addEventListener(APP_PREFS_SETTLED_EVENT, syncRowSizing);
+    return () => {
+      if (fallbackTimer != null) window.clearTimeout(fallbackTimer);
+      window.removeEventListener(APP_PREFS_EVENT, syncRowSizing);
+      window.removeEventListener(APP_PREFS_SETTLED_EVENT, syncRowSizing);
+    };
   }, []);
 
   const clearPendingHeaderSortClick = useCallback(() => {
@@ -1894,6 +1925,7 @@ export function AdvancedDataTable<T>({
 
   const measureRowsFit = useCallback(() => {
     if (!fillHeight) return;
+    if (!rowSizingSynced) return;
     const report = onRowsFitChangeRef.current;
     if (!report) return;
     // 容器还没有尺寸 / 行还没渲染出来时不能就此放弃：这两种「早退」若没人再来
@@ -1966,7 +1998,7 @@ export function AdvancedDataTable<T>({
     // `rowHeight` 变了（行高偏好加载/切换、compactRows 切换）必须重算：首帧渲染
     // 用的是 DEFAULT_ROW_HEIGHT_MODE，偏好是挂载后才同步进来的，若只算一次就会
     // 按错误行高冻结页数（实测 35px 档量出 21 行，偏好落到 31px 后能放 24 行）。
-  }, [fillHeight, rowHeight]);
+  }, [fillHeight, rowHeight, rowSizingSynced]);
   measureRowsFitRef.current = measureRowsFit;
 
   useEffect(() => () => {

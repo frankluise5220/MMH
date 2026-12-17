@@ -28,8 +28,10 @@ const LEGACY_ROW_HEIGHT_MODE_MAP: Record<string, RowHeightMode> = {
 };
 
 export function normalizeRowHeightMode(value: unknown): RowHeightMode {
+  if (value == null) return DEFAULT_ROW_HEIGHT_MODE;
   if (typeof value === "string") {
     const trimmed = value.trim();
+    if (!trimmed) return DEFAULT_ROW_HEIGHT_MODE;
     const legacy = LEGACY_ROW_HEIGHT_MODE_MAP[trimmed];
     if (legacy) return legacy;
     value = trimmed.toLowerCase().endsWith("px") ? trimmed.slice(0, -2) : trimmed;

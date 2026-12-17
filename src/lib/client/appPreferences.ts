@@ -73,6 +73,9 @@ const AI_PANEL_COLLAPSED_KEY = "mmh_ai_panel_collapsed";
 const SIDE_NAV_TOP_OFFSET_FUND_KEY = "mmh_side_nav_top_offset_fund";
 const SIDE_NAV_TOP_OFFSET_ACCOUNT_KEY = "mmh_side_nav_top_offset_account";
 export const APP_PREFS_EVENT = "mmh:app-preferences";
+/** PreferencesSync 第一次拉取（成功、失败或未登录）结束后派发，供需要等待真值的组件使用。 */
+export const APP_PREFS_SETTLED_EVENT = "mmh:app-preferences-settled";
+let remotePreferencesSettled = false;
 export type SideNavTopOffsetScope = "fund" | "account";
 const DEFAULT_SIDE_NAV_TOP_OFFSET_PX = 160;
 const MIN_SIDE_NAV_TOP_OFFSET_PX = 72;
@@ -475,13 +478,39 @@ export function setDetailDateBackgroundPreference(value: boolean) {
 }
 
 export function getRowHeightModePreference(): RowHeightMode {
-  try {
-    return normalizeRowHeightMode(
-      localStorage.getItem(ROW_HEIGHT_MODE_KEY) ?? parseCookieValue(ROW_HEIGHT_MODE_KEY),
-    );
-  } catch {
-    return normalizeRowHeightMode(parseCookieValue(ROW_HEIGHT_MODE_KEY));
+  // cookie 是 PreferencesSync 从数据库拉回后写入的镜像，优先级高于本机 localStorage。
+  let raw = parseCookieValue(ROW_HEIGHT_MODE_KEY);
+  if (raw == null || raw.trim() === "") {
+    try {
+      raw = localStorage.getItem(ROW_HEIGHT_MODE_KEY);
+    } catch {
+      raw = null;
+    }
   }
+  return normalizeRowHeightMode(raw);
+}
+
+/**
+ * 本机是否已有行高偏好的 cookie 镜像。
+ *
+ * localStorage 只是 cookie 不可用时的兜底，可能落后于数据库；没有 cookie 镜像时
+ * 应等 PreferencesSync 拉回真值再测量，避免按旧值量出错误页大小。
+ */
+export function hasStoredRowHeightModePreference(): boolean {
+  const cookie = parseCookieValue(ROW_HEIGHT_MODE_KEY);
+  return cookie != null && cookie.trim() !== "";
+}
+
+export function markRemotePreferencesSettled() {
+  if (remotePreferencesSettled) return;
+  remotePreferencesSettled = true;
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(APP_PREFS_SETTLED_EVENT));
+  }
+}
+
+export function areRemotePreferencesSettled() {
+  return remotePreferencesSettled;
 }
 
 export function setRowHeightModePreference(value: RowHeightMode) {
@@ -631,6 +660,7 @@ export function applyRemotePreferences(preferences: AppPreferences) {
   for (const { key, pick } of PREFERENCE_COOKIE_MIRROR) {
     setCookieValue(key, pick(preferences));
   }
+  markRemotePreferencesSettled();
   emitPreferencesChanged();
 }
 
