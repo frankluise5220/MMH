@@ -1,18 +1,8 @@
 name: Build fnOS SQLite Stage
 
+# 仅手动触发：stage 产物没有任何下游消费方（release 工作流自己从 tag 构建），
+# 以前每次 push main 都会额外跑两架构完整构建，只是在浪费 runner 时间。
 on:
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/fnos-stage.yml"
-      - "scripts/build-fnos-*.cjs"
-      - "scripts/generate-native-sqlite-schema.cjs"
-      - "scripts/verify-fnos-package.cjs"
-      - "prisma/schema.prisma"
-      - "prisma/schema.native.prisma"
-      - "src/**/*.ts"
-      - "package.json"
-      - "package-lock.json"
   workflow_dispatch:
     inputs:
       package_version:
