@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
-import { applyRemotePreferences } from "@/lib/client/appPreferences";
+import { applyRemotePreferences, markRemotePreferencesSettled } from "@/lib/client/appPreferences";
 import { cleanupLegacyDetailPreferenceCookies } from "@/lib/detail-pagination-preference";
 
 /**
@@ -27,6 +27,8 @@ export default function PreferencesSync() {
         applyRemotePreferences(data);
       } catch {
         // 离线或接口不可用：继续沿用本地镜像。
+      } finally {
+        if (!cancelled) markRemotePreferencesSettled();
       }
     })();
     return () => {

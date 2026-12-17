@@ -179,7 +179,17 @@ export function useDetailPagination({
       if (previous.fitRows !== rows) commit({ ...previous, fitRows: rows }, "fit");
       return;
     }
-    commit({ ...previous, rows, fitRows: rows, page: anchorPage(previous, rows) }, "fit");
+    // 本作用域的第一次测量：`rows` 还只是服务端兜底的页大小（cookie / 默认 40），
+    // 用户打开的深链接页码（例如 detailPage=2）不能按它当「旧页」去换算中心行，
+    // 否则首屏刚量出真实容量就把页码改掉（实测 2 → 4，还会连发两次整页查询）。
+    // 第一次测量只替换页大小、页码保持不动；之后的窗口缩放才按中心行换算。
+    const firstMeasure = previous.fitRows === null;
+    commit({
+      ...previous,
+      rows,
+      fitRows: rows,
+      page: firstMeasure ? previous.page : anchorPage(previous, rows),
+    }, "fit");
   }, [anchorPage, commit, scopeKey]);
 
   /** 用户手选固定行数。 */
