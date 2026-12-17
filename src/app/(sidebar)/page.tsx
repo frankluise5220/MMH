@@ -780,7 +780,7 @@ export default async function Home({
   // 这不是 URL 筛选，但必须**在服务端就算进查询**：首屏那一页、`共 N 条`、页码
   // 总数都要是范围口径，否则 chip 说「近 3 年」、表头却报全量 4 万多条，进「全部」
   // 还会按全量去拉块 —— 时间轴就等于没掌控住全局。
-  // 有 URL 筛选时不再叠加默认范围（用户明确要看哪一段就看哪一段）。
+  // 有表头筛选时不再叠加默认范围（用户明确要看哪一段就看哪一段）。
   const initialDetailDateRange = (() => {
     if (hasDetailFilters) return null;
     // 用户在时间轴里选过的范围（按视图单独存，见 `detailPaginationPref`）优先：

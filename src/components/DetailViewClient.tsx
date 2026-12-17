@@ -587,7 +587,7 @@ function buildBasicEntryEditPayload(entry: DetailEntry, currentAccountId?: strin
 
 type DetailAccountOption = {
   id: string;
-  /** 账户原始名；URL 上的 tableFilters 可能用它，反查服务端 related id 时要能命中。 */
+  /** 账户原始名；表头筛选的展示值可能是它，反查服务端 related id 时要能命中。 */
   name?: string | null;
   label: string;
   /** 下拉行右侧的补充说明（账户种类/所有人），与表单下拉同源。 */
@@ -1041,13 +1041,15 @@ export function DetailViewClient({
   initialFilters?: Partial<Record<string, string[]>>;
   /**
    * 表头列筛选的初值（**展示值口径**，与漏斗里显示的选项同一套文本）。
-   * 分页模式下它由 URL 恢复，再由 `onTableFiltersChange` 翻译成服务端口径。
+   * 分页模式下由调用方从服务端保存的 `DetailFilterState` 传下来，再由
+   * `onTableFiltersChange` 翻译成服务端口径。
    */
   initialTableFilters?: Partial<Record<string, string[]>>;
   /**
    * 表头列筛选变化，两份口径一起抛：
-   *  - `display` 写进 URL 用来恢复漏斗的勾选态（用户看到的文本）；
-   *  - `server` 写进 URL 给表格查询用（account → accountId、category → categoryId…）。
+   *  - `display` 用来恢复漏斗的勾选态（用户看到的文本）；
+   *  - `server` 给表格查询用（account → accountId、category → categoryId…）。
+   *  两份都由调用方保存并落库（`DetailFilterState`），不写 URL。
    *  导出不继承这两份口径，它有自己的日期区间。
    */
   onTableFiltersChange?: (filters: {
@@ -2641,7 +2643,7 @@ export function DetailViewClient({
   /**
    * 「关联账户」列的展示 label → 账户 id。
    *
-   * 只靠行反查不够：从 URL 恢复筛选时表格只有首屏那一页（几十行），用户勾的账户
+   * 只靠行反查不够：从服务端保存的筛选恢复时表格只有首屏那一页（几十行），用户勾的账户
    * 往往不在这页里，漏斗候选快照也只有「打开漏斗」时才备好。账户清单是全量的，
    * 用它兜底才能把恢复出来的勾选真的下推成服务端条件（否则条件被丢掉，界面看起来
    * 就是「勾了筛选还是全部记录」）。
@@ -2651,8 +2653,8 @@ export function DetailViewClient({
     for (const option of accountOptions) {
       const label = accountDisplayFallback(option.id, null).label;
       if (label) map.set(label, option.id);
-      // `name` 是账户原始名，URL 上的 tableFilters 可能是它（例如从别处带过来的
-      // 深链），不能因为漏斗候选快照还没加载就反查落空、把 filters 整列删掉。
+      // `name` 是账户原始名，历史保存的筛选展示值可能是它（旧链接深链也一样），
+      // 不能因为漏斗候选快照还没加载就反查落空、把 filters 整列删掉。
       for (const alias of [option.name, option.label, option.fullLabel, option.listLabel, option.selectorLabel]) {
         if (alias && !map.has(alias)) map.set(alias, option.id);
       }

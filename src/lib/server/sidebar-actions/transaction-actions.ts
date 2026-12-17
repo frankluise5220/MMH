@@ -260,9 +260,9 @@ function parseMoneyInput(value: FormDataEntryValue | null) {
 }
 
 /**
- * 券 / 包（红包、优惠券）抵扣金额。界面填的「金额」是消费总额，券包是其中被
- * 红包 / 优惠券抵扣的部分；主交易只记实付（总额 − 券包），券包另生成一条 income。
- * 非法值（负数、非数字、大于消费总额）一律按 0 处理，服务端不信任前端。
+ * 券 / 包（红包、优惠券）抵扣金额。界面「金额」格填的是**实付**，券包是独立一栏，
+ * 只用来还原「合计 = 实付 + 券包」；主交易按实付落库，券包另生成一条 income。
+ * 非法值（负数、非数字）一律按 0 处理；合并还款时上限为还款金额（实付 = 还款金额 − 券包）。
  */
 function parseVoucherAmount(rawValue: FormDataEntryValue | null, maxAmountAbs?: number): number {
   const raw = typeof rawValue === "string" ? rawValue.trim() : "";
@@ -1148,7 +1148,7 @@ export async function createTransaction(formData: FormData) {
             account: { id: acc.id, name: acc.name },
             sourceType: CreditCardInstallmentSourceType.transaction,
             sourceEntryId: created.id,
-            // 原金额 = 实际支付（总额 − 券包），与主交易落库金额一致。
+            // 原金额 = 实付（合并还款已扣券包），与主交易落库金额一致。
             originalAmount: paidAmountAbs,
             principalOverrides,
             principal: installmentAmount,
@@ -4383,7 +4383,7 @@ export async function updateTransactionFromDialog(formData: FormData) {
           account: { id: acc.id, name: acc.name },
           sourceType: CreditCardInstallmentSourceType.transaction,
           sourceEntryId: entryId,
-          // 原金额 = 实际支付（总额 − 券包），与主交易落库金额一致。
+          // 原金额 = 实付（合并还款已扣券包），与主交易落库金额一致。
           originalAmount: editPaidAbs,
           principalOverrides: editPrincipalOverrides,
           principal: editInstallmentAmount,

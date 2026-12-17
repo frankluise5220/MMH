@@ -35,6 +35,7 @@
     "build:synology": "node scripts/build-synology-package.cjs",
     "stage:synology": "node scripts/build-synology-package.cjs --stage-only",
     "check:encoding": "node scripts/check-encoding.cjs",
+    "check:guidance": "node scripts/check-guidance-refs.cjs",
     "check:ai": "tsx scripts/verify-ai-failure-classification.ts",
     "check:ai-ledger-parse": "tsx scripts/verify-ai-ledger-parse.ts",
     "check:csv-import": "tsx scripts/verify-csv-import-encoding.ts",
