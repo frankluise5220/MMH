@@ -163,7 +163,7 @@ type BasicDetailPanelProps = {
    */
   initialDateRange?: { from: string; to: string };
   /**
-   * 表头筛选（展示口径）的初值，由 RSC 从 URL 解析后传入。
+   * 表头筛选（展示口径）的初值，由 RSC 从服务端保存的 `DetailFilterState` 读回后传入。
    *
    * 不能只在客户端读 `window.location`：服务端渲染时读不到、首屏没有筛选徽标，客户端
    * 一上来又有，React 会判定 hydration 不一致并重建整棵子树（徽标先闪 `null`、再闪
@@ -439,8 +439,8 @@ function GuideHotspot({
 
 /**
  * 表头列筛选下推服务端时占用的 filter key。
- * 变更时先把这些 key 从 URL 的 `filters` 里清掉再合并新的，避免「取消勾选某列」后
- * 旧条件还留在查询串上继续生效。
+ * 变更时先把这些 key 从上一份服务端条件里清掉再合并新的，避免「取消勾选某列」后
+ * 旧条件还留着继续生效；查找窗 / 收益开关这类非表头条件原样保留。
  */
 const TABLE_FILTER_SERVER_KEYS = [
   "date",
@@ -2193,7 +2193,7 @@ export function BasicDetailPanel({
   }, [accountId, clientPaginationEnabled, detailAll, hasDetailDateRange, initialDateRange, initialEntriesFromClientCache, localEntries, localTotalCount, pageSize, safePage, serverDateRangeKey]);
 
   // 时间轴两端（双滑块的可拖范围）永远取自**全量**数据：不受时间范围本身、也不受
-  // 日期列筛选、URL 筛选影响，否则拖一次区间滑轨就缩到刚选的范围，再也拖不回更早
+  // 日期列筛选、表头筛选影响，否则拖一次区间滑轨就缩到刚选的范围，再也拖不回更早
   // 的日期。分页模式下当前页只有几十行，从 rows 推导出来只有几天，所以任何模式下
   // 都取一次；拿到之前 chip 保持置灰，绝不拿一页的跨度冒充整条时间轴。
   const dateBoundsControllerRef = useRef<AbortController | null>(null);

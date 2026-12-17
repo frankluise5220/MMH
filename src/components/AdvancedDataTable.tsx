@@ -958,7 +958,7 @@ type AdvancedDataTableProps<T> = {
   /**
    * 服务端筛选模式：列筛选不在这里过滤 `rows`（传进来的行已经是服务端筛过的结果），
    * 变更只通过 `onFiltersChange` 上抛，由调用方下推服务端重取；也不读写 localStorage
-   * （筛选状态归调用方 / URL，多个账户共用一个 storage key 会互相污染）。
+   * （筛选状态归调用方持有，例如服务端保存的 `DetailFilterState`；多个账户共用一个 storage key 会互相污染）。
    *
    * 候选值仍按行汇总，只是不再用 `rows`：服务端分页下 `rows` 只有当前一页，
    * 由调用方通过 `filterOptionRows` 把「时间轴范围内的整份记录」送进来，
@@ -970,9 +970,10 @@ type AdvancedDataTableProps<T> = {
   /**
    * 本地筛选模式（`remoteFilters=false`）也把筛选上抛给调用方。
    *
-   * 只影响「是否通知」，不改变过滤行为、不读写 localStorage。用于把筛选外化到 URL 之类
-   * 的单一真源：明细页的「全部」模式由表格本地过滤，但筛选值必须和分页模式共用同一个
-   * URL 口径，否则从「全部」切回分页时真源切回 URL 里的旧条件，用户刚筛的结果会退回。
+   * 只影响「是否通知」，不改变过滤行为、不读写 localStorage。用于把筛选外化到调用方
+   * 持有的单一真源：明细页的「全部」模式由表格本地过滤，但筛选值必须和分页模式共用
+   * 调用方那份 state（分页时落库到 `DetailFilterState`），否则从「全部」切回分页时服务端
+   * 拿不到用户刚筛的条件，结果会静默退回上一次的筛选。
    */
   notifyLocalFiltersChange?: boolean;
   /**
@@ -1415,8 +1416,8 @@ export function AdvancedDataTable<T>({
   const [filters, setFilters] = useState<Partial<Record<string, string[]>>>(() => ({ ...initialFilters }));
   /** hydration 里要用初值兜底，但初值不能进依赖：调用方传内联对象会让 effect 每渲染重跑。 */
   const initialFiltersRef = useRef(initialFilters);
-  // 初值必须跟着最新 props 走：`notifyLocalFiltersChange` 的调用方把 URL 当筛选真源，
-  // 从分页切到「全部」时 effect 才第一次回填，此时要读到**那一刻**的地址栏条件，
+  // 初值必须跟着最新 props 走：`notifyLocalFiltersChange` 的调用方（如明细「全部」模式）
+  // 在切到本地模式时 effect 才第一次回填，此时要读到**那一刻**的调用方筛选条件，
   // 而不是首屏冻结的那份（用户可能是进页面之后才筛的）。
   initialFiltersRef.current = initialFilters;
   /** 已经 hydrate 过的 storage key，保证回填只做一次。 */
@@ -1701,7 +1702,7 @@ export function AdvancedDataTable<T>({
     // columns / filters 传内联对象时本 effect 会每渲染重跑，没有这道门的话
     // 每次渲染都拿初值覆盖 filters：刚点的「全部时间」被瞬间写回，再配上新对象
     // 触发渲染，就是「Maximum update depth exceeded」+ 页面一直闪。
-    // 服务端筛选模式：筛选态由调用方（URL / 查询串）持有，初值已进 useState，
+    // 服务端筛选模式：筛选态由调用方（如服务端保存的 DetailFilterState）持有，初值已进 useState，
     // 不能再到 localStorage 里找 —— 那里存的是上一次本地筛选的旧条件，会莫名
     // 生效到别的账户 / 别的日期范围上。
     if (remoteFilters) {
@@ -1741,11 +1742,11 @@ export function AdvancedDataTable<T>({
       writeJson(filtersStorageKey, {});
     } else {
       /**
-       * `notifyLocalFiltersChange` 的表格把筛选真源放在 URL：localStorage 里存的是
-       * 上一次本地筛选的旧条件（同一 storage key 跨会话复用）。一旦在这里回填，
-       * 它会被当成用户刚选的值上抛并写回 URL —— 用户从分页切「全部记录」时，
-       * 筛选就被换成上次筛过的另一个账户。所以这类表格只认调用方给的初值，
-       * 并把遗留存档清掉，免得以后又被别的路径读到。
+       * `notifyLocalFiltersChange` 的表格把筛选真源交给调用方（如服务端保存的
+       * `DetailFilterState`）：localStorage 里存的是上一次本地筛选的旧条件（同一
+       * storage key 跨会话复用）。一旦在这里回填，它会被当成用户刚选的值上抛并写回
+       * 调用方 —— 用户从分页切「全部记录」时，筛选就被换成上次筛过的另一个账户。
+       * 所以这类表格只认调用方给的初值，并把遗留存档清掉，免得以后又被别的路径读到。
        */
       if (notifyLocalFiltersChange) writeJson(filtersStorageKey, {});
       const storedFilters = notifyLocalFiltersChange
@@ -1754,7 +1755,7 @@ export function AdvancedDataTable<T>({
           readJson<Partial<Record<string, string[]>>>(filtersStorageKey, {}),
           persistedFilterKeys,
         );
-      // 没有任何存档筛选时落回调用方给的初值（默认只看最近 5 年 / URL 上的表头筛选）。
+      // 没有任何存档筛选时落回调用方给的初值（默认只看最近 5 年 / 调用方保存的表头筛选）。
       // 不这样做，这次 hydration 会用空对象把刚注入的默认值直接抹掉，chip 又显示「全部时间」。
       const nextFilters = Object.keys(storedFilters).length === 0
         ? normalizeStoredFilters(initialFiltersRef.current ?? {}, persistedFilterKeys)
