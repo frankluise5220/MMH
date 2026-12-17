@@ -1033,12 +1033,24 @@ function normalRowsToItems(
       type = "expense";
     } else if (creditCardSignedOutflow) {
       type = "expense";
-    } else if (explicitFlowDirection === "in" && rawInferredType !== "transfer") {
+    } else if (explicitFlowDirection === "in" && rawInferredType !== "transfer" && rawInferredType !== "expense") {
+      // 「类型」列写了支出（rawInferredType=expense）的流入是退款/费用冲抵，保持支出，
+      // 不能按流入方向改写成收入。
       type = "income";
     } else if (explicitFlowDirection === "out" && rawInferredType !== "transfer") {
       type = "expense";
     } else if (rawInferredType === "transfer" && !counterAccount && /收入/.test(category)) {
       type = "income";
+    }
+    // 信用卡流入只有还款/资金账户转入（transfer）或退款/费用冲抵（expense + inflow）；
+    // 非补贴券的「收入」流入一律按退款冲减支出，不能记成收入。
+    if (
+      importMode === "credit_card" &&
+      type === "income" &&
+      (explicitFlowDirection === "in" || (!hasExplicitFlow && creditCardSignedInflow)) &&
+      !isCreditCardVoucherLikeText(source)
+    ) {
+      type = "expense";
     }
     const onlyAmountFlow = !hasExplicitFlow && rawAmount > 0
       ? normalizeFlowFields(

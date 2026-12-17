@@ -56,6 +56,7 @@ import {
   pickSameInstitutionDebitCard,
   sameInstitutionDebitCards,
 } from "@/lib/statement/credit-card-repayment-source";
+import { isCreditCardVoucherLikeText } from "@/lib/statement/amount-direction";
 import { uniqueStatementInfoTexts } from "@/lib/statement/preview-meta";
 import { compareCreditCardProfile, type CreditCardProfileMismatch } from "@/lib/statement/credit-card-summary";
 import { systemCategoryLabel } from "@/lib/system-category-labels";
@@ -527,19 +528,81 @@ function isSamePreviewAccountSide(
   return isSameAccountReference(primaryValue, counterValue);
 }
 
+function isCreditCardStatementRow(
+  item: StatementImportPreviewItem,
+  defaultAccountName: string,
+  lookup: PreviewAccountLookup | null,
+  creditCardImport: boolean,
+) {
+  if (creditCardImport) return true;
+  const primaryValue = primaryAccountValue(item, defaultAccountName);
+  const primaryMatched = findPreviewAccount(primaryValue, lookup, item._meta);
+  return primaryMatched?.kind === "bank_credit"
+    || looksLikeCreditCardAccountName(primaryValue)
+    || looksLikeCreditCardAccountName(defaultAccountName);
+}
+
+/**
+ * 信用卡流入只有两种合法去向：
+ *   - 还款 / 资金账户转入 → transfer（由下方转账分支补付款方）
+ *   - 退款 / 费用冲抵 → expense + inflow（冲减原消费，绝不能落成收入）
+ * 还款券/立减券是银行补贴（既有口径），仍按收入保留。
+ * 「类型」列写了支出的行已在解析阶段落成 expense + inflow，这里兜住没写类型的行。
+ */
+function normalizeCreditCardInflowItem(
+  item: StatementImportPreviewItem,
+  defaultAccountName: string,
+  lookup: PreviewAccountLookup | null,
+  creditCardImport: boolean,
+): StatementImportPreviewItem {
+  if (item.type !== "income") return item;
+  if (!isCreditCardStatementRow(item, defaultAccountName, lookup, creditCardImport)) return item;
+  const inflow = Math.abs(Number(item.inflow ?? item.amount ?? 0)) || 0;
+  const outflow = Math.abs(Number(item.outflow ?? 0)) || 0;
+  if (inflow <= 0 || outflow > 0) return item;
+  const text = [item.rawText, item.remark, item.institution, item.category, item.counterparty]
+    .filter(Boolean)
+    .join(" ");
+  if (isCreditCardVoucherLikeText(text)) return item;
+  if (isCreditCardRepaymentText(text)) {
+    const primaryValue = primaryAccountValue(item, defaultAccountName);
+    return {
+      ...item,
+      type: "transfer" as const,
+      amount: inflow || Math.abs(Number(item.amount) || 0),
+      inflow,
+      outflow: undefined,
+      transferDirection: "in" as const,
+      account: primaryValue || undefined,
+      fromAccount: undefined,
+      toAccount: primaryValue || undefined,
+    };
+  }
+  return {
+    ...item,
+    type: "expense" as const,
+    amount: inflow || Math.abs(Number(item.amount) || 0),
+    inflow,
+    outflow: undefined,
+  };
+}
+
 function canonicalizePreviewItemAccounts(
   item: StatementImportPreviewItem,
   defaultAccountName: string,
   lookup: PreviewAccountLookup | null,
   remoteRepaymentSourceId: string = "",
+  creditCardImport: boolean = false,
 ) {
   if (!lookup) return item;
-  if (item.type !== "transfer") {
+  const normalizedItem = normalizeCreditCardInflowItem(item, defaultAccountName, lookup, creditCardImport);
+  if (normalizedItem.type !== "transfer") {
     return {
-      ...item,
-      account: canonicalizePreviewAccountValue(primaryAccountValue(item, defaultAccountName), lookup, item._meta),
+      ...normalizedItem,
+      account: canonicalizePreviewAccountValue(primaryAccountValue(normalizedItem, defaultAccountName), lookup, normalizedItem._meta),
     };
   }
+  item = normalizedItem;
 
   const rawTransferOut = isTransferOut(item);
   const primaryValue = primaryAccountValue(item, defaultAccountName);
@@ -655,9 +718,16 @@ function buildPreviewRows(
   lookup: PreviewAccountLookup | null = null,
   creationOptions: PreviewCreationOptions = { createLiabilityAccounts: false, forceCreateOwnedMoneyAccounts: false },
   remoteRepaymentSourceId: string = "",
+  creditCardImport: boolean = false,
 ): ImportPreviewRow[] {
   return items.map((item, index) => {
-    const itemWithAccounts = canonicalizePreviewItemAccounts(item, defaultAccountName, lookup, remoteRepaymentSourceId);
+    const itemWithAccounts = canonicalizePreviewItemAccounts(
+      item,
+      defaultAccountName,
+      lookup,
+      remoteRepaymentSourceId,
+      creditCardImport,
+    );
     const normalizedItem = normalizeTransferFlow({
       ...itemWithAccounts,
       date: normalizeDateOnlyText(itemWithAccounts.date) || undefined,
@@ -898,6 +968,11 @@ export function StatementImportPreviewDialog({
     repaymentSourceRequest && repaymentSourceSuggestion?.key === repaymentSourceRequest.key
       ? repaymentSourceSuggestion.accountId
       : "";
+  // 从信用卡账户视图发起导入：账单里没写卡号/没匹配上本卡的行也算信用卡流水。
+  const creditCardImport = useMemo(
+    () => Boolean(sourceAccountId && bookAccounts.find((account) => account.id === sourceAccountId)?.kind === "bank_credit"),
+    [bookAccounts, sourceAccountId],
+  );
 
   const creationOptions = useMemo<PreviewCreationOptions>(
     () => ({ createLiabilityAccounts, forceCreateOwnedMoneyAccounts }),
@@ -1009,7 +1084,7 @@ export function StatementImportPreviewDialog({
     builtOptionsRef.current = creationOptions;
     builtSuggestionRef.current = repaymentSourceAccountId;
     if (itemsChanged) {
-      const nextRows = buildPreviewRows(items, defaultAccountName, accountLookup, creationOptions, repaymentSourceAccountId);
+      const nextRows = buildPreviewRows(items, defaultAccountName, accountLookup, creationOptions, repaymentSourceAccountId, creditCardImport);
       builtRowsRef.current = nextRows;
       setRows(nextRows);
       setSelectedKeys(new Set(nextRows.filter((row) => row.ready).map((row) => row.key)));
@@ -1019,7 +1094,7 @@ export function StatementImportPreviewDialog({
       return;
     }
     if (suggestionRebuild) {
-      const nextRows = buildPreviewRows(items, defaultAccountName, accountLookup, creationOptions, repaymentSourceAccountId);
+      const nextRows = buildPreviewRows(items, defaultAccountName, accountLookup, creationOptions, repaymentSourceAccountId, creditCardImport);
       builtRowsRef.current = nextRows;
       setRows(nextRows);
       // 用户可能已经勾过行：只把因为补全付款方而变就绪的行补进选择，不清空其他勾选。
@@ -1049,7 +1124,7 @@ export function StatementImportPreviewDialog({
       }
       return nextSelected;
     });
-  }, [accountLookup, createLiabilityAccounts, creationOptions, defaultAccountName, items, open, repaymentSourceAccountId, settingsBootstrapLoaded]);
+  }, [accountLookup, createLiabilityAccounts, creationOptions, creditCardImport, defaultAccountName, items, open, repaymentSourceAccountId, settingsBootstrapLoaded]);
 
   useEffect(() => {
     if (!open) return;

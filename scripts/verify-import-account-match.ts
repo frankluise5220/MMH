@@ -562,6 +562,26 @@ expectInactive("付斌·农商行·信用卡", "rcb-jd", "停用的泛名卡不�
   }
 }
 
+// 2026-12-17 用户报告：工行流水对手账户「付斌·招行·2758」识别不出来。
+// 同机构（招行）同尾号 2758 同时有借记卡「2758」和投资账户「开放基金2758」，
+// 文本只写了 所有人·机构·尾号（没写卡种）时，按付款账户优先级应落到借记卡。
+{
+  const tailAccounts: Source[] = [
+    { id: "cmb-2758", name: "2758", kind: "bank_debit", Institution: { name: "招商银行", shortName: "招行" }, AccountGroup: { name: "张四" } },
+    { id: "fund-2758", name: "开放基金2758", kind: "investment", Institution: { name: "招商银行", shortName: "招行" }, AccountGroup: { name: "张四" } },
+  ];
+  const tailMatch = createImportAccountMatcher(tailAccounts);
+  const hit = tailMatch("付斌·招行·2758");
+  if (hit.account?.id === "cmb-2758" && hit.ambiguousAccounts.length === 0) {
+    console.log('PASS  "付斌·招行·2758" -> cmb-2758（同尾号投资账户不再造成歧义）');
+  } else {
+    failed += 1;
+    console.error(
+      `FAIL  "付斌·招行·2758" -> ${hit.account?.id ?? `歧义${hit.ambiguousAccounts.length}个`}，期望 cmb-2758`,
+    );
+  }
+}
+
 if (failed > 0) {
   console.error(`\n${failed} 个用例失败`);
   process.exit(1);

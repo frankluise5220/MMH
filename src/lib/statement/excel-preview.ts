@@ -24,6 +24,7 @@ import {
   matchStatementHeaderProfile,
   normalizeSpdbCurrencyCode,
   parseSpdbOriginalAmount,
+  type StatementImportField,
 } from "@/lib/statement/header-catalog";
 import type { CaizhiBalanceAdjustRow } from "@/lib/statement/caizhi-template";
 import { EML_HTML_SHEET_NAME } from "@/lib/statement/eml-sheet-reader";
@@ -247,6 +248,48 @@ function rowText(row: string[]) {
   return row.filter(Boolean).join(" ");
 }
 
+function looksLikeStatementAccountCell(value: string) {
+  const text = value.trim();
+  if (!text) return false;
+  if (/^(?:借|贷|收入|支出|转账|转帐|人民币|CNY|RMB|美元|USD|港币|HKD)$/i.test(text)) return false;
+  if (parseAmount(text) !== null) return false;
+  if (/^\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}/.test(text)) return false;
+  return /\d{4,}/.test(text.replace(/[\s,]/g, "")) || /[·•*]/.test(text);
+}
+
+/**
+ * PDF 转表常把表头丢掉（列名变成 `^`/空、`账户` 列整列为空），但账号列本身还有值。
+ * 只在映射到的「账户」列整列为空时启用：从未被其它字段占用的列里挑出
+ * 「大多数非空值都像账号」且覆盖行数最多的那一列（同分时取取值更少的，账号列会重复）。
+ */
+function detectUnmappedAccountColumn(dataRows: string[][], mappedIndexes: Set<number>) {
+  const columnCount = dataRows.reduce((max, row) => Math.max(max, row.length), 0);
+  let bestIndex = -1;
+  let bestScore = 0;
+  let bestDistinct = Number.POSITIVE_INFINITY;
+  for (let column = 0; column < columnCount; column += 1) {
+    if (mappedIndexes.has(column)) continue;
+    let nonEmpty = 0;
+    let accountLike = 0;
+    const distinct = new Set<string>();
+    for (const row of dataRows) {
+      const value = String(row[column] ?? "").trim();
+      if (!value) continue;
+      nonEmpty += 1;
+      distinct.add(value);
+      if (looksLikeStatementAccountCell(value)) accountLike += 1;
+    }
+    if (nonEmpty < Math.max(1, Math.ceil(dataRows.length * 0.5))) continue;
+    if (accountLike < nonEmpty * 0.8) continue;
+    if (accountLike > bestScore || (accountLike === bestScore && distinct.size < bestDistinct)) {
+      bestIndex = column;
+      bestScore = accountLike;
+      bestDistinct = distinct.size;
+    }
+  }
+  return bestIndex;
+}
+
 export function hasImportableStatementRows(items: StatementExcelPreviewItem[]) {
   return items.some((item) => item.date && Number(item.amount) > 0);
 }
@@ -305,10 +348,8 @@ export function parseStatementTemplateRows(
   const reader = createStatementHeaderReader(headers, fieldHeaders);
   const dateIndex = spdbIndexes?.transactionDate ?? reader.findFieldIndex("transactionDate");
   const typeIndex = reader.findIndex([...fieldHeaders.explicitType, ...fieldHeaders.majorType]);
-  const plainAccountIndex = reader.findFieldIndex("sourceAccount");
+  const sourceAccountColumnIndex = reader.findFieldIndex("sourceAccount");
   const legacyCardIndex = spdbIndexes?.cardLast4 ?? reader.findFieldIndex("creditAccount");
-  const accountIndex = plainAccountIndex >= 0 ? plainAccountIndex : legacyCardIndex;
-  const legacyCardAccountMode = plainAccountIndex < 0 && legacyCardIndex >= 0;
   const counterIndex = reader.findIndex([...fieldHeaders.transferCounterAccount, ...fieldHeaders.repaymentAccount]);
   const outflowIndex = reader.findFieldIndex("outflow");
   const inflowIndex = reader.findFieldIndex("inflow");
@@ -321,6 +362,21 @@ export function parseStatementTemplateRows(
   const currencyIndex = spdbIndexes?.currency ?? -1;
   const originalAmountIndex = spdbIndexes?.originalAmount ?? -1;
   const balanceIndex = reader.findIndex(STATEMENT_BALANCE_HEADER_ALIASES);
+  const mappedFieldIndexes = new Set<number>();
+  for (const field of Object.keys(fieldHeaders) as StatementImportField[]) {
+    const index = reader.findFieldIndex(field);
+    if (index >= 0) mappedFieldIndexes.add(index);
+  }
+  if (balanceIndex >= 0) mappedFieldIndexes.add(balanceIndex);
+  const sourceAccountColumnHasValues = sourceAccountColumnIndex >= 0
+    && dataRows.some((row) => String(row[sourceAccountColumnIndex] ?? "").trim());
+  const plainAccountIndex = sourceAccountColumnIndex >= 0 && sourceAccountColumnHasValues
+    ? sourceAccountColumnIndex
+    : sourceAccountColumnIndex >= 0
+      ? detectUnmappedAccountColumn(dataRows, mappedFieldIndexes)
+      : -1;
+  const accountIndex = plainAccountIndex >= 0 ? plainAccountIndex : legacyCardIndex;
+  const legacyCardAccountMode = plainAccountIndex < 0 && legacyCardIndex >= 0;
   // 微信模板在归一化行末尾追加了原文「交易类型」「交易对方」，其它账单没有这两列（返回 null）。
   const wechatMetaIndexes = wechatMetaHeaderIndexes(headers);
 
@@ -381,12 +437,15 @@ export function parseStatementTemplateRows(
     const category = String(row[categoryIndex] ?? "").trim();
     const institution = cleanStatementCounterparty(String(row[merchantIndex] ?? "").trim());
     const tags = tagsIndex >= 0 ? String(row[tagsIndex] ?? "").trim() : "";
-    const remark = String(row[remarkIndex] ?? "").trim() || tags || rowText(row);
+    // 备注只取「备注」列原文（或标签），不把整行结构化字段拼进来：
+    // 日期/金额/账户/类型/分类都已经在各自字段里，拼进备注只会让导入后的明细变乱。
+    const remarkColumnValue = remarkIndex >= 0 ? String(row[remarkIndex] ?? "").trim() : "";
+    const remark = remarkColumnValue || tags;
     // 无类型列、无流入/流出列的银行流水（招行借记卡即如此）按摘要判断资金性质：
     // 「X转入/X转出」「转账汇款」是本行内部划转，「基金申购/赎回」是投资申赎。
     // 摘要与对手信息分开判定：摘要可能是整行兜底（此时不能裸认「转账」），
     // 对手信息则一律走严格模式——「微信转账」是商户名，不是转账动作。
-    const remarkFromColumn = remarkIndex >= 0 && Boolean(String(row[remarkIndex] ?? "").trim() || tags);
+    const remarkFromColumn = remarkIndex >= 0 && Boolean(remarkColumnValue || tags);
     const remarkFlowType = !typeText && !hasExplicitFlow && !category
       ? inferBankRemarkFlowType(remark, { fromWholeRow: !remarkFromColumn })
         || inferBankRemarkFlowType(institution, { fromWholeRow: true })
@@ -404,9 +463,12 @@ export function parseStatementTemplateRows(
     );
     const isRefund = isExpenseRefundLikeText(sourceText);
     const isSignedInflow = signedDirection === "in";
+    // 「类型」列明确写了「支出」时，流入只能是退款/费用冲抵（支出 + 流入，冲减原消费），
+    // 不能再按流入方向判成收入。信用卡账单的退款行常这样：借贷标志=贷、流入>0、类型=支出。
+    const declaredExpenseType = /^(支出|支出金额|expense|outflow|installment)/.test(typeText);
     // 还款券/立减券是银行补贴：无符号列的普通流水表也要落收入，不能落到支出。
     const isIncome = isCreditCardVoucherLikeText(sourceText)
-      || (!isRefund && (/income|收入|収入/.test(typeText) || isSignedInflow));
+      || (!isRefund && !declaredExpenseType && (/income|收入|収入/.test(typeText) || isSignedInflow));
     const rawCounterAccount = counterIndex >= 0
       ? cleanStatementCounterparty(String(row[counterIndex] ?? "").trim())
       : "";
@@ -491,7 +553,7 @@ export function parseStatementTemplateRows(
       : explicitDirection === "out" ? "expense" : isIncome ? "income" : "expense";
     const accountSideInflow = explicitDirection
       ? explicitDirection === "in"
-      : isIncome || isRefund;
+      : isIncome || isRefund || isSignedInflow;
     // SPDB settlement facts: 交易币种 + 原始交易金额&币种 keep the foreign
     // provenance when the posted amount differs from the original spend.
     const settlementCurrency = currencyIndex >= 0 ? normalizeSpdbCurrencyCode(row[currencyIndex] ?? "") : "";
