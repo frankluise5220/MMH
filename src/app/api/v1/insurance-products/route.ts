@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { FundSubtype, InsuranceAccountingType, InsuranceProductType, InsuranceStatus, Prisma } from "@prisma/client";
+import { InsuranceAccountingType, InsuranceProductType, InsuranceStatus, Prisma } from "@prisma/client";
 
 import { isInsuranceAccount } from "@/lib/account-kind-utils";
 import { getOrCreateInsuranceAccount } from "@/lib/insurance/autoAccount";
@@ -87,30 +87,6 @@ function insurancePremiumPlanProductFilter(productIds: string[]): Prisma.Regular
     AND: [
       insurancePremiumPlanTypeFilter(),
       { OR: insurancePlanMemoFilters(productIds) },
-    ],
-  };
-}
-
-function insurancePremiumEntryFilter(): Prisma.TxRecordWhereInput {
-  return {
-    OR: [
-      { insuranceAction: "premium" },
-      {
-        insuranceAction: null,
-        OR: [{ fundSubtype: FundSubtype.buy }, { fundSubtype: null }],
-      },
-    ],
-  };
-}
-
-function insuranceRefundEntryFilter(): Prisma.TxRecordWhereInput {
-  return {
-    OR: [
-      { insuranceAction: "refund" },
-      {
-        insuranceAction: null,
-        fundSubtype: { in: [FundSubtype.redeem, FundSubtype.switch_out] },
-      },
     ],
   };
 }
@@ -322,7 +298,7 @@ export async function GET(req: NextRequest) {
           where: {
             householdId: hidFilter.householdId ?? undefined,
             insuranceProductId: { in: productIds },
-            action: { in: ["premium", "additional_premium"] },
+            action: { in: ["premium", "renewal", "additional_premium"] },
             deletedAt: null,
           },
           _max: { tradeDate: true },
@@ -836,19 +812,6 @@ export async function PUT(req: NextRequest) {
             householdId,
             source: "insurance",
             insuranceProductId: id,
-            ...insuranceRefundEntryFilter(),
-          },
-          data: {
-            accountId: account.id,
-            accountName: account.name,
-          },
-        });
-        await prisma.txRecord.updateMany({
-          where: {
-            householdId,
-            source: "insurance",
-            insuranceProductId: id,
-            ...insurancePremiumEntryFilter(),
           },
           data: {
             toAccountId: account.id,
@@ -1064,11 +1027,10 @@ export async function PUT(req: NextRequest) {
           householdId,
           source: "insurance",
           insuranceProductId: id,
-          ...insuranceRefundEntryFilter(),
         },
         data: {
-          accountId: account.id,
-          accountName: account.name,
+          toAccountId: account.id,
+          toAccountName: account.name,
         },
       });
       await prisma.txRecord.updateMany({
@@ -1076,11 +1038,11 @@ export async function PUT(req: NextRequest) {
           householdId,
           source: "insurance",
           insuranceProductId: id,
-          ...insurancePremiumEntryFilter(),
+          accountId: existing.accountId,
         },
         data: {
-          toAccountId: account.id,
-          toAccountName: account.name,
+          accountId: account.id,
+          accountName: account.name,
         },
       });
     }

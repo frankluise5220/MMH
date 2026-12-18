@@ -10,7 +10,7 @@ import { formatMoney } from "@/lib/format";
 import { toNumber } from "@/lib/date-utils";
 import { amountToneClass as amountClass } from "@/lib/client/colors";
 import { getInsuranceDisplayTypeLabel, getInsuranceMetricLabel, getInsuranceMetricMode, type InsuranceMetricMode } from "@/lib/insurance/display";
-import { getInsuranceAction, insuranceCashValueDelta, isInsuranceRefund } from "@/lib/insurance/transaction";
+import { getInsuranceAction, insuranceCashValueDelta } from "@/lib/insurance/transaction";
 import { ACCOUNT_LABEL_FIELDS_COOKIE, accountLabelFieldsFromCookieValue } from "@/lib/server/account-label-fields";
 import { getServerT } from "@/lib/server/i18n";
 import { TopEntryLauncher } from "@/components/TopEntryLauncher";
@@ -149,9 +149,15 @@ export default async function InsurancePage() {
     );
     const coverageAmount = Number(product.coverageAmount ?? 0);
     const totalPremium = relatedEntries
-      .filter((entry) => !isInsuranceRefund(entry))
+      .filter((entry) => {
+        const action = getInsuranceAction(entry);
+        return action === "premium" || action === "renewal" || action === "additional_premium";
+      })
       .reduce((sum, entry) => sum + Math.abs(toNumber(entry.amount)), 0);
-    const premiumCount = relatedEntries.filter((entry) => getInsuranceAction(entry) === "premium").length;
+    const premiumCount = relatedEntries.filter((entry) => {
+      const action = getInsuranceAction(entry);
+      return action === "premium" || action === "renewal";
+    }).length;
     const refundCount = relatedEntries.filter((entry) => getInsuranceAction(entry) === "refund").length;
 
     return {
@@ -348,30 +354,41 @@ export default async function InsurancePage() {
                       <tbody>
                         {row.entries.length > 0 ? row.entries.map((entry) => {
                           const action = getInsuranceAction(entry);
-                          const isRefund = action === "refund";
+                          const isCashIn = action === "refund" || action === "dividend" || action === "maturity";
                           const cashLabel =
-                            isRefund
+                            isCashIn
                               ? (entry.toAccountName ?? "-")
                               : (entry.accountName ?? "-");
-                          const amount = isRefund
+                          const amount = isCashIn
                             ? Math.abs(toNumber(entry.amount))
-                            : toNumber(entry.amount);
-                          const displayAmount = isRefund ? amount : -Math.abs(amount);
+                            : -Math.abs(toNumber(entry.amount));
+                          const actionLabel =
+                            action === "refund"
+                              ? t("insuranceShell.entryType.refund")
+                              : action === "dividend"
+                                ? t("insuranceShell.entryType.dividend")
+                                : action === "maturity"
+                                  ? t("insuranceShell.entryType.maturity")
+                                  : action === "renewal"
+                                    ? t("insuranceShell.entryType.renewalPolicy")
+                                    : action === "additional_premium"
+                                      ? t("insuranceShell.entryType.additionalPremium")
+                                      : t("insuranceShell.renewal");
                           return (
                             <tr key={entry.id} className="hover:bg-slate-50">
                               <td className="border-b border-slate-100 px-2 py-2 text-xs text-slate-700 tabular-nums">{entry.date.toISOString().slice(0, 10)}</td>
                               <td className="border-b border-slate-100 px-2 py-2 text-xs text-slate-700">
                                 <span className="inline-flex items-center gap-1">
-                                  {isRefund ? <ArrowUpRight className="h-3 w-3" /> : <ArrowDownLeft className="h-3 w-3" />}
-                                  {isRefund ? t("insuranceShell.entryType.refund") : t("insuranceShell.renewal")}
+                                  {isCashIn ? <ArrowUpRight className="h-3 w-3" /> : <ArrowDownLeft className="h-3 w-3" />}
+                                  {actionLabel}
                                 </span>
                               </td>
                               <td className="border-b border-slate-100 px-2 py-2 text-xs text-slate-600">{cashLabel}</td>
                               <td className="max-w-[280px] truncate border-b border-slate-100 px-2 py-2 text-xs text-slate-600" title={entry.note ?? ""}>
                                 {entry.note || "-"}
                               </td>
-                              <td className={`border-b border-slate-100 px-2 py-2 text-right text-xs font-semibold tabular-nums ${amountClass(displayAmount)}`}>
-                                {formatMoney(displayAmount)}
+                              <td className={`border-b border-slate-100 px-2 py-2 text-right text-xs font-semibold tabular-nums ${amountClass(amount)}`}>
+                                {formatMoney(amount)}
                               </td>
                             </tr>
                           );

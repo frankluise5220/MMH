@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { AccountTypeQuickEdit, type AccountQuickEditValue, type LoanQuickEditValue } from "./AccountTypeQuickEdit";
-import { AdvancedDataTable, ROW_ACTION_BUTTON_BOX_CLASS, type AdvancedDataTableColumn, type AdvancedDataTableSortState } from "./AdvancedDataTable";
+import { AdvancedDataTable, ROW_ACTION_BUTTON_BOX_CLASS, TRANSACTION_DATE_DESC_SORT, type AdvancedDataTableColumn, type AdvancedDataTableSortState } from "./AdvancedDataTable";
 import { DateStepper } from "./DateStepper";
 import { DebitBalanceReconcileButton } from "./DebitBalanceReconcileButton";
 import { useIsMobileDevice } from "./DeviceKindProvider";
@@ -2900,6 +2900,7 @@ function LiabilityEntriesTable({
   return (
     <AdvancedDataTable
       storageKey="mmh_liability_entries_table_v1"
+      defaultSort={TRANSACTION_DATE_DESC_SORT}
       resetKey={`liability-entries:${contextAccountId ?? "all"}`}
       columns={columns}
       rows={displayRows}

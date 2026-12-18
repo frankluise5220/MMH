@@ -10,6 +10,7 @@ import { setEntryModalReconciledReadOnly } from "@/lib/client/entryModalLock";
 import { dispatchFinanceDataChanged } from "@/lib/client/refresh";
 import { recordRecentAccounts } from "@/lib/client/recentAccounts";
 import { useI18n } from "@/lib/i18n";
+import type { InsuranceAction } from "@/lib/insurance/transaction";
 
 export type EditPayload = {
   requestId?: string;
@@ -54,7 +55,7 @@ export type EditPayload = {
   metalUnitPrice?: number | null;
   metalFee?: number | null;
   insuranceProductId?: string | null;
-  insuranceAction?: "premium" | "additional_premium" | "refund";
+  insuranceAction?: InsuranceAction;
   insuranceProductName?: string;
   fundSubtype?: string;
   fundUnits?: number;

@@ -13,6 +13,7 @@ import { useAccountSSFilter } from "./accountSSFilter";
 import { NestedAddModal } from "./EntityCreateForm";
 import { kindLabel } from "@/lib/account-kinds";
 import { useI18n } from "@/lib/i18n";
+import { isInsuranceCashInAction, type InsuranceAction } from "@/lib/insurance/transaction";
 
 type InsuranceEntryEditValue = {
   id: string;
@@ -23,7 +24,7 @@ type InsuranceEntryEditValue = {
   coverageAmount: string;
   paymentTermYears: string;
   note: string;
-  insuranceAction: "premium" | "additional_premium" | "refund";
+  insuranceAction: InsuranceAction;
   insuranceProductId: string;
   insuranceProductName: string;
 };
@@ -118,13 +119,13 @@ export function InsuranceEntryEditModal({
       return;
     }
     if (!currentDraft.cashAccountId) {
-      window.alert(currentDraft.insuranceAction === "refund" ? t("insuranceEntryEdit.alert.selectArrivalAccount") : t("insuranceEntryEdit.alert.selectSourceAccount"));
+      window.alert(isInsuranceCashInAction(currentDraft.insuranceAction) ? t("insuranceEntryEdit.alert.selectArrivalAccount") : t("insuranceEntryEdit.alert.selectSourceAccount"));
       return;
     }
 
     setSaving(true);
     try {
-      const isRefund = currentDraft.insuranceAction === "refund";
+      const isCashIn = isInsuranceCashInAction(currentDraft.insuranceAction);
       const response = await fetch("/api/v1/transactions/detail", {
         method: isCreating ? "POST" : "PUT",
         headers: { "Content-Type": "application/json" },
@@ -132,10 +133,10 @@ export function InsuranceEntryEditModal({
           id: isCreating ? undefined : currentDraft.id,
           type: "investment",
           date: currentDraft.date,
-          fundArrivalDate: isRefund ? (currentDraft.arrivalDate || currentDraft.date) : undefined,
+          fundArrivalDate: isCashIn ? (currentDraft.arrivalDate || currentDraft.date) : undefined,
           amount: amountValue,
           cashAccountId: currentDraft.cashAccountId,
-          fundSubtype: isRefund ? "redeem" : "buy",
+          fundSubtype: isCashIn ? "redeem" : "buy",
           fundProductType: null,
           source: "insurance",
           insuranceAction: currentDraft.insuranceAction,
@@ -179,14 +180,26 @@ export function InsuranceEntryEditModal({
       ? isCreating ? t("insuranceEntryEdit.title.addPremium") : t("insuranceEntryEdit.title.editPremium")
       : draft.insuranceAction === "refund"
         ? isCreating ? t("insuranceEntryEdit.title.addRefund") : t("insuranceEntryEdit.title.editRefund")
-        : isCreating ? t("insuranceEntryEdit.title.addRenewal") : t("insuranceEntryEdit.title.editRenewal");
+        : draft.insuranceAction === "dividend"
+          ? isCreating ? t("insuranceEntryEdit.title.addDividend") : t("insuranceEntryEdit.title.editDividend")
+          : draft.insuranceAction === "maturity"
+            ? isCreating ? t("insuranceEntryEdit.title.addMaturity") : t("insuranceEntryEdit.title.editMaturity")
+            : draft.insuranceAction === "renewal"
+              ? isCreating ? t("insuranceEntryEdit.title.addRenewalPolicy") : t("insuranceEntryEdit.title.editRenewalPolicy")
+              : isCreating ? t("insuranceEntryEdit.title.addRenewal") : t("insuranceEntryEdit.title.editRenewal");
   const amountLabel =
     draft.insuranceAction === "additional_premium"
       ? t("insuranceEntryEdit.amount.additional")
       : draft.insuranceAction === "refund"
         ? t("insuranceEntryEdit.amount.refund")
-        : t("insuranceEntryEdit.amount.premium");
-  const isRefund = draft.insuranceAction === "refund";
+        : draft.insuranceAction === "dividend"
+          ? t("insuranceEntryEdit.amount.dividend")
+          : draft.insuranceAction === "maturity"
+            ? t("insuranceEntryEdit.amount.maturity")
+            : draft.insuranceAction === "renewal"
+              ? t("insuranceEntryEdit.amount.renewalPolicy")
+              : t("insuranceEntryEdit.amount.premium");
+  const isCashIn = isInsuranceCashInAction(draft.insuranceAction);
 
   if (nestedEntityType === "cash-account" && typeof document !== "undefined") {
     return createPortal(
@@ -239,7 +252,7 @@ export function InsuranceEntryEditModal({
             </div>
 
             {/* Date */}
-            {isRefund ? (
+            {isCashIn ? (
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div className="space-y-1">
                   <div className="form-label">{t("detail.column.date")}</div>
@@ -278,7 +291,7 @@ export function InsuranceEntryEditModal({
 
             {/* Cash source */}
             <div className="space-y-1">
-              <div className="form-label">{isRefund ? t("insuranceEntryEdit.arrivalAccount") : t("insuranceEntryEdit.sourceAccount")}</div>
+              <div className="form-label">{isCashIn ? t("insuranceEntryEdit.arrivalAccount") : t("insuranceEntryEdit.sourceAccount")}</div>
               <SmartSelect
                 mode="single"
                 value={draft.cashAccountId}
@@ -298,7 +311,7 @@ export function InsuranceEntryEditModal({
               />
             </div>
 
-            {!isRefund ? (
+            {!isCashIn ? (
               <div className="space-y-1">
                 <div className="form-label">{amountLabel}</div>
                 <CalcInput

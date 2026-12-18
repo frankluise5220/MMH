@@ -863,7 +863,9 @@ function parseBankOfCommunicationsCreditCardStatement(text: string): ParsedItem[
     const amountRaw = cells[headerIndexes.postingAmount] || cells[headerIndexes.transactionAmount] || "";
 
     if (!date || !description || amount === null || amount === 0) continue;
-    if (isStatementSummaryText(description)) continue;
+    // 交行还款行的说明常写「自动还款成功 ( 到期还款日还款 )」，含「到期还款日」字样，
+    // 但它是交易表的真实交易行（有日期/卡号/金额），不是账单摘要行，不能按摘要文案过滤。
+    if (isStatementSummaryText(description) && !isCreditCardRepaymentLike(description)) continue;
 
     const absAmount = Math.abs(amount);
     const { counterparty, category, institution } = aliasMatch(description);

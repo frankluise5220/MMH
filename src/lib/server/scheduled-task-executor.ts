@@ -169,7 +169,7 @@ export async function executeNonFundScheduledTaskPlan(params: {
           // fundSubtype 为 null（导入/早期数据），去重会把它们当成「不存在」→
           // 计划的执行日撞上这些日期时会**重复生成**（「每年执行 2 次」的成因）。
           // 注意：不能用 `fundSubtype: { not: "redeem" }` 之类替代 —— 该字段与保单无关。
-          insuranceAction: { in: ["premium", "additional_premium"] },
+          insuranceAction: { in: ["premium", "renewal", "additional_premium"] },
         }
       : {
           householdId,
@@ -241,6 +241,38 @@ export async function executeNonFundScheduledTaskPlan(params: {
     : null;
   if (task.type === "insurance_premium" && !task.insuranceProductId) throw new Error("计划缺少保险产品");
   if (task.type === "insurance_premium" && !insuranceProduct) throw new Error("保险产品不存在");
+  if (
+    task.type === "insurance_premium" &&
+    insuranceProduct &&
+    ["matured", "surrendered", "lapsed"].includes(String(insuranceProduct.status ?? ""))
+  ) {
+    await prisma.regularInvestPlan.update({
+      where: { id: plan.id },
+      data: { status: RegularInvestStatus.stopped },
+    }).catch(() => {});
+    return {
+      ok: true,
+      taskType: task.type,
+      generatedCount: 0,
+      skipped: true,
+      message: "保单已满期/退保/失效，停止生成缴费记录",
+      date: null,
+      executedRuns: plan.executedRuns,
+      completed: false,
+      stats: {
+        executedCount: aliveExistingRecords.length,
+        executedAmount: aliveExistingRecords.length * amountNum,
+        confirmedCount: 0,
+        confirmedAmount: 0,
+        plan: {
+          executedRuns: plan.executedRuns,
+          lastRunDate: plan.lastRunDate?.toISOString() ?? null,
+          nextRunDate: plan.nextRunDate?.toISOString() ?? null,
+          status: RegularInvestStatus.stopped,
+        },
+      },
+    };
+  }
 
   const finalLastRunDate = datesToProcess[datesToProcess.length - 1]!;
   const finalExecutedRuns = plan.executedRuns + datesToProcess.length;

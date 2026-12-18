@@ -95,7 +95,7 @@ import { systemCategoryLabel } from "@/lib/system-category-labels";
 import { repoCategoryLabel } from "@/lib/bond-entry-display";
 import { compareCategoryOrder, sortCategorySources } from "@/components/categorySmartSelect";
 import { computeInsuranceAccountDisplayBalances } from "@/lib/insurance/balance";
-import { insuranceCashValueDelta } from "@/lib/insurance/transaction";
+import { getInsuranceAction, insuranceCashValueDelta, isInsuranceCashInAction } from "@/lib/insurance/transaction";
 import { loadCommonData, loadSelectedAccount, loadEntriesForAccount, loadEntriesPageForAccount, loadInvestAccountData, loadInvestBalances, loadFixedAssetPositionDisplay, loadFixedAssetTransactionEntries } from "@/lib/server/cached-data";
 import { locateDetailEntryPage } from "@/lib/server/detail-page-query";
 import { parseDetailDateRange } from "@/lib/server/detail-query-filters";
@@ -2628,21 +2628,37 @@ export default async function Home({
     view === "insurance"
       ? (await loadInsuranceTransactionDetailLike({ householdId, accountId: accountId ?? "" }))
           .map((entry) => {
-            const insuranceSubtype = String(entry.fundSubtype ?? "");
-            const isRedeemEntry = insuranceSubtype === "redeem" || insuranceSubtype === "switch_out";
-            const cashAccountId = isRedeemEntry ? (entry.toAccountId ?? null) : (entry.accountId ?? null);
-            const cashAccountFallbackName = isRedeemEntry ? (entry.toAccountName ?? "") : (entry.accountName ?? "");
+            const insuranceAction = getInsuranceAction({
+              source: "insurance",
+              insuranceAction: (entry as { insuranceAction?: string | null }).insuranceAction ?? null,
+              fundSubtype: entry.fundSubtype ?? null,
+            });
+            const isCashInEntry = isInsuranceCashInAction(insuranceAction);
+            const cashAccountId = isCashInEntry ? (entry.toAccountId ?? null) : (entry.accountId ?? null);
+            const cashAccountFallbackName = isCashInEntry ? (entry.toAccountName ?? "") : (entry.accountName ?? "");
             const { label: cashAccountLabel, title: cashAccountTitle } = resolveAccountTableLabel(
               cashAccountId,
               cashAccountFallbackName,
               accountTableLabelLookup,
             );
-            const amount = isRedeemEntry ? Math.abs(toNumber(entry.amount)) : -Math.abs(toNumber(entry.amount));
+            const amount = isCashInEntry ? Math.abs(toNumber(entry.amount)) : -Math.abs(toNumber(entry.amount));
             const entryDate = toYmdOrNull(entry.date) ?? "";
+            const typeLabel =
+              insuranceAction === "refund"
+                ? t("insuranceShell.entryType.refund")
+                : insuranceAction === "dividend"
+                  ? t("insuranceShell.entryType.dividend")
+                  : insuranceAction === "maturity"
+                    ? t("insuranceShell.entryType.maturity")
+                    : insuranceAction === "renewal"
+                      ? t("insuranceShell.entryType.renewalPolicy")
+                      : insuranceAction === "additional_premium"
+                        ? t("insuranceShell.entryType.additionalPremium")
+                        : t("insuranceShell.renewal");
             return {
               id: entry.id,
               date: entryDate,
-              typeLabel: isRedeemEntry ? t("fund.subtype.redeem") : t("insuranceShell.entryType.premium"),
+              typeLabel,
               productName: entry.fundName ?? "",
               cashAccountLabel,
               cashAccountTitle,
@@ -2660,9 +2676,10 @@ export default async function Home({
                 date: entryDate,
                 amount: Math.abs(toNumber(entry.amount)),
                 note: entry.note ?? "",
-                accountId: isRedeemEntry ? (entry.accountId ?? "") : (entry.toAccountId ?? ""),
-                cashAccountId: isRedeemEntry ? (entry.toAccountId ?? "") : (entry.accountId ?? ""),
+                accountId: isCashInEntry ? (entry.accountId ?? "") : (entry.toAccountId ?? ""),
+                cashAccountId: isCashInEntry ? (entry.toAccountId ?? "") : (entry.accountId ?? ""),
                 insuranceProductId: (entry as { insuranceProductId?: string | null }).insuranceProductId ?? null,
+                insuranceAction,
                 fundName: entry.fundName ?? undefined,
                 fundProductType: entry.fundProductType ?? undefined,
                 fundSubtype: entry.fundSubtype ?? undefined,
@@ -2682,6 +2699,7 @@ export default async function Home({
           const metricMode = getInsuranceMetricMode(product.productType, product.accountingType, product.cashValueEnabled);
           const balance = relatedEntries.reduce((sum, entry) => sum + insuranceCashValueDelta({
             amount: entry.amount,
+            insuranceAction: entry.edit?.insuranceAction,
             fundSubtype: entry.edit?.fundSubtype,
             source: "insurance",
           }), 0);
@@ -3272,6 +3290,7 @@ export default async function Home({
                   导航用的默认入口），不是用户说的胶囊菜单；改菜单结构优先改这里的
                   actions 数组，两处都要改时保持同构。 */}
               <UnifiedEntryLauncher
+                hideDefaultActionInMenu={isInsuranceView}
                 defaultAction={
                   isDepositView
                     ? "deposit"

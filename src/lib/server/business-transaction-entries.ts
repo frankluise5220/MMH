@@ -85,7 +85,7 @@ export async function loadInsuranceTransactionDetailLike(params: {
 
   return rows.map((row) => {
     const action = row.action || "premium";
-    const isRefund = action === "refund";
+    const isCashIn = action === "refund" || action === "dividend" || action === "maturity";
     const amount = Math.abs(toNumber(row.amount));
     const cashAccountName = row.CashAccount?.name ?? "";
     const businessAccountName = row.Account?.name ?? "";
@@ -97,16 +97,16 @@ export async function loadInsuranceTransactionDetailLike(params: {
       postedAt: ymd(row.postedAt),
       createdAt: iso(row.createdAt),
       fundArrivalDate: ymd(row.arrivalDate),
-      amount: isRefund ? amount : -amount,
+      amount: isCashIn ? amount : -amount,
       type: "investment",
       source: "insurance",
-      accountId: isRefund ? row.accountId : row.cashAccountId,
-      accountName: isRefund ? businessAccountName : cashAccountName,
-      accountInstitutionName: isRefund ? row.Account.Institution?.shortName ?? row.Account.Institution?.name ?? "" : row.CashAccount?.Institution?.shortName ?? row.CashAccount?.Institution?.name ?? "",
-      toAccountId: isRefund ? row.cashAccountId : row.accountId,
-      toAccountName: isRefund ? cashAccountName : businessAccountName,
-      toAccountInstitutionName: isRefund ? row.CashAccount?.Institution?.shortName ?? row.CashAccount?.Institution?.name ?? "" : row.Account.Institution?.shortName ?? row.Account.Institution?.name ?? "",
-      fundSubtype: isRefund ? FundSubtype.redeem : FundSubtype.buy,
+      accountId: isCashIn ? row.accountId : row.cashAccountId,
+      accountName: isCashIn ? businessAccountName : cashAccountName,
+      accountInstitutionName: isCashIn ? row.Account.Institution?.shortName ?? row.Account.Institution?.name ?? "" : row.CashAccount?.Institution?.shortName ?? row.CashAccount?.Institution?.name ?? "",
+      toAccountId: isCashIn ? row.cashAccountId : row.accountId,
+      toAccountName: isCashIn ? cashAccountName : businessAccountName,
+      toAccountInstitutionName: isCashIn ? row.CashAccount?.Institution?.shortName ?? row.CashAccount?.Institution?.name ?? "" : row.Account.Institution?.shortName ?? row.Account.Institution?.name ?? "",
+      fundSubtype: isCashIn ? FundSubtype.redeem : FundSubtype.buy,
       fundProductType: null,
       fundName: row.InsuranceProduct?.name ?? "",
       insuranceProductName: row.InsuranceProduct?.name ?? "",

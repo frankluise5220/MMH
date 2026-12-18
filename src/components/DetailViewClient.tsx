@@ -10,7 +10,7 @@ import { formatCurrencyMoney } from "@/lib/format";
 import { getColorSchemeFromCookie, pnlColor } from "@/lib/client/colors";
 import { getInsuranceDetailCategoryName, getInsuranceDetailNote } from "@/lib/insurance/detail-display";
 import { dispatchEntryEdit, EntryRowActions, type EditPayload } from "./EntryRowActions";
-import { AdvancedDataTable, AdvancedDataTableSelectionBadge, ROW_ACTION_BUTTON_BOX_CLASS, type AdvancedDataTableColumn, type AdvancedDataTableDropPosition } from "./AdvancedDataTable";
+import { AdvancedDataTable, AdvancedDataTableSelectionBadge, ROW_ACTION_BUTTON_BOX_CLASS, TRANSACTION_DATE_DESC_SORT, type AdvancedDataTableColumn, type AdvancedDataTableDropPosition, type AdvancedDataTableSortState } from "./AdvancedDataTable";
 import { BusinessLinkActionButton } from "./BusinessLinkActionButton";
 import { TABLE_HINT_MAX_SHOWS, useHint } from "./HintLayer";
 import { EntryAttachmentWindow } from "./EntryAttachmentWindow";
@@ -940,6 +940,7 @@ export function DetailViewClient({
   reorderAccountIds,
   billFlowAccountIds,
   sortable = true,
+  defaultSort = TRANSACTION_DATE_DESC_SORT,
   onDisplayRowsChange,
   onRowsFitChange,
   onPageStep,
@@ -1008,6 +1009,8 @@ export function DetailViewClient({
    */
   billFlowAccountIds?: string[];
   sortable?: boolean;
+  /** 数据默认口径（不显示排序标识）；信用卡交易明细默认按日期倒序。 */
+  defaultSort?: AdvancedDataTableSortState | null;
   onDisplayRowsChange?: (rows: DetailEntry[]) => void;
   onRowsFitChange?: (rows: number) => void;
   /** 键盘 PageUp / PageDown 的翻页入口（页码由 BasicDetailPanel 的 pager 持有）。 */
@@ -1734,7 +1737,15 @@ export function DetailViewClient({
             wealthProductId: e.wealthProductId ?? null,
             depositProductId: e.depositProductId ?? null,
             insuranceProductId: e.insuranceProductId ?? null,
-            insuranceAction: e.insuranceAction === "premium" || e.insuranceAction === "additional_premium" || e.insuranceAction === "refund" ? e.insuranceAction : undefined,
+            insuranceAction:
+              e.insuranceAction === "premium" ||
+              e.insuranceAction === "renewal" ||
+              e.insuranceAction === "additional_premium" ||
+              e.insuranceAction === "refund" ||
+              e.insuranceAction === "dividend" ||
+              e.insuranceAction === "maturity"
+                ? e.insuranceAction
+                : undefined,
             insuranceProductName: e.insuranceProductName ?? undefined,
             fundUnits: e.fundUnits != null ? toNumber(e.fundUnits) : undefined,
             fundNav: e.fundNav != null ? toNumber(e.fundNav) : undefined,
@@ -1772,9 +1783,13 @@ export function DetailViewClient({
             metalFee: e.metalFee ?? null,
             fundSubtype: e.fundSubtype ?? (isRedeemEditEntry ? "redeem" : undefined),
             source: e.source,
-            accountId: e.accountId ?? undefined,
+            accountId: e.source === "insurance" ? (e.toAccountId ?? undefined) : (e.accountId ?? undefined),
             toAccountId: e.toAccountId ?? undefined,
-            cashAccountId: (isRedeemEditEntry ? e.toAccountId : e.accountId) ?? undefined,
+            // 保险 TxRecord 口径固定为 accountId = 资金账户、toAccountId = 保险账户，
+            // 不能按基金赎回方向（redeem 时 toAccountId 才是资金账户）去推。
+            cashAccountId: (e.source === "insurance"
+              ? e.accountId
+              : (isRedeemEditEntry ? e.toAccountId : e.accountId)) ?? undefined,
             toAccountName: e.toAccountName ?? undefined,
             fundArrivalDate: e.fundArrivalDate?.slice(0, 10),
             fundSourceEntryId: e.fundSourceEntryId ?? null,
@@ -3080,6 +3095,7 @@ export function DetailViewClient({
       /* 徽标由 customToolbarLeft 钉在批量按钮右侧，ADT 只补筛选胶囊。 */
       showSelectionBadgeInCustomToolbar={false}
       sortable={sortable}
+      defaultSort={defaultSort}
       sortRows={(rows, currentSort) => {
         // The date column sorts by the canonical detail comparator so the whole
         // list mirrors with the direction: asc = day asc AND within-day asc

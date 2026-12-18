@@ -267,6 +267,10 @@ export type AdvancedDataTableSortLevel = { key: string; direction: "asc" | "desc
 export type AdvancedDataTableSortState = AdvancedDataTableSortLevel & {
   secondary?: AdvancedDataTableSortLevel;
 };
+/** 交易记录表的默认口径：按日期倒序，但不进入手工排序态（表头不标蓝、不出位次徽标）。 */
+export const TRANSACTION_DATE_DESC_SORT: AdvancedDataTableSortState = { key: "date", direction: "desc" };
+/** 同上，交易日期列 key 为 tradeDate 的表（股票 / 场外基金等）。 */
+export const TRANSACTION_TRADE_DATE_DESC_SORT: AdvancedDataTableSortState = { key: "tradeDate", direction: "desc" };
 type AdvancedDataTableRowDropTarget<T> = {
   row: T;
   index: number;
@@ -867,6 +871,11 @@ type AdvancedDataTableProps<T> = {
   // 表格默认永远是「无排序」状态：表头不着色、不翻转，行序就是调用方传入的顺序。
   // 排序只能由用户点表头产生（并落盘记住），不要再提供「初始排序 / 默认排序」之类的入口。
   sortable?: boolean;
+  /**
+   * 数据默认口径（不显示排序标识）：未点表头时按它排序，表头不着色、不出位次徽标；
+   * 存档里与它完全相同的排序也视为「默认态」，不显示标识（如信用卡交易明细默认按日期倒序）。
+   */
+  defaultSort?: AdvancedDataTableSortState | null;
   filterRows?: (
     rows: T[],
     filters: Partial<Record<string, string[]>>,
@@ -1317,6 +1326,7 @@ export function AdvancedDataTable<T>({
   showSelectionBadgeInCustomToolbar = true,
   showColumnVisibilityButton = true,
   sortable = true,
+  defaultSort,
   filterRows,
   sortRows,
   rowSortGroupKey,
@@ -1776,17 +1786,19 @@ export function AdvancedDataTable<T>({
       } else {
         // 默认态永远是无排序：只有用户点过表头（落盘记录）才回填排序。
         const storedSort = readJson<AdvancedDataTableSortState | null | undefined>(sortStorageKey, undefined);
-        const nextSort = normalizeStoredSortState(
+        const normalizedSort = normalizeStoredSortState(
           storedSort === undefined ? null : storedSort,
           sortableColumnKeys,
         );
+        // 存档里就是默认口径（如信用卡明细的日期倒序）时按无排序态处理：行序照旧，表头不标蓝、不出「1」。
+        const nextSort = defaultSort && sameSortState(normalizedSort, defaultSort) ? null : normalizedSort;
         // 同值短路：setState 新对象会造成"新引用 → 重渲染 → effect 再跑"的无限循环（Maximum update depth）。
         setSortState((prev) => (sameSortState(prev, nextSort) ? prev : nextSort));
       }
     }
     setActiveFilterColumn(null);
     tableDisplayStateHydratedRef.current = true;
-  }, [filters, filtersStorageKey, notifyLocalFiltersChange, persistedFilterKeys, remoteFilters, resetDisplayStateOnMount, sortable, sortStorageKey, sortableColumnKeys]);
+  }, [defaultSort, filters, filtersStorageKey, notifyLocalFiltersChange, persistedFilterKeys, remoteFilters, resetDisplayStateOnMount, sortable, sortStorageKey, sortableColumnKeys]);
 
   useEffect(() => {
     if (!tableDisplayStateHydratedRef.current) return;
@@ -2268,10 +2280,11 @@ export function AdvancedDataTable<T>({
   }, [dateRangeColumnKey, filterRows, filters, remoteFilters, rows, rowsInDateRange, showFilters, tableColumns]);
 
   const orderedRows = useMemo(() => {
-    if (!sortable || !sortState) return filteredRows;
+    const activeSort = sortState ?? defaultSort ?? null;
+    if (!sortable || !activeSort) return filteredRows;
     // 双重排序：主键 + 次级键。此时每一级都读 sortValueCoarse（若该列提供）——
     // 日期列借它只取「日期」，从而让次级列决定同一天内的先后。单列排序不受影响。
-    const dual = !!sortState.secondary;
+    const dual = !!activeSort.secondary;
     // 比较单个级别，返回 -1 / 0 / 1；0 表示这一级相等，交给下一级（或原始行序）决出。
     // 空值恒沉底，与单列排序一致，且不受升/降方向影响。
     const compareLevel = (a: T, b: T, key: string, direction: "asc" | "desc"): number => {
@@ -2294,10 +2307,10 @@ export function AdvancedDataTable<T>({
     const sortByColumns = (source: T[]): T[] => source
       .map((row, index) => ({ row, index }))
       .sort((a, b) => {
-        const primary = compareLevel(a.row, b.row, sortState.key, sortState.direction);
+        const primary = compareLevel(a.row, b.row, activeSort.key, activeSort.direction);
         if (primary !== 0) return primary;
-        if (sortState.secondary) {
-          const secondary = compareLevel(a.row, b.row, sortState.secondary.key, sortState.secondary.direction);
+        if (activeSort.secondary) {
+          const secondary = compareLevel(a.row, b.row, activeSort.secondary.key, activeSort.secondary.direction);
           if (secondary !== 0) return secondary;
         }
         return a.index - b.index;
@@ -2308,7 +2321,7 @@ export function AdvancedDataTable<T>({
       // 单列排序：调用方可用 sortRows 完全接管（如明细日期列的规范比较器）。
       // 双重排序时必须走通用比较器：自定义比较器往往给出全序、没有相等项，
       // 次级键根本没有机会生效；也需要 sortValueCoarse 的「日期-only」口径。
-      const customRows = sortRows(filteredRows, sortState, tableColumns);
+      const customRows = sortRows(filteredRows, activeSort, tableColumns);
       sortedRows = customRows ?? sortByColumns(filteredRows);
     } else {
       sortedRows = sortByColumns(filteredRows);
@@ -2337,7 +2350,7 @@ export function AdvancedDataTable<T>({
       result.push(...(groups.get(key) ?? [row]));
     }
     return result;
-  }, [filteredRows, rowSortGroupKey, sortRows, sortState, sortable, tableColumns]);
+  }, [defaultSort, filteredRows, rowSortGroupKey, sortRows, sortState, sortable, tableColumns]);
   const orderedRowsRef = useRef(orderedRows);
   useEffect(() => {
     const changed = orderedRowsRef.current !== orderedRows;

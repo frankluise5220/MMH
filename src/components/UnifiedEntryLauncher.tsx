@@ -7,6 +7,7 @@ import { useI18n } from "@/lib/i18n";
 import { MMH_BASE_PATH, withBasePath } from "@/lib/base-path";
 import { openMetalExtract } from "@/lib/client/metal-extract-event";
 import { selectedStockForAccount } from "@/lib/client/stock-selection";
+import { selectedInsurancePolicyForAccount } from "@/lib/client/insurance-selection";
 import { getLiabilitySelectionSnapshot } from "@/lib/client/liability-selection";
 import type { LoanTypeValue } from "@/lib/loan-type";
 
@@ -481,17 +482,22 @@ function dispatchEntryAction(
         }),
       );
       return;
-    case "insurance":
+    case "insurance": {
+      const insuranceAccountId =
+        context?.defaultInsuranceAccountId ?? context?.defaultAccountId ?? "";
+      const pickedPolicy = selectedInsurancePolicyForAccount(insuranceAccountId);
       window.dispatchEvent(
         new CustomEvent("mmh:insurance:create", {
           detail: {
             requestId,
             defaultCashAccountId: context?.defaultCashAccountId ?? context?.defaultAccountId ?? "",
-            defaultInsuranceAccountId: context?.defaultInsuranceAccountId ?? context?.defaultAccountId ?? "",
+            defaultInsuranceAccountId: insuranceAccountId,
+            defaultInsuranceProductId: pickedPolicy?.productId ?? undefined,
           },
         }),
       );
       return;
+    }
     case "settlement": {
       // 往来款视图本地切换后 RSC props 停在旧行，快照存在时以快照为准。
       const liabSelection = getLiabilitySelectionSnapshot();

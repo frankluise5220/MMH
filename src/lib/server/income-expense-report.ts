@@ -623,7 +623,11 @@ export async function getIncomeExpenseReport(
       (record.type === TransactionType.investment && !isInsurance)
     ) return [];
     const insuranceType: ReportCategoryType =
-      record.insuranceAction === "refund" || record.fundSubtype === "redeem" || record.fundSubtype === "switch_out"
+      record.insuranceAction === "refund" ||
+      record.insuranceAction === "dividend" ||
+      record.insuranceAction === "maturity" ||
+      record.fundSubtype === "redeem" ||
+      record.fundSubtype === "switch_out"
         ? "income"
         : "expense";
     const type: ReportCategoryType = isInsurance
