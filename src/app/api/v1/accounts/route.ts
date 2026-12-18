@@ -14,6 +14,7 @@ import { normalizeFundUnitsDecimals } from "@/lib/fund/unit-precision";
 import { resolveTradingCalendarForAccount } from "@/lib/fund/trading-calendar";
 import { ACCOUNT_PRODUCT_TYPES_ACCEPTED, supportsCostBasisMethod } from "@/lib/investment-config";
 import {
+  getCreditBillAccountIds,
   getCreditCardInstitutionDefaults,
   normalizeAccountCardRole,
   normalizeCreditBillMode,
@@ -71,9 +72,17 @@ import { normalizeLoanType } from "@/lib/loan-type";
 import { getHouseholdBaseCurrency } from "@/lib/server/fx-rates";
 import {
   ensureInitialCreditCardBillingDayRules,
+  loadCreditCardBillingRuleState,
   recordCreditCardBillingDayChange,
+  seedCreditCardRepaymentIntoRules,
   syncCreditCardBillingDaysFromRules,
 } from "@/lib/server/credit-card-billing-day-rules";
+import {
+  ensureInitialCreditCardCreditLimitRule,
+  normalizeCreditLimitAmount,
+  recordCreditCardCreditLimitChange,
+  syncCreditCardCreditLimitsFromRules,
+} from "@/lib/server/credit-card-credit-limit-rules";
 
 export const runtime = "nodejs";
 
@@ -276,7 +285,7 @@ export async function POST(req: NextRequest) {
         {
           ok: false,
           code: "ACCOUNT_HIERARCHY_KIND_NOT_ALLOWED",
-          error: "Only cash, debit card, e-wallet and credit card accounts can have a parent account",
+          error: "Only cash, debit card and e-wallet accounts can have a parent account",
         },
         { status: 400 },
       );
@@ -358,7 +367,7 @@ export async function POST(req: NextRequest) {
           {
             ok: false,
             code: "ACCOUNT_PARENT_KIND_NOT_ALLOWED",
-            error: "Only cash, debit card, e-wallet and credit card accounts can be parents",
+            error: "Only cash, debit card and e-wallet accounts can be parents",
           },
           { status: 400 },
         );
@@ -603,6 +612,12 @@ export async function POST(req: NextRequest) {
         await ensureInitialCreditCardBillingDayRules(tx, {
           accountIds: [createdAccount.id],
           billingDay: createdAccount.billingDay,
+          repaymentDay: createdAccount.repaymentDay,
+          repaymentOffsetDays: createdAccount.repaymentOffsetDays,
+        });
+        await ensureInitialCreditCardCreditLimitRule(tx, {
+          accountIds: [createdAccount.id],
+          creditLimit: createdAccount.creditLimit == null ? null : Number(createdAccount.creditLimit),
         });
       }
 
@@ -630,40 +645,90 @@ export async function POST(req: NextRequest) {
         .catch(logger.catchLog("recompute parent balance after account create failed", "accounts/route.ts"));
     }
     if (isCreditLike) {
+      // 只同步新卡所属的账单组（独立账单=新卡自己）：同机构其他独立卡各有各的账单周期。
+      const billAccountIds = await getCreditBillAccountIds(prisma, account);
       await syncCreditCardInstitutionSettings(prisma, {
         householdId,
-        institutionId: account.institutionId,
-        groupId: account.groupId,
+        accountIds: billAccountIds,
         repaymentDay: account.repaymentDay,
         repaymentOffsetDays: account.repaymentOffsetDays,
         creditBillMode: account.creditBillMode,
         cardRole: account.cardRole,
         billingDayTxPeriod: account.billingDayTxPeriod,
       });
-      const institutionCards = account.institutionId
-        ? await prisma.account.findMany({
-            where: { householdId, institutionId: account.institutionId, groupId: account.groupId, kind: "bank_credit" },
-            select: { id: true },
-          })
-        : [{ id: account.id }];
-      const institutionCardIds = institutionCards.map((item) => item.id);
+      const billCards = await prisma.account.findMany({
+        where: { id: { in: billAccountIds }, householdId, kind: "bank_credit" },
+        select: {
+          id: true,
+          householdId: true,
+          institutionId: true,
+          groupId: true,
+          kind: true,
+          creditBillMode: true,
+          cardRole: true,
+          primaryCardId: true,
+          billingDay: true,
+          repaymentDay: true,
+          repaymentOffsetDays: true,
+        },
+      });
+      const billCardIds = billCards.map((item) => item.id);
+      const creditRepaymentSubmitted =
+        body.repaymentDay !== undefined ||
+        body.repaymentOffsetDays !== undefined ||
+        body.repaymentDayMode !== undefined;
       await prisma.$transaction(async (tx) => {
-        await ensureInitialCreditCardBillingDayRules(tx, {
-          accountIds: institutionCardIds,
-          billingDay: account.billingDay,
-        });
-        if (body.billingDay !== undefined && account.billingDay != null) {
-          await recordCreditCardBillingDayChange(tx, {
-            accountIds: institutionCardIds,
-            billingDay: account.billingDay,
-            timeZone: await getHouseholdTimeZone(householdId),
+        // 每张卡各自补 1900 基线：沿用自己账户当前的账单日 / 还款日，不拿新卡的值覆盖别的卡。
+        for (const card of billCards) {
+          await ensureInitialCreditCardBillingDayRules(tx, {
+            accountIds: [card.id],
+            billingDay: card.billingDay,
+            repaymentDay: card.repaymentDay,
+            repaymentOffsetDays: card.repaymentOffsetDays,
+          });
+          await seedCreditCardRepaymentIntoRules(tx, {
+            accountIds: [card.id],
+            repaymentDay: card.repaymentDay,
+            repaymentOffsetDays: card.repaymentOffsetDays,
           });
         }
+        const changeTargetIds = body.billingDay !== undefined
+          ? billCardIds
+          : billCardIds.filter((id) => id !== account.id);
+        if (body.billingDay !== undefined && account.billingDay != null && changeTargetIds.length > 0) {
+          await recordCreditCardBillingDayChange(tx, {
+            accountIds: changeTargetIds,
+            billingDay: account.billingDay,
+            timeZone: await getHouseholdTimeZone(householdId),
+            ...(creditRepaymentSubmitted
+              ? { repaymentDay: account.repaymentDay, repaymentOffsetDays: account.repaymentOffsetDays }
+              : {}),
+          });
+        } else if (creditRepaymentSubmitted && changeTargetIds.length > 0) {
+          // 只改了还款日：各卡保留自己的账单日，只把还款日写进各自账单的规则。
+          const storageIds = new Set<string>();
+          for (const card of billCards) {
+            if (!changeTargetIds.includes(card.id)) continue;
+            const billIds = await getCreditBillAccountIds(tx, card);
+            storageIds.add(billIds[0] ?? card.id);
+          }
+          for (const storageId of storageIds) {
+            const state = await loadCreditCardBillingRuleState(tx, storageId);
+            if (state.billingDay == null) continue;
+            await recordCreditCardBillingDayChange(tx, {
+              accountIds: [storageId],
+              billingDay: state.billingDay,
+              timeZone: await getHouseholdTimeZone(householdId),
+              repaymentDay: account.repaymentDay,
+              repaymentOffsetDays: account.repaymentOffsetDays,
+            });
+          }
+        }
         await syncCreditCardBillingDaysFromRules(tx, {
-          accountIds: institutionCardIds,
+          accountIds: billCardIds,
         });
       });
-      await invalidateCreditCardCycleCacheForAccountIds(institutionCardIds, { deleteManualCycles: true });
+      await invalidateCreditCardCycleCacheForAccountIds(billCardIds, { deleteManualCycles: true });
     }
     revalidateAfterSettingsChange();
     // Client-side handles page refresh
@@ -876,14 +941,23 @@ export async function PUT(req: NextRequest) {
     const requestedLiabilityDirection = body.liabilityDirection !== undefined ? normalizeLiabilityDirection(nextKind, body.liabilityDirection) : null;
     let nextCreditBillingDay: number | null = null;
     if (nextKind === "bank_credit") {
-      const nextBillingDay = body.billingDay !== undefined ? parseBillingDay(body.billingDay) : existing.billingDay;
-      const nextRepaymentDay = body.repaymentDay !== undefined ? parseDay(body.repaymentDay) : existing.repaymentDay;
+      const existingRule = existing.kind === "bank_credit"
+        ? await (async () => {
+            const billIds = await getCreditBillAccountIds(prisma, existing);
+            return loadCreditCardBillingRuleState(prisma, billIds[0] ?? existing.id);
+          })()
+        : null;
+      const baseBillingDay = existingRule?.billingDay ?? existing.billingDay;
+      const baseRepaymentDay = existingRule?.repaymentDay ?? null;
+      const baseRepaymentOffsetDays = existingRule?.repaymentOffsetDays ?? null;
+      const nextBillingDay = body.billingDay !== undefined ? parseBillingDay(body.billingDay) : baseBillingDay;
+      const nextRepaymentDay = body.repaymentDay !== undefined ? parseDay(body.repaymentDay) : baseRepaymentDay;
       const nextRepaymentOffsetDays = body.repaymentOffsetDays !== undefined
         ? parseRepaymentOffsetDays(body.repaymentOffsetDays)
-        : existing.repaymentOffsetDays;
+        : baseRepaymentOffsetDays;
       const nextRepaymentDayMode = normalizeRepaymentDayMode(
         body.repaymentDayMode,
-        body.repaymentOffsetDays !== undefined ? nextRepaymentOffsetDays : existing.repaymentOffsetDays,
+        body.repaymentOffsetDays !== undefined ? nextRepaymentOffsetDays : baseRepaymentOffsetDays,
       );
       if (body.billingDay !== undefined && nextBillingDay === undefined) {
         return NextResponse.json({ ok: false, code: "INVALID_BILLING_DAY", error: "Billing day must be a day between 1 and 31 or month_end" }, { status: 400 });
@@ -900,7 +974,7 @@ export async function PUT(req: NextRequest) {
       nextCreditBillingDay = nextBillingDay ?? null;
       data.repaymentDay = nextRepaymentDayMode === "offset" ? null : nextRepaymentDay;
       data.repaymentOffsetDays = nextRepaymentDayMode === "offset" ? nextRepaymentOffsetDays : null;
-      data.creditLimit = body.creditLimit !== undefined ? (String(body.creditLimit ?? "").trim() || null) : existing.creditLimit;
+      data.creditLimit = existing.creditLimit;
       data.numberMasked = body.numberMasked !== undefined ? (String(body.numberMasked ?? "").trim() || null) : existing.numberMasked;
       const nextCardRole = body.cardRole !== undefined
         ? normalizeAccountCardRole(body.cardRole)
@@ -1109,13 +1183,13 @@ export async function PUT(req: NextRequest) {
             { status: 400 },
           );
         }
-        // 只有资金账户（含信用卡）允许父子层级（2026-10-20 用户裁定）。
+        // 只有资金账户（现金、借记卡、电子钱包）允许父子层级；信用卡不参与（2026-12-18 用户裁定）。
         if (!supportsMultiCurrencyHierarchy(nextKind) || !supportsMultiCurrencyHierarchy(parentAccount.kind)) {
           return NextResponse.json(
             {
               ok: false,
               code: "ACCOUNT_HIERARCHY_KIND_NOT_ALLOWED",
-              error: "Only cash, debit card, e-wallet and credit card accounts can have a parent account",
+              error: "Only cash, debit card and e-wallet accounts can have a parent account",
             },
             { status: 400 },
           );
@@ -1148,7 +1222,17 @@ export async function PUT(req: NextRequest) {
         (body.creditBillMode !== undefined && data.creditBillMode !== existing.creditBillMode) ||
         (data.primaryCardId !== undefined && String(data.primaryCardId ?? "") !== String(existing.primaryCardId ?? ""))
       );
+    const creditRepaymentSubmitted =
+      nextKind === "bank_credit" &&
+      (body.repaymentDay !== undefined || body.repaymentOffsetDays !== undefined || body.repaymentDayMode !== undefined);
+    const creditRepaymentChanged =
+      creditRepaymentSubmitted &&
+      (data.repaymentDay !== existing.repaymentDay || data.repaymentOffsetDays !== existing.repaymentOffsetDays);
 
+    // 账单组在保存前后可能变化（切合并/独立账单、换主卡）：旧组也要刷新缓存与派生列。
+    const previousBillAccountIds = existing.kind === "bank_credit"
+      ? await getCreditBillAccountIds(prisma, existing)
+      : [];
     const updated = await prisma.$transaction(async (tx) => {
       const next = await tx.account.update({ where: { id }, data });
       // 往来款「约定」：与账户同事务写入（kind 变成 settlement 才收；转成别的类型则清掉）
@@ -1196,39 +1280,38 @@ export async function PUT(req: NextRequest) {
     let affectedCreditAccountIds: string[] = [];
     let finalBillingDay = updated.billingDay;
     if (updated.kind === "bank_credit") {
-      const institutionCardsBeforeSync = updated.institutionId
-        ? await prisma.account.findMany({
-            where: { householdId: updated.householdId, institutionId: updated.institutionId, groupId: updated.groupId, kind: "bank_credit" },
-            select: { id: true, billingDay: true },
-          })
-        : [{ id: updated.id, billingDay: updated.billingDay }];
-      const priorBillingDayRows = institutionCardsBeforeSync.map((account) => ({
-        id: account.id,
-        billingDay: account.id === existing.id && existing.kind === "bank_credit"
+      const nextBillAccountIds = await getCreditBillAccountIds(prisma, updated);
+      affectedCreditAccountIds = Array.from(new Set([...previousBillAccountIds, ...nextBillAccountIds]));
+      const affectedCreditAccounts = await prisma.account.findMany({
+        where: { id: { in: affectedCreditAccountIds }, householdId: updated.householdId, kind: "bank_credit" },
+        select: { id: true, billingDay: true },
+      });
+      const priorBillingDayRows = affectedCreditAccountIds.map((accountId) => ({
+        id: accountId,
+        billingDay: accountId === existing.id && existing.kind === "bank_credit"
           ? existing.billingDay
-          : account.billingDay,
+          : affectedCreditAccounts.find((account) => account.id === accountId)?.billingDay ?? null,
       }));
+      // 只同步本次保存后所属的账单组：同机构其他独立卡不受影响。
       await syncCreditCardInstitutionSettings(prisma, {
         householdId: updated.householdId,
-        institutionId: updated.institutionId,
-        groupId: updated.groupId,
+        accountIds: nextBillAccountIds,
         repaymentDay: updated.repaymentDay,
         repaymentOffsetDays: updated.repaymentOffsetDays,
         creditBillMode: updated.creditBillMode,
         cardRole: updated.cardRole,
         billingDayTxPeriod: updated.billingDayTxPeriod,
       });
-      const institutionCards = updated.institutionId
-        ? await prisma.account.findMany({
-            where: { householdId: updated.householdId, institutionId: updated.institutionId, groupId: updated.groupId, kind: "bank_credit" },
-            select: { id: true },
-          })
-        : [{ id: updated.id }];
-      affectedCreditAccountIds = institutionCards.map((item) => item.id);
       await prisma.$transaction(async (tx) => {
         for (const [billingDay, accountIds] of groupCreditCardIdsByBillingDay(priorBillingDayRows)) {
           await ensureInitialCreditCardBillingDayRules(tx, { accountIds, billingDay });
         }
+        // 老数据还款日只在账户列里：先迁进规则表，后续改动才不会被规则同步覆盖。
+        await seedCreditCardRepaymentIntoRules(tx, {
+          accountIds: affectedCreditAccountIds,
+          repaymentDay: existing.repaymentDay,
+          repaymentOffsetDays: existing.repaymentOffsetDays,
+        });
         if (
           inheritedSupplementaryCredit?.billingDay != null &&
           inheritedSupplementaryCredit.billingDay !== existing.billingDay
@@ -1242,10 +1325,21 @@ export async function PUT(req: NextRequest) {
             repaymentOffsetDays: inheritedSupplementaryCredit.repaymentOffsetDays,
           });
         }
-        if (body.billingDay !== undefined && nextCreditBillingDay !== existing.billingDay && nextCreditBillingDay != null) {
+        const billingDayChanged =
+          body.billingDay !== undefined &&
+          nextCreditBillingDay !== existing.billingDay &&
+          nextCreditBillingDay != null;
+        const ruleChangeBillingDay = nextCreditBillingDay ?? existing.billingDay;
+        if ((billingDayChanged || creditRepaymentChanged) && ruleChangeBillingDay != null) {
           await recordCreditCardBillingDayChange(tx, {
-            accountIds: affectedCreditAccountIds,
-            billingDay: nextCreditBillingDay,
+            accountIds: nextBillAccountIds,
+            billingDay: ruleChangeBillingDay,
+            ...(creditRepaymentChanged
+              ? {
+                  repaymentDay: data.repaymentDay as number | null,
+                  repaymentOffsetDays: data.repaymentOffsetDays as number | null,
+                }
+              : {}),
           });
         }
         const syncedBillingDays = await syncCreditCardBillingDaysFromRules(tx, {
@@ -1253,6 +1347,31 @@ export async function PUT(req: NextRequest) {
         });
         if (syncedBillingDays.has(updated.id)) {
           finalBillingDay = syncedBillingDays.get(updated.id) ?? null;
+        }
+        // 额度历史是唯一真源：先给存量额度补基线，再记录本次调整，最后把当前生效值同步回账户列。
+        const nextCardRole = (data.cardRole ?? existing.cardRole) as ReturnType<typeof normalizeAccountCardRole>;
+        const nextBillMode = (data.creditBillMode ?? existing.creditBillMode) as ReturnType<typeof normalizeCreditBillMode>;
+        if (nextCardRole !== "supplementary" && nextBillMode !== "supplementary") {
+          await ensureInitialCreditCardCreditLimitRule(tx, {
+            accountIds: [updated.id],
+            creditLimit: existing.kind === "bank_credit" && existing.creditLimit != null
+              ? Number(existing.creditLimit)
+              : null,
+          });
+          if (body.creditLimit !== undefined) {
+            const requestedLimit = normalizeCreditLimitAmount(body.creditLimit as string | number | null | undefined);
+            if (requestedLimit !== undefined) {
+              const previousLimit = existing.creditLimit == null ? null : Number(existing.creditLimit);
+              if (existing.kind !== "bank_credit" || previousLimit !== requestedLimit) {
+                await recordCreditCardCreditLimitChange(tx, {
+                  accountIds: [updated.id],
+                  creditLimit: requestedLimit,
+                  timeZone: await getHouseholdTimeZone(householdId),
+                });
+              }
+            }
+          }
+          await syncCreditCardCreditLimitsFromRules(tx, { accountIds: [updated.id] });
         }
       });
       await invalidateCreditCardCycleCacheForAccountIds(

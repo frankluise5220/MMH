@@ -8,9 +8,11 @@ import { DateStepper } from "@/components/DateStepper";
 import {
   billingDayDisplayValue,
   billingDayRuleKey,
-  currentBillingDayFromRules,
   currentBillingDayRuleFromRules,
+  currentRuleRepaymentFromRules,
+  repaymentFromRulesAt,
   type CreditBillingDayRuleView,
+  type CreditBillingRuleRepayment,
 } from "@/lib/credit/billing-day-rules";
 import { CREDIT_CARD_MAX_REPAYMENT_OFFSET_DAYS } from "@/lib/credit/rules";
 import { dispatchFinanceDataChanged } from "@/lib/client/refresh";
@@ -25,15 +27,8 @@ type CreditCardBillingDayRulesTableProps = {
   /** 账单日/还款日规则（按生效日期的历史序列），由宿主持有；改动经 onRulesChanged 回传。 */
   rules: CreditBillingDayRuleView[];
   onRulesChanged: (rules: CreditBillingDayRuleView[]) => void;
-  /** 基础账单日：规则表为空时作为「当前生效值」的兜底，也是新增规则的默认值。 */
-  billingDay?: number | null;
-  /**
-   * 账户级还款日口径与默认值：记录里没写还款日时沿用它们，
-   * 新增一条记录时也按这个口径录入（银行改账单日时还款日通常同时改）。
-   */
-  repaymentDayMode?: RepaymentMode;
-  repaymentDay?: number | null;
-  repaymentOffsetDays?: number | null;
+  /** 首次加载规则中：显示加载行，避免先闪一下「暂无记录」。 */
+  loading?: boolean;
 };
 
 /**
@@ -46,42 +41,53 @@ export function CreditCardBillingDayRulesTable({
   accountId,
   rules,
   onRulesChanged,
-  billingDay,
-  repaymentDayMode,
-  repaymentDay,
-  repaymentOffsetDays,
+  loading = false,
 }: CreditCardBillingDayRulesTableProps) {
   const router = useRouter();
   const { t } = useI18n();
-  const effectiveBillingDay = currentBillingDayFromRules(rules, billingDay ?? null);
-  const accountRepaymentMode: RepaymentMode = repaymentDayMode
-    ?? (repaymentOffsetDays != null ? "offset" : "fixed");
-
-  /** 账户级默认还款日的显示文案（记录里没写时用它说明「沿用」）。 */
-  const accountRepaymentText = repaymentOffsetDays != null
-    ? t("creditBill.billingDayRuleRepaymentOffsetValue", { days: repaymentOffsetDays })
-    : repaymentDay
-      ? billingDayDisplayValue(repaymentDay, t)
-      : "";
-
-  // 当前生效还款日跟着当前生效的那条记录走，记录没写才回退账户默认值。
+  // 账单日 / 还款日只从 CreditCardBillingDay 规则表推导，不再回退账户列。
   const activeRule = currentBillingDayRuleFromRules(rules);
-  const currentRepaymentText = activeRule?.repaymentOffsetDays != null
-    ? t("creditBill.billingDayRuleRepaymentOffsetValue", { days: activeRule.repaymentOffsetDays })
-    : activeRule?.repaymentDay != null
-      ? billingDayDisplayValue(activeRule.repaymentDay, t)
-      : accountRepaymentText;
+  const effectiveBillingDay = activeRule?.billingDay ?? null;
+  const currentRepayment = currentRuleRepaymentFromRules(rules);
+
+  function repaymentText(repayment: CreditBillingRuleRepayment | null) {
+    if (!repayment) return "";
+    if (repayment.repaymentOffsetDays != null) {
+      return t("creditBill.billingDayRuleRepaymentOffsetValue", { days: repayment.repaymentOffsetDays });
+    }
+    return repayment.repaymentDay != null ? billingDayDisplayValue(repayment.repaymentDay, t) : "";
+  }
+
+  const currentRepaymentText = repaymentText(currentRepayment);
+
+  function ruleOwnRepayment(rule: CreditBillingDayRuleView): CreditBillingRuleRepayment | null {
+    if (rule.repaymentOffsetDays != null) {
+      return { repaymentDay: null, repaymentOffsetDays: rule.repaymentOffsetDays };
+    }
+    if (rule.repaymentDay != null) {
+      return { repaymentDay: rule.repaymentDay, repaymentOffsetDays: null };
+    }
+    return null;
+  }
+
+  /** 记录里没写还款日时，沿用之前最近一条写了还款日的记录。 */
+  function ruleEffectiveRepayment(rule: CreditBillingDayRuleView) {
+    return ruleOwnRepayment(rule) ?? repaymentFromRulesAt(rules, rule.effectiveDate);
+  }
+
+  function ruleInheritedRepaymentText(rule: CreditBillingDayRuleView) {
+    if (rule.repaymentOffsetDays != null || rule.repaymentDay != null) return "";
+    return repaymentText(repaymentFromRulesAt(rules, rule.effectiveDate));
+  }
 
   function ruleRepaymentMode(rule: CreditBillingDayRuleView): RepaymentMode {
-    if (rule.repaymentOffsetDays != null) return "offset";
-    if (rule.repaymentDay != null) return "fixed";
-    return accountRepaymentMode;
+    return ruleEffectiveRepayment(rule)?.repaymentOffsetDays != null ? "offset" : "fixed";
   }
 
   function ruleRepaymentValue(rule: CreditBillingDayRuleView) {
-    if (rule.repaymentOffsetDays != null) return rule.repaymentOffsetDays;
-    if (rule.repaymentDay != null) return rule.repaymentDay;
-    return null;
+    const repayment = ruleEffectiveRepayment(rule);
+    if (!repayment) return null;
+    return repayment.repaymentOffsetDays != null ? repayment.repaymentOffsetDays : repayment.repaymentDay;
   }
 
   const [billingDayRuleEditing, setBillingDayRuleEditing] = useState<string | null>(null);
@@ -154,7 +160,7 @@ export function CreditCardBillingDayRulesTable({
           accountId,
           billingDay: dayValue,
           effectiveDate: billingDayRuleForm.effectiveDate.trim(),
-          // 留空 = 这条记录不覆盖还款日，沿用账户级设置。
+          // 留空 = 这条记录不覆盖还款日，沿用前一条记录。
           repaymentDay: fixedMode ? repaymentNumber : null,
           repaymentOffsetDays: fixedMode ? null : repaymentNumber,
           ...(original ? { originalEffectiveDate: original } : {}),
@@ -175,15 +181,11 @@ export function CreditCardBillingDayRulesTable({
 
   async function deleteBillingDayRule(rule: CreditBillingDayRuleView) {
     if (!accountId || billingDayRuleSaving) return;
-    const repaymentText = rule.repaymentOffsetDays != null
-      ? t("creditBill.billingDayRuleRepaymentOffsetValue", { days: rule.repaymentOffsetDays })
-      : rule.repaymentDay != null
-        ? billingDayDisplayValue(rule.repaymentDay, t)
-        : accountRepaymentText;
+    const repaymentTextValue = repaymentText(ruleEffectiveRepayment(rule));
     if (!window.confirm(t("creditBill.billingDayRuleDeleteConfirm", {
       date: rule.effectiveDate,
       day: billingDayDisplayValue(rule.billingDay, t),
-      repayment: repaymentText || "-",
+      repayment: repaymentTextValue || "-",
     }))) return;
     setBillingDayRuleSaving(true);
     setBillingDayRuleError("");
@@ -246,11 +248,11 @@ export function CreditCardBillingDayRulesTable({
               setBillingDayRuleForm({
                 effectiveDate: todayDateLocalYmd(),
                 billingDay: effectiveBillingDay ? String(effectiveBillingDay) : "",
-                // 新增默认沿用账户口径的值，用户只改实际变动的那一项即可。
-                repayment: accountRepaymentMode === "offset"
-                  ? (repaymentOffsetDays == null ? "" : String(repaymentOffsetDays))
-                  : (repaymentDay == null ? "" : String(repaymentDay)),
-                repaymentMode: accountRepaymentMode,
+                // 新增默认沿用当前生效记录的还款日口径，用户只改实际变动的那一项即可。
+                repayment: currentRepayment
+                  ? String(currentRepayment.repaymentOffsetDays ?? currentRepayment.repaymentDay ?? "")
+                  : "",
+                repaymentMode: currentRepayment?.repaymentOffsetDays != null ? "offset" : "fixed",
               });
               setBillingDayRuleError("");
             }}
@@ -261,18 +263,22 @@ export function CreditCardBillingDayRulesTable({
             {t("creditBill.billingDayRuleAdd")}
           </button>
         </div>
-        <div className="max-h-[260px] overflow-y-auto">
-          <table className="min-w-full table-fixed text-sm">
+        <div className="max-h-[260px] overflow-auto">
+          <table className="w-full min-w-[470px] table-fixed text-sm">
             <thead className="sticky top-0 bg-slate-50 text-xs font-medium text-slate-500 shadow-[0_1px_0_0_#e2e8f0]">
               <tr>
                 <th className="w-[26%] px-3 py-2 text-left">{t("creditBill.billingDayRuleDate")}</th>
                 <th className="w-[14%] px-2 py-2 text-right">{t("creditBill.billingDayRuleDay")}</th>
-                <th className="w-[34%] px-2 py-2 text-right">{t("creditBill.billingDayRuleRepaymentDay")}</th>
-                <th className="w-[26%] px-3 py-2 text-right">{t("creditBill.billingDayRuleActions")}</th>
+                <th className="w-[42%] px-2 py-2 text-right">{t("creditBill.billingDayRuleRepaymentDay")}</th>
+                <th className="w-[18%] px-2 py-2 text-right">{t("creditBill.billingDayRuleActions")}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {rules.length === 0 && billingDayRuleEditing !== "new" ? (
+              {loading && rules.length === 0 ? (
+                <tr>
+                  <td colSpan={4} className="px-3 py-8 text-center text-sm text-slate-400">{t("common.loading")}</td>
+                </tr>
+              ) : rules.length === 0 && billingDayRuleEditing !== "new" ? (
                 <tr>
                   <td colSpan={4} className="px-3 py-8 text-center text-sm text-slate-500">{t("creditBill.billingDayRuleEmpty")}</td>
                 </tr>
@@ -284,6 +290,7 @@ export function CreditCardBillingDayRulesTable({
                       <DateStepper
                         value={billingDayRuleForm.effectiveDate}
                         onChange={(value) => setBillingDayRuleForm((current) => ({ ...current, effectiveDate: value }))}
+                        disabled={rule.isInitial}
                       />
                     </td>
                     <td className="px-2 py-2 text-right align-middle">
@@ -296,7 +303,7 @@ export function CreditCardBillingDayRulesTable({
                       />
                     </td>
                     <td className="px-2 py-2 text-right align-middle">
-                      <div className="flex flex-col gap-1">
+                      <div className="flex items-center gap-1">
                         <select
                           value={billingDayRuleForm.repaymentMode}
                           onChange={(event) => setBillingDayRuleForm((current) => ({
@@ -304,7 +311,7 @@ export function CreditCardBillingDayRulesTable({
                             repaymentMode: event.target.value === "offset" ? "offset" : "fixed",
                             repayment: "",
                           }))}
-                          className="form-input w-full text-xs"
+                          className="form-input min-w-[8rem] flex-1 text-xs"
                           aria-label={t("creditBill.billingDayRuleRepaymentDay")}
                         >
                           <option value="fixed">{t("entityForm.repaymentDayMode.fixed")}</option>
@@ -318,11 +325,11 @@ export function CreditCardBillingDayRulesTable({
                             ? t("creditBill.repaymentOffsetDaysPlaceholder")
                             : t("creditBill.repaymentDayPlaceholder")}
                           title={t("creditBill.billingDayRuleRepaymentHint")}
-                          className="form-input w-full text-right text-xs"
+                          className="form-input w-12 shrink-0 text-right text-xs"
                         />
                       </div>
                     </td>
-                    <td className="px-3 py-2 text-right align-middle">
+                    <td className="px-2 py-2 text-right align-middle">
                       <div className="inline-flex items-center gap-1.5">
                         <button
                           type="button"
@@ -351,7 +358,6 @@ export function CreditCardBillingDayRulesTable({
                   <tr key={billingDayRuleKey(rule)} className={rule.isInitial ? "bg-blue-50/50" : "bg-white"}>
                     <td className="px-3 py-2 align-middle">
                       <span className="tabular-nums text-slate-700">{rule.effectiveDate}</span>
-                      {rule.isInitial ? <span className="ml-1.5 rounded bg-slate-100 px-1 py-0.5 text-[10px] text-slate-500">{t("creditBill.billingDayRuleInitial")}</span> : null}
                     </td>
                     <td className="px-2 py-2 text-right align-middle tabular-nums text-slate-700">{billingDayDisplayValue(rule.billingDay, t)}</td>
                     <td className="px-2 py-2 text-right align-middle tabular-nums">
@@ -360,15 +366,15 @@ export function CreditCardBillingDayRulesTable({
                       ) : rule.repaymentDay != null ? (
                         <span className="text-slate-700">{billingDayDisplayValue(rule.repaymentDay, t)}</span>
                       ) : (
-                        // 没写 = 该时期沿用账户级默认值；直接标出默认值，避免看起来像漏填。
+                        // 没写 = 沿用上一条记录的还款日；直接标出沿用值，避免看起来像漏填。
                         <span className="text-slate-400" title={t("creditBill.billingDayRuleRepaymentHint")}>
-                          {accountRepaymentText
-                            ? t("creditBill.billingDayRuleRepaymentInherit", { value: accountRepaymentText })
+                          {ruleInheritedRepaymentText(rule)
+                            ? t("creditBill.billingDayRuleRepaymentInherit", { value: ruleInheritedRepaymentText(rule) })
                             : "-"}
                         </span>
                       )}
                     </td>
-                    <td className="px-3 py-2 text-right align-middle">
+                    <td className="px-2 py-2 text-right align-middle">
                       <div className="inline-flex items-center gap-1.5">
                         <button
                           type="button"
@@ -413,7 +419,7 @@ export function CreditCardBillingDayRulesTable({
                     />
                   </td>
                   <td className="px-2 py-2 text-right align-middle">
-                    <div className="flex flex-col gap-1">
+                    <div className="flex items-center gap-1">
                       <select
                         value={billingDayRuleForm.repaymentMode}
                         onChange={(event) => setBillingDayRuleForm((current) => ({
@@ -421,7 +427,7 @@ export function CreditCardBillingDayRulesTable({
                           repaymentMode: event.target.value === "offset" ? "offset" : "fixed",
                           repayment: "",
                         }))}
-                        className="form-input w-full text-xs"
+                        className="form-input min-w-[8rem] flex-1 text-xs"
                         aria-label={t("creditBill.billingDayRuleRepaymentDay")}
                       >
                         <option value="fixed">{t("entityForm.repaymentDayMode.fixed")}</option>
@@ -435,11 +441,11 @@ export function CreditCardBillingDayRulesTable({
                           ? t("creditBill.repaymentOffsetDaysPlaceholder")
                           : t("creditBill.repaymentDayPlaceholder")}
                         title={t("creditBill.billingDayRuleRepaymentHint")}
-                        className="form-input w-full text-right text-xs"
+                        className="form-input w-12 shrink-0 text-right text-xs"
                       />
                     </div>
                   </td>
-                  <td className="px-3 py-2 text-right align-middle">
+                  <td className="px-2 py-2 text-right align-middle">
                     <div className="inline-flex items-center gap-1.5">
                       <button
                         type="button"

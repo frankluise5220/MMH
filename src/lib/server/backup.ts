@@ -1928,6 +1928,7 @@ export async function buildHouseholdBackupPayload(
     regularInvestPlans,
     creditCardInstallmentPlans,
     creditCardBillingDays,
+    creditCardCreditLimits,
     loanRateAdjustments,
     loanCategories,
     settlementAgreements,
@@ -2004,6 +2005,10 @@ export async function buildHouseholdBackupPayload(
     prisma.regularInvestPlan.findMany({ where: { householdId }, orderBy: [{ createdAt: "asc" }] }),
     prisma.creditCardInstallmentPlan.findMany({ where: { householdId }, orderBy: [{ createdAt: "asc" }] }),
     prisma.creditCardBillingDay.findMany({
+      where: { Account: { householdId } },
+      orderBy: [{ accountId: "asc" }, { effectiveDate: "asc" }],
+    }),
+    prisma.creditCardCreditLimit.findMany({
       where: { Account: { householdId } },
       orderBy: [{ accountId: "asc" }, { effectiveDate: "asc" }],
     }),
@@ -2312,6 +2317,7 @@ export async function buildHouseholdBackupPayload(
       creditCardCycles,
       creditCardInstallmentPlans,
       creditCardBillingDays,
+      creditCardCreditLimits,
       fundConfirmDays,
       fundFeeRates,
       fundHoldings,
@@ -2676,6 +2682,7 @@ async function buildHouseholdBackupWorkbook(payload: HouseholdBackupPayload) {
     ["CreditCardCycles", sheetRows(payload.data.creditCardCycles)],
     ["CreditCardInstallmentPlans", sheetRows(payload.data.creditCardInstallmentPlans)],
     ["CreditCardBillingDays", sheetRows(payload.data.creditCardBillingDays)],
+    ["CreditCardCreditLimits", sheetRows(payload.data.creditCardCreditLimits)],
     ["FundConfirmDays", sheetRows(payload.data.fundConfirmDays)],
     ["FundFeeRates", sheetRows(payload.data.fundFeeRates)],
     ["FundHoldings", sheetRows(payload.data.fundHoldings)],
@@ -2783,6 +2790,7 @@ export async function buildHouseholdTableExportWorkbook(payload: HouseholdBackup
     ["CreditCardCycles", sheetRows(payload.data.creditCardCycles)],
     ["CreditCardInstallmentPlans", sheetRows(payload.data.creditCardInstallmentPlans)],
     ["CreditCardBillingDays", sheetRows(payload.data.creditCardBillingDays)],
+    ["CreditCardCreditLimits", sheetRows(payload.data.creditCardCreditLimits)],
     ["FundConfirmDays", sheetRows(payload.data.fundConfirmDays)],
     ["FundFeeRates", sheetRows(payload.data.fundFeeRates)],
     ["FundHoldings", sheetRows(payload.data.fundHoldings)],
@@ -3030,6 +3038,7 @@ export function parseBackupPayload(raw: unknown) {
       creditCardCycles: ensureArray(data.creditCardCycles ?? [], "data.creditCardCycles"),
       creditCardInstallmentPlans: ensureArray(data.creditCardInstallmentPlans ?? [], "data.creditCardInstallmentPlans"),
       creditCardBillingDays: ensureArray(data.creditCardBillingDays ?? [], "data.creditCardBillingDays"),
+      creditCardCreditLimits: ensureArray(data.creditCardCreditLimits ?? [], "data.creditCardCreditLimits"),
       fundConfirmDays: ensureArray(data.fundConfirmDays ?? [], "data.fundConfirmDays"),
       fundFeeRates: ensureArray(data.fundFeeRates ?? [], "data.fundFeeRates"),
       fundHoldings: ensureArray(data.fundHoldings ?? [], "data.fundHoldings"),
@@ -3491,6 +3500,7 @@ async function restoreSingleHouseholdBackup(
     // Scoped through Account rather than currentAccountIds, so stale billing-day
     // history is cleared even when the current database has no accounts left.
     await tx.creditCardBillingDay.deleteMany({ where: { Account: { householdId } } });
+    await tx.creditCardCreditLimit.deleteMany({ where: { Account: { householdId } } });
 
     await yieldRestoreLoop();
     await tx.undoOperation.deleteMany({ where: { householdId } });
@@ -4229,6 +4239,23 @@ async function restoreSingleHouseholdBackup(
             repaymentOffsetDays: item.repaymentOffsetDays == null || String(item.repaymentOffsetDays).trim() === ""
               ? null
               : Number(item.repaymentOffsetDays),
+            createdAt: item.createdAt ? new Date(String(item.createdAt)) : new Date(),
+            updatedAt: item.updatedAt ? new Date(String(item.updatedAt)) : new Date(),
+          })),
+      });
+    }
+
+    if (data.creditCardCreditLimits.length > 0) {
+      await tx.creditCardCreditLimit.createMany({
+        data: data.creditCardCreditLimits
+          .filter((item) => importedAccounts.has(String(item.accountId)))
+          .map((item) => ({
+            id: String(item.id),
+            accountId: String(item.accountId),
+            effectiveDate: new Date(String(item.effectiveDate)),
+            creditLimit: item.creditLimit == null || String(item.creditLimit).trim() === ""
+              ? null
+              : String(item.creditLimit),
             createdAt: item.createdAt ? new Date(String(item.createdAt)) : new Date(),
             updatedAt: item.updatedAt ? new Date(String(item.updatedAt)) : new Date(),
           })),

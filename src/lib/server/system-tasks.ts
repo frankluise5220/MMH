@@ -7,6 +7,7 @@ import { syncPropertyAssetDepreciations } from "@/lib/server/property-depreciati
 import { accrueMoneyFundIncome } from "@/lib/server/money-fund-income-accrual";
 import { accrueWalletMoneyFundIncome } from "@/lib/server/wallet-money-fund-income";
 import { runDueDepositPlansForHousehold } from "@/lib/server/deposit-plan-tasks";
+import { syncCreditCardCreditLimitsFromRules } from "@/lib/server/credit-card-credit-limit-rules";
 import { logger } from "@/lib/logger";
 
 /**
@@ -45,6 +46,23 @@ export async function runDueSystemTasks(): Promise<{
       await prisma.$transaction((tx) => ensureAccountGroupMemberPairing(tx, household.id));
     } catch (error) {
       logger.error("owner/member pairing self-heal failed for household", "system-task", { householdId: household.id, error });
+    }
+    // 信用卡额度变更记录按生效日期生效：把当天已生效的额度同步回账户列，
+    // 这样预约的未来调额到日子后概览/账户页也能自动跟上，不依赖用户打开编辑弹窗。
+    try {
+      const creditAccounts = await prisma.account.findMany({
+        where: { householdId: household.id, kind: "bank_credit" },
+        select: { id: true },
+      });
+      if (creditAccounts.length > 0) {
+        await prisma.$transaction((tx) =>
+          syncCreditCardCreditLimitsFromRules(tx, {
+            accountIds: creditAccounts.map((account) => account.id),
+          }),
+        );
+      }
+    } catch (error) {
+      logger.error("credit limit sync failed for household", "system-task", { householdId: household.id, error });
     }
     // 固定资产直线法折旧：按月补记到当前月（走折旧台账，不动现金/收支）。
     try {

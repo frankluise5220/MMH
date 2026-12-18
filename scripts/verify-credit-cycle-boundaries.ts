@@ -194,4 +194,54 @@ for (const fromDay of [31, 30, 9, 25]) {
   assert.equal(accepted.length, 2);
 }
 
+// 5：2015-11 起把账单日改成 16，不得影响 2015-02（仍按 1900 基线的 14 日结账）
+{
+  const definitions = buildCreditBillCycleDefinitionsFromBillingDayRules({
+    months: ["2015-02", "2015-10", "2015-11"],
+    billingDayRules: [
+      { effectiveDate: new Date(Date.UTC(1900, 0, 1)), billingDay: 14, repaymentDay: 10 },
+      {
+        effectiveDate: new Date(Date.UTC(2015, 10, 1)),
+        billingDay: 16,
+        repaymentDay: null,
+        repaymentOffsetDays: null,
+      },
+    ] as never,
+    now: new Date(Date.UTC(2026, 11, 18)),
+    billingDayTxPeriod: "current",
+  });
+  assert.equal(ymd(definitions.get("2015-02")!.end), "2015-02-14", "2015-02 必须仍按旧账单日 14 结束");
+  assert.equal(ymd(definitions.get("2015-10")!.end), "2015-10-14", "2015-10 必须仍按旧账单日 14 结束");
+  assert.equal(ymd(definitions.get("2015-11")!.end), "2015-11-16", "2015-11 起按新账单日 16 结束");
+  // 新记录没写还款日 → 沿用之前最近一条写了的（固定 10 日）
+  assert.equal(
+    ymd(definitions.get("2015-11")!.due!),
+    "2015-12-10",
+    "未写还款日的记录应沿用前一条的固定还款日",
+  );
+}
+
+// 5b：新记录写「账单日后 N 天」后覆盖之前沿用的固定还款日
+{
+  const definitions = buildCreditBillCycleDefinitionsFromBillingDayRules({
+    months: ["2015-11"],
+    billingDayRules: [
+      { effectiveDate: new Date(Date.UTC(1900, 0, 1)), billingDay: 14, repaymentDay: 10 },
+      {
+        effectiveDate: new Date(Date.UTC(2015, 10, 1)),
+        billingDay: 16,
+        repaymentDay: null,
+        repaymentOffsetDays: 20,
+      },
+    ] as never,
+    now: new Date(Date.UTC(2026, 11, 18)),
+    billingDayTxPeriod: "current",
+  });
+  assert.equal(
+    ymd(definitions.get("2015-11")!.due!),
+    "2015-12-06",
+    "账单日后 20 天应按当期账单日 16 日计算",
+  );
+}
+
 console.log("credit cycle boundaries ok");

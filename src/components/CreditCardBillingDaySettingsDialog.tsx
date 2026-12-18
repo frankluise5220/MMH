@@ -18,11 +18,7 @@ type CreditCardBillingDaySettingsDialogProps = {
   open: boolean;
   onClose: () => void;
   accountId: string;
-  /** 基础账单日（规则表为空时的兜底）。 */
-  billingDay: number | null;
   billingDayTxPeriod?: BillingDayTxPeriod | null;
-  repaymentDay?: number | null;
-  repaymentOffsetDays?: number | null;
   /** 账单日规则（按生效日期的历史序列），由宿主持有；改动经 onRulesChanged 回传。 */
   rules: CreditBillingDayRuleView[];
   onRulesChanged: (rules: CreditBillingDayRuleView[]) => void;
@@ -38,10 +34,7 @@ export function CreditCardBillingDaySettingsDialog({
   open,
   onClose,
   accountId,
-  billingDay,
   billingDayTxPeriod,
-  repaymentDay,
-  repaymentOffsetDays,
   rules,
   onRulesChanged,
 }: CreditCardBillingDaySettingsDialogProps) {
@@ -51,7 +44,7 @@ export function CreditCardBillingDaySettingsDialog({
   const [accountSettingsSaving, setAccountSettingsSaving] = useState(false);
   const [accountSettingsError, setAccountSettingsError] = useState("");
 
-  const effectiveBillingDay = currentBillingDayFromRules(rules, billingDay);
+  const effectiveBillingDay = currentBillingDayFromRules(rules, null);
   const effectiveBillingDayDisplay = effectiveBillingDay ? billingDayDisplayValue(effectiveBillingDay, t) : "";
 
   useEffect(() => {
@@ -119,29 +112,26 @@ export function CreditCardBillingDaySettingsDialog({
 
             <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
               <div className="rounded-lg border border-slate-200 bg-white p-3">
-                <div className="mb-2 flex items-center justify-between">
-                  <span className="text-xs font-medium text-slate-500">{t("creditBill.billingDayAccountSection")}</span>
-                  <button
-                    type="button"
-                    onClick={() => void saveBillingDayAccountSettings()}
-                    disabled={!accountSettingsDirty || accountSettingsSaving}
-                    className="primary-button h-7 px-3 text-xs"
-                  >
-                    {accountSettingsSaving ? t("creditBill.saving") : t("common.save")}
-                  </button>
-                </div>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                  <label className="block">
-                    <span className="mb-1 block text-xs text-slate-500">{t("settings.accounts.billingDayTxPeriodLabel")}</span>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+                  <label className="flex min-w-0 flex-1 items-center gap-1.5">
+                    <span className="shrink-0 text-xs text-slate-500">{t("settings.accounts.billingDayTxPeriodLabel")}</span>
                     <select
                       value={txPeriodDraft}
                       onChange={(event) => setTxPeriodDraft(normalizeBillingDayTxPeriod(event.target.value))}
-                      className="form-input w-full text-xs"
+                      className="form-input min-w-[6.5rem] flex-1 text-xs"
                     >
                       <option value="current">{t("creditBill.billingDayTxPeriod.current")}</option>
                       <option value="next">{t("creditBill.billingDayTxPeriod.next")}</option>
                     </select>
                   </label>
+                  <button
+                    type="button"
+                    onClick={() => void saveBillingDayAccountSettings()}
+                    disabled={!accountSettingsDirty || accountSettingsSaving}
+                    className="primary-button h-7 shrink-0 px-3 text-xs"
+                  >
+                    {accountSettingsSaving ? t("creditBill.saving") : t("common.save")}
+                  </button>
                 </div>
                 {accountSettingsError ? <div className="mt-2 text-xs text-red-600">{accountSettingsError}</div> : null}
               </div>
@@ -149,9 +139,6 @@ export function CreditCardBillingDaySettingsDialog({
                 accountId={accountId}
                 rules={rules}
                 onRulesChanged={onRulesChanged}
-                billingDay={billingDay}
-                repaymentDay={repaymentDay ?? null}
-                repaymentOffsetDays={repaymentOffsetDays ?? null}
               />
             </div>
           </div>

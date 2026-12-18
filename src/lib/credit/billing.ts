@@ -505,23 +505,17 @@ function normalizeRuleRepaymentDay(value: unknown) {
 }
 
 /**
- * 一条账单日记录实际生效的还款日口径：
- * 记录自己写了（固定日 / 账单日后 N 天）就用记录的，否则回退账户级设置。
- * 两者都写时按「账单日后 N 天」生效（与 creditCardDueDateForStatementMonth 一致），
- * 但绝不能同时把账户级 offset 和记录级固定日混着传下去。
+ * 一条账单日记录自带的还款日口径（固定日 / 账单日后 N 天）；没写返回 null，
+ * 由调用方沿用之前最近一条写了还款日的记录。
  */
-function ruleRepaymentSpec(
+function writtenRuleRepayment(
   rule: { repaymentDay?: number | null; repaymentOffsetDays?: number | null },
-  fallback: { repaymentDay?: number | null; repaymentOffsetDays?: number | null },
 ) {
   const offsetDays = normalizeCreditCardRepaymentOffsetDays(rule.repaymentOffsetDays);
   if (offsetDays != null) return { repaymentDay: null, repaymentOffsetDays: offsetDays };
   const repaymentDay = normalizeRuleRepaymentDay(rule.repaymentDay);
   if (repaymentDay != null) return { repaymentDay, repaymentOffsetDays: null };
-  return {
-    repaymentDay: normalizeRuleRepaymentDay(fallback.repaymentDay),
-    repaymentOffsetDays: normalizeCreditCardRepaymentOffsetDays(fallback.repaymentOffsetDays),
-  };
+  return null;
 }
 
 function normalizeBillingDayRules(rules: readonly CreditCardBillingDayRule[], fallbackBillingDay?: number | null) {
@@ -604,6 +598,19 @@ export function buildCreditBillCycleDefinitionsFromBillingDayRules(params: {
 
   const firstMonthIndex = first.year * 12 + first.monthIndex;
   const lastMonthIndex = last.year * 12 + last.monthIndex;
+  // 每条规则实际生效的还款日：本行没写就沿用之前最近一条写了的记录；
+  // 整段历史都没写过时，才回退 params（调用方读规则表后不再传账户列）。
+  const fallbackRepayment = {
+    repaymentDay: normalizeRuleRepaymentDay(params.repaymentDay),
+    repaymentOffsetDays: normalizeCreditCardRepaymentOffsetDays(params.repaymentOffsetDays),
+  };
+  const effectiveRepayments: Array<{ repaymentDay: number | null; repaymentOffsetDays: number | null }> = [];
+  let lastWrittenRepayment: { repaymentDay: number | null; repaymentOffsetDays: number | null } | null = null;
+  for (const rule of rules) {
+    const written = writtenRuleRepayment(rule);
+    if (written) lastWrittenRepayment = written;
+    effectiveRepayments.push(lastWrittenRepayment ?? fallbackRepayment);
+  }
   let activeRuleIndex = 0;
   let previousEnd: Date | null = null;
   const today = startOfDayUtc(params.now);
@@ -632,8 +639,8 @@ export function buildCreditBillCycleDefinitionsFromBillingDayRules(params: {
     previousEnd = end;
     if (monthIndexAbs < firstMonthIndex) continue;
     const isCurrentCycle = today.getTime() >= start.getTime() && today.getTime() < addDaysUtc(end, 1).getTime();
-    // 还款日按「该账单月生效的那条记录」取：记录里没写就回退账户级设置。
-    const repayment = ruleRepaymentSpec(activeRule, params);
+    // 还款日按「该账单月生效的那条记录」取：记录里没写就沿用之前最近一条写了的记录。
+    const repayment = effectiveRepayments[activeRuleIndex]!;
     definitions.set(statementMonth, {
       start,
       end,

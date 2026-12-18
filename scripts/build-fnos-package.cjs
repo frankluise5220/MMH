@@ -3919,6 +3919,16 @@ const MIGRATIONS = [
       db.exec("UPDATE transactions SET postedAt = date WHERE postedAt IS NULL AND date IS NOT NULL");
     },
   },
+  {
+    // 2026-12-18 信用卡额度变更记录：按生效日期记录历次额度调整，存量额度回填为
+    // 1900-01-01 基线。与 prisma/migrations/20261218_add_credit_card_credit_limit 及
+    // build-win-desktop.cjs 的 applyRuntimeMigrations 同义。
+    version: "20261218_add_credit_card_credit_limit",
+    description: "Add CreditCardCreditLimit history table and backfill baseline rows",
+    apply(db) {
+      createCreditCardCreditLimitTable(db);
+    },
+  },
 ];
 
 // 到期日「周年 − 1 天」→ 周年；返回 null 表示不是旧口径。
@@ -4127,6 +4137,17 @@ function createCreditCardBillingDayTable(db) {
   addColumnIfMissing(db, "CreditCardBillingDay", "updatedAt", "DATETIME NOT NULL DEFAULT '1970-01-01 00:00:00'");
   if (!tableExists(db, "Account")) return;
   db.exec("INSERT OR IGNORE INTO \\\"CreditCardBillingDay\\\" (\\\"id\\\", \\\"accountId\\\", \\\"effectiveDate\\\", \\\"billingDay\\\") SELECT 'ccbd_' || \\\"id\\\" || '_19000101', \\\"id\\\", '1900-01-01 00:00:00', \\\"billingDay\\\" FROM \\\"Account\\\" WHERE \\\"kind\\\" = 'bank_credit' AND \\\"billingDay\\\" IS NOT NULL");
+}
+
+function createCreditCardCreditLimitTable(db) {
+  db.exec([
+    "CREATE TABLE IF NOT EXISTS \\\"CreditCardCreditLimit\\\" (\\\"id\\\" TEXT NOT NULL PRIMARY KEY, \\\"accountId\\\" TEXT NOT NULL, \\\"effectiveDate\\\" DATETIME NOT NULL, \\\"creditLimit\\\" DECIMAL, \\\"createdAt\\\" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, \\\"updatedAt\\\" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, CONSTRAINT \\\"CreditCardCreditLimit_accountId_fkey\\\" FOREIGN KEY (\\\"accountId\\\") REFERENCES \\\"Account\\\"(\\\"id\\\") ON DELETE CASCADE ON UPDATE CASCADE)",
+    "CREATE INDEX IF NOT EXISTS \\\"CreditCardCreditLimit_accountId_idx\\\" ON \\\"CreditCardCreditLimit\\\"(\\\"accountId\\\")",
+    "CREATE UNIQUE INDEX IF NOT EXISTS \\\"CreditCardCreditLimit_accountId_effectiveDate_key\\\" ON \\\"CreditCardCreditLimit\\\"(\\\"accountId\\\", \\\"effectiveDate\\\")",
+  ].join(";"));
+  addColumnIfMissing(db, "CreditCardCreditLimit", "updatedAt", "DATETIME NOT NULL DEFAULT '1970-01-01 00:00:00'");
+  if (!tableExists(db, "Account")) return;
+  db.exec("INSERT OR IGNORE INTO \\\"CreditCardCreditLimit\\\" (\\\"id\\\", \\\"accountId\\\", \\\"effectiveDate\\\", \\\"creditLimit\\\") SELECT 'cccl_' || \\\"id\\\" || '_19000101', \\\"id\\\", '1900-01-01 00:00:00', \\\"creditLimit\\\" FROM \\\"Account\\\" WHERE \\\"kind\\\" = 'bank_credit' AND \\\"creditLimit\\\" IS NOT NULL");
 }
 
 function splitSqlStatements(sql) {

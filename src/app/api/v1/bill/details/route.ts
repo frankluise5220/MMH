@@ -167,9 +167,6 @@ export async function GET(req: Request) {
         householdId: true,
         institutionId: true,
         kind: true,
-        billingDay: true,
-        repaymentDay: true,
-        repaymentOffsetDays: true,
         creditBillMode: true,
         cardRole: true,
         primaryCardId: true,
@@ -229,8 +226,6 @@ export async function GET(req: Request) {
           const computed = cycleForStatementMonthWithBillingDayRules({
             statementMonth: billMonth,
             billingDayRules,
-            repaymentDay: account.repaymentDay ?? null,
-            repaymentOffsetDays: account.repaymentOffsetDays ?? null,
             now: new Date(),
             billingDayTxPeriod: account.billingDayTxPeriod,
           });

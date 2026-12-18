@@ -176,7 +176,7 @@ export async function upgradeAccountToMultiCurrency(params: {
     if (account.parentId) throw new Error("child account cannot be upgraded");
     // 只有资金账户（现金/借记卡/电子钱包/信用卡）能升级为多币种父账户（2026-10-20 用户裁定）。
     if (!supportsMultiCurrencyHierarchy(account.kind)) {
-      throw new Error("only cash, debit card, e-wallet and credit card accounts can be multi-currency");
+      throw new Error("only cash, debit card and e-wallet accounts can be multi-currency");
     }
 
     const childCurrency = normalizeCurrency(account.currency);

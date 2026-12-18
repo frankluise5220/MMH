@@ -2,7 +2,7 @@ import { AccountKind, CreditCardInstallmentSourceType, TransactionType, Prisma, 
 import type { DetailEntry } from "@/components/DetailViewClient";
 import type { CreditBillSummaryRow } from "@/components/CreditBillSummaryTable";
 import { prisma } from "@/lib/db/prisma";
-import { addDaysUtc, businessTodayUtcStart, toNumber, formatDateUtc } from "@/lib/date-utils";
+import { addDaysUtc, businessTodayUtcStart, startOfDayUtc, toNumber, formatDateUtc } from "@/lib/date-utils";
 import { getHouseholdTimeZone } from "@/lib/server/household-preferences";
 import {
   CREDIT_CARD_MANUAL_CYCLE_LOCK_SOURCE,
@@ -155,6 +155,17 @@ function toYmdOrNull(value: unknown) {
   return date ? ymdUtc(date) : null;
 }
 
+/**
+ * 手工改账期 / 对账单导入锁定的周期起止日是外部事实，即使重算也必须保留；
+ * 其余周期只是缓存，账单日规则变化后必须按规则重新计算，不能继续沿用旧起止日。
+ */
+function hasFixedCreditCyclePeriodLock(lockSource: string | null | undefined) {
+  return (
+    hasCreditCardCycleLockSource(lockSource, CREDIT_CARD_MANUAL_CYCLE_LOCK_SOURCE) ||
+    hasCreditCardCycleLockSource(lockSource, CREDIT_CARD_STATEMENT_IMPORT_CYCLE_LOCK_SOURCE)
+  );
+}
+
 export async function loadCreditBillPageData(params: LoadCreditBillPageDataParams): Promise<CreditBillPageData> {
   const {
     householdId,
@@ -240,6 +251,18 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
       })),
   );
   const currentBillingDay = billingDayAtDate(billingDayRules, creditBillNow);
+  const currentRuleRepayment = (() => {
+    let result: { repaymentDay: number | null; repaymentOffsetDays: number | null } | null = null;
+    for (const rule of billingDayRules) {
+      if (startOfDayUtc(rule.effectiveDate).getTime() > creditBillNow.getTime()) break;
+      if (rule.repaymentOffsetDays != null) {
+        result = { repaymentDay: null, repaymentOffsetDays: rule.repaymentOffsetDays };
+      } else if (rule.repaymentDay != null) {
+        result = { repaymentDay: rule.repaymentDay, repaymentOffsetDays: null };
+      }
+    }
+    return result;
+  })();
   const fallbackBillingDay = null;
   const hasBillingDayRules = currentBillingDay != null;
   // Bump this timestamp whenever the credit-bill flow calculation logic
@@ -262,8 +285,6 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
     const definitions = buildCreditBillCycleDefinitionsFromBillingDayRules({
       months: [currentMonth, nextMonth],
       billingDayRules,
-      repaymentDay: selectedAccount.repaymentDay ?? null,
-      repaymentOffsetDays: selectedAccount.repaymentOffsetDays ?? null,
       now: creditBillNow,
       fallbackBillingDay,
       billingDayTxPeriod,
@@ -355,8 +376,6 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
       const definition = cycleForStatementMonthWithBillingDayRules({
         statementMonth,
         billingDayRules,
-        repaymentDay: selectedAccount.repaymentDay ?? null,
-        repaymentOffsetDays: selectedAccount.repaymentOffsetDays ?? null,
         now: creditBillNow,
         fallbackBillingDay,
         billingDayTxPeriod,
@@ -466,8 +485,6 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
           const cycleByMonth = buildCreditBillCycleDefinitionsFromBillingDayRules({
             months: Array.from(candidateMonths),
             billingDayRules,
-            repaymentDay: selectedAccount.repaymentDay ?? null,
-            repaymentOffsetDays: selectedAccount.repaymentOffsetDays ?? null,
             now: creditBillNow,
             fallbackBillingDay,
             billingDayTxPeriod,
@@ -498,7 +515,7 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
           const base = selectedBillMonth
             ? (() => {
                 const persisted = persistedCycleByMonth.get(selectedBillMonth);
-                if (persisted) {
+                if (persisted && (!creditCycleCacheStale || hasFixedCreditCyclePeriodLock(persisted.lockSource))) {
                   const today = todayUtcStart;
                   return {
                     start: persisted.periodStart,
@@ -511,8 +528,6 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
                 return cycleForStatementMonthWithBillingDayRules({
                   statementMonth: selectedBillMonth,
                   billingDayRules,
-                  repaymentDay: selectedAccount.repaymentDay ?? null,
-                  repaymentOffsetDays: selectedAccount.repaymentOffsetDays ?? null,
                   now: creditBillNow,
                   fallbackBillingDay,
                   billingDayTxPeriod,
@@ -521,8 +536,6 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
             : cycleForStatementMonthWithBillingDayRules({
                 statementMonth: currentStatementMonth,
                 billingDayRules,
-                repaymentDay: selectedAccount.repaymentDay ?? null,
-                repaymentOffsetDays: selectedAccount.repaymentOffsetDays ?? null,
                 now: creditBillNow,
                 fallbackBillingDay,
                 billingDayTxPeriod,
@@ -659,8 +672,6 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
   const cycleDefinitionByMonth = buildCreditBillCycleDefinitionsFromBillingDayRules({
     months: Array.from(new Set([...billMonthsForCumulative, ...billMonthsForList, currentStatementMonth, selectedBillMonth].filter(Boolean))),
     billingDayRules,
-    repaymentDay: selectedAccount?.repaymentDay ?? null,
-    repaymentOffsetDays: selectedAccount?.repaymentOffsetDays ?? null,
     now: creditBillNow,
     fallbackBillingDay,
     billingDayTxPeriod,
@@ -680,7 +691,7 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
 
     for (const month of billMonthsForCumulative) {
       const persisted = persistedCycleByMonth.get(month);
-      const base = persisted
+      const persistedBase = persisted
         ? (() => {
             const today = new Date(Date.UTC(
               creditBillNow.getUTCFullYear(),
@@ -694,7 +705,12 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
               isCurrentCycle: today >= persisted.periodStart && today < addDaysUtc(persisted.periodEnd, 1),
             };
           })()
-        : cycleDefinitionByMonth.get(month);
+        : undefined;
+      // 缓存失效（改账单日规则 / 手动重算）时，非锁定周期必须按当前规则重新算，
+      // 否则旧的持久化起止日会一直盖住规则计算结果，导致「改了规则 / 点了重算没生效」。
+      const base = persistedBase && (!creditCycleCacheStale || hasFixedCreditCyclePeriodLock(persisted?.lockSource))
+        ? persistedBase
+        : cycleDefinitionByMonth.get(month) ?? persistedBase;
       if (!base) continue;
       definitions.push({
         month,
@@ -816,8 +832,8 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
     months: billMonthsForList,
     summaryByMonth: billSummaryByMonth,
     billingDay: currentBillingDay ?? 1,
-    repaymentDay: selectedAccount?.repaymentDay ?? null,
-    repaymentOffsetDays: selectedAccount?.repaymentOffsetDays ?? null,
+    repaymentDay: currentRuleRepayment?.repaymentDay ?? null,
+    repaymentOffsetDays: currentRuleRepayment?.repaymentOffsetDays ?? null,
     now: creditBillNow,
     cycleByMonth: cycleDefinitionByMonth,
     billingDayTxPeriod,
@@ -876,8 +892,8 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
   } = creditCascade;
   const creditCardCyclePersistRows = buildCreditCardCyclePersistRows({
     billingDay: currentBillingDay ?? 1,
-    repaymentDay: selectedAccount?.repaymentDay ?? null,
-    repaymentOffsetDays: selectedAccount?.repaymentOffsetDays ?? null,
+    repaymentDay: currentRuleRepayment?.repaymentDay ?? null,
+    repaymentOffsetDays: currentRuleRepayment?.repaymentOffsetDays ?? null,
     months: allMonthsForCascade,
     summaryByMonth: billSummaryByMonth,
     effectiveBillByMonth,
@@ -1166,8 +1182,8 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
     billingDayRules: billingDayRuleRows,
     billingDay: currentBillingDay,
     billingDayTxPeriod,
-    repaymentDay: selectedAccount?.repaymentDay ?? null,
-    repaymentOffsetDays: selectedAccount?.repaymentOffsetDays ?? null,
+    repaymentDay: currentRuleRepayment?.repaymentDay ?? null,
+    repaymentOffsetDays: currentRuleRepayment?.repaymentOffsetDays ?? null,
   };
 }
 
