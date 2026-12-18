@@ -64,14 +64,19 @@ type SessionUserResolution =
   | { user: SessionUserRow; matchedBy: SessionUserMatchedBy }
   | { user: null; reason: "not-found" | "ambiguous" | "lookup-timeout" };
 
-function withTimeout<T>(operation: Promise<T>, timeoutMs: number): Promise<T | null> {
+type LookupOutcome<T> = { ok: true; value: T } | { ok: false };
+
+function withTimeout<T>(operation: Promise<T>, timeoutMs: number): Promise<LookupOutcome<T>> {
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<null>((resolve) => {
-    timeoutId = setTimeout(() => resolve(null), timeoutMs);
+  const timeout = new Promise<LookupOutcome<T>>((resolve) => {
+    timeoutId = setTimeout(() => resolve({ ok: false }), timeoutMs);
   });
 
   try {
-    return Promise.race([operation.catch(() => null), timeout]);
+    return Promise.race([
+      operation.then((value) => ({ ok: true as const, value })).catch(() => ({ ok: false as const })),
+      timeout,
+    ]);
   } finally {
     if (timeoutId) clearTimeout(timeoutId);
   }
@@ -113,11 +118,24 @@ async function resolveSessionUserRow(
   | { user: null; reason: "not-found" | "ambiguous" | "lookup-timeout" }
 > {
   const deadline = Date.now() + Math.max(1, budget.totalTimeoutMs);
+  // 数据库连接超时/报错时，不能把「查不到人」当成「会话失效」：
+  // 记住是否出现过查询失败，兜底分支统一报 lookup-timeout，让上层区分 401 与 503。
+  let lookupFailed = false;
   const lookup = async <T>(operation: Promise<T>): Promise<T | null> => {
     const remaining = deadline - Date.now();
-    if (remaining <= 0) return null;
-    return withTimeout(operation, remaining);
+    if (remaining <= 0) {
+      lookupFailed = true;
+      return null;
+    }
+    const outcome = await withTimeout(operation, remaining);
+    if (!outcome.ok) {
+      lookupFailed = true;
+      return null;
+    }
+    return outcome.value;
   };
+  const missingReason = (reason: "not-found" | "ambiguous") =>
+    lookupFailed ? { user: null, reason: "lookup-timeout" as const } : { user: null, reason };
 
   const userId = candidates.userId?.trim() ?? "";
   const username = candidates.username?.trim() ?? "";
@@ -154,7 +172,7 @@ async function resolveSessionUserRow(
       }),
     );
     if (!users) return { user: null, reason: "lookup-timeout" };
-    return users.length === 1 ? { user: users[0], matchedBy: "username" } : { user: null, reason: "ambiguous" };
+    return users.length === 1 ? { user: users[0], matchedBy: "username" } : missingReason("ambiguous");
   }
 
   if (!username && householdId) {
@@ -170,7 +188,7 @@ async function resolveSessionUserRow(
     const member = await lookup(
       prisma.user.findFirst({ where: { householdId }, select: SESSION_USER_SELECT, orderBy: { createdAt: "asc" } }),
     );
-    return member ? { user: member, matchedBy: "household-member" } : { user: null, reason: "not-found" };
+    return member ? { user: member, matchedBy: "household-member" } : missingReason("not-found");
   }
 
   if (!username) {
@@ -183,7 +201,7 @@ async function resolveSessionUserRow(
       prisma.user.findMany({ select: SESSION_USER_SELECT, take: 2, orderBy: { createdAt: "asc" } }),
     );
     if (!users) return { user: null, reason: "lookup-timeout" };
-    return users.length === 1 ? { user: users[0], matchedBy: "single-user" } : { user: null, reason: "ambiguous" };
+    return users.length === 1 ? { user: users[0], matchedBy: "single-user" } : missingReason("ambiguous");
   }
 
   const systemUser = await lookup(
@@ -204,7 +222,7 @@ async function resolveSessionUserRow(
     }),
   );
   if (!users) return { user: null, reason: "lookup-timeout" };
-  return users.length === 1 ? { user: users[0], matchedBy: "username" } : { user: null, reason: "ambiguous" };
+  return users.length === 1 ? { user: users[0], matchedBy: "username" } : missingReason("ambiguous");
 }
 
 /**
