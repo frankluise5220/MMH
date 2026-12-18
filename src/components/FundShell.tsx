@@ -63,7 +63,7 @@ import { RebuildMoneyIncomeButton } from "@/components/RebuildMoneyIncomeButton"
 
 import { AddNavButton } from "@/components/AddNavButton";
 
-import { AdvancedDataTable, AdvancedDataTableSelectionBadge, ROW_ACTION_BUTTON_BOX_CLASS, type AdvancedDataTableColumn, type AdvancedDataTableSummaryRow } from "@/components/AdvancedDataTable";
+import { AdvancedDataTable, AdvancedDataTableSelectionBadge, ROW_ACTION_BUTTON_BOX_CLASS, TRANSACTION_DATE_DESC_SORT, type AdvancedDataTableColumn, type AdvancedDataTableSummaryRow } from "@/components/AdvancedDataTable";
 import { HANDSET_HIDDEN_CLASS, ViewExcelImportMenuButton, exportRowsToXlsx } from "@/components/ViewExcelImportMenuButton";
 import { DetailTablePaginationControls } from "@/components/DetailTablePaginationControls";
 
@@ -4469,6 +4469,7 @@ export function FundShell(props: Props) {
 
           <AdvancedDataTable
             storageKey="mmh_fund_shell_detail_advanced_table_v1"
+            defaultSort={TRANSACTION_DATE_DESC_SORT}
             resetKey={`${accountId}:${showAllRecords ? "all" : fundCode || "none"}:${showCleared ? "cleared" : "detail"}`}
             columns={detailAdvancedColumns}
             rows={filteredByColumns}

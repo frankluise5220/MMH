@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import {
   AdvancedDataTable,
   AdvancedDataTableSelectionBadge,
+  TRANSACTION_DATE_DESC_SORT,
   type AdvancedDataTableColumn,
   type AdvancedDataTableSummaryRow,
 } from "./AdvancedDataTable";
@@ -598,6 +599,7 @@ export function BondShell({
           <div className="min-h-0 flex-1">
             <AdvancedDataTable
               storageKey="mmh_bond_entries_table_v1"
+              defaultSort={TRANSACTION_DATE_DESC_SORT}
               columns={entryColumns}
               rows={visibleEntries}
               rowKey={(entry) => entry.id}

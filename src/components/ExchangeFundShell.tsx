@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 
 import {
   AdvancedDataTable,
+  TRANSACTION_TRADE_DATE_DESC_SORT,
   type AdvancedDataTableColumn,
   type AdvancedDataTableSummaryRow,
 } from "./AdvancedDataTable";
@@ -533,6 +534,7 @@ export function ExchangeFundShell({
             <div className="min-h-0 flex-1">
               <AdvancedDataTable
                 storageKey="mmh_exchange_fund_entries_table_v1"
+                defaultSort={TRANSACTION_TRADE_DATE_DESC_SORT}
                 columns={entryColumns}
                 rows={visibleEntries}
                 rowKey={(row) => row.id}

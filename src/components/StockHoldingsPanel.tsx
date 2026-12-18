@@ -35,6 +35,7 @@ import {
   AdvancedDataTable,
   AdvancedDataTableSelectionBadge,
   ROW_ACTION_BUTTON_BOX_CLASS,
+  TRANSACTION_TRADE_DATE_DESC_SORT,
   type AdvancedDataTableColumn,
 } from "@/components/AdvancedDataTable";
 import { BatchReplacePopoverButton, type BatchReplaceFieldConfig } from "@/components/BatchReplacePopoverButton";
@@ -1955,6 +1956,7 @@ export function StockHoldingsPanel({
               ) : (
                 <AdvancedDataTable
                   storageKey="mmh_stock_shell_detail_advanced_table_v2"
+                  defaultSort={TRANSACTION_TRADE_DATE_DESC_SORT}
                   resetKey={`${accountId}:${selectedPosition.stockCode}`}
                   columns={transactionColumns}
                   rows={transactions}

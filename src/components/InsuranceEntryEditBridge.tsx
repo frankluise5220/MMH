@@ -11,6 +11,7 @@ import type { SmartSelectOption } from "./SmartSelect";
 import {
   getInsuranceAction,
   getInsuranceProductName,
+  isInsuranceCashInAction,
   type InsuranceAction,
 } from "@/lib/insurance/transaction";
 import { useI18n } from "@/lib/i18n";
@@ -93,11 +94,16 @@ export function InsuranceEntryEditBridge({
         }
 
         const insuranceAction = getInsuranceAction(entry);
-        const isRedeem = insuranceAction === "refund";
-        const cashAccountId =
-          detail.cashAccountId ||
-          (isRedeem ? entry.toAccountId : entry.accountId) ||
-          "";
+        const isCashIn = isInsuranceCashInAction(insuranceAction);
+        // 明细单条 GET 返回的是 TxRecord：accountId = 资金账户、toAccountId = 保险账户；
+        // 若历史行方向相反，按账户 kind 挑出非保险账户作为资金账户。
+        const fallbackCashAccountId =
+          entry.accountKind === "insurance" && entry.toAccountKind !== "insurance"
+            ? entry.toAccountId
+            : entry.toAccountKind === "insurance" && entry.accountKind !== "insurance"
+              ? entry.accountId
+              : (isCashIn ? entry.toAccountId : entry.accountId);
+        const cashAccountId = detail.cashAccountId || fallbackCashAccountId || "";
 
         setValue({
           id: String(entry.id),

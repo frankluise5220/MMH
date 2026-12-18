@@ -4,7 +4,7 @@ import { Boxes, Paperclip, Pencil, RefreshCcw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { FOLDER_TAB_STRIP, FolderTabRuler, folderTabClass, folderTabNeighbors } from "@/app/login/FolderTabs";
-import { AdvancedDataTable, ROW_ACTION_BUTTON_BOX_CLASS, type AdvancedDataTableColumn } from "@/components/AdvancedDataTable";
+import { AdvancedDataTable, ROW_ACTION_BUTTON_BOX_CLASS, TRANSACTION_DATE_DESC_SORT, type AdvancedDataTableColumn } from "@/components/AdvancedDataTable";
 import { FixedAssetEditModal, type FixedAssetEditMeta, type FixedAssetEditValue } from "@/components/FixedAssetEditModal";
 import { ResizableVerticalSplit } from "@/components/ResizableVerticalSplit";
 import { EntryAttachmentWindow } from "@/components/EntryAttachmentWindow";
@@ -396,6 +396,7 @@ function FixedAssetTransactionTable({
   return (
     <AdvancedDataTable
       storageKey="mmh_fixed_asset_transaction_details_v1"
+      defaultSort={TRANSACTION_DATE_DESC_SORT}
       resetKey={`${accountId}:${selectedAssetId}`}
       columns={transactionColumns}
       rows={selectedEntries}

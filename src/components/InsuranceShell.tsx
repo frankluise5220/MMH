@@ -2,16 +2,18 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { ArrowDownLeft, ArrowUpRight, Library, Pencil, Plus, Shield, Trash2 } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, Library, List, Pencil, Shield, Trash2 } from "lucide-react";
 
 import { FOLDER_TAB_STRIP, FolderTabRuler, folderTabClass, folderTabNeighbors } from "@/app/login/FolderTabs";
 import { formatAmountDraft, formatMoney } from "@/lib/format";
 import { resolveAccountTableLabel, type AccountTableLabelLookup } from "@/lib/account-display";
 import { useI18n } from "@/lib/i18n";
+import { getInsuranceMetricMode } from "@/lib/insurance/display";
 import {
   getInsuranceAction,
   getInsuranceProductName,
   insuranceCashValueDelta,
+  isInsuranceCashInAction,
   type InsuranceAction,
 } from "@/lib/insurance/transaction";
 import {
@@ -22,6 +24,7 @@ import {
   type FinanceDataChangedDetail,
 } from "@/lib/client/refresh";
 import { replaceCurrentRouteUrl } from "@/lib/client/route-url-sync";
+import { setSelectedInsurancePolicy } from "@/lib/client/insurance-selection";
 import { useEntryReconcileState } from "@/lib/client/use-entry-reconcile-state";
 import { fetchSettingsAccountData } from "@/lib/client/settingsCache";
 import { useSettingsDataVersion } from "@/lib/client/use-settings-data-version";
@@ -29,6 +32,7 @@ import { amountToneClass as amountClass } from "@/lib/client/colors";
 import {
   AdvancedDataTable,
   ROW_ACTION_BUTTON_BOX_CLASS,
+  TRANSACTION_DATE_DESC_SORT,
   type AdvancedDataTableColumn,
   type AdvancedDataTableSummaryRow,
 } from "./AdvancedDataTable";
@@ -164,32 +168,6 @@ type InsuranceProductRow = {
   note?: string | null;
 };
 
-function todayLocalYmd() {
-  const now = new Date();
-  const local = new Date(now.getTime() - now.getTimezoneOffset() * 60_000);
-  return local.toISOString().slice(0, 10);
-}
-
-function normalizeInsuranceMetricMode(
-  productType?: string | null,
-  accountingType?: string | null,
-  cashValueEnabled?: boolean | null,
-) {
-  const normalizedProductType = productType ?? "other";
-  const normalizedAccountingType = accountingType ?? "asset";
-  if (cashValueEnabled === false) return "coverage";
-  if (normalizedAccountingType === "protection") return "coverage";
-  if (normalizedAccountingType === "hybrid") return "hybrid";
-  if (
-    ["critical_illness", "medical", "accident", "term_life", "whole_life"].includes(
-      normalizedProductType,
-    )
-  ) {
-    return "hybrid";
-  }
-  return "balance";
-}
-
 function frequencyLabel(t: (key: string) => string, months?: number | null) {
   if (months === 1) return t("insuranceShell.frequency.monthly");
   if (months === 3) return t("insuranceShell.frequency.quarterly");
@@ -275,15 +253,21 @@ function buildInsuranceEntries(
         insuranceAction: typeof entry.insuranceAction === "string" ? entry.insuranceAction : null,
         fundSubtype: typeof entry.fundSubtype === "string" ? entry.fundSubtype : null,
       });
-      const isRedeemEntry = insuranceAction === "refund";
+      const isCashInEntry = isInsuranceCashInAction(insuranceAction);
       const typeLabel =
-        isRedeemEntry
+        insuranceAction === "refund"
           ? t("insuranceShell.entryType.refund")
-          : insuranceAction === "additional_premium"
-            ? t("insuranceShell.entryType.additionalPremium")
-            : t("insuranceShell.renewal");
+          : insuranceAction === "dividend"
+            ? t("insuranceShell.entryType.dividend")
+            : insuranceAction === "maturity"
+              ? t("insuranceShell.entryType.maturity")
+              : insuranceAction === "renewal"
+                ? t("insuranceShell.entryType.renewalPolicy")
+                : insuranceAction === "additional_premium"
+                  ? t("insuranceShell.entryType.additionalPremium")
+                  : t("insuranceShell.renewal");
       const rawAmount = Number(entry.amount ?? 0);
-      const amount = isRedeemEntry ? Math.abs(rawAmount) : -Math.abs(rawAmount);
+      const amount = isCashInEntry ? Math.abs(rawAmount) : -Math.abs(rawAmount);
       const productName = getInsuranceProductName({
         source: "insurance",
         insuranceProductName:
@@ -291,13 +275,13 @@ function buildInsuranceEntries(
         fundName: typeof entry.fundName === "string" ? entry.fundName : null,
       });
 
-      const cashAccountId = isRedeemEntry
+      const cashAccountId = isCashInEntry
         ? (entry.toAccountId ? String(entry.toAccountId) : null)
         : (entry.accountId ? String(entry.accountId) : null);
 
       // 现金账户列按「系统设置 - 显示 - 账户显示格式」渲染：标签和 hover 都来自
       // 服务端预渲染好的映射，查不到才退回原始账户名；不要在这里手拼机构名。
-      const rawAccountName = isRedeemEntry
+      const rawAccountName = isCashInEntry
         ? String(entry.toAccountName ?? "")
         : String(entry.accountName ?? "");
       const { label: cashAccountLabel, title: cashAccountTitle } = resolveAccountTableLabel(
@@ -331,10 +315,10 @@ function buildInsuranceEntries(
           amount: Math.abs(rawAmount),
           note: String(entry.note ?? ""),
           fundArrivalDate: entry.fundArrivalDate == null ? null : String(entry.fundArrivalDate).slice(0, 10),
-          accountId: isRedeemEntry
+          accountId: isCashInEntry
             ? String(entry.accountId ?? "")
             : String(entry.toAccountId ?? ""),
-          cashAccountId: isRedeemEntry
+          cashAccountId: isCashInEntry
             ? String(entry.toAccountId ?? "")
             : String(entry.accountId ?? ""),
           insuranceProductId:
@@ -357,7 +341,7 @@ function buildInsuranceHoldings(
       (entry) => entry.edit?.insuranceProductId === product.id,
     );
     const sortedEntries = [...relatedEntries].sort((a, b) => a.date.localeCompare(b.date));
-    const metricMode = normalizeInsuranceMetricMode(
+    const metricMode = getInsuranceMetricMode(
       product.productType,
       product.accountingType,
       product.cashValueEnabled,
@@ -365,7 +349,6 @@ function buildInsuranceHoldings(
     const balance = relatedEntries.reduce((sum, entry) => sum + insuranceCashValueDelta({
       amount: entry.amount,
       insuranceAction: entry.edit?.insuranceAction,
-      fundSubtype: entry.edit?.insuranceAction === "refund" ? "redeem" : "buy",
       source: "insurance",
     }), 0);
     const totalPremium = relatedEntries
@@ -443,6 +426,7 @@ function InsuranceEntryRecordsTable({
   return (
     <AdvancedDataTable
       storageKey="mmh_insurance_entries_table_v2"
+      defaultSort={TRANSACTION_DATE_DESC_SORT}
       columns={columns}
       rows={rows}
       rowKey={(entry) => entry.id}
@@ -722,7 +706,10 @@ export function InsuranceShell({
         paymentTermYears:
           sourceEntry.paymentTermYears == null ? "" : String(sourceEntry.paymentTermYears),
         note: detail.note ?? sourceEntry.note ?? "",
-        insuranceAction: detail.insuranceAction ?? (sourceEntry.amount > 0 ? "refund" : "premium"),
+        insuranceAction:
+          detail.insuranceAction ??
+          sourceEntry.edit?.insuranceAction ??
+          (sourceEntry.amount > 0 ? "refund" : "premium"),
         insuranceProductId: detail.insuranceProductId ? String(detail.insuranceProductId) : "",
         insuranceProductName: detail.insuranceProductName ?? sourceEntry.productName,
       });
@@ -796,6 +783,13 @@ export function InsuranceShell({
     () => visibleHoldings.find((holding) => holding.id === selectedHoldingId) ?? null,
     [selectedHoldingId, visibleHoldings],
   );
+  // 保险记账窗口（胶囊菜单打开的独立 client 组件）通过快照拿到当前选中的保单。
+  useEffect(() => {
+    setSelectedInsurancePolicy(
+      selectedHolding ? { accountId, productId: selectedHolding.id } : null,
+    );
+  }, [accountId, selectedHolding]);
+  useEffect(() => () => setSelectedInsurancePolicy(null), []);
   const productEditOptions = useMemo<InsuranceProductEditOption[]>(
     () => currentHoldings.map((holding) => ({ id: holding.id, label: holding.label })),
     [currentHoldings],
@@ -824,35 +818,6 @@ export function InsuranceShell({
   // 保险明细行就是背后的现金流水：现金明细页锁定的记录，这里同样要显示锁并能就地解锁。
   const visibleEntryIds = useMemo(() => visibleEntries.map((entry) => entry.id), [visibleEntries]);
   const { isReconciled } = useEntryReconcileState(visibleEntryIds);
-
-  const openInsurancePaymentModal = useCallback((insuranceAction: "premium" | "additional_premium") => {
-    if (!selectedHolding) return;
-    const recentCashAccountId =
-      [...visibleEntries]
-        .reverse()
-        .find((entry) => entry.amount < 0 && entry.cashAccountId)?.cashAccountId ??
-      cashAccounts[0]?.id ??
-      "";
-    const defaultAmount =
-      insuranceAction === "premium" && selectedHolding.lastPremiumAmount != null
-        ? String(selectedHolding.lastPremiumAmount)
-        : "";
-    setEntryEditValue({
-      id: "",
-      date: todayLocalYmd(),
-      arrivalDate: todayLocalYmd(),
-      amount: defaultAmount,
-      cashAccountId: recentCashAccountId,
-      coverageAmount:
-        selectedHolding.coverageAmount != null ? String(selectedHolding.coverageAmount) : "",
-      paymentTermYears:
-        selectedHolding.paymentTermYears != null ? String(selectedHolding.paymentTermYears) : "",
-      note: "",
-      insuranceAction,
-      insuranceProductId: selectedHolding.id,
-      insuranceProductName: selectedHolding.label,
-    });
-  }, [cashAccounts, selectedHolding, visibleEntries]);
 
   const holdingSummary = useMemo(() => {
     const totalCashValue = visibleHoldings.reduce(
@@ -1362,7 +1327,7 @@ export function InsuranceShell({
             </div>
           </div>
 
-          <div className="ft-card-surface ft-card-surface-fill">
+          <div className="ft-card-surface ft-card-surface-fill insurance-card">
             <div className="min-h-0 flex-1">
               <AdvancedDataTable
                 storageKey="mmh_insurance_holdings_table_v2"
@@ -1417,7 +1382,7 @@ export function InsuranceShell({
           </div>
         </div>
 
-        <section className="panel-surface flex h-full min-h-0 flex-col overflow-hidden">
+        <section className="ft-card-surface ft-card-surface-fill insurance-card h-full">
           <BasicDetailSelectionProvider
             resetKey={`${accountId}:${selectedHolding?.id ?? "none"}:insurance-entries`}
           >
@@ -1429,45 +1394,31 @@ export function InsuranceShell({
                 hasSelectedHolding={!!selectedHolding}
                 cashAccounts={cashAccounts}
                 toolbarTitle={
-                  <span className="inline-flex items-center gap-2">
+                  <span className="inline-flex items-center gap-2 whitespace-nowrap">
                     <Shield className="h-4 w-4 text-blue-500" />
                     {t("insuranceShell.entriesTitle")}
-                  </span>
-                }
-                toolbarRightContent={
-                  <>
-                    <Link
-                      href={`/?accountId=${encodeURIComponent(accountId)}&view=detail&detailAll=1`}
-                      className="secondary-button h-7 px-2 text-xs"
-                    >
-                      {t("insuranceShell.allTransactions")}
-                    </Link>
-                    <button
-                      type="button"
-                      className="secondary-button h-7 gap-1.5 px-2 text-xs disabled:cursor-not-allowed disabled:opacity-50"
-                      disabled={!selectedHolding}
-                      onClick={() => openInsurancePaymentModal("premium")}
-                      title={selectedHolding ? t("insuranceShell.renewalTitle") : t("insuranceShell.selectPolicyFirst")}
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      {t("insuranceShell.renewal")}
-                    </button>
-                    <button
-                      type="button"
-                      className="secondary-button h-7 gap-1.5 px-2 text-xs disabled:cursor-not-allowed disabled:opacity-50"
-                      disabled={!selectedHolding}
-                      onClick={() => openInsurancePaymentModal("additional_premium")}
-                      title={selectedHolding ? t("insuranceShell.additionalPremiumTitle") : t("insuranceShell.selectPolicyFirst")}
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      {t("insuranceShell.addPremium")}
-                    </button>
-                    <div className="text-xs text-slate-400">
+                    {selectedHolding ? (
+                      <span
+                        className="max-w-[16rem] truncate text-xs font-normal text-slate-400"
+                        title={selectedHolding.label}
+                      >
+                        {selectedHolding.label}
+                      </span>
+                    ) : null}
+                    <span className="text-xs font-normal text-slate-400">
                       {selectedHolding
                         ? t("depositShell.entryCountHint", { count: visibleEntries.length })
                         : t("insuranceShell.selectPolicyFirst")}
-                    </div>
-                  </>
+                    </span>
+                    <Link
+                      href={`/?accountId=${encodeURIComponent(accountId)}&view=detail&detailAll=1`}
+                      title={t("insuranceShell.allTransactions")}
+                      className="flex h-6 shrink-0 items-center gap-1 rounded border border-slate-200 bg-white px-1.5 text-xs font-normal text-slate-500 transition-colors hover:bg-blue-50 hover:text-blue-600"
+                    >
+                      <List className="h-3.5 w-3.5" />
+                      <span>{t("insuranceShell.allTransactions")}</span>
+                    </Link>
+                  </span>
                 }
                 onRowDoubleClick={(entry) => {
                   if (!entry.edit) return;

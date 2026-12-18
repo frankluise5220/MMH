@@ -2,7 +2,7 @@
 import { ModalLayer } from "@/components/ModalLayer";
 
 import { useState, useEffect } from "react";
-import { AlertTriangle, KeyRound, Unlink, UserRoundCheck, UserRoundPlus, X } from "lucide-react";
+import { AlertTriangle, UserRoundCheck, UserRoundPlus, X } from "lucide-react";
 import {
   SettingsActionButton,
   SettingsEmptyRow,
@@ -1479,12 +1479,24 @@ export default function UsersPage() {
                     {u.isSystem ? (
                       <span className="rounded-full border border-emerald-700 bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-800">{t("settings.users.status.system")}</span>
                     ) : null}
-                    <span className={`rounded-full border px-2 py-0.5 text-xs font-medium ${u.hasPassword
-                      ? "border-slate-700 bg-slate-100 text-slate-800"
-                      : "border-dashed border-slate-400 bg-white text-slate-400"
-                    }`}>
-                      {t("settings.users.status.local")}
-                    </span>
+                    {u.hasPassword ? (
+                      <span className="rounded-full border border-slate-700 bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-800">
+                        {t("settings.users.status.local")}
+                      </span>
+                    ) : canManageUsers ? (
+                      <button
+                        type="button"
+                        className="cursor-pointer rounded-full border border-dashed border-slate-400 bg-white px-2 py-0.5 text-xs font-medium text-slate-500 transition-colors hover:border-slate-700 hover:bg-slate-100 hover:text-slate-800"
+                        title={t("settings.users.bindLocal")}
+                        onClick={() => setPasswordSetTarget(u)}
+                      >
+                        {t("settings.users.status.localBind")}
+                      </button>
+                    ) : (
+                      <span className="rounded-full border border-dashed border-slate-400 bg-white px-2 py-0.5 text-xs font-medium text-slate-400">
+                        {t("settings.users.status.localBind")}
+                      </span>
+                    )}
                     {isFnosEnvironment ? (
                       <span className={`rounded-full border px-2 py-0.5 text-xs font-medium ${u.fnosUid
                         ? "border-sky-700 bg-sky-50 text-sky-800"
@@ -1494,15 +1506,36 @@ export default function UsersPage() {
                       </span>
                     ) : null}
                     {mmhEnabled ? (
-                      <span
-                        className={`rounded-full border px-2 py-0.5 text-xs font-medium ${u.registrationPrincipalId
-                          ? "border-violet-700 bg-violet-50 text-violet-800"
-                          : "border-dashed border-violet-300 bg-white text-violet-400"
-                        }`}
-                        title={mmhStatusHint(u)}
-                      >
-                        {t("settings.users.status.mmh")}
-                      </span>
+                      u.registrationPrincipalId ? (
+                        canManageUsers ? (
+                          <button
+                            type="button"
+                            className="cursor-pointer rounded-full border border-violet-700 bg-violet-50 px-2 py-0.5 text-xs font-medium text-violet-800 transition-colors hover:bg-violet-100"
+                            title={mmhStatusHint(u)}
+                            onClick={() => {
+                              setUnbindTarget(u);
+                              setUnbindPassword("");
+                              setUnbindError("");
+                            }}
+                          >
+                            {t("settings.users.status.mmhUnbind")}
+                          </button>
+                        ) : (
+                          <span
+                            className="rounded-full border border-violet-700 bg-violet-50 px-2 py-0.5 text-xs font-medium text-violet-800"
+                            title={mmhStatusHint(u)}
+                          >
+                            {t("settings.users.status.mmhUnbind")}
+                          </span>
+                        )
+                      ) : (
+                        <span
+                          className="rounded-full border border-dashed border-violet-300 bg-white px-2 py-0.5 text-xs font-medium text-violet-400"
+                          title={mmhStatusHint(u)}
+                        >
+                          {t("settings.users.status.mmh")}
+                        </span>
+                      )
                     ) : null}
                   </div>
                 </SettingsTd>
@@ -1529,32 +1562,12 @@ export default function UsersPage() {
                           onClick={() => setRegisterTarget(u)}
                         />
                       )}
-                      {!u.hasPassword && (
-                        <SettingsActionButton
-                          label={t("settings.users.bindLocal")}
-                          variant="default"
-                          icon={<KeyRound className="h-3.5 w-3.5" />}
-                          onClick={() => setPasswordSetTarget(u)}
-                        />
-                      )}
                       {isFnosEnvironment && !u.fnosUid && (
                         <SettingsActionButton
                           label={t("settings.users.register.bindFnid")}
                           variant="default"
                           icon={<UserRoundCheck className="h-3.5 w-3.5" />}
                           onClick={() => setFnosBindTarget(u)}
-                        />
-                      )}
-                      {mmhEnabled && u.registrationPrincipalId && (
-                        <SettingsActionButton
-                          label={t("settings.users.unbind")}
-                          variant="delete"
-                          icon={<Unlink className="h-3.5 w-3.5" />}
-                          onClick={() => {
-                            setUnbindTarget(u);
-                            setUnbindPassword("");
-                            setUnbindError("");
-                          }}
                         />
                       )}
                       {!u.isSystem ? (
@@ -1605,12 +1618,24 @@ export default function UsersPage() {
                   {u.isSystem ? (
                     <span className="rounded-full border border-emerald-700 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-800">{t("settings.users.status.system")}</span>
                   ) : null}
-                  <span className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${u.hasPassword
-                    ? "border-slate-700 bg-slate-100 text-slate-800"
-                    : "border-dashed border-slate-400 bg-white text-slate-400"
-                  }`}>
-                    {t("settings.users.status.local")}
-                  </span>
+                  {u.hasPassword ? (
+                    <span className="rounded-full border border-slate-700 bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-800">
+                      {t("settings.users.status.local")}
+                    </span>
+                  ) : canManageUsers ? (
+                    <button
+                      type="button"
+                      className="cursor-pointer rounded-full border border-dashed border-slate-400 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-500 transition-colors hover:border-slate-700 hover:bg-slate-100 hover:text-slate-800"
+                      title={t("settings.users.bindLocal")}
+                      onClick={() => setPasswordSetTarget(u)}
+                    >
+                      {t("settings.users.status.localBind")}
+                    </button>
+                  ) : (
+                    <span className="rounded-full border border-dashed border-slate-400 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-400">
+                      {t("settings.users.status.localBind")}
+                    </span>
+                  )}
                   {isFnosEnvironment ? (
                     <span className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${u.fnosUid
                       ? "border-sky-700 bg-sky-50 text-sky-800"
@@ -1620,15 +1645,36 @@ export default function UsersPage() {
                     </span>
                   ) : null}
                   {mmhEnabled ? (
-                    <span
-                      className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${u.registrationPrincipalId
-                        ? "border-violet-700 bg-violet-50 text-violet-800"
-                        : "border-dashed border-violet-300 bg-white text-violet-400"
-                      }`}
-                      title={mmhStatusHint(u)}
-                    >
-                      {t("settings.users.status.mmh")}
-                    </span>
+                    u.registrationPrincipalId ? (
+                      canManageUsers ? (
+                        <button
+                          type="button"
+                          className="cursor-pointer rounded-full border border-violet-700 bg-violet-50 px-2 py-0.5 text-[11px] font-medium text-violet-800 transition-colors hover:bg-violet-100"
+                          title={mmhStatusHint(u)}
+                          onClick={() => {
+                            setUnbindTarget(u);
+                            setUnbindPassword("");
+                            setUnbindError("");
+                          }}
+                        >
+                          {t("settings.users.status.mmhUnbind")}
+                        </button>
+                      ) : (
+                        <span
+                          className="rounded-full border border-violet-700 bg-violet-50 px-2 py-0.5 text-[11px] font-medium text-violet-800"
+                          title={mmhStatusHint(u)}
+                        >
+                          {t("settings.users.status.mmhUnbind")}
+                        </span>
+                      )
+                    ) : (
+                      <span
+                        className="rounded-full border border-dashed border-violet-300 bg-white px-2 py-0.5 text-[11px] font-medium text-violet-400"
+                        title={mmhStatusHint(u)}
+                      >
+                        {t("settings.users.status.mmh")}
+                      </span>
+                    )
                   ) : null}
                 </div>
                 <div className="mt-2 flex items-center justify-between gap-2">
@@ -1660,32 +1706,12 @@ export default function UsersPage() {
                           onClick={() => setRegisterTarget(u)}
                         />
                       )}
-                      {!u.hasPassword && (
-                        <SettingsActionButton
-                          label={t("settings.users.bindLocal")}
-                          variant="default"
-                          icon={<KeyRound className="h-3.5 w-3.5" />}
-                          onClick={() => setPasswordSetTarget(u)}
-                        />
-                      )}
                       {isFnosEnvironment && !u.fnosUid && (
                         <SettingsActionButton
                           label={t("settings.users.register.bindFnid")}
                           variant="default"
                           icon={<UserRoundCheck className="h-3.5 w-3.5" />}
                           onClick={() => setFnosBindTarget(u)}
-                        />
-                      )}
-                      {mmhEnabled && u.registrationPrincipalId && (
-                        <SettingsActionButton
-                          label={t("settings.users.unbind")}
-                          variant="delete"
-                          icon={<Unlink className="h-3.5 w-3.5" />}
-                          onClick={() => {
-                            setUnbindTarget(u);
-                            setUnbindPassword("");
-                            setUnbindError("");
-                          }}
                         />
                       )}
                       {!u.isSystem ? (

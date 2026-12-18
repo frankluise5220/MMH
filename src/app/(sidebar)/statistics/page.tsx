@@ -385,7 +385,12 @@ export default async function StatisticsPage({ searchParams }: { searchParams: P
       }
       if (e.source === "insurance") {
         const effectiveAmount = Math.abs(amount);
-        const isRefund = e.insuranceAction === "refund" || e.fundSubtype === "redeem" || e.fundSubtype === "switch_out";
+        const isRefund =
+          e.insuranceAction === "refund" ||
+          e.insuranceAction === "dividend" ||
+          e.insuranceAction === "maturity" ||
+          e.fundSubtype === "redeem" ||
+          e.fundSubtype === "switch_out";
         if (isRefund) {
           row.income += effectiveAmount;
           addStatisticCategoryBucket(incomeByCat, resolveCategory({ type: "income", fallbackName: SYSTEM_INSURANCE_RETURN_CATEGORY }), effectiveAmount);

@@ -25,6 +25,38 @@ import { useSettingsDataVersion } from "@/lib/client/use-settings-data-version";
 import { useI18n } from "@/lib/i18n";
 import { readAccountDisplaySettings } from "@/lib/client/account-display-settings";
 import { todayDateLocalYmd } from "@/lib/date-utils";
+import {
+  getInsuranceAction,
+  getInsuranceAllowedActions,
+  isInsuranceCashInAction,
+  type InsuranceAction,
+} from "@/lib/insurance/transaction";
+
+type InsuranceFormSubtype = "buy" | InsuranceAction;
+
+const ALL_INSURANCE_FORM_SUBTYPES: InsuranceFormSubtype[] = [
+  "buy",
+  "premium",
+  "renewal",
+  "additional_premium",
+  "refund",
+  "dividend",
+  "maturity",
+];
+
+const INSURANCE_FORM_TABS: { id: InsuranceFormSubtype; labelKey: string }[] = [
+  { id: "buy", labelKey: "insuranceFormModal.buy" },
+  { id: "premium", labelKey: "insuranceFormModal.renewal" },
+  { id: "renewal", labelKey: "insuranceFormModal.renewalPolicy" },
+  { id: "additional_premium", labelKey: "insuranceFormModal.additionalPremium" },
+  { id: "refund", labelKey: "insuranceFormModal.redeem" },
+  { id: "dividend", labelKey: "insuranceFormModal.dividend" },
+  { id: "maturity", labelKey: "insuranceFormModal.maturity" },
+];
+
+function isCashInSubtype(subtype: InsuranceFormSubtype) {
+  return subtype !== "buy" && isInsuranceCashInAction(subtype);
+}
 
 type Entry = {
   id?: string;
@@ -40,6 +72,7 @@ type Entry = {
   toAccountName?: string | null;
   source?: string | null;
   insuranceProductId?: string | null;
+  insuranceAction?: string | null;
   fundArrivalDate?: string | null;
 };
 
@@ -285,6 +318,16 @@ function mapInsuranceProductMaster(item: Record<string, unknown>, t: (key: strin
   };
 }
 
+/** 这张保单/产品是否允许当前页签的动作（判定口径与 `getInsuranceAllowedActions` 一致，只看产品类型）。 */
+function optionSupportsSubtype(option: InsuranceProductOption, subtype: InsuranceFormSubtype) {
+  const allowed = getInsuranceAllowedActions({
+    productType: option.productType,
+    accountingType: option.accountingType,
+    cashValueEnabled: option.cashValueEnabled,
+  }) as InsuranceFormSubtype[];
+  return allowed.includes(subtype);
+}
+
 export function InsuranceFormModal({
   mode = "create",
   accountId: defaultAccountId,
@@ -303,18 +346,26 @@ export function InsuranceFormModal({
   const today = todayDateLocalYmd();
   const { t } = useI18n();
 
-  const initIsRedeem = mode === "edit" && entry ? entry.amount > 0 : false;
+  const initInsuranceAction: InsuranceFormSubtype =
+    mode === "edit" && entry
+      ? getInsuranceAction({
+          source: "insurance",
+          insuranceAction: entry.insuranceAction ?? null,
+          fundSubtype: entry.fundSubtype ?? null,
+        })
+      : "buy";
+  const initIsCashIn = initInsuranceAction !== "buy" && isInsuranceCashInAction(initInsuranceAction);
   const initAmount = mode === "edit" && entry ? formatAmountDraft(Math.abs(entry.amount)) : "";
   const initDate = mode === "edit" && entry?.date ? entry.date.slice(0, 10) : today;
   const initArrivalDate = mode === "edit" && entry?.fundArrivalDate ? entry.fundArrivalDate.slice(0, 10) : initDate;
   const initMemo = mode === "edit" && entry?.note ? entry.note : "";
   const initCashAccountId =
     mode === "edit" && entry
-      ? (initIsRedeem ? (entry.toAccountId ?? "") : (entry.accountId ?? ""))
+      ? (initIsCashIn ? (entry.toAccountId ?? "") : (entry.accountId ?? ""))
       : "";
 
   const [open, setOpen] = useState(false);
-  const [subtype, setSubtype] = useState<"buy" | "redeem">(initIsRedeem ? "redeem" : "buy");
+  const [subtype, setSubtype] = useState<InsuranceFormSubtype>(initInsuranceAction);
   const [date, setDate] = useState(initDate);
   const [arrivalDate, setArrivalDate] = useState(initArrivalDate);
   const arrivalDateTouchedRef = useRef(mode === "edit");
@@ -328,6 +379,8 @@ export function InsuranceFormModal({
   const [submitting, setSubmitting] = useState(false);
 
   const [insuranceProductId, setInsuranceProductId] = useState(mode === "edit" ? (entry?.insuranceProductId ?? "") : "");
+  /** 打开窗口时当前选中的保单 id：无论切到哪个页签都默认选中它。 */
+  const [preferredPolicyId, setPreferredPolicyId] = useState("");
   const [productType, setProductType] = useState("savings");
   const [policyNo, setPolicyNo] = useState("");
   const [policyholderPersonId, setPolicyholderPersonId] = useState("");
@@ -390,6 +443,61 @@ export function InsuranceFormModal({
     () => insuranceProductOptions.find((item) => item.id === insuranceProductId) ?? null,
     [insuranceProductId, insuranceProductOptions],
   );
+
+  /** 操作页签：新建时全部常驻（能否执行由保单下拉过滤约束）；编辑旧流水时保留原动作页签。 */
+  const allowedSubtypes = useMemo<InsuranceFormSubtype[]>(() => {
+    if (mode !== "edit") return ALL_INSURANCE_FORM_SUBTYPES;
+    if (!selectedInsuranceProduct) return ALL_INSURANCE_FORM_SUBTYPES;
+    const allowed = getInsuranceAllowedActions({
+      productType: selectedInsuranceProduct.productType,
+      accountingType: selectedInsuranceProduct.accountingType,
+      cashValueEnabled: selectedInsuranceProduct.cashValueEnabled,
+    }) as InsuranceFormSubtype[];
+    if (!allowed.includes(initInsuranceAction)) {
+      return [...allowed, initInsuranceAction];
+    }
+    return allowed;
+  }, [mode, selectedInsuranceProduct, initInsuranceAction]);
+
+  // 当前保单不支持所在页签的动作时（切换页签/打开时带入的保单不匹配），清空或换成打开时带入的那张保单；不自动改页签。
+  useEffect(() => {
+    if (!open || mode === "edit" || subtype === "buy" || !selectedInsuranceProduct) return;
+    if (optionSupportsSubtype(selectedInsuranceProduct, subtype)) return;
+    const preferredOption = insuranceProductOptions.find(
+      (item) => !item.isMaster && item.id === preferredPolicyId,
+    );
+    setInsuranceProductId(
+      preferredOption && optionSupportsSubtype(preferredOption, subtype) ? preferredOption.id : "",
+    );
+  }, [open, mode, subtype, selectedInsuranceProduct, insuranceProductOptions, preferredPolicyId]);
+
+  // 当前选中的保单：非投保页签直接选中它；投保页签选中它所属的产品库条目。
+  useEffect(() => {
+    if (!open || !preferredPolicyId) return;
+    if (insuranceProductOptions.length === 0) return;
+    if (subtype === "buy") {
+      const currentOption = insuranceProductOptions.find((item) => item.id === insuranceProductId);
+      if (currentOption?.isMaster) return;
+      const policyOption = insuranceProductOptions.find((item) => item.id === preferredPolicyId);
+      const masterId = policyOption?.productMasterId ?? "";
+      if (
+        masterId &&
+        insuranceProductOptions.some((item) => item.isMaster && item.id === masterId)
+      ) {
+        setInsuranceProductId(masterId);
+      }
+      return;
+    }
+    if (insuranceProductOptions.some((item) => !item.isMaster && item.id === insuranceProductId)) {
+      return;
+    }
+    const preferredOption = insuranceProductOptions.find(
+      (item) => !item.isMaster && item.id === preferredPolicyId,
+    );
+    const preferredIsValid =
+      !!preferredOption && (mode === "edit" || optionSupportsSubtype(preferredOption, subtype));
+    setInsuranceProductId(preferredIsValid ? preferredPolicyId : "");
+  }, [open, preferredPolicyId, subtype, insuranceProductOptions, insuranceProductId, mode]);
 
   const selectedPolicyholder = useMemo(
     () => familyMemberOptions.find((item) => item.id === policyholderPersonId) ?? null,
@@ -457,6 +565,7 @@ export function InsuranceFormModal({
     const selectedCandidate = newProductLookupCandidates[newProductSelectedCandidate] ?? null;
     setNewProductSaving(true);
     try {
+      const nextProductType = selectedCandidate?.productType ?? "other";
       const response = await fetch("/api/v1/insurance-products", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -464,8 +573,9 @@ export function InsuranceFormModal({
           institutionId,
           name: productName,
           shortName: selectedCandidate?.name ?? null,
-          productType: selectedCandidate?.productType ?? "other",
-          accountingType: selectedCandidate?.accountingType ?? "protection",
+          productType: nextProductType,
+          accountingType:
+            selectedCandidate?.accountingType ?? PRODUCT_ACCOUNTING_TYPE[nextProductType] ?? "asset",
           currency: "CNY",
           note: selectedCandidate?.status ?? null,
           mode: "master",
@@ -586,11 +696,19 @@ export function InsuranceFormModal({
   const filteredInsuranceProductOptions = useMemo<SmartSelectOption[]>(() => {
     return insuranceProductOptions
       .filter((item) => {
-        if (subtype === "redeem") {
-          if (item.isMaster) return false;
-          if (selectedOwnerGroupId && item.ownerGroupId !== selectedOwnerGroupId) return false;
-        } else {
+        if (subtype === "buy") {
           if (!item.isMaster) return false;
+        } else {
+          if (item.isMaster) return false;
+          // 新建时只列出支持当前动作页签的保单，避免切到做不了这个动作的保单。
+          if (mode !== "edit" && !optionSupportsSubtype(item, subtype)) return false;
+          if (
+            selectedOwnerGroupId &&
+            item.ownerGroupId !== selectedOwnerGroupId &&
+            item.id !== insuranceProductId
+          ) {
+            return false;
+          }
         }
         return true;
       })
@@ -599,19 +717,25 @@ export function InsuranceFormModal({
         label: item.label,
         subLabel: item.subLabel,
       }));
-  }, [insuranceProductOptions, selectedOwnerGroupId, subtype]);
+  }, [insuranceProductOptions, insuranceProductId, selectedOwnerGroupId, subtype, mode]);
 
   function resetForm(defaults?: {
     requestId?: string | null;
     defaultSubtype?: string;
     defaultCashAccountId?: string;
     defaultInsuranceAccountId?: string;
+    defaultInsuranceProductId?: string;
     defaultDate?: string;
     defaultAmount?: string;
   }) {
     const presetDate = defaults?.defaultDate && /^\d{4}-\d{2}-\d{2}$/.test(defaults.defaultDate) ? defaults.defaultDate : today;
     // 转换「流入交易」：同一笔钱进来对应的是退保页签，不是缴费。
-    setSubtype(defaults?.defaultSubtype === "redeem" ? "redeem" : "buy");
+    const requestedSubtype =
+      defaults?.defaultSubtype === "redeem" ? "refund" : defaults?.defaultSubtype;
+    const nextSubtype = ALL_INSURANCE_FORM_SUBTYPES.includes(requestedSubtype as InsuranceFormSubtype)
+      ? (requestedSubtype as InsuranceFormSubtype)
+      : "buy";
+    setSubtype(nextSubtype);
     setDate(presetDate);
     setArrivalDate(presetDate);
     arrivalDateTouchedRef.current = false;
@@ -621,7 +745,9 @@ export function InsuranceFormModal({
     setRequestId(defaults?.requestId ?? null);
     setConversionEntry(isEntryConversionRequest(defaults?.requestId));
     setEditEntryId(null);
-    setInsuranceProductId("");
+    const preferredId = defaults?.defaultInsuranceProductId ?? "";
+    setPreferredPolicyId(preferredId);
+    setInsuranceProductId(preferredId && nextSubtype !== "buy" ? preferredId : "");
     setProductType("savings");
     setPolicyNo("");
     setPolicyholderPersonId("");
@@ -656,7 +782,7 @@ export function InsuranceFormModal({
 
   function changeDate(nextDate: string) {
     setDate(nextDate);
-    if (mode === "create" && subtype === "redeem" && !arrivalDateTouchedRef.current) {
+    if (mode === "create" && isCashInSubtype(subtype) && !arrivalDateTouchedRef.current) {
       setArrivalDate(nextDate);
     }
   }
@@ -781,6 +907,7 @@ export function InsuranceFormModal({
         defaultSubtype?: string;
         defaultCashAccountId?: string;
         defaultInsuranceAccountId?: string;
+        defaultInsuranceProductId?: string;
         defaultDate?: string;
         defaultAmount?: number | string;
       }>).detail;
@@ -789,6 +916,7 @@ export function InsuranceFormModal({
         defaultSubtype: detail?.defaultSubtype,
         defaultCashAccountId: detail?.defaultCashAccountId,
         defaultInsuranceAccountId: detail?.defaultInsuranceAccountId ?? defaultAccountId,
+        defaultInsuranceProductId: detail?.defaultInsuranceProductId,
         defaultDate: detail?.defaultDate,
         defaultAmount: detail?.defaultAmount != null && Number(detail.defaultAmount) > 0
           ? formatAmountDraft(Number(detail.defaultAmount))
@@ -825,7 +953,10 @@ export function InsuranceFormModal({
 
     const entryId = entry?.id || editEntryId || "";
     const isEdit = !!entryId;
-    const submitDate = !isEdit && subtype === "buy" ? getPremiumRecordDate() : date;
+    const isBuyTab = subtype === "buy";
+    const isCashIn = isCashInSubtype(subtype);
+    const insuranceAction: InsuranceAction = isBuyTab ? "premium" : subtype;
+    const submitDate = !isEdit && isBuyTab ? getPremiumRecordDate() : date;
 
     setSubmitting(true);
     try {
@@ -840,7 +971,7 @@ export function InsuranceFormModal({
         fundName: selectedInsuranceProduct.label || undefined,
         insuranceProductId: selectedInsuranceProduct.isMaster ? undefined : selectedInsuranceProduct.id,
         insuranceProductMasterId: selectedInsuranceProduct.isMaster ? selectedInsuranceProduct.productMasterId : undefined,
-        policyNo: !isEdit && subtype === "buy" ? policyNo.trim() || undefined : undefined,
+        policyNo: !isEdit && isBuyTab ? policyNo.trim() || undefined : undefined,
         policyholderPersonId: policyholderPersonId || undefined,
         policyholderPersonName: selectedPolicyholderName || undefined,
         insuredPersonId: insuredPersonId || undefined,
@@ -859,11 +990,12 @@ export function InsuranceFormModal({
         coverageTermYears: parseOptionalNumber(coverageTermYears),
         coverageAmount: parseOptionalNumber(coverageAmount),
         cashValueEnabled: true,
-        fundSubtype: subtype === "redeem" ? "redeem" : "buy",
-        fundArrivalDate: subtype === "redeem" ? (arrivalDate || submitDate) : undefined,
+        fundSubtype: isCashIn ? "redeem" : "buy",
+        fundArrivalDate: isCashIn ? (arrivalDate || submitDate) : undefined,
         source: "insurance",
-        createInsurancePremiumPlan: options.createPremiumPlan,
-        insurancePremiumBackfillPastRecords: options.backfillPastRecords,
+        insuranceAction,
+        createInsurancePremiumPlan: isBuyTab ? options.createPremiumPlan : false,
+        insurancePremiumBackfillPastRecords: isBuyTab ? options.backfillPastRecords : false,
       };
 
       const keepOpen = keepAdding && !isEdit;
@@ -958,8 +1090,56 @@ export function InsuranceFormModal({
 
   if (!open || typeof document === "undefined") return null;
 
-  const isRedeem = subtype === "redeem";
+  const isCashIn = isCashInSubtype(subtype);
+  const isBuyTab = subtype === "buy";
   const isEditingRecord = mode === "edit" || !!editEntryId;
+  const policyDateLabel =
+    subtype === "refund"
+      ? t("insuranceFormModal.redeemDate")
+      : subtype === "dividend"
+        ? t("insuranceFormModal.dividendDate")
+        : subtype === "maturity"
+          ? t("insuranceFormModal.maturityDate")
+          : subtype === "additional_premium"
+            ? t("insuranceFormModal.additionalDate")
+            : subtype === "renewal"
+              ? t("insuranceFormModal.renewalPolicyDate")
+              : t("insuranceFormModal.renewalDate");
+  const policyAmountLabel =
+    subtype === "refund"
+      ? t("insuranceFormModal.redeemAmount")
+      : subtype === "dividend"
+        ? t("insuranceFormModal.dividendAmount")
+        : subtype === "maturity"
+          ? t("insuranceFormModal.maturityAmount")
+          : subtype === "additional_premium"
+            ? t("insuranceFormModal.additionalAmount")
+            : subtype === "renewal"
+              ? t("insuranceFormModal.renewalPolicyAmount")
+              : t("insuranceFormModal.premiumAmount");
+  const cashAccountLabel =
+    subtype === "refund"
+      ? t("insuranceFormModal.refundCashAccount")
+      : subtype === "dividend"
+        ? t("insuranceFormModal.dividendCashAccount")
+        : subtype === "maturity"
+          ? t("insuranceFormModal.maturityCashAccount")
+          : t("insuranceFormModal.cashSourceAccount");
+  const submitLabel = isEditingRecord
+    ? t("txForm.saveChanges")
+    : isBuyTab
+      ? t("insuranceFormModal.recordBuy")
+      : subtype === "premium"
+        ? t("insuranceFormModal.recordRenewal")
+        : subtype === "renewal"
+          ? t("insuranceFormModal.recordRenewalPolicy")
+          : subtype === "additional_premium"
+            ? t("insuranceFormModal.recordAdditional")
+            : subtype === "refund"
+              ? t("insuranceFormModal.recordRedeem")
+              : subtype === "dividend"
+                ? t("insuranceFormModal.recordDividend")
+                : t("insuranceFormModal.recordMaturity");
 
   return (
     // 整窗外壳见 `EntryModalShell`：买入/取出由表单内分段按钮提到窗口顶部，成为 FT 页签。
@@ -983,8 +1163,8 @@ export function InsuranceFormModal({
               note: memo,
               accountId: cashAccountId,
               cashAccountId,
-              // 退保是钱进来、缴费是钱出去：转换菜单只列同向目标。
-              inflow: subtype === "redeem",
+              // 退保/分红/满期是钱进来、缴费是钱出去：转换菜单只列同向目标。
+              inflow: isCashIn,
             } : null}
             onBeforeConvert={() => {
               setOpen(false);
@@ -993,18 +1173,71 @@ export function InsuranceFormModal({
           />
         )}
         onSubmit={onSubmit}
-        tabs={[
-          { id: "buy", label: t("insuranceFormModal.buy") },
-          { id: "redeem", label: t("insuranceFormModal.redeem") },
-        ]}
+        tabs={INSURANCE_FORM_TABS.filter((tab) => allowedSubtypes.includes(tab.id)).map((tab) => ({
+          id: tab.id,
+          label: t(tab.labelKey),
+        }))}
         activeTabId={subtype}
         onTabChange={(id) => {
-          if (id === "buy") {
-            setSubtype("buy");
-            return;
+          const next = id as InsuranceFormSubtype;
+          if (next !== subtype) {
+            const currentOption = insuranceProductOptions.find(
+              (item) => item.id === insuranceProductId,
+            );
+            const preferredOption = preferredPolicyId
+              ? insuranceProductOptions.find(
+                  (item) => !item.isMaster && item.id === preferredPolicyId,
+                )
+              : null;
+            const isCompatible = (item: InsuranceProductOption | null | undefined): item is InsuranceProductOption =>
+              !!item && (mode === "edit" || optionSupportsSubtype(item, next));
+            let nextProductId: string | null = null;
+            if (next === "buy") {
+              // 投保页签选的是产品库条目：把当前保单换成它所属的产品。
+              if (subtype !== "buy") {
+                const masterId = currentOption && !currentOption.isMaster
+                  ? (currentOption.productMasterId ?? "")
+                  : (currentOption?.isMaster ? currentOption.id : "");
+                nextProductId =
+                  masterId &&
+                  insuranceProductOptions.some((item) => item.isMaster && item.id === masterId)
+                    ? masterId
+                    : "";
+              }
+            } else if (subtype === "buy") {
+              // 从投保切到保单操作：优先回到当前选中的那张保单（须支持该动作），否则取该产品下第一张支持的保单。
+              if (currentOption?.isMaster) {
+                if (isCompatible(preferredOption) && preferredOption.productMasterId === currentOption.id) {
+                  nextProductId = preferredOption.id;
+                } else {
+                  nextProductId =
+                    insuranceProductOptions.find(
+                      (item) =>
+                        !item.isMaster &&
+                        item.productMasterId === currentOption.id &&
+                        isCompatible(item),
+                    )?.id ?? "";
+                }
+              } else if (isCompatible(preferredOption)) {
+                nextProductId = preferredOption.id;
+              } else if (isCompatible(currentOption)) {
+                nextProductId = currentOption.id;
+              } else {
+                nextProductId = "";
+              }
+            } else if (mode !== "edit") {
+              // 保单操作页签之间切换：当前保单不支持新动作时换成打开时带入的保单，否则清空让用户重选。
+              if (currentOption && !currentOption.isMaster && !isCompatible(currentOption)) {
+                nextProductId = isCompatible(preferredOption) ? preferredOption.id : "";
+              }
+            }
+            if (nextProductId !== null) {
+              setInsuranceProductId(nextProductId);
+              setLastAppliedProductId("");
+            }
           }
-          setSubtype("redeem");
-          if (!arrivalDateTouchedRef.current) setArrivalDate(date);
+          setSubtype(next);
+          if (isCashInSubtype(next) && !arrivalDateTouchedRef.current) setArrivalDate(date);
         }}
         footer={(
           <>
@@ -1021,9 +1254,9 @@ export function InsuranceFormModal({
             <button
               type="submit"
               disabled={submitting}
-              className={`h-9 rounded-[10px] px-4 text-sm text-white disabled:opacity-50 ${isRedeem ? "bg-orange-600 hover:bg-orange-700" : "primary-button"}`}
+              className={`h-9 rounded-[10px] px-4 text-sm text-white disabled:opacity-50 ${isCashIn ? "bg-orange-600 hover:bg-orange-700" : "primary-button"}`}
             >
-              {submitting ? t("txForm.saving") : isEditingRecord ? t("txForm.saveChanges") : isRedeem ? t("insuranceFormModal.recordRedeem") : t("insuranceFormModal.recordBuy")}
+              {submitting ? t("txForm.saving") : submitLabel}
             </button>
           </>
         )}
@@ -1237,8 +1470,8 @@ export function InsuranceFormModal({
         }
       >
 
-              {isRedeem ? (
-                /* ========== Redeem mode ========== */
+              {!isBuyTab ? (
+                /* ========== Policy action mode (续期/追加/退保/分红/满期) ========== */
                 <>
                   <div className="space-y-1">
                     <div className="form-label">{t("insuranceFormModal.policy")}</div>
@@ -1256,7 +1489,7 @@ export function InsuranceFormModal({
                   </div>
 
                   <div className="space-y-1">
-                    <div className="form-label">{t("insuranceFormModal.refundCashAccount")}</div>
+                    <div className="form-label">{cashAccountLabel}</div>
                     <SmartSelect
                       mode="single"
                       value={cashAccountId}
@@ -1277,32 +1510,54 @@ export function InsuranceFormModal({
                     />
                   </div>
 
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                    <div className="space-y-1">
-                      <div className="form-label">{t("insuranceFormModal.redeemDate")}</div>
-                      <DateStepper
-                        value={date}
-                        onChange={changeDate}
-                      />
+                  {isCashIn ? (
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                      <div className="space-y-1">
+                        <div className="form-label">{policyDateLabel}</div>
+                        <DateStepper
+                          value={date}
+                          onChange={changeDate}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <div className="form-label">{t("investForm.arrivalDate")}</div>
+                        <DateStepper
+                          value={arrivalDate}
+                          onChange={changeArrivalDate}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <div className="form-label">{policyAmountLabel}</div>
+                        <CalcInput
+                          value={amount}
+                          onChange={setAmount}
+                          placeholder="0.00"
+                          label={t("insuranceFormModal.redeem")}
+                          precision={2}
+                        />
+                      </div>
                     </div>
-                    <div className="space-y-1">
-                      <div className="form-label">{t("investForm.arrivalDate")}</div>
-                      <DateStepper
-                        value={arrivalDate}
-                        onChange={changeArrivalDate}
-                      />
+                  ) : (
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="space-y-1">
+                        <div className="form-label">{policyDateLabel}</div>
+                        <DateStepper
+                          value={date}
+                          onChange={changeDate}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <div className="form-label">{policyAmountLabel}</div>
+                        <CalcInput
+                          value={amount}
+                          onChange={setAmount}
+                          placeholder="0.00"
+                          label={policyAmountLabel}
+                          precision={2}
+                        />
+                      </div>
                     </div>
-                    <div className="space-y-1">
-                      <div className="form-label">{t("insuranceFormModal.redeemAmount")}</div>
-                      <CalcInput
-                        value={amount}
-                        onChange={setAmount}
-                        placeholder="0.00"
-                        label={t("insuranceFormModal.redeem")}
-                        precision={2}
-                      />
-                    </div>
-                  </div>
+                  )}
 
                   <div className="space-y-1">
                     <div className="form-label">{t("detail.column.remark")}</div>

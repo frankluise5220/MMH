@@ -9,6 +9,7 @@ import {
   AdvancedDataTable,
   AdvancedDataTableSelectionBadge,
   ROW_ACTION_BUTTON_BOX_CLASS,
+  TRANSACTION_DATE_DESC_SORT,
   type AdvancedDataTableColumn,
   type AdvancedDataTableSummaryRow,
 } from "./AdvancedDataTable";
@@ -868,6 +869,7 @@ export function DepositShell({
           <div className="min-h-0 flex-1">
             <AdvancedDataTable
               storageKey="mmh_deposit_entries_table_v2"
+              defaultSort={TRANSACTION_DATE_DESC_SORT}
               columns={entryColumns}
               rows={visibleEntries}
               rowKey={(entry) => entry.id}

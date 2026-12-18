@@ -105,16 +105,22 @@ export async function syncIndependentBusinessTransactionFromTxRecord(
 
   if (businessType === "insurance") {
     if (!entry.insuranceProductId) return null;
+    // 保险 TxRecord 统一口径：accountId = 资金账户，toAccountId = 保险账户。
+    // 保险业务投影表（insurance_transactions）的 accountId 必须是保险账户、
+    // cashAccountId 是资金账户，不能按基金语义的 redeem/buy 方向去推。
+    const insuranceBusinessAccountId = entry.toAccountId ?? businessAccountId;
+    const insuranceCashAccountId = entry.toAccountId ? entry.accountId : cashAccountId;
+    const insuranceAction = entry.insuranceAction ?? (subtype === FundSubtype.buy ? "premium" : "refund");
     const row = await client.insuranceTransaction.upsert({
       where: { id: entry.id },
       create: {
         id: entry.id,
         householdId: entry.householdId,
-        accountId: businessAccountId,
-        cashAccountId,
+        accountId: insuranceBusinessAccountId,
+        cashAccountId: insuranceCashAccountId,
         cashEntryId,
         insuranceProductId: entry.insuranceProductId,
-        action: entry.insuranceAction ?? (subtype === FundSubtype.buy ? "premium" : "refund"),
+        action: insuranceAction,
         source: entry.source,
         entryOrigin: entry.entryOrigin,
         tradeDate: entry.date,
@@ -127,11 +133,11 @@ export async function syncIndependentBusinessTransactionFromTxRecord(
         deletedAt: entry.deletedAt,
       },
       update: {
-        accountId: businessAccountId,
-        cashAccountId,
+        accountId: insuranceBusinessAccountId,
+        cashAccountId: insuranceCashAccountId,
         cashEntryId,
         insuranceProductId: entry.insuranceProductId,
-        action: entry.insuranceAction ?? (subtype === FundSubtype.buy ? "premium" : "refund"),
+        action: insuranceAction,
         source: entry.source,
         entryOrigin: entry.entryOrigin,
         tradeDate: entry.date,

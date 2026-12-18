@@ -246,7 +246,7 @@ export async function POST(req: Request) {
         });
         if (!row) throw new Error("保险交易记录不存在");
         if (!row.cashAccountId || !row.CashAccount) throw new Error("这条保险记录缺少资金账户，无法自动建立资金侧记录");
-        const isCashIn = row.action === "refund";
+        const isCashIn = row.action === "refund" || row.action === "dividend" || row.action === "maturity";
         const cashAmount = Math.abs(toNumber(row.amount));
         if (!cashAmount) throw new Error("这条保险记录金额不正确，无法建立资金侧记录");
         const signedCashAmount = isCashIn ? Math.abs(cashAmount) : -Math.abs(cashAmount);

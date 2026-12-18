@@ -896,6 +896,34 @@ html {
   height: 14px;
 }
 
+/* ── 保险视图工具栏：列设置保持与其它明细表一致（28px 高、secondary-button 圆角/内边距），
+      不跟随卡片内图标缩到 20px；批量编辑按钮仍与其它明细表一致取 24px。 */
+.ft-card-surface.insurance-card [data-advanced-table-toolbar] [data-advanced-table-column-settings] {
+  width: auto;
+  min-width: 0;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 10px;
+}
+
+.ft-card-surface.insurance-card [data-advanced-table-toolbar] [data-advanced-table-column-settings] > svg {
+  width: 14px;
+  height: 14px;
+}
+
+.ft-card-surface.insurance-card [data-advanced-table-toolbar] [data-batch-replace-trigger] {
+  width: 24px;
+  min-width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 6px;
+}
+
+.ft-card-surface.insurance-card [data-advanced-table-toolbar] [data-batch-replace-trigger] > svg {
+  width: 14px;
+  height: 14px;
+}
+
 /* ── 工具栏单行滚动条不占高度 ────────────────────────────────────────────
    2026-12-14 用户：「表头紧凑一点，包括表头设置按钮，最多一行」，且这是所有 ADT 表格
    的统一要求。工具栏改为不换行、左区放不下时横向滚动；滚动条一旦参与排版，41px 的

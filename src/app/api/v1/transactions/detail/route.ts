@@ -73,7 +73,11 @@ import { isAdvanceFundingAccount, isDepositAccount, isDepositPostingCategoryAllo
 import { inferTransferLiabilityMode, liabilitySourceForMode, ORDINARY_TRANSFER_SOURCE } from "@/lib/liability";
 import { ALL_CASH_DETAIL_SCOPE_ID, cashLedgerAccountIdsOf, isAllCashDetailScope } from "@/lib/all-cash-entries";
 import { getOrCreateInsuranceAccount } from "@/lib/insurance/autoAccount";
-import { normalizeInsuranceAction } from "@/lib/insurance/transaction";
+import {
+  isInsuranceActionAllowedForProduct,
+  normalizeInsuranceAction,
+} from "@/lib/insurance/transaction";
+import { applyInsuranceTerminalPolicyStatus } from "@/lib/server/insurance-policy-status";
 import { resolveOrCreateDepositAccount } from "@/lib/server/deposit-account";
 import { resolveOrCreateDepositProduct } from "@/lib/server/deposit-product";
 import { resolveOrCreateWealthProduct } from "@/lib/server/wealth-product";
@@ -3286,11 +3290,16 @@ export async function POST(req: Request) {
           : isDividendReinvest
             ? "dividend"
             : (String(body.source ?? "manual").trim() || "manual");
-      const finalFundSubtype: FundSubtype = isDividendReinvest ? FundSubtype.buy : fundSubtypeValue;
+      let finalFundSubtype: FundSubtype = isDividendReinvest ? FundSubtype.buy : fundSubtypeValue;
       const isInsurance = sourceValue === "insurance";
       const insuranceActionForEntry = isInsurance
-        ? (redeemLike ? "refund" : normalizeInsuranceAction(body.insuranceAction, "premium"))
+        ? normalizeInsuranceAction(body.insuranceAction, redeemLike ? "refund" : "premium")
         : null;
+      const insuranceCashInAction =
+        isInsurance && (insuranceActionForEntry === "refund" || insuranceActionForEntry === "dividend" || insuranceActionForEntry === "maturity");
+      if (isInsurance) {
+        finalFundSubtype = insuranceCashInAction ? FundSubtype.redeem : FundSubtype.buy;
+      }
       if (!accountId && fundProductType !== "deposit" && fundProductType !== "wealth" && fundProductType !== "advisor" && !isInsurance) {
         return NextResponse.json({ ok: false, code: "ACCOUNT_REQUIRED", error: "请选择账户" }, { status: 400 });
       }
@@ -3402,6 +3411,14 @@ export async function POST(req: Request) {
           }
           if (!insuranceProduct) throw new Error("请选择保险产品");
           if (!insuranceProduct) throw new Error("保险产品不存在");
+          if (
+            insuranceActionForEntry &&
+            !isInsuranceActionAllowedForProduct(insuranceActionForEntry, {
+              productType: insuranceProduct.productType,
+            })
+          ) {
+            throw new DetailValidationError("INSURANCE_ACTION_NOT_ALLOWED", "该保单类型不支持此操作");
+          }
           if (!insuranceProduct.ownerGroupId) throw new Error("该保险产品缺少投保人");
           if (resolvedOwnerGroupId && resolvedOwnerGroupId !== insuranceProduct.ownerGroupId) throw new Error("投保人与保险产品不一致");
           resolvedInsuranceProductName = insuranceProduct.name;
@@ -3650,7 +3667,7 @@ export async function POST(req: Request) {
         let cashFlowDate = date;
         let signedAmount: number;
 
-        if (redeemLike) {
+        if (redeemLike || insuranceCashInAction) {
           signedAmount = fundArrivalAmount ?? Math.max(0, amountAbs + (depositInterest ?? 0) - (fundFee ?? 0));
           cashFlowAmount = signedAmount;
           cashFlowDate = fundArrivalDate ?? date;
@@ -3818,8 +3835,8 @@ export async function POST(req: Request) {
               fundConfirmDate: isMetalProduct ? undefined : computedConfirmDate ?? undefined,
               fundArrivalDate: isMetalProduct ? undefined : computedArrivalDate ?? undefined,
               fundArrivalAmount: fundArrivalAmount ?? undefined,
-              note: note || (isInsurance && finalFundSubtype === FundSubtype.buy && !redeemLike
-                ? `${insuranceActionForEntry === "additional_premium" ? "保全缴费" : "保险缴费"}：${entryFundName}`
+              note: note || (isInsurance && !insuranceCashInAction && finalFundSubtype === FundSubtype.buy
+                ? `${insuranceActionForEntry === "additional_premium" ? "追加保费" : insuranceActionForEntry === "renewal" ? "保险续保" : "保险缴费"}：${entryFundName}`
                 : undefined),
               householdId,
             },
@@ -3879,6 +3896,17 @@ export async function POST(req: Request) {
             businessEntryId: created.id,
             cashEntryId: createdCashEntryId,
           });
+          if (
+            isInsurance &&
+            insuranceProductId &&
+            (insuranceActionForEntry === "refund" || insuranceActionForEntry === "maturity")
+          ) {
+            await applyInsuranceTerminalPolicyStatus(tx, {
+              householdId,
+              insuranceProductId,
+              action: insuranceActionForEntry,
+            });
+          }
           if (
             finalFundSubtype === FundSubtype.buy &&
             sourceValue !== "insurance" &&
@@ -4431,13 +4459,16 @@ export async function PUT(req: Request) {
     const cashReceivingLike = redeemLike || isDividendCash || isBuyFailedRefund;
     const isInsuranceEdit = sourceValue === "insurance";
     const insuranceActionForEdit = isInsuranceEdit
-      ? (redeemLike
-          ? "refund"
-          : normalizeInsuranceAction(
-              body.insuranceAction,
-              entry.insuranceAction === "additional_premium" ? "additional_premium" : "premium",
-            ))
+      ? normalizeInsuranceAction(
+          body.insuranceAction,
+          normalizeInsuranceAction(
+            entry.insuranceAction,
+            redeemLike ? "refund" : "premium",
+          ),
+        )
       : null;
+    const insuranceCashInEdit =
+      isInsuranceEdit && (insuranceActionForEdit === "refund" || insuranceActionForEdit === "dividend" || insuranceActionForEdit === "maturity");
 
     let investAcc = isInsuranceEdit && !accountIdFormData
       ? null
@@ -4452,6 +4483,15 @@ export async function PUT(req: Request) {
         where: { id: insuranceProductId, householdId },
       });
       if (!insuranceProduct) throw new Error("保险产品不存在");
+      if (
+        insuranceActionForEdit &&
+        insuranceActionForEdit !== entry.insuranceAction &&
+        !isInsuranceActionAllowedForProduct(insuranceActionForEdit, {
+          productType: insuranceProduct.productType,
+        })
+      ) {
+        throw new DetailValidationError("INSURANCE_ACTION_NOT_ALLOWED", "该保单类型不支持此操作");
+      }
       if (!insuranceProduct.ownerGroupId) throw new Error("该保险产品缺少投保人");
       if (ownerGroupIdFromBody && ownerGroupIdFromBody !== insuranceProduct.ownerGroupId) throw new Error("投保人与保险产品不一致");
       resolvedInsuranceProductName = insuranceProduct.name;
@@ -4558,7 +4598,15 @@ export async function PUT(req: Request) {
           if (cashAcc) { cashAccId = cashAcc.id; cashAccName = cashAcc.name; cashAccCurrency = cashAcc.currency; }
         }
         if (!cashAccId && !isDividendReinvest) {
-          if (redeemLike) {
+          if (isInsuranceEdit) {
+            // 保险 TxRecord 口径：accountId = 资金账户，toAccountId = 保险账户；
+            // 兼容历史上方向相反的旧行：挑不是保险账户的那一侧当资金账户。
+            for (const candidateId of [entry.accountId, entry.toAccountId]) {
+              if (!candidateId || candidateId === investAcc.id) continue;
+              const acc = await tx.account.findUnique({ where: { id: candidateId } });
+              if (acc) { cashAccId = acc.id; cashAccName = acc.name; cashAccCurrency = acc.currency; break; }
+            }
+          } else if (redeemLike) {
             if (entry.toAccountId) {
               const acc = await tx.account.findUnique({ where: { id: entry.toAccountId } });
               if (acc) { cashAccId = acc.id; cashAccName = acc.name; cashAccCurrency = acc.currency; }
@@ -4586,7 +4634,14 @@ export async function PUT(req: Request) {
         const depositSourceEntryId = String(body.depositSourceEntryId ?? "").trim() || null;
         const fundFee = hasFundFee ? parseMoney(body.fundFee) : toNumber(entry.fundFee);
 
-        if (cashReceivingLike) {
+        if (isInsuranceEdit) {
+          // 保险 TxRecord 统一：accountId = 资金账户，toAccountId = 保险账户。
+          recordAccountId = cashAccId ?? investAcc.id;
+          recordAccountName = cashAccName ?? investAcc.name;
+          recordToAccountId = investAcc.id;
+          recordToAccountName = investAcc.name;
+          signedAmount = insuranceCashInEdit ? amountAbs : -amountAbs;
+        } else if (cashReceivingLike) {
           recordAccountId = investAcc.id;
           recordAccountName = investAcc.name;
           recordToAccountId = cashAccId ?? investAcc.id;
@@ -4766,7 +4821,11 @@ export async function PUT(req: Request) {
               ? (resolvedInsuranceProductName ?? entry.insuranceProductName ?? entry.fundName)
               : entry.insuranceProductName,
             fundProductType: isFundLikeIndependentEdit || isInsuranceEdit ? null : (productType as any) || null,
-            fundSubtype: isFundLikeIndependentEdit ? null : finalFundSubtype,
+            fundSubtype: isFundLikeIndependentEdit
+              ? null
+              : isInsuranceEdit
+                ? (insuranceCashInEdit ? FundSubtype.redeem : FundSubtype.buy)
+                : finalFundSubtype,
             fundConfirmDate: isFundLikeIndependentEdit || isMetalProduct ? null : toDateOrNull(body.fundConfirmDate),
             fundArrivalDate: isFundLikeIndependentEdit || isMetalProduct ? null : toDateOrNull(body.fundArrivalDate),
             fundArrivalAmount: isFundLikeIndependentEdit || isDividendReinvest ? null : parseMoney(body.fundArrivalAmount) || null,
@@ -4784,6 +4843,17 @@ export async function PUT(req: Request) {
           },
         });
         newDepositSourceEntryId = depositSourceEntryId;
+        if (
+          isInsuranceEdit &&
+          insuranceProductId &&
+          (insuranceActionForEdit === "refund" || insuranceActionForEdit === "maturity")
+        ) {
+          await applyInsuranceTerminalPolicyStatus(tx, {
+            householdId,
+            insuranceProductId,
+            action: insuranceActionForEdit,
+          });
+        }
 
         if (
           !isFundLikeIndependentEdit &&
