@@ -40,8 +40,22 @@ type BillingDayRuleRow = {
   billingDay: number;
   repaymentDay?: number | null;
   repaymentOffsetDays?: number | null;
+  createdAt?: Date;
   updatedAt?: Date;
 };
+
+/**
+ * 只有「录入当天就生效」的记录才可能是账户级账单日变更时自动补的那条规则，
+ * 才允许被锁定周期的证据日回填移动。用户在账单日设置里明确指定了历史生效日
+ * 的记录（createdAt 与 effectiveDate 相差较远）必须保持原样，不能被对账逻辑
+ * 悄悄往前挪，否则「2015-11 起改成 16」会把更早的账单期一起改成 16。
+ */
+function isFreshlyRecordedRule(row: BillingDayRuleRow) {
+  if (!row.createdAt) return false;
+  const effective = startOfDayUtc(row.effectiveDate).getTime();
+  const created = startOfDayUtc(row.createdAt).getTime();
+  return Math.abs(created - effective) <= 2 * 24 * 60 * 60 * 1000;
+}
 
 function normalizeRuleRepaymentDay(value: number | null | undefined) {
   if (value == null) return null;
@@ -167,24 +181,30 @@ export function normalizeCreditCardBillingDay(value: number | null | undefined) 
   return day >= MIN_BILLING_DAY && day <= MAX_BILLING_DAY ? day : null;
 }
 
-function activeRuleFromRows(
-  rows: readonly BillingDayRuleRow[],
-  asOf: Date,
-) {
-  const normalized = rows
+type NormalizedBillingRuleRow = {
+  effectiveDate: Date;
+  billingDay: number;
+  repaymentDay: number | null;
+  repaymentOffsetDays: number | null;
+};
+
+function normalizeRuleRows(rows: readonly BillingDayRuleRow[]): NormalizedBillingRuleRow[] {
+  return rows
     .map((row) => ({
       effectiveDate: startOfDayUtc(row.effectiveDate),
       billingDay: normalizeCreditCardBillingDay(row.billingDay),
       repaymentDay: normalizeRuleRepaymentDay(row.repaymentDay),
       repaymentOffsetDays: normalizeRuleRepaymentOffsetDays(row.repaymentOffsetDays),
     }))
-    .filter((row): row is {
-      effectiveDate: Date;
-      billingDay: number;
-      repaymentDay: number | null;
-      repaymentOffsetDays: number | null;
-    } => row.billingDay != null)
+    .filter((row): row is NormalizedBillingRuleRow => row.billingDay != null)
     .sort((a, b) => a.effectiveDate.getTime() - b.effectiveDate.getTime());
+}
+
+function activeRuleFromRows(
+  rows: readonly BillingDayRuleRow[],
+  asOf: Date,
+) {
+  const normalized = normalizeRuleRows(rows);
   if (normalized.length === 0) return null;
 
   const target = startOfDayUtc(asOf).getTime();
@@ -194,6 +214,29 @@ function activeRuleFromRows(
     active = row;
   }
   return active;
+}
+
+/** 截至当前生效规则（含）实际适用的还款日：本行没写就沿用之前最近一条写了的记录。 */
+function effectiveRepaymentFromRows(
+  rows: readonly BillingDayRuleRow[],
+  active: NormalizedBillingRuleRow,
+) {
+  let repaymentDay: number | null = null;
+  let repaymentOffsetDays: number | null = null;
+  let found = false;
+  for (const row of normalizeRuleRows(rows)) {
+    if (row.effectiveDate.getTime() > active.effectiveDate.getTime()) break;
+    if (row.repaymentOffsetDays != null) {
+      repaymentDay = null;
+      repaymentOffsetDays = row.repaymentOffsetDays;
+      found = true;
+    } else if (row.repaymentDay != null) {
+      repaymentDay = row.repaymentDay;
+      repaymentOffsetDays = null;
+      found = true;
+    }
+  }
+  return found ? { repaymentDay, repaymentOffsetDays } : null;
 }
 
 function activeBillingDayFromRows(
@@ -283,7 +326,7 @@ async function moveLaterMatchingRuleToEvidenceDate(
   const existingAtEvidenceDate = accountRows.find((row) => sameUtcDay(row.effectiveDate, evidenceDate));
   if (existingAtEvidenceDate) {
     if (normalizeCreditCardBillingDay(existingAtEvidenceDate.billingDay) === billingDay) return false;
-    if (!existingAtEvidenceDate.id) return false;
+    if (!existingAtEvidenceDate.id || !isFreshlyRecordedRule(existingAtEvidenceDate)) return false;
     await writer.creditCardBillingDay.update({
       where: { id: existingAtEvidenceDate.id },
       data: { billingDay },
@@ -295,6 +338,7 @@ async function moveLaterMatchingRuleToEvidenceDate(
   const evidenceTime = startOfDayUtc(evidenceDate).getTime();
   const target = accountRows
     .filter((row) => row.id && normalizeCreditCardBillingDay(row.billingDay) === billingDay)
+    .filter((row) => isFreshlyRecordedRule(row))
     .filter((row) => startOfDayUtc(row.effectiveDate).getTime() > evidenceTime)
     .sort((a, b) => startOfDayUtc(a.effectiveDate).getTime() - startOfDayUtc(b.effectiveDate).getTime())[0];
   if (!target?.id) return false;
@@ -344,6 +388,41 @@ export async function ensureInitialCreditCardBillingDayRules(
       update: {},
     });
   }
+}
+
+/**
+ * 历史账户级还款日迁移：规则表里一条还款日都没有、而账户列还留着旧值时，
+ * 把旧值补进最早一条规则（初始基线）。之后还款日只从规则表读写。
+ */
+export async function seedCreditCardRepaymentIntoRules(
+  writer: Writer,
+  input: {
+    accountIds: readonly string[];
+    repaymentDay?: number | null;
+    repaymentOffsetDays?: number | null;
+  },
+) {
+  const offsetDays = normalizeRuleRepaymentOffsetDays(input.repaymentOffsetDays);
+  const repaymentDay = offsetDays != null ? null : normalizeRuleRepaymentDay(input.repaymentDay);
+  if (offsetDays == null && repaymentDay == null) return false;
+  if (input.accountIds.length === 0) return false;
+  const storageAccountIds = await resolveBillStorageAccountIds(writer, input.accountIds);
+  let changed = false;
+  for (const accountId of storageAccountIds) {
+    const rows = await writer.creditCardBillingDay.findMany({
+      where: { accountId },
+      select: { id: true, repaymentDay: true, repaymentOffsetDays: true },
+      orderBy: [{ effectiveDate: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+    });
+    if (rows.length === 0) continue;
+    if (rows.some((row) => row.repaymentDay != null || row.repaymentOffsetDays != null)) continue;
+    await writer.creditCardBillingDay.update({
+      where: { id: rows[0]!.id },
+      data: { repaymentDay, repaymentOffsetDays: offsetDays },
+    });
+    changed = true;
+  }
+  return changed;
 }
 
 export async function recordCreditCardBillingDayChange(
@@ -462,7 +541,8 @@ export async function syncCreditCardBillingDaysFromRules(
   }> = [];
   for (const accountId of scopedAccountIds) {
     const storageId = storageIdByAccountId.get(accountId) ?? accountId;
-    const activeRule = activeRuleFromRows(rowsByStorageId.get(storageId) ?? [], asOf);
+    const storageRows = rowsByStorageId.get(storageId) ?? [];
+    const activeRule = activeRuleFromRows(storageRows, asOf);
     const billingDay = activeRule?.billingDay ?? null;
     billingDayByAccountId.set(accountId, billingDay);
     const account = accountById.get(accountId);
@@ -472,11 +552,11 @@ export async function syncCreditCardBillingDaysFromRules(
       grouped.push(accountId);
       accountIdsByBillingDay.set(billingDay, grouped);
     }
-    // 还款日跟着当前生效的那条记录走（只有记录里显式写了才覆盖账户级默认值）。
+    // 还款日跟着当前生效的那条记录走（没写就沿用之前最近一条写了的记录）。
     if (!activeRule) continue;
-    const nextRepaymentDay = activeRule.repaymentDay ?? null;
-    const nextRepaymentOffsetDays = activeRule.repaymentOffsetDays ?? null;
-    if (nextRepaymentDay == null && nextRepaymentOffsetDays == null) continue;
+    const effectiveRepayment = effectiveRepaymentFromRows(storageRows, activeRule);
+    const nextRepaymentDay = effectiveRepayment?.repaymentDay ?? null;
+    const nextRepaymentOffsetDays = effectiveRepayment?.repaymentOffsetDays ?? null;
     if (
       (account.repaymentDay ?? null) === nextRepaymentDay &&
       (account.repaymentOffsetDays ?? null) === nextRepaymentOffsetDays
@@ -500,6 +580,38 @@ export async function syncCreditCardBillingDaysFromRules(
   }
 
   return billingDayByAccountId;
+}
+
+/**
+ * 账单主账户当前（含沿用历史）实际生效的账单日 / 还款日，只从规则表读。
+ * 不读账户列；账户列只是 syncCreditCardBillingDaysFromRules 的派生缓存。
+ */
+export async function loadCreditCardBillingRuleState(
+  writer: Pick<Prisma.TransactionClient, "creditCardBillingDay">,
+  storageAccountId: string,
+  asOf: Date = new Date(),
+): Promise<{ billingDay: number | null; repaymentDay: number | null; repaymentOffsetDays: number | null }> {
+  const rows = await writer.creditCardBillingDay.findMany({
+    where: { accountId: storageAccountId },
+    select: {
+      id: true,
+      accountId: true,
+      effectiveDate: true,
+      billingDay: true,
+      repaymentDay: true,
+      repaymentOffsetDays: true,
+      createdAt: true,
+    },
+    orderBy: [{ effectiveDate: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+  });
+  const active = activeRuleFromRows(rows, asOf);
+  if (!active) return { billingDay: null, repaymentDay: null, repaymentOffsetDays: null };
+  const repayment = effectiveRepaymentFromRows(rows, active);
+  return {
+    billingDay: active.billingDay,
+    repaymentDay: repayment?.repaymentDay ?? null,
+    repaymentOffsetDays: repayment?.repaymentOffsetDays ?? null,
+  };
 }
 
 export async function reconcileCreditCardBillingDayRulesFromAccounts(
@@ -526,6 +638,8 @@ export async function reconcileCreditCardBillingDayRulesFromAccounts(
       primaryCardId: true,
       billingDay: true,
       billingDayTxPeriod: true,
+      repaymentDay: true,
+      repaymentOffsetDays: true,
     },
   });
   const accountById = new Map(accounts.map((account) => [account.id, account] as const));
@@ -621,6 +735,7 @@ export async function reconcileCreditCardBillingDayRulesFromAccounts(
         billingDay: true,
         repaymentDay: true,
         repaymentOffsetDays: true,
+        createdAt: true,
       },
       orderBy: [{ effectiveDate: "asc" }, { createdAt: "asc" }, { id: "asc" }],
     });
@@ -652,9 +767,78 @@ export async function reconcileCreditCardBillingDayRulesFromAccounts(
           billingDay: true,
           repaymentDay: true,
           repaymentOffsetDays: true,
+          createdAt: true,
         },
         orderBy: [{ effectiveDate: "asc" }, { createdAt: "asc" }, { id: "asc" }],
       });
+    }
+
+    // 初始基线规则缺失（例如早期把初始记录改到了某个历史日期）：用最早一条规则之前
+    // 最近的已存账期结束日推断原来的账单日，补回 1900-01-01 基线；否则更早的账单期
+    // 会被第一条规则的账单日覆盖（「2015-11 起改成 16」导致 2015-02 也变 16）。
+    const earliestRule = storageRows
+      .slice()
+      .sort((a, b) =>
+        a.effectiveDate.getTime() - b.effectiveDate.getTime() ||
+        (a.createdAt?.getTime() ?? 0) - (b.createdAt?.getTime() ?? 0) ||
+        (a.id ?? "").localeCompare(b.id ?? ""),
+      )[0];
+    if (
+      earliestRule &&
+      startOfDayUtc(earliestRule.effectiveDate).getTime() > CREDIT_CARD_BILLING_DAY_INITIAL_DATE.getTime()
+    ) {
+      const baselineCycle = await writer.creditCardCycle.findFirst({
+        where: {
+          accountId: storageId,
+          periodEnd: { lt: startOfDayUtc(earliestRule.effectiveDate) },
+        },
+        orderBy: { periodEnd: "desc" },
+        select: { periodEnd: true },
+      });
+      const baselineBillingDay = baselineCycle
+        ? normalizeCreditCardBillingDay(creditCardBillingDayFromCycleEndDate(baselineCycle.periodEnd))
+        : null;
+      const fallbackBillingDay =
+        normalizeCreditCardBillingDay(earliestRule.billingDay) ?? targetBillingDay ?? 1;
+      const createdInitial = await writer.creditCardBillingDay.upsert({
+        where: {
+          accountId_effectiveDate: {
+            accountId: storageId,
+            effectiveDate: CREDIT_CARD_BILLING_DAY_INITIAL_DATE,
+          },
+        },
+        create: {
+          accountId: storageId,
+          effectiveDate: CREDIT_CARD_BILLING_DAY_INITIAL_DATE,
+          billingDay: baselineBillingDay ?? fallbackBillingDay,
+        },
+        update: {},
+      });
+      storageRows.push({
+        id: createdInitial.id,
+        accountId: storageId,
+        effectiveDate: createdInitial.effectiveDate,
+        billingDay: createdInitial.billingDay,
+        repaymentDay: createdInitial.repaymentDay,
+        repaymentOffsetDays: createdInitial.repaymentOffsetDays,
+        createdAt: createdInitial.createdAt,
+      });
+      repairedRules += 1;
+    }
+
+    // 老数据把还款日放在账户列、规则行里没写：迁进最早一条规则，之后只从规则表读。
+    const legacyRepaymentDay = memberIds
+      .map((memberId) => accountById.get(memberId)?.repaymentDay ?? null)
+      .find((value): value is number => value != null) ?? null;
+    const legacyRepaymentOffsetDays = memberIds
+      .map((memberId) => accountById.get(memberId)?.repaymentOffsetDays ?? null)
+      .find((value): value is number => value != null) ?? null;
+    if (await seedCreditCardRepaymentIntoRules(writer, {
+      accountIds: [storageId],
+      repaymentDay: legacyRepaymentDay,
+      repaymentOffsetDays: legacyRepaymentOffsetDays,
+    })) {
+      repairedRules += 1;
     }
 
     if (targetBillingDay != null) {

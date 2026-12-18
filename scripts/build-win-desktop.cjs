@@ -675,6 +675,12 @@ function applyRuntimeMigrations(db) {
     addColumnIfMissing(db, "entry_business_links", "exchangeFundTransactionId", "TEXT");
     db.exec('CREATE INDEX IF NOT EXISTS "entry_business_links_exchangeFundTransactionId_idx" ON "entry_business_links"("exchangeFundTransactionId")');
   }
+  // 2026-12-18 信用卡额度变更记录：新表由 native-init.sql 的「只建缺失表」自动创建，
+  // 这里给存量账户回填 1900-01-01 基线（幂等）。与 prisma/migrations/20261218_add_credit_card_credit_limit
+  // 及 build-fnos-package.cjs 的同名迁移同义。
+  if (tableExists(db, "CreditCardCreditLimit") && tableExists(db, "Account")) {
+    db.exec("INSERT OR IGNORE INTO \\\"CreditCardCreditLimit\\\" (\\\"id\\\", \\\"accountId\\\", \\\"effectiveDate\\\", \\\"creditLimit\\\") SELECT 'cccl_' || \\\"id\\\" || '_19000101', \\\"id\\\", '1900-01-01 00:00:00', \\\"creditLimit\\\" FROM \\\"Account\\\" WHERE \\\"kind\\\" = 'bank_credit' AND \\\"creditLimit\\\" IS NOT NULL");
+  }
 }
 
 fs.mkdirSync(dataDir, { recursive: true });

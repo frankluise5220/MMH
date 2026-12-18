@@ -42,6 +42,7 @@ export const KNOWN_BACKUP_DATA_TABLES = [
   "creditCardCycles",
   "creditCardInstallmentPlans",
   "creditCardBillingDays",
+  "creditCardCreditLimits",
   "fundConfirmDays",
   "fundFeeRates",
   "fundHoldings",

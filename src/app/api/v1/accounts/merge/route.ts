@@ -5,6 +5,10 @@ import { recalcAndSaveAccountBalance } from "@/lib/server/account-balance";
 import { invalidateCreditCardCycleCacheForAccountIds } from "@/lib/server/credit-card-cycle-cache";
 import { revalidateAfterSettingsChange } from "@/lib/server/revalidate";
 import { isFixedAssetAccountLike } from "@/lib/fixed-asset";
+import {
+  reconcileCreditCardCreditLimitRulesFromAccount,
+  syncCreditCardCreditLimitsFromRules,
+} from "@/lib/server/credit-card-credit-limit-rules";
 
 export const runtime = "nodejs";
 
@@ -192,6 +196,36 @@ export async function POST(req: NextRequest) {
         }
       }
       await tx.creditCardBillingDay.deleteMany({ where: { accountId: mergeId } });
+      // 额度历史按卡独立：合并时把被合并账户的历史迁给保留账户，同日期保留账户优先。
+      if (keep.kind === "bank_credit") {
+        await reconcileCreditCardCreditLimitRulesFromAccount(tx, { accountId: keepId });
+        const mergeCreditLimitRules = await tx.creditCardCreditLimit.findMany({
+          where: { accountId: mergeId },
+          select: { effectiveDate: true, creditLimit: true },
+        });
+        if (mergeCreditLimitRules.length > 0) {
+          const keepRuleDates = new Set(
+            (await tx.creditCardCreditLimit.findMany({
+              where: { accountId: keepId },
+              select: { effectiveDate: true },
+            })).map((row) => row.effectiveDate.getTime()),
+          );
+          for (const rule of mergeCreditLimitRules) {
+            if (keepRuleDates.has(rule.effectiveDate.getTime())) continue;
+            await tx.creditCardCreditLimit.create({
+              data: {
+                accountId: keepId,
+                effectiveDate: rule.effectiveDate,
+                creditLimit: rule.creditLimit,
+              },
+            });
+          }
+        }
+        await tx.creditCardCreditLimit.deleteMany({ where: { accountId: mergeId } });
+        await syncCreditCardCreditLimitsFromRules(tx, { accountIds: [keepId] });
+      } else {
+        await tx.creditCardCreditLimit.deleteMany({ where: { accountId: mergeId } });
+      }
       await tx.creditCardCycle.deleteMany({ where: { accountId: mergeId } });
       await tx.fundConfirmDays.deleteMany({ where: { accountId: mergeId } });
       await tx.fundFeeRate.deleteMany({ where: { accountId: mergeId } });

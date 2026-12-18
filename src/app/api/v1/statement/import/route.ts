@@ -38,10 +38,17 @@ import {
 } from "@/lib/credit/billing";
 import {
   ensureInitialCreditCardBillingDayRules,
+  loadCreditCardBillingRuleState,
   normalizeCreditCardBillingDay,
   recordCreditCardBillingDayChange,
+  seedCreditCardRepaymentIntoRules,
   syncCreditCardBillingDaysFromRules,
 } from "@/lib/server/credit-card-billing-day-rules";
+import {
+  ensureInitialCreditCardCreditLimitRule,
+  recordCreditCardCreditLimitChange,
+  syncCreditCardCreditLimitsFromRules,
+} from "@/lib/server/credit-card-credit-limit-rules";
 import { upsertStatementCategoryRuleFromTx } from "@/lib/statement/category-rules";
 import { upsertStatementInstitutionRuleFromUserEdit } from "@/lib/statement/recognition-rules";
 import { ENTRY_ORIGIN_EMAIL_IMPORT, ENTRY_ORIGIN_EXCEL_IMPORT } from "@/lib/transaction-semantics";
@@ -977,14 +984,21 @@ async function updateCreditAccountMeta(tx: Db, householdId: string, accountId: s
   const existing = await tx.account.findUnique({
     where: { id: accountId },
     select: {
+      id: true,
       kind: true,
+      householdId: true,
       institutionId: true,
+      groupId: true,
+      creditBillMode: true,
+      cardRole: true,
+      primaryCardId: true,
       userId: true,
       numberMasked: true,
       currency: true,
       creditLimit: true,
       billingDay: true,
       repaymentDay: true,
+      repaymentOffsetDays: true,
     },
   });
   if (!existing) return;
@@ -1002,8 +1016,6 @@ async function updateCreditAccountMeta(tx: Db, householdId: string, accountId: s
   }
   if (!existing.numberMasked && meta.cardNumberMasked) data.numberMasked = meta.cardNumberMasked;
   if (!existing.currency && meta.statementCurrency) data.currency = normalizeCurrency(meta.statementCurrency);
-  if (meta.creditLimit != null && Number(existing.creditLimit ?? NaN) !== meta.creditLimit) data.creditLimit = String(meta.creditLimit);
-  if (meta.repaymentDay && existing.repaymentDay !== meta.repaymentDay) data.repaymentDay = meta.repaymentDay;
 
   const filtered = Object.fromEntries(Object.entries(data).filter(([, value]) => value != null && value !== ""));
   if (Object.keys(filtered).length > 0) {
@@ -1013,18 +1025,71 @@ async function updateCreditAccountMeta(tx: Db, householdId: string, accountId: s
     cache?.accountBaseMetaById.delete(accountId);
   }
 
+  const becomesCreditCard = existing.kind === AccountKind.bank_credit || data.kind === AccountKind.bank_credit;
+  if (
+    becomesCreditCard &&
+    meta.creditLimit != null &&
+    Number(existing.creditLimit ?? NaN) !== meta.creditLimit &&
+    existing.cardRole !== "supplementary" &&
+    existing.creditBillMode !== "supplementary"
+  ) {
+    // 账单上的额度变化记进额度历史（以账单周期起始/结束日为生效日期），再同步账户列。
+    await ensureInitialCreditCardCreditLimitRule(tx, {
+      accountIds: [accountId],
+      creditLimit: existing.creditLimit == null ? null : Number(existing.creditLimit),
+    });
+    const limitEffectiveDate = billingDayEffectiveDateFromStatementMeta(meta);
+    await recordCreditCardCreditLimitChange(tx, {
+      accountIds: [accountId],
+      creditLimit: meta.creditLimit,
+      ...(limitEffectiveDate ? { effectiveDate: limitEffectiveDate } : {}),
+      timeZone: await getHouseholdTimeZone(householdId),
+    });
+    await syncCreditCardCreditLimitsFromRules(tx, { accountIds: [accountId] });
+  }
   const billingDay = billingDayFromStatementMeta(meta);
-  if ((existing.kind === AccountKind.bank_credit || data.kind === AccountKind.bank_credit) && billingDay) {
+  const metaRepaymentDay = meta.repaymentDay ?? null;
+  if (becomesCreditCard && (billingDay || metaRepaymentDay != null)) {
+    // 当前账单日 / 还款日只从规则表读（账户列仅为派生缓存）。
+    const billIds = await getCreditBillAccountIds(tx, existing);
+    const storageAccountId = billIds[0] ?? accountId;
+    const currentRule = await loadCreditCardBillingRuleState(tx, storageAccountId);
+    const ruleBillingDay = billingDay ?? currentRule.billingDay ?? normalizeCreditCardBillingDay(existing.billingDay) ?? 1;
     const effectiveDate = billingDayEffectiveDateFromStatementMeta(meta);
+    const currentRuleHasRepayment =
+      currentRule.repaymentDay != null || currentRule.repaymentOffsetDays != null;
+    // 老账户的还款日只在账户列里：规则表还没有还款日时以账户列为基线，随后迁进规则表。
+    const baselineRepaymentDay = currentRuleHasRepayment
+      ? currentRule.repaymentDay
+      : normalizeCreditCardBillingDay(existing.repaymentDay);
+    const baselineRepaymentOffsetDays = currentRuleHasRepayment
+      ? currentRule.repaymentOffsetDays
+      : existing.repaymentOffsetDays;
     await ensureInitialCreditCardBillingDayRules(tx, {
       accountIds: [accountId],
-      billingDay,
+      billingDay: ruleBillingDay,
+      repaymentDay: baselineRepaymentDay,
+      repaymentOffsetDays: baselineRepaymentOffsetDays,
+    });
+    // 老账户的还款日只在账户列里：先迁进规则表，后续同步才不会被清掉。
+    await seedCreditCardRepaymentIntoRules(tx, {
+      accountIds: [accountId],
+      repaymentDay: baselineRepaymentDay,
+      repaymentOffsetDays: baselineRepaymentOffsetDays,
     });
     if (effectiveDate) {
       await recordCreditCardBillingDayChange(tx, {
         accountIds: [accountId],
-        billingDay,
+        billingDay: ruleBillingDay,
         effectiveDate,
+        ...(metaRepaymentDay != null ? { repaymentDay: metaRepaymentDay, repaymentOffsetDays: null } : {}),
+      });
+    } else if (metaRepaymentDay != null && metaRepaymentDay !== baselineRepaymentDay) {
+      await recordCreditCardBillingDayChange(tx, {
+        accountIds: [accountId],
+        billingDay: ruleBillingDay,
+        repaymentDay: metaRepaymentDay,
+        repaymentOffsetDays: null,
       });
     }
     await syncCreditCardBillingDaysFromRules(tx, { accountIds: [accountId] });
@@ -1160,10 +1225,19 @@ async function ensureAccountIdUncached(
     const created = await tx.account.create({ data: accountData });
     // New accounts must be visible to later in-request lookups.
     if (cache) cache.importAccountList = null;
+    if (isCreditCard && _meta?.creditLimit != null) {
+      await ensureInitialCreditCardCreditLimitRule(tx, {
+        accountIds: [created.id],
+        creditLimit: _meta.creditLimit,
+      });
+      await syncCreditCardCreditLimitsFromRules(tx, { accountIds: [created.id] });
+    }
     if (isCreditCard && parsedBillingDay) {
       await ensureInitialCreditCardBillingDayRules(tx, {
         accountIds: [created.id],
         billingDay: parsedBillingDay,
+        repaymentDay: _meta?.repaymentDay ?? null,
+        repaymentOffsetDays: null,
       });
       const effectiveDate = billingDayEffectiveDateFromStatementMeta(_meta);
       if (effectiveDate) {
@@ -1171,6 +1245,7 @@ async function ensureAccountIdUncached(
           accountIds: [created.id],
           billingDay: parsedBillingDay,
           effectiveDate,
+          ...(_meta?.repaymentDay != null ? { repaymentDay: _meta.repaymentDay, repaymentOffsetDays: null } : {}),
         });
       }
       await syncCreditCardBillingDaysFromRules(tx, { accountIds: [created.id] });

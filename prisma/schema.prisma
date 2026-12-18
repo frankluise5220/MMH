@@ -107,6 +107,7 @@ model Account {
   AccountAlias                                               AccountAlias[]
   BillOverride                                               BillOverride[]
   CreditCardBillingDay                                       CreditCardBillingDay[]
+  CreditCardCreditLimit                                      CreditCardCreditLimit[]
   CreditCardCycle                                            CreditCardCycle[]
   CreditCardInstallmentPlan                                  CreditCardInstallmentPlan[]
   FundConfirmDays                                            FundConfirmDays[]
@@ -389,6 +390,22 @@ model CreditCardBillingDay {
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
   Account             Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@unique([accountId, effectiveDate])
+  @@index([accountId])
+}
+
+/// 信用卡额度变更记录：银行调整额度时按生效日期记一条，当前额度取生效日期
+/// 不晚于当天的最新一条。Account.creditLimit 只是这份历史的派生缓存。
+/// creditLimit 可空：null 表示该时期无额度（例如已取消额度）。
+model CreditCardCreditLimit {
+  id            String   @id @default(cuid())
+  accountId     String
+  effectiveDate DateTime
+  creditLimit   Decimal? @db.Decimal(18, 2)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  Account       Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
 
   @@unique([accountId, effectiveDate])
   @@index([accountId])

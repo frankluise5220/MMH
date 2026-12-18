@@ -29,10 +29,11 @@ import {
   syncCreditCardInstitutionSettings,
 } from "@/lib/server/credit-card-institution-settings";
 import {
+  loadCreditCardBillingRuleState,
+  reconcileCreditCardBillingDayRulesFromAccounts,
   recordCreditCardBillingDayChange,
   syncCreditCardBillingDaysFromRules,
 } from "@/lib/server/credit-card-billing-day-rules";
-import { invalidateCreditCardCycleCacheForAccountIds } from "@/lib/server/credit-card-cycle-cache";
 import {
   CREDIT_CARD_MAX_REPAYMENT_OFFSET_DAYS,
   CREDIT_CARD_MANUAL_CYCLE_LOCK_SOURCE,
@@ -148,14 +149,16 @@ export async function PATCH(req: Request) {
     const billAccountIds = await getCreditBillAccountIds(prisma, account);
     const billAccountIdSet = new Set(billAccountIds);
     const storageAccountId = billAccountIds[0] ?? account.id;
-    const settingsAccountIds = account.institutionId
-      ? (await prisma.account.findMany({
-          where: { householdId, institutionId: account.institutionId, groupId: account.groupId, kind: AccountKind.bank_credit },
-          select: { id: true },
-          orderBy: { id: "asc" },
-        })).map((row) => row.id)
-      : [account.id];
-    const otherSettingsAccountIds = settingsAccountIds.filter((id) => !billAccountIdSet.has(id));
+    // 还款日口径只从账单日规则表读（账户列仅为派生缓存）。
+    await prisma.$transaction((tx) =>
+      reconcileCreditCardBillingDayRulesFromAccounts(tx, {
+        householdId,
+        accountIds: billAccountIds,
+      }),
+    );
+    const currentRule = await loadCreditCardBillingRuleState(prisma, storageAccountId);
+    // 手动调整某一期的账单周期只影响这张卡所属的账单组，不波及同机构其他独立卡。
+    const settingsAccountIds = billAccountIds;
 
     const cycles = await prisma.creditCardCycle.findMany({
       where: { accountId: storageAccountId },
@@ -206,7 +209,7 @@ export async function PATCH(req: Request) {
     // the user picks a month-end date, store the canonical month-end day (31)
     // so February/April/etc. continue closing on their actual last day.
     const billingDay = creditCardBillingDayFromCycleEndDate(periodEnd);
-    const repaymentMode = account.repaymentOffsetDays != null ? "offset" : "fixed";
+    const repaymentMode = currentRule.repaymentOffsetDays != null ? "offset" : "fixed";
     const repaymentOffsetDays = (() => {
       if (!dueDate || repaymentMode !== "offset") return null;
       const parsed = statementMonthDate(statementMonth);
@@ -279,23 +282,18 @@ export async function PATCH(req: Request) {
     await prisma.$transaction(async (tx) => {
       await syncCreditCardInstitutionSettings(tx, {
         householdId,
-        institutionId: account.institutionId,
-        groupId: account.groupId,
+        accountIds: settingsAccountIds,
         repaymentDay,
         repaymentOffsetDays,
         creditBillMode: account.creditBillMode,
         billingDayTxPeriod: account.billingDayTxPeriod,
       });
-      if (!account.institutionId) {
-        await tx.account.update({
-          where: { id: account.id },
-          data: { repaymentDay, repaymentOffsetDays },
-        });
-      }
       await recordCreditCardBillingDayChange(tx, {
-        accountIds: [storageAccountId],
+        accountIds: settingsAccountIds,
         billingDay,
         effectiveDate: periodStart,
+        repaymentDay,
+        repaymentOffsetDays,
       });
       await syncCreditCardBillingDaysFromRules(tx, {
         accountIds: settingsAccountIds,
@@ -416,8 +414,6 @@ export async function PATCH(req: Request) {
         });
       }
     });
-    await invalidateCreditCardCycleCacheForAccountIds(otherSettingsAccountIds, { deleteManualCycles: false });
-
     revalidateAfterTxChange();
     revalidateAfterSettingsChange();
     return NextResponse.json({

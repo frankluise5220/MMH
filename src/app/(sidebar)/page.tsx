@@ -3855,10 +3855,7 @@ export default async function Home({
                     <CreditBillSummaryTable
                       accountId={selectedAccount?.id ?? ""}
                       accountName={selectedAccount?.name ?? ""}
-                      billingDay={creditBillingDay}
                       billingDayTxPeriod={billingDayTxPeriod}
-                      repaymentDay={repaymentDay}
-                      repaymentOffsetDays={repaymentOffsetDays}
                       billingDayRules={billingDayRules}
                       rows={creditBillSummaryRows}
                       initialPage={currentPage}

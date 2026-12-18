@@ -29,6 +29,7 @@ import { NextResponse } from "next/server";
 
 import { prisma } from "@/lib/db/prisma";
 import { getHouseholdScope } from "@/lib/server/household-scope";
+import { getHouseholdTimeZone } from "@/lib/server/household-preferences";
 import {
   getCreditBillAccountIds,
   normalizeCreditBillingDayTxPeriod,
@@ -40,6 +41,7 @@ import {
 import { markInitialBillingDayRules } from "@/lib/credit/billing-day-rules";
 import { invalidateCreditCardCycleCacheForAccountIds } from "@/lib/server/credit-card-cycle-cache";
 import {
+  loadCreditCardBillingRuleState,
   reconcileCreditCardBillingDayRulesFromAccounts,
   recordCreditCardBillingDayChange,
   syncCreditCardBillingDaysFromRules,
@@ -49,6 +51,11 @@ import { revalidateAfterSettingsChange } from "@/lib/server/revalidate";
 export const runtime = "nodejs";
 
 class EffectiveDateConflictError extends Error {}
+class InitialRuleMoveError extends Error {}
+
+function sameDateOnly(a: Date, b: Date) {
+  return a.toISOString().slice(0, 10) === b.toISOString().slice(0, 10);
+}
 
 function parseDateOnly(value: unknown): Date | null {
   const raw = String(value ?? "").trim();
@@ -301,6 +308,14 @@ export async function PUT(req: Request) {
         accountIds: group.billAccountIds,
       });
       if (moving) {
+        const initialRow = await tx.creditCardBillingDay.findFirst({
+          where: { accountId: group.storageAccountId },
+          orderBy: [{ effectiveDate: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+          select: { effectiveDate: true },
+        });
+        if (initialRow && sameDateOnly(initialRow.effectiveDate, originalEffectiveDate)) {
+          throw new InitialRuleMoveError();
+        }
         const target = await tx.creditCardBillingDay.findFirst({
           where: { accountId: group.storageAccountId, effectiveDate },
           select: { id: true },
@@ -329,6 +344,9 @@ export async function PUT(req: Request) {
     revalidateAfterSettingsChange();
     return NextResponse.json({ ok: true, data: await listRules(group.storageAccountId) });
   } catch (error) {
+    if (error instanceof InitialRuleMoveError) {
+      return NextResponse.json({ ok: false, code: "INITIAL_RULE_NOT_MOVABLE", error: "初始账单日记录不可修改生效日期，后续变更请新增一条记录" }, { status: 400 });
+    }
     if (error instanceof EffectiveDateConflictError) {
       return NextResponse.json({ ok: false, code: "EFFECTIVE_DATE_CONFLICT", error: "该生效日期已存在账单日记录，请直接编辑那一条" }, { status: 409 });
     }
@@ -402,8 +420,9 @@ export async function DELETE(req: Request) {
  *   { accountId, billingDayTxPeriod?: "current" | "next",
  *     repaymentDayMode?: "fixed" | "offset", repaymentDay?: number | null,
  *     repaymentOffsetDays?: number | null }
- * These fields are institution-synced: every bank_credit account of the same
- * institution receives the change, mirroring syncCreditCardInstitutionSettings.
+ * These fields follow the bill group: a separate-bill card only changes itself,
+ * while consolidated / supplementary cards share the group's settings. Other
+ * independent cards at the same institution keep their own billing cycle.
  * Returns the effective saved values plus the affected account ids.
  */
 export async function PATCH(req: Request) {
@@ -413,19 +432,17 @@ export async function PATCH(req: Request) {
     const accountId = String(body?.accountId ?? "").trim();
     if (!accountId) return NextResponse.json({ ok: false, code: "MISSING_ACCOUNT_ID", error: "缺少账户" }, { status: 400 });
 
-    const account = await prisma.account.findFirst({
-      where: { id: accountId, householdId, kind: AccountKind.bank_credit },
-      select: {
-        id: true,
-        householdId: true,
-        institutionId: true,
-        groupId: true,
-        billingDayTxPeriod: true,
-        repaymentDay: true,
-        repaymentOffsetDays: true,
-      },
-    });
-    if (!account) return NextResponse.json({ ok: false, code: "CREDIT_ACCOUNT_NOT_FOUND", error: "信用卡账户不存在" }, { status: 404 });
+    const group = await resolveBillGroup(householdId, accountId);
+    if (!group) return NextResponse.json({ ok: false, code: "CREDIT_ACCOUNT_NOT_FOUND", error: "信用卡账户不存在" }, { status: 404 });
+    const { account } = group;
+    // 当前还款日只从规则表读（账户列仅为派生缓存）。
+    await prisma.$transaction((tx) =>
+      reconcileCreditCardBillingDayRulesFromAccounts(tx, {
+        householdId,
+        accountIds: group.billAccountIds,
+      }),
+    );
+    const currentRule = await loadCreditCardBillingRuleState(prisma, group.storageAccountId);
 
     const data: { billingDayTxPeriod?: CreditBillingDayTxPeriod; repaymentDay?: number | null; repaymentOffsetDays?: number | null } = {};
     if (body?.billingDayTxPeriod !== undefined) {
@@ -438,10 +455,10 @@ export async function PATCH(req: Request) {
     ) {
       const repaymentOffsetDays = body.repaymentOffsetDays !== undefined
         ? parseRepaymentOffsetDays(body.repaymentOffsetDays)
-        : account.repaymentOffsetDays;
+        : currentRule.repaymentOffsetDays;
       const repaymentDayMode = normalizeRepaymentDayMode(
         body.repaymentDayMode,
-        body.repaymentOffsetDays !== undefined ? repaymentOffsetDays : account.repaymentOffsetDays,
+        body.repaymentOffsetDays !== undefined ? repaymentOffsetDays : currentRule.repaymentOffsetDays,
       );
       if (repaymentDayMode === "offset") {
         if (body.repaymentOffsetDays !== undefined && repaymentOffsetDays === undefined) {
@@ -455,7 +472,7 @@ export async function PATCH(req: Request) {
       } else {
         const raw = body.repaymentDay;
         if (raw === undefined) {
-          data.repaymentDay = account.repaymentDay;
+          data.repaymentDay = currentRule.repaymentDay;
         } else if (raw === null || String(raw).trim() === "") {
           data.repaymentDay = null;
         } else {
@@ -472,23 +489,55 @@ export async function PATCH(req: Request) {
       return NextResponse.json({ ok: false, code: "NOTHING_TO_UPDATE", error: "没有需要保存的修改" }, { status: 400 });
     }
 
-    // billingDayTxPeriod / repaymentDay are synced across the bill group:
-    // same institution + same owner (or just this card without an institution).
-    const targetWhere = account.institutionId
-      ? { householdId: account.householdId, institutionId: account.institutionId, groupId: account.groupId, kind: AccountKind.bank_credit }
-      : { id: account.id };
-    await prisma.account.updateMany({ where: targetWhere, data });
-    const affected = await prisma.account.findMany({ where: targetWhere, select: { id: true } });
-    const affectedIds = affected.length > 0 ? affected.map((row) => row.id) : [account.id];
+    // billingDayTxPeriod / repaymentDay are scoped to this bill group:
+    // same-institution independent cards may keep different billing cycles.
+    const targetWhere = {
+      householdId: account.householdId,
+      id: { in: group.billAccountIds },
+      kind: AccountKind.bank_credit,
+    };
+    const repaymentRequested = data.repaymentDay !== undefined || data.repaymentOffsetDays !== undefined;
+    let affectedIds: string[] = [account.id];
+
+    await prisma.$transaction(async (tx) => {
+      if (data.billingDayTxPeriod !== undefined) {
+        await tx.account.updateMany({
+          where: targetWhere,
+          data: { billingDayTxPeriod: data.billingDayTxPeriod },
+        });
+        affectedIds = group.billAccountIds.length > 0 ? [...group.billAccountIds] : [account.id];
+      }
+      if (repaymentRequested) {
+        const ruleBillingDay = currentRule.billingDay ?? account.billingDay;
+        if (ruleBillingDay != null) {
+          await recordCreditCardBillingDayChange(tx, {
+            accountIds: group.billAccountIds,
+            billingDay: ruleBillingDay,
+            repaymentDay: data.repaymentDay,
+            repaymentOffsetDays: data.repaymentOffsetDays,
+            timeZone: await getHouseholdTimeZone(householdId),
+          });
+        }
+        await syncCreditCardBillingDaysFromRules(tx, {
+          accountIds: group.billAccountIds,
+        });
+        affectedIds = Array.from(new Set([...affectedIds, ...group.billAccountIds]));
+      }
+    });
 
     await invalidateCreditCardCycleCacheForAccountIds(affectedIds, { deleteManualCycles: false });
     revalidateAfterSettingsChange();
+    const updated = await prisma.account.findUnique({
+      where: { id: accountId },
+      select: { billingDayTxPeriod: true },
+    });
+    const finalRule = await loadCreditCardBillingRuleState(prisma, group.storageAccountId);
     return NextResponse.json({
       ok: true,
       data: {
-        billingDayTxPeriod: data.billingDayTxPeriod ?? account.billingDayTxPeriod,
-        repaymentDay: data.repaymentDay !== undefined ? data.repaymentDay : account.repaymentDay,
-        repaymentOffsetDays: data.repaymentOffsetDays !== undefined ? data.repaymentOffsetDays : account.repaymentOffsetDays,
+        billingDayTxPeriod: updated?.billingDayTxPeriod ?? account.billingDayTxPeriod,
+        repaymentDay: finalRule.repaymentDay,
+        repaymentOffsetDays: finalRule.repaymentOffsetDays,
         accountIds: affectedIds,
       },
     });

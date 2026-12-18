@@ -86,21 +86,22 @@ export async function syncCreditCardInstitutionSettings(
   writer: AccountWriter,
   input: {
     householdId: string;
-    institutionId: string | null | undefined;
+    /** 本次要同步的账户：账单组（合并账单/含附属卡）或单卡。绝不扩大到同机构其他独立卡。 */
+    accountIds: readonly string[];
     billingDay?: number | null;
     repaymentDay: number | null;
     repaymentOffsetDays?: number | null;
     creditBillMode: CreditBillMode;
     cardRole?: string | null;
     billingDayTxPeriod?: CreditBillingDayTxPeriod;
-    groupId?: string | null;
   },
 ) {
-  if (!input.institutionId) return;
-  // 附属卡不属于「同机构同所有人」批量同步的范围：每张附属卡各挂自己的主卡。
+  // 附属卡不属于账单属性同步的范围：每张附属卡各挂自己的主卡。
   // 从附属卡出发同步会把同机构所有卡一起改成 supplementary；把 mode 同步给
   // 附属卡又会把它的主卡指向冲掉。两种方向都必须挡住。
   if (input.cardRole === "supplementary" || input.creditBillMode === CREDIT_BILL_MODE_SUPPLEMENTARY) return;
+  const accountIds = Array.from(new Set(input.accountIds.filter(Boolean)));
+  if (accountIds.length === 0) return;
   const data: Prisma.AccountUpdateManyMutationInput = {
     repaymentDay: input.repaymentDay,
     creditBillMode: input.creditBillMode,
@@ -112,14 +113,13 @@ export async function syncCreditCardInstitutionSettings(
       : {}),
     ...(input.billingDayTxPeriod ? { billingDayTxPeriod: input.billingDayTxPeriod } : {}),
   };
-  // 同步范围与账单分组一致：同机构 + 同所有人。改 A 的账单模式不能把 B 的卡
-  // 一起改成合并账单。
+  // 同步范围与账单分组一致：同机构+同所有人的不同信用卡可以是各自独立的账单周期，
+  // 保存一张卡只影响它所属的账单组（独立账单就是它自己），不能波及其他独立卡。
   await writer.account.updateMany({
     where: {
       householdId: input.householdId,
-      institutionId: input.institutionId,
+      id: { in: accountIds },
       kind: AccountKind.bank_credit,
-      ...(input.groupId ? { groupId: input.groupId } : {}),
       // 附属卡不被主卡的规则变更波及（否则会把 mode 改回 consolidated）。
       cardRole: { not: "supplementary" },
       creditBillMode: { not: CREDIT_BILL_MODE_SUPPLEMENTARY },

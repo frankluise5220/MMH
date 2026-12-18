@@ -15,10 +15,10 @@ import { Banknote, Building2, CreditCard, Landmark, Layers, PiggyBank, Wallet, X
 import type { AccountKind } from "@prisma/client";
 import { ModalLayer } from "@/components/ModalLayer";
 import { SmartSelect } from "@/components/SmartSelect";
-import { CalcInput } from "@/components/CalcInput";
 import { ClearableNoteField } from "@/components/ClearableNoteField";
 import { EntityCreateForm } from "@/components/EntityCreateForm";
 import { CreditCardBillingDayRulesTable } from "@/components/CreditCardBillingDayRulesTable";
+import { CreditCardCreditLimitRulesTable } from "@/components/CreditCardCreditLimitRulesTable";
 import { TransparentSideNavButtons } from "@/components/TransparentSideNavButtons";
 import { SettingsInfoHint, useHideSettingDescriptions } from "@/components/settings/SettingsPageScaffold";
 import { institutionTypeLabel, isSettlementCounterpartyType, kindColor, kindIconName, kindOrder } from "@/lib/account-kinds";
@@ -47,6 +47,52 @@ import { fetchSettingsAccountData, getCachedSettingsAccountData } from "@/lib/cl
 import { showConfirmDialog } from "@/lib/client/confirm-dialog";
 import { useI18n } from "@/lib/i18n";
 import type { CreditBillingDayRuleView } from "@/lib/credit/billing-day-rules";
+import type { CreditLimitRuleView } from "@/lib/credit/credit-limit-rules";
+
+const BILLING_DAY_RULES_CACHE_TTL_MS = 15_000;
+const billingDayRulesCache = new Map<string, { rules: CreditBillingDayRuleView[]; updatedAt: number }>();
+const billingDayRulesInflight = new Map<string, Promise<{ rules: CreditBillingDayRuleView[] | null; error?: string }>>();
+const creditLimitRulesCache = new Map<string, { rules: CreditLimitRuleView[]; updatedAt: number }>();
+const creditLimitRulesInflight = new Map<string, Promise<{ rules: CreditLimitRuleView[] | null; error?: string }>>();
+
+/** 账单日规则按账户缓存并合并并发请求：编辑弹窗与账户资料并行预取，再次打开直接命中。 */
+function fetchBillingDayRulesOnce(accountId: string) {
+  const existing = billingDayRulesInflight.get(accountId);
+  if (existing) return existing;
+  const promise = fetch(`/api/v1/bill/billing-day-rules?accountId=${encodeURIComponent(accountId)}`, { cache: "no-store" })
+    .then(async (response) => {
+      const data = await response.json().catch(() => null) as
+        { ok?: boolean; error?: string; data?: { rules?: CreditBillingDayRuleView[] } } | null;
+      const rules = response.ok && data?.ok && Array.isArray(data.data?.rules) ? data.data.rules : null;
+      if (rules) billingDayRulesCache.set(accountId, { rules, updatedAt: Date.now() });
+      return { rules, error: data?.error };
+    })
+    .catch(() => ({ rules: null as CreditBillingDayRuleView[] | null, error: undefined as string | undefined }))
+    .finally(() => {
+      billingDayRulesInflight.delete(accountId);
+    });
+  billingDayRulesInflight.set(accountId, promise);
+  return promise;
+}
+
+function fetchCreditLimitRulesOnce(accountId: string) {
+  const existing = creditLimitRulesInflight.get(accountId);
+  if (existing) return existing;
+  const promise = fetch(`/api/v1/bill/credit-limit-rules?accountId=${encodeURIComponent(accountId)}`, { cache: "no-store" })
+    .then(async (response) => {
+      const data = await response.json().catch(() => null) as
+        { ok?: boolean; error?: string; data?: { rules?: CreditLimitRuleView[] } } | null;
+      const rules = response.ok && data?.ok && Array.isArray(data.data?.rules) ? data.data.rules : null;
+      if (rules) creditLimitRulesCache.set(accountId, { rules, updatedAt: Date.now() });
+      return { rules, error: data?.error };
+    })
+    .catch(() => ({ rules: null as CreditLimitRuleView[] | null, error: undefined as string | undefined }))
+    .finally(() => {
+      creditLimitRulesInflight.delete(accountId);
+    });
+  creditLimitRulesInflight.set(accountId, promise);
+  return promise;
+}
 
 /* ---- Render icon from kindIconName ---- */
 function kindIcon(k: string) {
@@ -217,13 +263,21 @@ export function AccountEditDialog({
   const [editFormBaseline, setEditFormBaseline] = useState<Record<string, string>>({});
   const [billingDayRules, setBillingDayRules] = useState<CreditBillingDayRuleView[]>([]);
   const [billingDayRulesLoading, setBillingDayRulesLoading] = useState(false);
+  // 规则已为哪个账户落到 state：首帧/缓存命中前不能把「还没请求」误显示成「暂无记录」。
+  const [billingDayRulesLoadedFor, setBillingDayRulesLoadedFor] = useState<string | null>(null);
   // 规则表加载失败时必须可见：静默退化成「暂无记录」会让用户以为规则丢了。
   const [billingDayRulesError, setBillingDayRulesError] = useState("");
+  const billingDayRulesRequestRef = useRef(0);
+  const [creditLimitRules, setCreditLimitRules] = useState<CreditLimitRuleView[]>([]);
+  const [creditLimitRulesLoading, setCreditLimitRulesLoading] = useState(false);
+  const [creditLimitRulesLoadedFor, setCreditLimitRulesLoadedFor] = useState<string | null>(null);
+  const [creditLimitRulesError, setCreditLimitRulesError] = useState("");
+  const creditLimitRulesRequestRef = useRef(0);
   const [editError, setEditError] = useState("");
   const [upgradingMultiCurrency, setUpgradingMultiCurrency] = useState(false);
   const parentAccountOptions = useMemo<Array<{ id: string; label: string; kind: string; subLabel: string }>>(
     () => accounts
-      // 只有资金账户（含信用卡）能当父账户；历史遗留的非资金父账户不再作为新挂接候选。
+      // 只有资金账户（现金、借记卡、电子钱包）能当父账户；信用卡不参与多币种层级，历史遗留的非资金父账户也不再作为新挂接候选。
       .filter((account) => account.isAggregate === true && account.id !== editingId && supportsMultiCurrencyHierarchy(account.kind))
       .map((account) => ({
         id: account.id,
@@ -305,27 +359,96 @@ export function AccountEditDialog({
   );
 
 
-  const loadBillingDayRules = useCallback(async (accountId: string) => {
-    setBillingDayRulesLoading(true);
-    setBillingDayRulesError("");
-    try {
-      const response = await fetch(
-        `/api/v1/bill/billing-day-rules?accountId=${encodeURIComponent(accountId)}`,
-        { cache: "no-store" },
-      );
-      const data = await response.json().catch(() => null) as
-        { ok?: boolean; error?: string; data?: { rules?: CreditBillingDayRuleView[] } } | null;
-      const rules = response.ok && data?.ok && Array.isArray(data.data?.rules) ? data.data.rules : null;
-      setBillingDayRules(rules ?? []);
-      // 读取失败不能退化成空表：这里保留服务端 error 便于定位（例如 Prisma client 未重新生成）。
-      if (!rules) setBillingDayRulesError(data?.error || t("creditBill.readFailed"));
-    } catch {
-      setBillingDayRules([]);
-      setBillingDayRulesError(t("creditBill.readFailed"));
-    } finally {
-      setBillingDayRulesLoading(false);
+  const loadBillingDayRules = useCallback(async (accountId: string, options?: { force?: boolean }) => {
+    const requestId = ++billingDayRulesRequestRef.current;
+    const cached = billingDayRulesCache.get(accountId);
+    const isFresh = Boolean(cached && Date.now() - cached.updatedAt < BILLING_DAY_RULES_CACHE_TTL_MS);
+    if (cached) {
+      setBillingDayRules(cached.rules);
+      setBillingDayRulesError("");
+      setBillingDayRulesLoadedFor(accountId);
     }
+    if (!options?.force && isFresh) {
+      setBillingDayRulesLoading(false);
+      return;
+    }
+    setBillingDayRulesLoading(!cached);
+    if (!cached) {
+      setBillingDayRules([]);
+      setBillingDayRulesError("");
+      setBillingDayRulesLoadedFor(null);
+    }
+    const result = await fetchBillingDayRulesOnce(accountId);
+    if (requestId !== billingDayRulesRequestRef.current) return;
+    if (result.rules) {
+      setBillingDayRules(result.rules);
+      setBillingDayRulesError("");
+    } else {
+      if (!cached) setBillingDayRules([]);
+      // 读取失败不能退化成空表：这里保留服务端 error 便于定位（例如 Prisma client 未重新生成）。
+      setBillingDayRulesError(result.error || t("creditBill.readFailed"));
+    }
+    setBillingDayRulesLoading(false);
+    setBillingDayRulesLoadedFor(accountId);
   }, [t]);
+
+  const loadCreditLimitRules = useCallback(async (accountId: string, options?: { force?: boolean }) => {
+    const requestId = ++creditLimitRulesRequestRef.current;
+    const cached = creditLimitRulesCache.get(accountId);
+    const isFresh = Boolean(cached && Date.now() - cached.updatedAt < BILLING_DAY_RULES_CACHE_TTL_MS);
+    if (cached) {
+      setCreditLimitRules(cached.rules);
+      setCreditLimitRulesError("");
+      setCreditLimitRulesLoadedFor(accountId);
+    }
+    if (!options?.force && isFresh) {
+      setCreditLimitRulesLoading(false);
+      return;
+    }
+    setCreditLimitRulesLoading(!cached);
+    if (!cached) {
+      setCreditLimitRules([]);
+      setCreditLimitRulesError("");
+      setCreditLimitRulesLoadedFor(null);
+    }
+    const result = await fetchCreditLimitRulesOnce(accountId);
+    if (requestId !== creditLimitRulesRequestRef.current) return;
+    if (result.rules) {
+      setCreditLimitRules(result.rules);
+      setCreditLimitRulesError("");
+    } else {
+      if (!cached) setCreditLimitRules([]);
+      setCreditLimitRulesError(result.error || t("creditBill.readFailed"));
+    }
+    setCreditLimitRulesLoading(false);
+    setCreditLimitRulesLoadedFor(accountId);
+  }, [t]);
+
+  useEffect(() => {
+    if (!editingId) return;
+    if (editingBillingAccount) {
+      if (normalizedAccountKind(editingBillingAccount) !== "bank_credit") return;
+      if (
+        editingBillingAccount.cardRole === "supplementary" ||
+        editingBillingAccount.creditBillMode === "supplementary"
+      ) return;
+    }
+    void loadCreditLimitRules(editingId);
+  }, [editingId, editingBillingAccount, loadCreditLimitRules]);
+
+  // 账户资料尚未就绪时也按 accountId 并行预取规则（未知类型先请求，非信用卡返回后忽略），
+  // 避免「等账户列表 → 再串行等规则」才出现账单日设置。
+  useEffect(() => {
+    if (!editingId) return;
+    if (editingBillingAccount) {
+      if (normalizedAccountKind(editingBillingAccount) !== "bank_credit") return;
+      if (
+        editingBillingAccount.cardRole === "supplementary" ||
+        editingBillingAccount.creditBillMode === "supplementary"
+      ) return;
+    }
+    void loadBillingDayRules(editingId);
+  }, [editingId, editingBillingAccount, loadBillingDayRules]);
 
   // 贷款类别下拉数据源（2026-10-07）：贷款账户可在此处改类别，服务端按类别派生口径 loanType。
   useEffect(() => {
@@ -365,7 +488,6 @@ export function AccountEditDialog({
       repaymentDay: a.repaymentDay?.toString() || "",
       repaymentOffsetDays: a.repaymentOffsetDays == null ? "" : String(a.repaymentOffsetDays),
       repaymentDayMode: a.repaymentOffsetDays == null ? "fixed" : "offset",
-      creditLimit: a.creditLimit || "",
       creditBillMode: a.creditBillMode === "consolidated" ? "consolidated" : a.creditBillMode === "supplementary" ? "supplementary" : "separate",
       cardRole: a.cardRole === "supplementary" ? "supplementary" : "primary",
       cardHolderName: a.cardHolderName || "",
@@ -394,14 +516,25 @@ export function AccountEditDialog({
     const nextForm = buildEditFormRef.current(a);
     setEditingId(a.id);
     setEditError("");
-    if (normalizedKind === "bank_credit") void loadBillingDayRules(a.id);
-    else {
+    const isSupplementaryCredit = a.cardRole === "supplementary" || a.creditBillMode === "supplementary";
+    if (normalizedKind === "bank_credit" && !isSupplementaryCredit) {
+      void loadBillingDayRules(a.id);
+      void loadCreditLimitRules(a.id);
+    } else {
+      billingDayRulesRequestRef.current += 1;
       setBillingDayRules([]);
+      setBillingDayRulesLoading(false);
+      setBillingDayRulesLoadedFor(null);
       setBillingDayRulesError("");
+      creditLimitRulesRequestRef.current += 1;
+      setCreditLimitRules([]);
+      setCreditLimitRulesLoading(false);
+      setCreditLimitRulesLoadedFor(null);
+      setCreditLimitRulesError("");
     }
     setEditForm(nextForm);
     setEditFormBaseline(nextForm);
-  }, [loadBillingDayRules]);
+  }, [loadBillingDayRules, loadCreditLimitRules]);
 
   function isEditFormDirty() {
     const keys = new Set([...Object.keys(editForm), ...Object.keys(editFormBaseline)]);
@@ -500,6 +633,8 @@ export function AccountEditDialog({
       delete payload.repaymentDay;
       delete payload.repaymentOffsetDays;
       delete payload.repaymentDayMode;
+      // 额度由「额度变更记录」按生效日期管理，表单不再提交，避免覆盖刚加的记录。
+      delete payload.creditLimit;
     }
     const res = await fetch("/api/v1/accounts", {
       method: "PUT",
@@ -734,7 +869,7 @@ export function AccountEditDialog({
         const parentOptionsForKind = parentAccountOptions
           .filter((option) => option.kind === editKind)
           .map(({ id, label, subLabel }) => ({ id, label, subLabel }));
-        // 只有资金账户（含信用卡）允许父子层级（2026-10-20 用户裁定）。
+        // 只有资金账户（现金/借记卡/电子钱包）允许父子层级；信用卡不参与（2026-12-18 用户裁定）。
         // 历史数据里若已有归属，仍显示下拉以便解除，但不允许新挂接/升级。
         const supportsHierarchy = supportsMultiCurrencyHierarchy(editKind);
         const settlementCounterparties = counterparties.filter((counterparty) => isSettlementCounterpartyType(counterparty.type));
@@ -910,8 +1045,8 @@ export function AccountEditDialog({
                     ))}
                   </datalist>
                 </div>
-                {/* 信用卡（2026-11-22 用户裁定）：不提供手工选择上级账户，多币种改造走下方勾选开关。
-                    其他资金账户仍保留上级账户下拉；历史数据已有归属时仍显示，方便解除。 */}
+                {/* 信用卡不提供多币种父账户（2026-12-18 用户裁定）。其他资金账户仍保留上级账户下拉；
+                    历史数据已有归属时仍显示，方便解除。 */}
                 {editKind !== "bank_credit" && !editingAccount.isAggregate && (supportsHierarchy || Boolean(editForm.parentId)) && (
                   <div>
                     {/* 表单里不再写解释长句：「父账户只统计不记账」「怎么产生父账户」都收进 i 图标悬浮。
@@ -952,25 +1087,6 @@ export function AccountEditDialog({
                           : undefined,
                       }}
                     />
-                  </div>
-                )}
-                {editKind === "bank_credit" && (
-                  <div className="flex items-start gap-2">
-                    <input
-                      type="checkbox"
-                      checked={editingAccount.isAggregate === true}
-                      disabled={editingAccount.isAggregate === true || Boolean(editForm.parentId) || upgradingMultiCurrency}
-                      onChange={() => void upgradeEditingAccountToMultiCurrency(editingAccount)}
-                      className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-sky-600"
-                    />
-                    <div className="min-w-0">
-                      <label className="block text-xs font-medium text-slate-700">
-                        {t("settings.accounts.createAggregateLabel")}
-                      </label>
-                      <div className="mt-0.5 text-[11px] leading-4 text-slate-500">
-                        {t("settings.accounts.parentAccountUpgradeInlineHint")}
-                      </div>
-                    </div>
                   </div>
                 )}
                 {supportsInstitution && (
@@ -1130,19 +1246,8 @@ export function AccountEditDialog({
                   {/* 额度 / 账单日 / 还款日都是主卡属性：附属卡一律从主卡继承，这里不再出现。 */}
                   {isBillLikeKind && !isSupplementaryCard && (
                     <>
-                      {/* 账单日与还款日都不在这里单独放字段：银行通常两者一起改，所以都由
-                          下方的「账单日 / 还款日变更记录」按生效日期管理。 */}
-                      <div>
-                        <label className={FIELD_LABEL_CLS}>{t("settings.accounts.creditLimitLabel")}</label>
-                        <CalcInput
-                          value={editForm.creditLimit || ""}
-                          onChange={(value) => setEditForm((f) => ({ ...f, creditLimit: value }))}
-                          label={t("settings.accounts.creditLimitLabel")}
-                          precision={2}
-                          compact
-                          inputClassName={`${FIELD_INPUT_CLS} pr-6`}
-                        />
-                      </div>
+                      {/* 额度、账单日与还款日都不在这里单独放字段：额度由「额度变更记录」管理，
+                          账单日与还款日由下方的「账单日 / 还款日变更记录」按生效日期管理。 */}
                     </>
                   )}
                   {isBillLikeKind && !isSupplementaryCard && (
@@ -1227,19 +1332,39 @@ export function AccountEditDialog({
               )}
 
               {isBillLikeKind && !isSupplementaryCard && editingBillingAccount ? (
+                <div className="mt-4">
+                  <CreditCardCreditLimitRulesTable
+                    accountId={editingBillingAccount.id}
+                    rules={creditLimitRules}
+                    loading={creditLimitRulesLoading || (normalizedKind === "bank_credit" && creditLimitRulesLoadedFor !== editingBillingAccount.id)}
+                    onRulesChanged={(nextRules) => {
+                      setCreditLimitRules(nextRules);
+                      if (editingBillingAccount) {
+                        creditLimitRulesCache.set(editingBillingAccount.id, { rules: nextRules, updatedAt: Date.now() });
+                      }
+                    }}
+                  />
+                  {creditLimitRulesError ? (
+                    <div className="mt-1 text-xs text-rose-600">{creditLimitRulesError}</div>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {isBillLikeKind && !isSupplementaryCard && editingBillingAccount ? (
                 // 这张表自带卡片头（标题 + 「新增」按钮），外面不再套分区标题，避免重复。
                 <div className="mt-4">
                   <CreditCardBillingDayRulesTable
                     accountId={editingBillingAccount.id}
                     rules={billingDayRules}
-                    onRulesChanged={setBillingDayRules}
-                    billingDay={editingBillingAccount.billingDay}
-                    // 账户级还款日只作为「记录里没写」时的默认值；口径由它是否有 offset 决定。
-                    repaymentDay={editingBillingAccount.repaymentDay ?? null}
-                    repaymentOffsetDays={editingBillingAccount.repaymentOffsetDays ?? null}
+                    loading={billingDayRulesLoading || (normalizedKind === "bank_credit" && billingDayRulesLoadedFor !== editingBillingAccount.id)}
+                    onRulesChanged={(nextRules) => {
+                      setBillingDayRules(nextRules);
+                      if (editingBillingAccount) {
+                        billingDayRulesCache.set(editingBillingAccount.id, { rules: nextRules, updatedAt: Date.now() });
+                      }
+                    }}
                   />
-                  {billingDayRulesLoading ? <div className="mt-1 text-xs text-slate-400">{t("common.loading")}</div> : null}
-                  {!billingDayRulesLoading && billingDayRulesError ? (
+                  {billingDayRulesError ? (
                     <div className="mt-1 text-xs text-rose-600">{billingDayRulesError}</div>
                   ) : null}
                 </div>

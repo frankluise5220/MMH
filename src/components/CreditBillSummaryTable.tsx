@@ -52,10 +52,7 @@ export type CreditBillSummaryRow = {
 type CreditBillSummaryTableProps = {
   accountId: string;
   accountName: string;
-  billingDay: number | null;
   billingDayTxPeriod?: BillingDayTxPeriod | null;
-  repaymentDay?: number | null;
-  repaymentOffsetDays?: number | null;
   billingDayRules?: CreditBillingDayRuleView[];
   rows: CreditBillSummaryRow[];
   initialPage: number;
@@ -108,10 +105,7 @@ function creditBillStatusLabel(row: CreditBillSummaryRow, t: (key: string, param
 export function CreditBillSummaryTable({
   accountId,
   accountName,
-  billingDay,
   billingDayTxPeriod,
-  repaymentDay,
-  repaymentOffsetDays,
   billingDayRules,
   rows,
   initialPage,
@@ -158,8 +152,8 @@ export function CreditBillSummaryTable({
   const [page, setPage] = useState(() => clampPage(initialPage, totalPages));
   const safePage = clampPage(page, totalPages);
   const effectiveBillingDay = useMemo(
-    () => currentBillingDayFromRules(billingDayRulesLocal, billingDay),
-    [billingDay, billingDayRulesLocal],
+    () => currentBillingDayFromRules(billingDayRulesLocal, null),
+    [billingDayRulesLocal],
   );
 
   useEffect(() => {
@@ -855,10 +849,7 @@ export function CreditBillSummaryTable({
           open={billingDaySettingsOpen}
           onClose={() => setBillingDaySettingsOpen(false)}
           accountId={accountId}
-          billingDay={billingDay}
           billingDayTxPeriod={billingDayTxPeriod}
-          repaymentDay={repaymentDay}
-          repaymentOffsetDays={repaymentOffsetDays}
           rules={billingDayRulesLocal}
           onRulesChanged={setBillingDayRulesLocal}
         />
@@ -993,10 +984,7 @@ export function CreditBillSummaryTable({
         open={billingDaySettingsOpen}
         onClose={() => setBillingDaySettingsOpen(false)}
         accountId={accountId}
-        billingDay={billingDay}
         billingDayTxPeriod={billingDayTxPeriod}
-        repaymentDay={repaymentDay}
-        repaymentOffsetDays={repaymentOffsetDays}
         rules={billingDayRulesLocal}
         onRulesChanged={setBillingDayRulesLocal}
       />
