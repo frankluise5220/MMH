@@ -35,7 +35,7 @@ import { getHouseholdScope } from "@/lib/server/household-scope";
 import { attachEntryTags, replaceEntryTags } from "@/lib/server/entry-tags";
 import { upsertEntryBusinessCashFlowLink } from "@/lib/server/entry-business-link";
 import { revalidateAfterFundShellChange, revalidateAfterInvestChange, revalidateAfterTxChange } from "@/lib/server/revalidate";
-import { isAdvanceFundingAccount, isDepositAccount, isDepositPostingCategoryAllowed, isIncomeExpensePostingAccount,  isLoanOrSettlementAccountKind, isPureInvestmentAccount, isSpecialCashTargetAccount } from "@/lib/account-kind-utils";
+import { isAdvanceFundingAccount, isDepositAccount, isIncomeExpensePostingAccount, isIncomeExpensePostingAllowed, isLoanOrSettlementAccountKind, isPureInvestmentAccount, isSpecialCashTargetAccount } from "@/lib/account-kind-utils";
 import { inferTransferLiabilityMode, liabilitySourceForMode, ORDINARY_TRANSFER_SOURCE } from "@/lib/liability";
 import { normalizeFundUnitsDecimals, resolveQuantityDecimals, roundFundUnits } from "@/lib/fund/unit-precision";
 import { resolveOrCreateDepositAccount } from "@/lib/server/deposit-account";
@@ -1057,10 +1057,8 @@ export async function createTransaction(formData: FormData) {
         if (!acc) throw new Error(t("sidebar.action.accountNotFound"));
         // 存款账户参与收支（2026-09-18）：分类在白名单内即放行（收入=存款利息，
         // 支出=存款手续费/利息支出），其余分类仍拒。
-        if (!isIncomeExpensePostingAccount(acc)) {
-          if (!isDepositAccount(acc) || !isDepositPostingCategoryAllowed(cat?.name ?? null, "expense")) {
-            throw new Error(t("sidebar.action.investmentNoIncomeExpense"));
-          }
+        if (!isIncomeExpensePostingAllowed(acc, cat?.name ?? null, "expense")) {
+          throw new Error(t("sidebar.action.investmentNoIncomeExpense"));
         }
         // 消费分期同样按实付分期（2026-11-24 用户口径）：券包抵扣后卡上欠的钱就是实付
         // （paidAmountAbs），按总额分期会把券包金额变成一笔不存在的欠款。本金上限 = 实付。
@@ -1271,11 +1269,8 @@ export async function createTransaction(formData: FormData) {
           acc && (acc.kind === AccountKind.bank_credit || acc.kind === AccountKind.loan) && acc.billingDay
             ? toStatementMonth(creditBillEffectiveDate({ type, date, postedAt }) ?? date, acc.billingDay, acc.billingDayTxPeriod)
             : null;
-        if (acc && !isIncomeExpensePostingAccount(acc)) {
-          // 存款账户参与收支（2026-09-18）：分类白名单内放行（收入=存款利息）。
-          if (!isDepositAccount(acc) || !isDepositPostingCategoryAllowed(cat?.name ?? null, "income")) {
-            throw new Error(t("sidebar.action.investmentNoIncomeExpense"));
-          }
+        if (acc && !isIncomeExpensePostingAllowed(acc, cat?.name ?? null, "income")) {
+          throw new Error(t("sidebar.action.investmentNoIncomeExpense"));
         }
         if (acc && isDepositAccount(acc) && !depositLotId) {
           throw new Error("DEPOSIT_LOT_REQUIRED");
@@ -4240,8 +4235,8 @@ export async function updateTransactionFromDialog(formData: FormData) {
       }
       // 账户没变时放行：系统生成的存款利息收入等历史记录本来就落在定期存款账户上，
       // 用户编辑它们只是为了改金额/备注/分类/日期，不应该因为「原账户不是普通记账账户」而被拦住。
-      // 一旦把账户改到别的账户，仍然按普通规则硬校验（不能主动把收支改挂到存款/投资账户）。
-      if (!isIncomeExpensePostingAccount(acc) && acc.id !== entry.accountId) {
+      // 账户改了才按创建/批量共用的 isIncomeExpensePostingAllowed 校验（存款白名单同样放行）。
+      if (acc.id !== entry.accountId && !isIncomeExpensePostingAllowed(acc, cat?.name ?? null, type === "income" ? "income" : "expense")) {
         throw new Error(t("sidebar.action.investmentNoIncomeExpense"));
       }
 

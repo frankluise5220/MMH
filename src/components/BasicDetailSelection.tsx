@@ -202,6 +202,7 @@ export function BasicDetailBatchReplaceButton({
   contextAccountId,
   contextAccountIds,
   viewAccountSides,
+  viewAmounts,
   hint,
 }: {
   accountOptions: AccountOption[];
@@ -219,8 +220,10 @@ export function BasicDetailBatchReplaceButton({
   targetLabel?: string;
   contextAccountId?: string | null;
   contextAccountIds?: string[];
-  /** 每行在界面上「账户」列显示的是哪一侧（批量改对向账户时按它定位本方）。 */
+  /** 每行在界面上「账户」列显示的是哪一侧（批量改账户 / 对手账户 / 金额时按它定位展示账户）。 */
   viewAccountSides?: Record<string, BatchViewAccountSide>;
+  /** 每行在界面上显示的带符号金额（展示账户视角），批量改金额按它定方向。 */
+  viewAmounts?: Record<string, number>;
   /** 表格语境说明（例如往来款表的红绿/负数含义），显示在字段选择之上。 */
   hint?: ReactNode;
 }) {
@@ -364,7 +367,8 @@ export function BasicDetailBatchReplaceButton({
 
   async function applyReplace(field: BatchReplaceField, value: string) {
     const entryIds = Array.from(selectedIds);
-    const scopedViewAccountSides = field === "toAccount" && viewAccountSides
+    const sideAwareField = field === "toAccount" || field === "viewAccount" || field === "account" || field === "amount";
+    const scopedViewAccountSides = sideAwareField && viewAccountSides
       ? Object.fromEntries(
           entryIds.flatMap((id) => {
             const side = viewAccountSides[id];
@@ -372,7 +376,15 @@ export function BasicDetailBatchReplaceButton({
           }),
         )
       : undefined;
-    const result = await batchReplaceEntries({ ids: entryIds, field, value, contextAccountId, contextAccountIds, viewAccountSides: scopedViewAccountSides });
+    const scopedViewAmounts = (field === "amount" || field === "inflow" || field === "outflow") && viewAmounts
+      ? Object.fromEntries(
+          entryIds.flatMap((id) => {
+            const amount = viewAmounts[id];
+            return typeof amount === "number" && Number.isFinite(amount) ? [[id, amount] as const] : [];
+          }),
+        )
+      : undefined;
+    const result = await batchReplaceEntries({ ids: entryIds, field, value, contextAccountId, contextAccountIds, viewAccountSides: scopedViewAccountSides, viewAmounts: scopedViewAmounts });
     if (!result.ok) {
       const message = result.code === "INVALID_AMOUNT"
         ? t("basicDetailSelection.invalidAmountExpression")
@@ -380,7 +392,16 @@ export function BasicDetailBatchReplaceButton({
       throw new Error(message);
     }
     clear();
-    dispatchFinanceDataChanged({ reason: "entry-batch-replace", entryIds });
+    const balanceChanged = result.balanceChanged !== false;
+    dispatchFinanceDataChanged({
+      reason: "entry-batch-replace",
+      entryIds,
+      // 文本类批量修改只影响涉及到的账户；结构变化维持全局刷新（与原行为一致）。
+      accountIds: balanceChanged ? undefined : result.accountIds,
+      balanceAccountIds: result.balanceAccountIds,
+      balanceChanged,
+      editFields: result.editFields,
+    });
     const replaced = t("basicDetailSelection.replacedCount", { count: result.updatedCount ?? 0 });
     // 往来明细里余额校准这类行没有「流出/流入」侧，改不了也不该改，单独说清楚。
     return result.skippedNoFlowSide

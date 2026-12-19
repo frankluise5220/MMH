@@ -1369,6 +1369,14 @@ export function DetailViewClient({
     }
     return sides;
   }, [accountColumnTarget, entries]);
+  /** 每行界面金额列显示的带符号金额（展示账户视角），批量改金额按它定方向。 */
+  const batchViewAmounts = useMemo(() => {
+    const amounts: Record<string, number> = {};
+    for (const entry of entries) {
+      amounts[entry.id] = detailFlowAmountOf(entry);
+    }
+    return amounts;
+  }, [detailFlowAmountOf, entries]);
   const hideBalanceReconcile = isAllCashDetailScope(accountId);
   const visibleEntries = useMemo(() => {
     let rows = entries;
@@ -2629,7 +2637,7 @@ export function DetailViewClient({
 
   const customToolbarLeft = toolbarMode === "custom" ? (
     <div className="flex min-w-0 items-center gap-2">
-      {selectedCount > 0 ? <BasicDetailBatchReplaceButton fields={batchReplaceFields} accountOptions={resolvedBatchReplaceAccountOptions} categoryOptions={categoryOptions} tagOptions={tagOptions} categoryTypes={selectedCategoryTypes} contextAccountId={accountId} contextAccountIds={accountColumnScopeIdList} viewAccountSides={batchViewAccountSides} /> : null}
+      {selectedCount > 0 ? <BasicDetailBatchReplaceButton fields={batchReplaceFields} accountOptions={resolvedBatchReplaceAccountOptions} categoryOptions={categoryOptions} tagOptions={tagOptions} categoryTypes={selectedCategoryTypes} contextAccountId={accountId} contextAccountIds={accountColumnScopeIdList} viewAccountSides={batchViewAccountSides} viewAmounts={batchViewAmounts} /> : null}
       {selectedCount > 0 ? <BasicDetailBatchDeleteButton /> : null}
       {selectedCount > 0 && reconcileEnabled ? <BasicDetailBatchReconcileButton contextAccountId={reconcileAccountId} /> : null}
       {/* The reimbursement entry works both ways: with rows picked it pre-seeds the
@@ -3068,7 +3076,7 @@ export function DetailViewClient({
       stickyRowActions={stickyRowActions}
       batchActionSlot={toolbarMode === "default" ? (
         <>
-          <BasicDetailBatchReplaceButton fields={batchReplaceFields} accountOptions={resolvedBatchReplaceAccountOptions} categoryOptions={categoryOptions} tagOptions={tagOptions} categoryTypes={selectedCategoryTypes} contextAccountId={accountId} contextAccountIds={accountColumnScopeIdList} viewAccountSides={batchViewAccountSides} />
+          <BasicDetailBatchReplaceButton fields={batchReplaceFields} accountOptions={resolvedBatchReplaceAccountOptions} categoryOptions={categoryOptions} tagOptions={tagOptions} categoryTypes={selectedCategoryTypes} contextAccountId={accountId} contextAccountIds={accountColumnScopeIdList} viewAccountSides={batchViewAccountSides} viewAmounts={batchViewAmounts} />
           <BasicDetailBatchDeleteButton />
           {reconcileEnabled ? <BasicDetailBatchReconcileButton contextAccountId={reconcileAccountId} /> : null}
           {batchExtraActions?.(entries)}

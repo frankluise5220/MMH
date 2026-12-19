@@ -1,3 +1,5 @@
+import type { EntryEditField } from "@/lib/entry-edit-refresh";
+
 export type BatchViewAccountSide = "account" | "toAccount";
 
 export type BatchReplaceField = "date" | "postedAt" | "type" | "amount" | "inflow" | "outflow" | "account" | "viewAccount" | "toAccount" | "outflowAccount" | "inflowAccount" | "liabilityAccount" | "counterpartyAccount" | "categoryId" | "institution" | "tagId" | "appendTagId" | "remark";
@@ -8,14 +10,24 @@ type BatchReplaceRequest = {
   value: string;
   contextAccountId?: string | null;
   contextAccountIds?: string[];
-  /** 每行界面「账户」列显示的是哪一侧；批量改对手账户时由服务端按此定位。 */
+  /** 每行界面「账户」列显示的是哪一侧；服务端按它定位本方/展示账户。 */
   viewAccountSides?: Partial<Record<string, BatchViewAccountSide>>;
+  /** 每行界面金额列显示的带符号金额（展示账户视角）；批量改金额按它定方向。 */
+  viewAmounts?: Partial<Record<string, number>>;
 };
 
 type BatchReplaceResult = {
   ok: boolean;
   updatedCount?: number;
   changed?: Array<{ id: string; date: string; oldValue: string; newValue: string; field: string }>;
+  /** 本次实际改到的账户（事件影响域）。 */
+  accountIds?: string[];
+  /** 实际改到的编辑维度；未识别字段时缺省（保守按结构变化）。 */
+  editFields?: EntryEditField[];
+  /** false = 只改文本类字段，账户余额未变。 */
+  balanceChanged?: boolean;
+  /** 余额确实变了的账户（balanceChanged=false 时为空）。 */
+  balanceAccountIds?: string[];
   notFoundIds?: string[];
   skippedNoFlowSide?: number;
   code?: string;
@@ -30,11 +42,13 @@ export async function batchReplaceEntries(request: BatchReplaceRequest): Promise
   if (!["remark", "categoryId", "postedAt", "institution", "tagId", "appendTagId"].includes(request.field) && !value) return { ok: false, error: "请输入替换值" };
 
   const updates = ids.map((id) => {
-    const side = request.field === "toAccount" ? request.viewAccountSides?.[id] : undefined;
+    const side = request.viewAccountSides?.[id];
+    const viewAmount = request.viewAmounts?.[id];
     return {
       id,
       [request.field]: value,
       ...(side === "account" || side === "toAccount" ? { viewAccountSide: side } : {}),
+      ...(typeof viewAmount === "number" && Number.isFinite(viewAmount) ? { viewAmount } : {}),
     };
   });
   const res = await fetch("/api/v1/entries/batch-update", {

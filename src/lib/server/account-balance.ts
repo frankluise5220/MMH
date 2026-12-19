@@ -1114,17 +1114,26 @@ async function applyEntryChangesWithLoadedRows(changes: EntryBalanceChange[], sc
   // 单账户重算失败不能静默跳过：标脏，让后台维护重新折叠一次。
   const recalcOrMarkDirty = (accountId: string) =>
     recalcAndSaveAccountBalance(accountId).catch(() => markAccountBalancesDirty([accountId]));
-  const currentRows = await Promise.all(
-    changes.map(async (change) => ({
-      change,
-      current: await prisma.txRecord.findUnique({
-        where: { id: change.entryId },
-        select: BALANCE_ENTRY_SELECT,
-      }),
-    })),
+  // 一次查回所有变更行，再按 id 映射回各自 change：批量删除 / 对账时避免 N 次 findUnique。
+  const entryIds = Array.from(new Set(changes.map((change) => change.entryId)));
+  const currentById = new Map(
+    (await prisma.txRecord.findMany({
+      where: { id: { in: entryIds } },
+      select: BALANCE_ENTRY_SELECT,
+    })).map((row) => [row.id, row]),
   );
+  const currentRows = changes.map((change) => ({
+    change,
+    current: currentById.get(change.entryId) ?? null,
+  }));
+  // 只改备注 / 分类 / 标签这类展示字段时，余额快照完全没变：直接跳过，
+  // 不查账户、不折叠余额、也不碰信用卡 / 存款的整户重算。
+  const balanceRows = currentRows.filter(({ change, current }) =>
+    !change.previous || balanceEntrySnapshotChanged(change.previous, current),
+  );
+  if (balanceRows.length === 0) return;
   const accountIds = new Set<string>();
-  for (const { change, current } of currentRows) {
+  for (const { change, current } of balanceRows) {
     for (const entry of [change.previous ?? null, current]) {
       if (!entry) continue;
       if (entry.accountId) accountIds.add(entry.accountId);
@@ -1154,7 +1163,7 @@ async function applyEntryChangesWithLoadedRows(changes: EntryBalanceChange[], sc
   // 「今天」按业务时区算：容器未设置 TZ 时进程时区是 UTC，会比北京时间晚 8 小时。
   const todayKey = todayDateBusinessYmd(await resolveHouseholdTimeZone(accounts[0]?.householdId));
   const asOf = endOfLocalDayKey(todayKey);
-  const changedEntryIds = changes.map((change) => change.entryId);
+  const changedEntryIds = balanceRows.map(({ change }) => change.entryId);
 
   // 生效日回填（与 computeAccountDisplayBalances / 明细排序同一口径）：基金独立
   // 交易行的到账日只存在 fund_transactions，缺这份回填时赎回会在申请日就改动
@@ -1204,7 +1213,7 @@ async function applyEntryChangesWithLoadedRows(changes: EntryBalanceChange[], sc
     let previousDelta = 0;
     let currentDelta = 0;
     let requiresFullFold = false;
-    for (const { change, current } of currentRows) {
+    for (const { change, current } of balanceRows) {
       const previous = displayBalanceEntry(change.previous ?? null);
       const currentDisplay = displayBalanceEntry(current);
       const previousActive = previous && !previous.deletedAt && entryAffectsBalance(previous, account.id, anchor, todayKey);
@@ -1235,7 +1244,7 @@ async function applyEntryChangesWithLoadedRows(changes: EntryBalanceChange[], sc
 
     const asOfKey = localDateKey(account.balanceRecomputedAt);
     let previousIncludedDelta = 0;
-    for (const { change } of currentRows) {
+    for (const { change } of balanceRows) {
       const previous = displayBalanceEntry(change.previous ?? null);
       if (!previous || previous.deletedAt) continue;
       if (!entryAffectsBalance(previous, account.id, anchor, todayKey)) continue;
