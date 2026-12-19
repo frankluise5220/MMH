@@ -133,7 +133,7 @@
               "sha256": "8f485a7e8001318aaf5e6300dcab50ee8c63866456ae8bf53702c8409caf65f3"
             },
             "arm": {
-              "download_url": "https://github.com/frankluise5220/MMH/releases/download/v0.2.05/mmh-fnos-v0.2.05-arm64-external-node.fpk",
+              "download_url": "https://gitee.com/frankluise5220/MMH/releases/download/v0.2.05/mmh-fnos-v0.2.05-arm64-external-node.fpk",
               "size": 31609108,
               "sha256": "e78fe4bf8c82957e549cbadf3e496888134fe039c7c4e71cf44630901ae970e5"
             }

@@ -145,7 +145,7 @@ async function createRelease() {
     }),
   });
   if (res.status < 200 || res.status >= 300 || !res.data || !res.data.id) {
-    die(`创建 Gitee Release 失败 HTTP ${res.status}: ${JSON.stringify(res.data).slice(0, 300)}`);
+    throw new Error(`创建 Gitee Release 失败 HTTP ${res.status}: ${JSON.stringify(res.data).slice(0, 300)}`);
   }
   return res.data;
 }
@@ -214,11 +214,27 @@ async function main() {
 
   let release = await findRelease();
   if (release) {
-    console.log(`  release: 已存在 id=${release.id}，同步正文`);
-    release = await updateRelease(release);
+    if (hasFlag("no-body-sync")) {
+      console.log(`  release: 已存在 id=${release.id}（--no-body-sync，跳过正文同步）`);
+    } else {
+      console.log(`  release: 已存在 id=${release.id}，同步正文`);
+      release = await updateRelease(release);
+    }
   } else {
-    release = await createRelease();
-    console.log(`  release: 已创建 id=${release.id} tag=${tag}`);
+    // 多个 CI job（fnos x86/arm、synology x86/arm）可能同时创建同一个 Release，
+    // 撞车时对方已经建好，等几秒重新查一次即可。
+    let lastError = null;
+    for (let attempt = 1; attempt <= 5 && !release; attempt += 1) {
+      try {
+        release = await createRelease();
+        console.log(`  release: 已创建 id=${release.id} tag=${tag}`);
+      } catch (error) {
+        lastError = error;
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+        release = await findRelease();
+      }
+    }
+    if (!release) die(lastError ? lastError.message : "创建 Gitee Release 失败");
   }
 
   const attachments = await listAttachments(release.id);

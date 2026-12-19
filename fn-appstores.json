@@ -15,7 +15,7 @@
       "download_url": "http://fnapp.floatingice.win/apps/mmh-0.2.05.fpk",
       "download_urls": {
         "x86_64": "http://fnapp.floatingice.win/apps/mmh-0.2.05.fpk",
-        "arm64": "https://github.com/frankluise5220/MMH/releases/download/v0.2.05/mmh-fnos-v0.2.05-arm64-external-node.fpk"
+        "arm64": "https://gitee.com/frankluise5220/MMH/releases/download/v0.2.05/mmh-fnos-v0.2.05-arm64-external-node.fpk"
       },
       "screenshots": [],
       "tags": [

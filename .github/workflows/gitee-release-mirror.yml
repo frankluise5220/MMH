@@ -1,0 +1,114 @@
+name: Mirror release assets to Gitee
+
+# 2026-12-19 用户要求：发布时把产出同步到 Gitee 仓库（frankluise5220/MMH），
+# 让 FN 软仓 / FnDepot / 群晖 / VPS 优先从 Gitee 取包（国内下载更快）。
+#
+# 关键点：Gitee 上的 fpk/spk 必须是 **CI 构建出的最终字节**，不能是本地手打的包——
+# FnDepot 的 sha256/size 回填自 GitHub Release 资产，VPS 与 check:channels 也按
+# GitHub 资产校验，本地包与 CI 包字节不同（0.2.05: 本地 31615930 vs CI 31609108）。
+# 所以本 workflow 等 `release: published` 后的 fnos-release / synology-release 把
+# 4 个资产传完，再把它们原样下载并覆盖到 Gitee Release（同名不同大小由脚本先删后传）。
+# 本地 `npm run release:gitee` 提前建的 Release 与 Windows 包保留，正文不被覆盖。
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      package_version:
+        description: "Optional package version. Leave blank to use package.json version."
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  mirror:
+    name: Mirror FPK/SPK release assets to Gitee
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          ref: main
+
+      - name: Set up Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Resolve release version and tag
+        id: meta
+        env:
+          DISPATCH_VERSION: ${{ github.event.inputs.package_version }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          if [ -n "${DISPATCH_VERSION}" ]; then
+            version="${DISPATCH_VERSION#v}"
+          elif [ -n "${RELEASE_TAG}" ]; then
+            version="${RELEASE_TAG#v}"
+          else
+            version="$(node -p "require('./package.json').version")"
+          fi
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid package version: ${version}"
+            exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for post-publication FPK/SPK assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          # 只认发布之后由 CI 构建上传的资产（与 fnos-fndepot-sync.yml 同一条时间判据）：
+          # draft 里本地手打的旧包 created_at 早于 published_at，不会被当成本次产物。
+          for attempt in $(seq 1 60); do
+            count="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/v${VERSION}" \
+              --jq '.published_at as $p | [.assets[] | select((.name | endswith(".fpk")) or (.name | endswith(".spk"))) | select((.created_at | fromdateiso8601) > ($p | fromdateiso8601))] | length')"
+            if [ "$count" -ge 4 ]; then
+              echo "Found ${count} post-publication FPK/SPK assets for v${VERSION}."
+              break
+            fi
+            if [ "$attempt" -eq 60 ]; then
+              echo "::error::Only ${count}/4 post-publication FPK/SPK assets appeared for v${VERSION}; refusing to mirror stale packages."
+              exit 1
+            fi
+            echo "Attempt ${attempt}/60: ${count}/4 assets ready, waiting..."
+            sleep 30
+          done
+
+      - name: Download final assets from GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/gitee-mirror"
+          gh release download "v${VERSION}" --repo "${GITHUB_REPOSITORY}" \
+            --pattern "mmh-fnos-v${VERSION}-*.fpk" \
+            --pattern "mmh-synology-v${VERSION}-*.spk" \
+            --dir "${RUNNER_TEMP}/gitee-mirror" --clobber
+          ls -la "${RUNNER_TEMP}/gitee-mirror"
+          files="$(find "${RUNNER_TEMP}/gitee-mirror" -maxdepth 1 -type f \( -name '*.fpk' -o -name '*.spk' \) -printf '%p,' | sed 's/,$//')"
+          if [ -z "$files" ]; then
+            echo "::error::No FPK/SPK assets downloaded for v${VERSION}."
+            exit 1
+          fi
+          echo "FILES=${files}" >> "$GITHUB_ENV"
+
+      - name: Upload assets to Gitee Release
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GITEE_TOKEN:-}" ]; then
+            echo "::error::Secret GITEE_TOKEN is not configured."
+            exit 1
+          fi
+          node scripts/upload-gitee-release.cjs --version "${VERSION}" --no-body-sync --files "${FILES}"
