@@ -85,6 +85,10 @@ export const CREDIT_CARD_PERIOD_LABELS: readonly string[] = [
 
 export type CreditCardStatementSummary = {
   statementAmount?: number;
+  /** 账单给出的本期新增消费/费用合计（与识别出的流出合计核对）。 */
+  statementOutflowTotal?: number;
+  /** 账单给出的本期还款/退货/费用返还合计（与识别出的流入合计核对）。 */
+  statementInflowTotal?: number;
   minimumPayment?: number;
   creditLimit?: number;
   billingDay?: number;
@@ -195,6 +199,129 @@ function periodRange(text: string) {
   return rangeFromMatch(match?.[1], match?.[2]);
 }
 
+export type CreditCardStatementTotals = {
+  /** 本期新增消费/费用合计（账单口径）。 */
+  outflowTotal?: number;
+  /** 本期还款/退货/费用返还合计（账单口径）。 */
+  inflowTotal?: number;
+};
+
+function parseMoneyToken(value?: string) {
+  const raw = String(value ?? "").replace(/,/g, "").trim();
+  if (!raw) return undefined;
+  const amount = Number(raw);
+  return Number.isFinite(amount) ? amount : undefined;
+}
+
+function moneyTokensAfter(text: string, count: number) {
+  const pattern = /[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?/g;
+  const values: number[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null && values.length < count) {
+    const amount = parseMoneyToken(match[0]);
+    if (amount !== undefined) values.push(amount);
+  }
+  return values.length === count ? values : null;
+}
+
+/**
+ * 从账单文本里抽取「本期新增消费合计 / 本期还款合计」。
+ *
+ * 只认账单里明确写出的汇总口径（各银行版式不同，按版式认标签再取同一行的数值），
+ * 认不出来就返回空对象，调用方据此跳过核对，不能瞎猜造成误报。
+ */
+export function extractCreditCardStatementTotals(text: string): CreditCardStatementTotals {
+  const plain = stripMarkup(text).replace(/\s+/g, " ").trim();
+  if (!plain) return {};
+
+  // 建行：上期全部应还款额 + 消费/取现/其它费用 - 还款/退货/费用返还 = 本期全部应还款额
+  // 表头下一行按币种给出 4 个数值，取人民币行。
+  const ccbHeader = /上期全部应还款额[\s\S]{0,240}?消费\s*\/\s*取现\s*\/\s*其它?费用[\s\S]{0,240}?还款\s*\/\s*退货\s*\/\s*费用返还[\s\S]{0,240}?本期全部应还款额/i.exec(plain);
+  if (ccbHeader) {
+    const afterHeader = plain.slice(ccbHeader.index + ccbHeader[0].length, ccbHeader.index + ccbHeader[0].length + 500);
+    const cnyRow = /人民币\s*[（(]?\s*CNY\s*[）)]?\s+([-+]?[\d,]+(?:\.\d+)?)\s+([-+]?[\d,]+(?:\.\d+)?)\s+([-+]?[\d,]+(?:\.\d+)?)\s+([-+]?[\d,]+(?:\.\d+)?)/i.exec(afterHeader);
+    if (cnyRow) {
+      const outflowTotal = parseMoneyToken(cnyRow[2]);
+      const inflowTotal = parseMoneyToken(cnyRow[3]);
+      if (outflowTotal !== undefined || inflowTotal !== undefined) return { outflowTotal, inflowTotal };
+    }
+  }
+
+  // 交行：本期应还款 = 上期应还款 - 还款、退货、费用返还 + 消费、取现 + 费用 + 利息
+  // 表头后紧跟 6 个数值：本期应还 / 上期应还 / 还款退货费用返还 / 消费取现 / 费用 / 利息。
+  const bocomHeader = /本期应还款[\s\S]{0,220}?还款[、,，]\s*退货[、,，]\s*费用返还[\s\S]{0,220}?利息/.exec(plain);
+  if (bocomHeader) {
+    const tokens = moneyTokensAfter(
+      plain.slice(bocomHeader.index + bocomHeader[0].length, bocomHeader.index + bocomHeader[0].length + 400),
+      6,
+    );
+    if (tokens) {
+      const [, , payments, spending, fees, interest] = tokens;
+      const outflowTotal = round2((spending ?? 0) + (fees ?? 0) + (interest ?? 0));
+      return { outflowTotal, inflowTotal: payments };
+    }
+  }
+
+  // 民生/招行：本期应还款 = 上期账单金额 - 还款 + 本期账单金额 ± 本期调整金额 + 循环利息
+  // 表头后紧跟 6 个数值：本期应还 / 上期账单 / 还款 / 本期账单 / 调整 / 利息。
+  const balanceFormula = /本期应还款?金额[\s\S]{0,180}?上期账单金额[\s\S]{0,180}?(?:本期已还金额|上期还款金额)[\s\S]{0,180}?本期账单金额[\s\S]{0,180}?利息/.exec(plain);
+  if (balanceFormula) {
+    const tokens = moneyTokensAfter(
+      plain.slice(balanceFormula.index + balanceFormula[0].length, balanceFormula.index + balanceFormula[0].length + 400),
+      6,
+    );
+    if (tokens) {
+      const [, , payments, newCharges, adjustment, interest] = tokens;
+      const adjustmentSubtracted = /[－\-]\s*本期调整金额/.test(balanceFormula[0]);
+      const chargeAdjustment = adjustmentSubtracted ? Math.max(-adjustment, 0) : Math.max(adjustment, 0);
+      const creditAdjustment = adjustmentSubtracted ? Math.max(adjustment, 0) : Math.max(-adjustment, 0);
+      return {
+        outflowTotal: round2(newCharges + interest + chargeAdjustment),
+        inflowTotal: round2(payments + creditAdjustment),
+      };
+    }
+  }
+
+  // 农行：上期余额 - 本期新增应还款额 + 本期已还款额 = 本期账户全部余额
+  const abcHeader = /上期余额[\s\S]{0,200}?本期新增应还款额[\s\S]{0,200}?本期已还款额[\s\S]{0,200}?本期账户全部余额/.exec(plain);
+  if (abcHeader) {
+    const afterHeader = plain.slice(abcHeader.index + abcHeader[0].length, abcHeader.index + abcHeader[0].length + 500);
+    const cnyRow = /人民币\s*[（(]?\s*CNY\s*[）)]?\s+([-+]?[\d,]+(?:\.\d+)?)\s+([-+]?[\d,]+(?:\.\d+)?)\s+([-+]?[\d,]+(?:\.\d+)?)\s+([-+]?[\d,]+(?:\.\d+)?)/i.exec(afterHeader);
+    if (cnyRow) {
+      const outflowTotal = parseMoneyToken(cnyRow[2]);
+      const inflowTotal = parseMoneyToken(cnyRow[3]);
+      if (outflowTotal !== undefined || inflowTotal !== undefined) return { outflowTotal, inflowTotal };
+    }
+  }
+
+  // 浦发：上期应还款余额 - 已还款金额/其他入账 + 新签金额/其他费用 = 本期应还款总额
+  const pufaInflow = /已还款金额\s*\/\s*其他入账[\s\S]{0,100}?RMB\s*[:：]?\s*([-+]?[\d,]+(?:\.\d+)?)/i.exec(plain);
+  const pufaOutflow = /新签金额\s*\/\s*其他费用[\s\S]{0,100}?RMB\s*[:：]?\s*([-+]?[\d,]+(?:\.\d+)?)/i.exec(plain);
+  if (pufaInflow || pufaOutflow) {
+    const inflowTotal = parseMoneyToken(pufaInflow?.[1]);
+    const outflowTotal = parseMoneyToken(pufaOutflow?.[1]);
+    if (outflowTotal !== undefined || inflowTotal !== undefined) return { outflowTotal, inflowTotal };
+  }
+
+  // 工行：本期交易汇总 卡号后四位 上期余额 本期收入 本期支出 本期余额，取「合计」行。
+  const icbcHeader = /本\s*期\s*交\s*易\s*汇\s*总/.exec(plain);
+  if (icbcHeader) {
+    const summaryText = plain.slice(icbcHeader.index, icbcHeader.index + 600);
+    const totalRow = /合\s*计\s+([-+]?[\d,]+(?:\.\d+)?)(?:\s*\/\s*[A-Z]{3})?\s+([-+]?[\d,]+(?:\.\d+)?)(?:\s*\/\s*[A-Z]{3})?\s+([-+]?[\d,]+(?:\.\d+)?)(?:\s*\/\s*[A-Z]{3})?\s+([-+]?[\d,]+(?:\.\d+)?)/.exec(summaryText);
+    if (totalRow) {
+      const inflowTotal = parseMoneyToken(totalRow[2]);
+      const outflowTotal = parseMoneyToken(totalRow[3]);
+      if (outflowTotal !== undefined || inflowTotal !== undefined) return { outflowTotal, inflowTotal };
+    }
+  }
+
+  return {};
+}
+
+function round2(value: number) {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
 /**
  * 从整份账单文本里抽取账单摘要。
  * Excel 通道把整表按行拼成文本后同样调用这里，和 PDF/文本通道吃同一份词表。
@@ -212,9 +339,12 @@ export function extractCreditCardStatementSummary(text: string): CreditCardState
     /累计|Annual/i.test(context),
   );
   const creditLimit = amountAfterLabels(plain, CREDIT_CARD_CREDIT_LIMIT_LABELS);
+  const totals = extractCreditCardStatementTotals(text);
 
   return {
     statementAmount,
+    statementOutflowTotal: totals.outflowTotal,
+    statementInflowTotal: totals.inflowTotal,
     minimumPayment,
     creditLimit,
     billingDay: billingDate?.day,
@@ -229,6 +359,8 @@ export function extractCreditCardStatementSummary(text: string): CreditCardState
 export function creditCardSummaryMeta(summary: CreditCardStatementSummary) {
   const meta: CreditCardStatementSummary = {};
   if (summary.statementAmount !== undefined) meta.statementAmount = summary.statementAmount;
+  if (summary.statementOutflowTotal !== undefined) meta.statementOutflowTotal = summary.statementOutflowTotal;
+  if (summary.statementInflowTotal !== undefined) meta.statementInflowTotal = summary.statementInflowTotal;
   if (summary.minimumPayment !== undefined) meta.minimumPayment = summary.minimumPayment;
   if (summary.creditLimit !== undefined) meta.creditLimit = summary.creditLimit;
   if (summary.billingDay !== undefined) meta.billingDay = summary.billingDay;
@@ -303,4 +435,38 @@ export function compareCreditCardProfile(
   check("repaymentDay", summary.repaymentDay, account.repaymentDay, { dateYmd: summary.statementDueDate, sameDay: true });
   check("creditLimit", summary.creditLimit, account.creditLimit, { tolerance: 0.01 });
   return mismatches;
+}
+
+export type CreditCardStatementTotalsMismatch = {
+  outflow?: { statement: number; recognized: number };
+  inflow?: { statement: number; recognized: number };
+};
+
+/**
+ * 账单汇总金额 vs 预览里识别出的交易合计（只提示，不改数据）。
+ * 只比账单里明确给出的那一侧；任一侧在 1 分钱容差内一致就不报。
+ */
+export function compareCreditCardStatementTotals(
+  totals: CreditCardStatementTotals | null | undefined,
+  recognized: { outflow: number; inflow: number },
+  tolerance = 0.01,
+): CreditCardStatementTotalsMismatch | null {
+  if (!totals) return null;
+  const mismatch: CreditCardStatementTotalsMismatch = {};
+  const differs = (a: number, b: number) => Math.abs(a - b) > tolerance + 1e-9;
+  if (
+    typeof totals.outflowTotal === "number"
+    && Number.isFinite(totals.outflowTotal)
+    && differs(totals.outflowTotal, recognized.outflow)
+  ) {
+    mismatch.outflow = { statement: totals.outflowTotal, recognized: round2(recognized.outflow) };
+  }
+  if (
+    typeof totals.inflowTotal === "number"
+    && Number.isFinite(totals.inflowTotal)
+    && differs(totals.inflowTotal, recognized.inflow)
+  ) {
+    mismatch.inflow = { statement: totals.inflowTotal, recognized: round2(recognized.inflow) };
+  }
+  return mismatch.outflow || mismatch.inflow ? mismatch : null;
 }

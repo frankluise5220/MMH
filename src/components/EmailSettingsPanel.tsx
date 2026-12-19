@@ -32,6 +32,7 @@ import {
 } from "@/lib/client/settingsCache";
 import { DEFAULT_EMAIL_IMPORT_KEYWORD, normalizeEmailImportKeyword } from "@/lib/mail/email-import-settings";
 import { buildStatementMailContent } from "@/lib/mail/statement-content";
+import { isCreditCardInstallmentLikeText, isCreditCardVoucherLikeText } from "@/lib/statement/amount-direction";
 import { inferKnownStatementMerchant } from "@/lib/statement/merchant-inference";
 import {
   formatStatementMoneyAmount as formatMoneyAmount,
@@ -245,6 +246,8 @@ type ParsedItemMeta = {
   billingDay?: number;
   repaymentDay?: number;
   statementAmount?: number;
+  statementOutflowTotal?: number;
+  statementInflowTotal?: number;
   statementPeriodStart?: string;
   statementPeriodEnd?: string;
   statementDueDate?: string;
@@ -352,9 +355,10 @@ function shouldTreatAsTransfer(item: ParsedItem) {
     .map((value) => cleanOptionalText(value))
     .filter(Boolean)
     .join(" ");
-  // "分期还款"/"分期付款" are installment payments, not card repayments —
-  // the word "还款" there must not flip them to transfer.
-  if (/分期还款|分期付款/.test(source)) return false;
+  // 分期行（分期还款/分期本金/分期利息/账单分期…）是支出，不是信用卡还款转账。
+  if (isCreditCardInstallmentLikeText(source)) return false;
+  // 含券文案（还款券等）里的「还款」不是还款动作，不改成转账。
+  if (isCreditCardVoucherLikeText(source)) return false;
   // Matches Chinese transfer/repayment keywords in user-entered remark text.
   return /\u8f6c\u8d26|\u8f6c\u5e10|\u8fd8\u6b3e|\u4fe1\u7528\u5361\u8fd8\u6b3e/.test(source);
 }
@@ -1554,6 +1558,8 @@ export function EmailSettingsPanel({
         billingDay: item._meta.billingDay,
         repaymentDay: item._meta.repaymentDay,
         statementAmount: item._meta.statementAmount,
+        statementOutflowTotal: item._meta.statementOutflowTotal,
+        statementInflowTotal: item._meta.statementInflowTotal,
         statementPeriodStart: item._meta.statementPeriodStart,
         statementPeriodEnd: item._meta.statementPeriodEnd,
         statementDueDate: item._meta.statementDueDate,

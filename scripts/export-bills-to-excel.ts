@@ -25,7 +25,28 @@ const { parseAllTables } = require("../tmp-parse-lib.cjs");
 
 const EML_ROOT = "e:/fs/wiseme/.mh8/账单/eml";
 const OUT_DIR = "e:/fs/wiseme/.mh8/账单/_账单库";
-const FULL_OUT = "e:/fs/wiseme/.mh8/邮箱账单_全量交易明细.xlsx";
+const FULL_OUT_DIR = "e:/fs/wiseme/.mh8/邮箱账单_交易明细";
+
+/** 账户列里的机构简称 → 分机构输出文件的名字（与 `.mh8/账单/eml/<机构>` 目录口径一致） */
+const INSTITUTION_FILE_LABEL: Record<string, string> = {
+  招行: "招商银行",
+  交行: "交通银行",
+  兴业: "兴业银行",
+  农行: "农业银行",
+  建行: "建设银行",
+  华夏: "华夏银行",
+  光大: "光大银行",
+  中行: "中国银行",
+  中信: "中信银行",
+  平安: "平安银行",
+  邮储: "邮储银行",
+  工行: "工商银行",
+  民生: "民生银行",
+  浦发: "浦发银行",
+  浙商: "浙商银行",
+  中国石化: "中石化加油卡",
+  农商行: "江苏农商银行",
+};
 
 /** eml 根目录里不是信用卡账单的子目录：话费账单、购物/支付平台通知、广告、邮件归档。 */
 const NON_CARD_DIRS = new Set(["江苏移动", "中国移动和包", "京东", "唯品会", "微信支付", "酒店", "广告邮件", "139邮箱", "东方红资产管理", "中盾信安"]);
@@ -978,24 +999,50 @@ async function loadCreditAccountMap() {
   await import("dotenv/config");
   const { prisma } = await import("../src/lib/db/prisma");
   const accounts = await prisma.account.findMany({
-    where: { kind: "bank_credit" },
-    select: { name: true, numberMasked: true },
+    where: { kind: { in: ["bank_credit", "ewallet"] } },
+    select: { kind: true, name: true, numberMasked: true, Institution: { select: { name: true, shortName: true } } },
     orderBy: { createdAt: "asc" },
   });
+  const institutions = await prisma.institution.findMany({ select: { name: true, shortName: true } });
   await prisma.$disconnect();
+  // 银行目录名（如「农业银行」）→ 机构简称（如「农行」）：库里的机构全称可能带「中国」前缀
+  const bankShort = new Map<string, string>();
+  for (const ins of institutions) {
+    if (!ins.shortName) continue;
+    bankShort.set(ins.name, ins.shortName);
+    const stripped = ins.name.replace(/^中国/, "");
+    if (!bankShort.has(stripped)) bankShort.set(stripped, ins.shortName);
+  }
   const byLast4 = new Map<string, string>();
+  const ewalletLabelByName = new Map<string, string>();
   for (const a of accounts) {
+    const inst = a.Institution?.shortName || a.Institution?.name || "";
+    if (a.kind === "ewallet") {
+      if (!ewalletLabelByName.has(a.name)) ewalletLabelByName.set(a.name, [inst, a.name].filter(Boolean).join("·"));
+      continue;
+    }
     const masked = String(a.numberMasked || "").replace(/\s+/g, "");
     const last4 = masked.match(/(\d{4})$/)?.[1];
-    if (last4 && !byLast4.has(last4)) byLast4.set(last4, a.name);
+    if (last4 && !byLast4.has(last4)) byLast4.set(last4, [inst, a.name, last4].filter(Boolean).join("·"));
   }
-  return byLast4;
+  return { byLast4, ewalletLabelByName, bankShort };
 }
 
 async function runFull(dirs: string[]) {
-  const byLast4 = await loadCreditAccountMap();
-  const accountNameFor = (card4: string, bank: string) => (card4 ? byLast4.get(card4) ?? card4 : `(${bank})`);
+  const { byLast4, ewalletLabelByName, bankShort } = await loadCreditAccountMap();
+  // 账户列统一写成「机构简称·名称·尾号」；库里没有的卡号按来源银行补机构，尾号即卡号
+  const accountNameFor = (card4: string, bank: string) => {
+    if (card4) {
+      const hit = byLast4.get(card4);
+      if (hit) return hit;
+      return `${bankShort.get(bank) ?? bank}·${card4}·${card4}`;
+    }
+    const wallet = ewalletLabelByName.get(bank);
+    if (wallet) return wallet;
+    return `${bankShort.get(bank) ?? bank}·信用卡`;
+  };
   const fullRows: any[][] = [];
+  const rowsByInstitution = new Map<string, any[][]>();
   const overview: any[][] = [];
   for (const dirName of dirs) {
     const result = await runBank(dirName);
@@ -1013,25 +1060,35 @@ async function runFull(dirs: string[]) {
       const rows = statementImportRows(st, dirName, accountNameFor);
       bankRows += rows.length;
       fullRows.push(...rows);
+      for (const row of rows) {
+        // 按账户所属机构分组（来源目录里可能混有别的机构的邮件，不能按目录分文件）
+        const prefix = String(row[4] ?? "").split("·")[0] || dirName;
+        if (!rowsByInstitution.has(prefix)) rowsByInstitution.set(prefix, []);
+        rowsByInstitution.get(prefix)!.push(row);
+      }
     }
     overview.push([dirName, result.statements.length, bankRows, result.duplicates, result.skippedNoRows]);
     console.log(`${dirName}: 账单 ${result.statements.length} / 明细 ${bankRows} 行 / 去重 ${result.duplicates} / 无明细 ${result.skippedNoRows}`);
   }
-  console.log(`\n全量合计: ${fullRows.length} 行`);
+  console.log(`\n全量合计: ${fullRows.length} 行 / ${rowsByInstitution.size} 个机构`);
   overview.forEach((r) => console.log(r.join("  ")));
   if (!dry) {
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(
-      wb,
-      XLSX.utils.aoa_to_sheet([
-        ["日期", "收支大类", "流出", "流入", "账户", "对向账户", "分类", "收支机构", "标签", "备注", "第二备注"],
-        ...fullRows,
-      ]),
-      "导入-交易明细",
+    const outDir = outArg || FULL_OUT_DIR;
+    fs.mkdirSync(outDir, { recursive: true });
+    for (const f of fs.readdirSync(outDir)) {
+      if (f.endsWith("_交易明细.xlsx")) fs.rmSync(path.join(outDir, f));
+    }
+    const header = ["日期", "收支大类", "流出", "流入", "账户", "对向账户", "分类", "收支机构", "标签", "备注", "第二备注"];
+    const entries = [...rowsByInstitution.entries()].sort((a, b) =>
+      (INSTITUTION_FILE_LABEL[a[0]] ?? a[0]).localeCompare(INSTITUTION_FILE_LABEL[b[0]] ?? b[0], "zh-Hans-CN"),
     );
-    const out = outArg || FULL_OUT;
-    XLSX.writeFile(wb, out);
-    console.log(`已写出 ${out}`);
+    for (const [prefix, rows] of entries) {
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([header, ...rows]), "导入-交易明细");
+      const outPath = path.join(outDir, `${INSTITUTION_FILE_LABEL[prefix] ?? prefix}_交易明细.xlsx`);
+      XLSX.writeFile(wb, outPath, { compression: true });
+      console.log(`已写出 ${outPath} (${rows.length} 行)`);
+    }
   }
 }
 

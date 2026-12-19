@@ -115,7 +115,7 @@ import { SIDEBAR_CREDIT_CARD_LABEL_TEMPLATE,
   normalizeCreditCardLabelTemplate,
   resolveAccountTableLabel,
   stripVisibleHoverParts, accountRenderSettings } from "@/lib/account-display";
-import { getInvestmentAccountView, isCashLedgerAccount, isDepositAccount, isIncomeExpensePostingAccount, isIncomeExpensePostingOrDepositAccount, isLoanOrSettlementAccountKind, isPureInvestmentAccount,  isTransferDropdownAccount } from "@/lib/account-kind-utils";
+import { getInvestmentAccountView, isCashLedgerAccount, isDepositAccount, isIncomeExpensePostingAccount, isIncomeExpensePostingOrDepositAccount, isInsuranceCashAccount, isLoanOrSettlementAccountKind, isPureInvestmentAccount,  isTransferDropdownAccount } from "@/lib/account-kind-utils";
 import { ALL_CASH_DETAIL_SCOPE_ID, cashLedgerAccountIdsOf, cashLedgerFlowAccountId } from "@/lib/all-cash-entries";
 import { normalizeLoanType, resolveLoanTypeValue } from "@/lib/loan-type";
 import { resolveQuantityDecimals } from "@/lib/fund/unit-precision";
@@ -1618,6 +1618,14 @@ export default async function Home({
   // Pre-computed hierarchical SS options for modal props
   const allAccountSSOptions = buildAccountSSOptions(); // all accounts for transfer dropdown
   const cashAccountSSOptions = buildAccountSSOptions(a => a.kind === "bank_debit" || a.kind === "cash" || a.kind === "ewallet");
+  // 保险记账的资金账户候选：资金账户 + 信用卡 + 往来款（2026-12-18 用户口径）。
+  // 始终按账户类型收口（不受「限制账户类型」设置影响），避免把贷款/持仓/保险账户列进来。
+  const insuranceCashAccountIds = new Set(accountOptions.filter((a) => isInsuranceCashAccount(a)).map((a) => a.id));
+  const insuranceCashAccountSSOptions = (() => {
+    const options = buildAccountSSOptions().filter((option) => option.isHeader || insuranceCashAccountIds.has(option.id));
+    const usedParents = new Set(options.map((option) => option.parentId).filter(Boolean));
+    return options.filter((option) => !option.isHeader || usedParents.has(option.id));
+  })();
   // Transfers in the cash view stay unchanged: just exclude investment accounts.
   // In the stock view, transfers only allow cash accounts (bank_debit/ewallet) of the same owner.
   const transferOwnerGroupId = (selectedAccount?.groupId ?? "").trim();
@@ -1695,6 +1703,28 @@ export default async function Home({
       isConsumerLoan: a.isConsumerLoan ?? null,
       label: a.label,
       // 所有人已经在下拉右侧 subLabel 里显示，悬浮只补没显示的（2026-10-18）。
+      title: stripVisibleHoverParts(a.hoverTitle, [a.groupName]),
+      hoverTitle: stripVisibleHoverParts(a.hoverTitle, [a.groupName]),
+      subLabel: joinSSSubLabel(
+        [a.groupName, a.subLabel].filter(part => !!part && !a.label.includes(part)),
+      ),
+      currency: a.currency,
+    }));
+  // 保险记账用的资金账户列表（资金账户 + 信用卡 + 往来款，2026-12-18 用户口径）。
+  const insuranceCashAccountList = accountOptions
+    .filter(a => isInsuranceCashAccount(a))
+    .map(a => ({
+      id: a.id,
+      name: a.name,
+      kind: a.kind,
+      groupId: a.groupId ?? "",
+      institutionId: a.institutionId || null,
+      institutionType: a.institutionType || null,
+      counterpartyId: a.counterpartyId || null,
+      counterpartyName: a.counterpartyName || null,
+      isSettlementAccount: a.isSettlementAccount ?? null,
+      isConsumerLoan: a.isConsumerLoan ?? null,
+      label: a.label,
       title: stripVisibleHoverParts(a.hoverTitle, [a.groupName]),
       hoverTitle: stripVisibleHoverParts(a.hoverTitle, [a.groupName]),
       subLabel: joinSSSubLabel(
@@ -3720,14 +3750,14 @@ export default async function Home({
               <InsuranceFormModal
                 mode="create"
                 accountId={selectedAccount?.id ?? investmentAccountOptions[0]?.id ?? ""}
-                cashAccounts={cashAccountList}
-                cashAccountSSOptions={cashAccountSSOptions}
+                cashAccounts={insuranceCashAccountList}
+                cashAccountSSOptions={insuranceCashAccountSSOptions}
                 nestedFieldData={nestedFieldData}
               />
               {!isInsuranceView ? (
                 <InsuranceEntryEditBridge
-                  cashAccounts={cashAccountList}
-                  cashAccountSSOptions={cashAccountSSOptions}
+                  cashAccounts={insuranceCashAccountList}
+                  cashAccountSSOptions={insuranceCashAccountSSOptions}
                   nestedFieldData={nestedFieldData}
                 />
               ) : null}
@@ -3973,8 +4003,8 @@ export default async function Home({
               initialShowCleared={showCleared}
               holdings={insuranceHoldings}
               entries={insuranceEntries}
-              cashAccounts={cashAccountList}
-              cashAccountSSOptions={cashAccountSSOptions}
+              cashAccounts={insuranceCashAccountList}
+              cashAccountSSOptions={insuranceCashAccountSSOptions}
               accountLabelById={accountLabelRecords}
               accountTitleById={accountTitleRecords}
               familyMemberOptions={institutions

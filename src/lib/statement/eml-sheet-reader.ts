@@ -216,8 +216,14 @@ export function parseEmlBody(rawLatin1: string): string {
   const bodyRaw = headerEnd > 0 ? rawLatin1.slice(headerEnd) : rawLatin1;
   let body = decodeBody(bodyRaw, encoding, charset);
   // 若仍是 quoted-printable 片段（multipart 各段头里各自声明），再兜底解一次。
-  // 只在「没有按 base64 解过」时才做，否则会把 HTML 里的 =3D 之类二次破坏。
-  if (!encoding.trim().toLowerCase().includes("base64") && /=([0-9A-Fa-f]{2})/.test(body.slice(0, 2000))) {
+  // 只在「没有按 base64 / quoted-printable 解过」时才做：已解过的正文里出现
+  // `=xx` 之类的普通字符（HTML/JS/CSS）时，二次解码会把中文按字节重新拼坏。
+  const normalizedEncoding = encoding.trim().toLowerCase();
+  if (
+    !normalizedEncoding.includes("base64")
+    && !normalizedEncoding.includes("quoted-printable")
+    && /=([0-9A-Fa-f]{2})/.test(body.slice(0, 2000))
+  ) {
     body = decodeQuotedPrintable(body, charset);
   }
   return body;

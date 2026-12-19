@@ -48,13 +48,13 @@ export async function POST(req: NextRequest, context: RouteContext) {
     if (account.householdId !== householdId) {
       return NextResponse.json({ ok: false, code: "FORBIDDEN", error: "Account belongs to another household" }, { status: 403 });
     }
-    // 只有资金账户（含信用卡）允许父子层级（2026-10-20 用户裁定）。
+    // 只有资金账户（现金、借记卡、电子钱包）允许父子层级；信用卡不参与（2026-12-18 用户裁定）。
     if (!supportsMultiCurrencyHierarchy(account.kind)) {
       return NextResponse.json(
         {
           ok: false,
           code: "ACCOUNT_HIERARCHY_KIND_NOT_ALLOWED",
-          error: "Only cash, debit card, e-wallet and credit card accounts can have sub-accounts",
+          error: "Only cash, debit card and e-wallet accounts can have sub-accounts",
         },
         { status: 400 },
       );

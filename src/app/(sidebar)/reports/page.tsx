@@ -27,7 +27,7 @@ import { buildAccountOwnerOptions, filterAccountOwnersWithGroupIds } from "@/lib
 import { ACCOUNT_LABEL_FIELDS_COOKIE, accountLabelFieldsFromCookieValue } from "@/lib/server/account-label-fields";
 import { ACCOUNT_DROPDOWN_GROUP_BY_COOKIE, accountDropdownGroupByFromCookieValue } from "@/lib/server/account-dropdown-group-by";
 import { kindLabel } from "@/lib/account-kinds";
-import { isDepositAccount, isPureInvestmentAccount } from "@/lib/account-kind-utils";
+import { isDepositAccount, isInsuranceCashAccount, isPureInvestmentAccount } from "@/lib/account-kind-utils";
 import { prisma } from "@/lib/db/prisma";
 import { loadHouseholdAvailableYears } from "@/lib/server/available-years";
 import { formatDateUtc, businessTodayUtcStart } from "@/lib/date-utils";
@@ -360,6 +360,9 @@ export default async function ReportsPage({
   })();
   const cashAccounts = accounts.filter((account) => account.isAggregate !== true && ["cash", "bank_debit", "ewallet"].includes(account.kind));
   const cashAccountIds = new Set(cashAccounts.map((account) => account.id));
+  // 保险记账的资金账户候选（资金账户 + 信用卡 + 往来款，2026-12-18 用户口径）。
+  const insuranceCashAccounts = accounts.filter((account) => isInsuranceCashAccount(account));
+  const insuranceCashAccountIds = new Set(insuranceCashAccounts.map((account) => account.id));
   const investmentAccountRecords = allAccountRecords.filter((account) => account.isAggregate !== true && isPureInvestmentAccount(account));
   const stockAccountRecords = investmentAccountRecords.filter((account) => account.investProductType === "stock");
   const investmentAccounts = investmentAccountRecords.map((account) => ({
@@ -381,6 +384,10 @@ export default async function ReportsPage({
   const investmentAccountIds = new Set(investmentAccounts.map((account) => account.id));
   const cashAccountSSOptions = buildGroupedAccountOptions(
     allAccountDisplayOptions.filter((account) => cashAccountIds.has(account.id)),
+    accountDropdownGroupBy,
+  );
+  const insuranceCashAccountSSOptions = buildGroupedAccountOptions(
+    allAccountDisplayOptions.filter((account) => insuranceCashAccountIds.has(account.id)),
     accountDropdownGroupBy,
   );
   const investmentAccountSSOptions = buildGroupedAccountOptions(
@@ -1142,9 +1149,11 @@ export default async function ReportsPage({
             accounts={accounts}
             accountSSOptions={accountSSOptions}
             cashAccounts={cashAccounts}
+            insuranceCashAccounts={insuranceCashAccounts}
             investmentAccounts={investmentAccounts}
             depositAccounts={depositAccounts}
             cashAccountSSOptions={cashAccountSSOptions}
+            insuranceCashAccountSSOptions={insuranceCashAccountSSOptions}
             investmentAccountSSOptions={investmentAccountSSOptions}
             depositAccountSSOptions={depositAccountSSOptions}
             expenseCategories={expenseCategories}

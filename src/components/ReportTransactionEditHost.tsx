@@ -48,9 +48,11 @@ export function ReportTransactionEditHost({
   accounts,
   accountSSOptions,
   cashAccounts,
+  insuranceCashAccounts,
   investmentAccounts,
   depositAccounts,
   cashAccountSSOptions,
+  insuranceCashAccountSSOptions,
   investmentAccountSSOptions,
   depositAccountSSOptions,
   expenseCategories,
@@ -61,10 +63,13 @@ export function ReportTransactionEditHost({
   accounts: AccountOption[];
   accountSSOptions: SmartSelectOption[];
   cashAccounts: AccountOption[];
+  /** 保险记账的资金账户候选（资金账户 + 信用卡 + 往来款）；缺省退回 cashAccounts。 */
+  insuranceCashAccounts?: AccountOption[];
   investmentAccounts: AccountOption[];
   /** 存款账户（kind = "deposit"）单独一组：存款编辑窗的「取出账户」/存单列表只认它。 */
   depositAccounts: AccountOption[];
   cashAccountSSOptions: SmartSelectOption[];
+  insuranceCashAccountSSOptions?: SmartSelectOption[];
   investmentAccountSSOptions: SmartSelectOption[];
   depositAccountSSOptions: SmartSelectOption[];
   expenseCategories: CategoryOption[];
@@ -217,8 +222,8 @@ export function ReportTransactionEditHost({
       {/* 报表下钻明细里保险缴费/理赔行（type=investment、source=insurance）派发的是
           `mmh:insurance:edit`，此前这个页面没人接，行内「编辑」是死按钮。 */}
       <InsuranceEntryEditBridge
-        cashAccounts={cashAccounts}
-        cashAccountSSOptions={cashAccountSSOptions}
+        cashAccounts={insuranceCashAccounts ?? cashAccounts}
+        cashAccountSSOptions={insuranceCashAccountSSOptions ?? cashAccountSSOptions}
         nestedFieldData={nestedFieldData}
       />
     </>

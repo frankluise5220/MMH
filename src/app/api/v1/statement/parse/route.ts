@@ -24,7 +24,10 @@ import { isAbchinaCreditCardStatement, parseAbchinaCreditCardStatement } from "@
 import { TEMPLATE_GUIDE_TITLE_HINTS } from "@/lib/import-template-sample";
 import {
   inferSignedAmountInflowSign,
+  isCreditCardConsumptionLikeText,
   isCreditCardCreditAdjustmentLikeText,
+  isCreditCardInstallmentCreditText,
+  isCreditCardInstallmentLikeText,
   isCreditCardRepaymentKeywordText,
   isCreditCardRepaymentLikeText,
   isCreditCardVoucherLikeText,
@@ -45,6 +48,7 @@ import {
   CREDIT_CARD_MINIMUM_PAYMENT_LABELS,
   CREDIT_CARD_STATEMENT_AMOUNT_LABELS,
   CREDIT_CARD_STATEMENT_AMOUNT_TEMPLATE_LABELS,
+  extractCreditCardStatementTotals,
 } from "@/lib/statement/credit-card-summary";
 import { SYSTEM_BANK_INSTALLMENT_EXPENSE_CATEGORY } from "@/lib/default-categories";
 import { creditCardBillingDayFromCycleEndDate } from "@/lib/credit/billing";
@@ -61,6 +65,8 @@ type ParsedItemMeta = {
   billingDay?: number;
   repaymentDay?: number;
   statementAmount?: number;
+  statementOutflowTotal?: number;
+  statementInflowTotal?: number;
   statementPeriodStart?: string;
   statementPeriodEnd?: string;
   statementDueDate?: string;
@@ -232,7 +238,7 @@ function isNoiseLine(line: string): boolean {
 
 function isStatementSummaryText(text: string): boolean {
   const normalized = stripHtml(text);
-  return /(本期应缴余额|上期账单余额|已还金额|本期账单金额|本期调整金额|循环利息|本期应还款总额|本期最低还款额|最低还款额|固定额度|预借现金额度|账单周期|到期还款日|分期未还总金额|账单说明|New Balance|Previous Balance|Payment\s*&\s*Credit|New Activity|Adjustment|Finance Charge|Minimum Payment|Credit Limit|Cash Advance Limit|Statement Cycle|Payment Due Date|Bonus Point Balance|Previous Bonus Point|Statement description)/i.test(normalized);
+  return /(本期应缴余额|上期账单余额|已还金额|本期账单金额|本期调整金额|循环利息|本期应还款总额|本期最低还款额|最低还款额|固定额度|预借现金额度|账单周期|到期还款日|分期未还总金额|账单说明|不计入账单|New Balance|Previous Balance|Payment\s*&\s*Credit|New Activity|Adjustment|Finance Charge|Minimum Payment|Credit Limit|Cash Advance Limit|Statement Cycle|Payment Due Date|Bonus Point Balance|Previous Bonus Point|Statement description)/i.test(normalized);
 }
 
 function dateNumberSpans(text: string) {
@@ -303,7 +309,7 @@ function normalizeDateTimeCell(value?: string): string | undefined {
 }
 
 function isLikelyTransfer(text: string): boolean {
-  // 「还款券」里带「还款」，但那是银行补贴（收入），不是还款转移。
+  // 「还款券」里带「还款」，但不是还款转移。
   if (isCreditCardVoucherLikeText(text)) return false;
   return isCreditCardRepaymentKeywordText(text)
     || /转账|转入|转出|汇款|充值|提现|银联入账|付款尾号|扣款尾号|还款尾号|自动扣款/i.test(text);
@@ -684,6 +690,7 @@ function extractCreditCardMeta(text: string): ParsedItemMeta & { accountName?: s
   });
   const repaymentDay = dueDate?.day;
   const statementAmount = extractStatementAmount(plain);
+  const statementTotals = extractCreditCardStatementTotals(text);
   const accountCore = institutionName ? `${institutionName}信用卡${cardNumberMasked ? `(${cardNumberMasked})` : ""}` : undefined;
   const accountName = ownerName && accountCore ? `${ownerName}的${accountCore}` : accountCore;
 
@@ -695,6 +702,8 @@ function extractCreditCardMeta(text: string): ParsedItemMeta & { accountName?: s
     billingDay,
     repaymentDay,
     statementAmount,
+    statementOutflowTotal: statementTotals.outflowTotal,
+    statementInflowTotal: statementTotals.inflowTotal,
     statementPeriodStart: periodStart?.ymd,
     // 没有「账单周期 a—b」区间时，本期账单日就是账期结束日：账单金额要锁到这个账期，
     // 少了它就只能按交易日期猜账期。
@@ -818,6 +827,8 @@ function parseBankOfCommunicationsCreditCardStatement(text: string): ParsedItem[
     billingDay: meta.billingDay,
     repaymentDay: meta.repaymentDay,
     statementAmount: meta.statementAmount,
+    statementOutflowTotal: meta.statementOutflowTotal,
+    statementInflowTotal: meta.statementInflowTotal,
     statementPeriodStart: meta.statementPeriodStart,
     statementPeriodEnd: meta.statementPeriodEnd,
     statementDueDate: meta.statementDueDate,
@@ -870,7 +881,7 @@ function parseBankOfCommunicationsCreditCardStatement(text: string): ParsedItem[
     const absAmount = Math.abs(amount);
     const { counterparty, category, institution } = aliasMatch(description);
     const transferText = `${description} ${amountRaw}`;
-    const { type, isRepaymentTransfer, isExpenseRefund } = classifyCreditCardSignedAmount({
+    const { type, isInflow } = classifyCreditCardSignedAmount({
       description,
       transferText,
       amount,
@@ -887,8 +898,8 @@ function parseBankOfCommunicationsCreditCardStatement(text: string): ParsedItem[
       type,
       date,
       amount: absAmount,
-      inflow: type === "income" || isExpenseRefund || isRepaymentTransfer ? absAmount : undefined,
-      outflow: type === "expense" && !isExpenseRefund ? absAmount : undefined,
+      inflow: isInflow ? absAmount : undefined,
+      outflow: isInflow ? undefined : absAmount,
       account: cardAccount,
       fromAccount: paymentFromAccount || undefined,
       toAccount: type === "transfer" ? cardAccount : undefined,
@@ -1127,7 +1138,8 @@ function isCreditCardCreditAdjustment(text: string) {
 }
 
 function isCreditCardCreditInLike(text: string) {
-  return /存入|收入|贷记|退款|退货|返现|刷卡金|抵扣|冲抵|减免|优惠|Payment|Credit/i.test(text) ||
+  if (isCreditCardConsumptionLikeText(text)) return false;
+  return /存入|收入|贷记|退款|退货|返现|刷卡金|抵扣|冲抵|减免|优惠(?!券)|Payment|Credit/i.test(text) ||
     isCreditCardCreditAdjustment(text);
 }
 
@@ -1142,28 +1154,24 @@ function classifyCreditCardSignedAmount({
   amount: number;
   signedAmountInflowSign: SignedAmountInflowSign | null;
 }) {
-  const isVoucher = isCreditCardVoucherLikeText(transferText);
   const isRepaymentTransfer = isCreditCardRepaymentLike(transferText);
   const isExpenseRefund = isExpenseRefundLike(transferText);
   const signedDirection = signedAmountDirection(amount, signedAmountInflowSign);
   const isSignedInflow = signedDirection === "in";
   const isCreditIn = isCreditCardCreditInLike(transferText);
+  // 信用卡账单里非还款/转账的行都是支出大类：正数是消费（流出），负数是费用返还/退款
+  // （支出 + 流入冲减）。「券」等备注不改变方向，只看表头口径下的金额符号。
   const type: ParsedItem["type"] =
-    isVoucher
-      ? "income"
-      : isRepaymentTransfer || isLikelyTransfer(description)
-        ? "transfer"
-        : isExpenseRefund
-          ? "expense"
-          : isCreditIn || isSignedInflow
-            ? "income"
-            : "expense";
+    isRepaymentTransfer || isLikelyTransfer(description)
+      ? "transfer"
+      : "expense";
+  const isInflow = type === "transfer" || isExpenseRefund || isSignedInflow || isCreditIn;
 
   return {
     type,
     isRepaymentTransfer,
     isExpenseRefund,
-    isInflow: type === "income" || isExpenseRefund || isRepaymentTransfer,
+    isInflow,
   };
 }
 
@@ -1411,6 +1419,7 @@ function extractIcbcCreditCardMeta(text: string): ParsedItemMeta & { accountName
   const plain = stripHtml(text);
   const period = extractStatementPeriod(plain);
   const paymentSummary = extractIcbcPaymentSummary(text);
+  const statementTotals = extractCreditCardStatementTotals(text);
   const cardNumberMasked = paymentSummary.cardNumberMasked || extractCreditCardLast4(text, "工商银行");
   const directDueDate = extractDateAfterLabels(plain, [...CREDIT_CARD_DUE_DATE_LABELS]);
   const derivedDueDate = directDueDate?.ymd ?? addDaysToYmd(period?.end.ymd, 25);
@@ -1432,6 +1441,8 @@ function extractIcbcCreditCardMeta(text: string): ParsedItemMeta & { accountName
     billingDay: billingDayFromStatementParts(period?.end),
     repaymentDay: directDueDate?.day ?? dueParts?.day,
     statementAmount: paymentSummary.statementAmount ?? extractStatementAmount(plain),
+    statementOutflowTotal: statementTotals.outflowTotal,
+    statementInflowTotal: statementTotals.inflowTotal,
     statementPeriodStart: period?.start?.ymd,
     statementPeriodEnd: period?.end?.ymd,
     statementDueDate: derivedDueDate,
@@ -1481,6 +1492,8 @@ function parseIcbcCreditCardStatement(text: string): ParsedItem[] {
     billingDay: meta.billingDay,
     repaymentDay: meta.repaymentDay,
     statementAmount: meta.statementAmount,
+    statementOutflowTotal: meta.statementOutflowTotal,
+    statementInflowTotal: meta.statementInflowTotal,
     statementPeriodStart: meta.statementPeriodStart,
     statementPeriodEnd: meta.statementPeriodEnd,
     statementDueDate: meta.statementDueDate,
@@ -1717,6 +1730,7 @@ function extractCmbCreditCardMeta(text: string): ParsedItemMeta & { accountName?
   const plain = stripHtml(text);
   const period = extractCmbStatementPeriod(text);
   const statementAmount = extractCmbLabeledMoney(text, [...CREDIT_CARD_STATEMENT_AMOUNT_TEMPLATE_LABELS]);
+  const statementTotals = extractCreditCardStatementTotals(text);
   const minimumPayment = extractCmbLabeledMoney(text, [...CREDIT_CARD_MINIMUM_PAYMENT_LABELS]);
   const creditLimit = extractCreditLimit(plain);
   // CMB summary carries no masked card number; the card last-4 only appears in
@@ -1737,6 +1751,8 @@ function extractCmbCreditCardMeta(text: string): ParsedItemMeta & { accountName?
     billingDay: billingDayFromStatementParts(period?.end),
     repaymentDay: period ? parseDateParts(period.dueDate)?.day : undefined,
     statementAmount,
+    statementOutflowTotal: statementTotals.outflowTotal,
+    statementInflowTotal: statementTotals.inflowTotal,
     statementPeriodStart: period?.start?.ymd,
     statementPeriodEnd: period?.end?.ymd,
     statementDueDate: period?.dueDate,
@@ -1767,6 +1783,8 @@ function parseChinaMerchantsBankCreditCardStatement(text: string): ParsedItem[] 
     billingDay: meta.billingDay,
     repaymentDay: meta.repaymentDay,
     statementAmount: meta.statementAmount,
+    statementOutflowTotal: meta.statementOutflowTotal,
+    statementInflowTotal: meta.statementInflowTotal,
     statementPeriodStart: meta.statementPeriodStart,
     statementPeriodEnd: meta.statementPeriodEnd,
     statementDueDate: meta.statementDueDate,
@@ -1898,7 +1916,7 @@ function parseChinaMerchantsBankCreditCardStatement(text: string): ParsedItem[] 
     // CMB's section header is authoritative: "分期" rows are installment
     // payments (expense), not repayments — the word "还款" inside "分期还款"
     // must not flip them to transfer. "还款" rows are the only true transfers.
-    let type = classified.type;
+    let type: ParsedItem["type"] = classified.type;
     let isRepaymentTransfer = classified.isRepaymentTransfer;
     let isExpenseRefund = classified.isExpenseRefund;
     if (currentSection === "分期") {
@@ -2033,6 +2051,7 @@ function extractMinshengCreditCardMeta(text: string): ParsedItemMeta & { account
   const billingDay = extractDateAfterLabels(plain, [...CREDIT_CARD_BILLING_DATE_LABELS]);
   const dueDate = extractDateAfterLabels(plain, [...CREDIT_CARD_DUE_DATE_LABELS]);
   const statementAmount = extractMinshengLabeledMoney(plain, [...CREDIT_CARD_STATEMENT_AMOUNT_TEMPLATE_LABELS]);
+  const statementTotals = extractCreditCardStatementTotals(text);
   const minimumPayment = extractMinshengLabeledMoney(plain, [...CREDIT_CARD_MINIMUM_PAYMENT_LABELS]);
   const creditLimit = extractCreditLimit(plain);
   const cardNumberMasked = extractCreditCardLast4(plain, "民生银行");
@@ -2053,6 +2072,8 @@ function extractMinshengCreditCardMeta(text: string): ParsedItemMeta & { account
     }),
     repaymentDay: dueDate?.day,
     statementAmount,
+    statementOutflowTotal: statementTotals.outflowTotal,
+    statementInflowTotal: statementTotals.inflowTotal,
     statementPeriodStart: period?.start?.ymd,
     statementPeriodEnd: period?.end?.ymd ?? billingDay?.ymd,
     statementDueDate: dueDate?.ymd,
@@ -2177,6 +2198,8 @@ function parseMinshengCreditCardStatement(text: string): ParsedItem[] {
     billingDay: meta.billingDay,
     repaymentDay: meta.repaymentDay,
     statementAmount: meta.statementAmount,
+    statementOutflowTotal: meta.statementOutflowTotal,
+    statementInflowTotal: meta.statementInflowTotal,
     statementPeriodStart: meta.statementPeriodStart,
     statementPeriodEnd: meta.statementPeriodEnd,
     statementDueDate: meta.statementDueDate,
@@ -2440,6 +2463,8 @@ function parseCreditCardHtmlStatement(text: string): ParsedItem[] {
     billingDay: meta.billingDay,
     repaymentDay: meta.repaymentDay,
     statementAmount: meta.statementAmount,
+    statementOutflowTotal: meta.statementOutflowTotal,
+    statementInflowTotal: meta.statementInflowTotal,
     statementPeriodStart: meta.statementPeriodStart,
     statementPeriodEnd: meta.statementPeriodEnd,
     statementDueDate: meta.statementDueDate,
@@ -2501,7 +2526,7 @@ function parseCreditCardHtmlStatement(text: string): ParsedItem[] {
     const absAmount = Math.abs(amount);
     const { counterparty, category, institution } = aliasMatch(description);
     const transferText = `${description} ${amountCell.raw}`;
-    const { type, isRepaymentTransfer, isExpenseRefund } = classifyCreditCardSignedAmount({
+    const { type, isInflow } = classifyCreditCardSignedAmount({
       description,
       transferText,
       amount,
@@ -2522,8 +2547,8 @@ function parseCreditCardHtmlStatement(text: string): ParsedItem[] {
       type,
       date,
       amount: absAmount,
-      inflow: type === "income" || isExpenseRefund || isRepaymentTransfer ? absAmount : undefined,
-      outflow: type === "expense" && !isExpenseRefund ? absAmount : undefined,
+      inflow: isInflow ? absAmount : undefined,
+      outflow: isInflow ? undefined : absAmount,
       account: cardAccount,
       fromAccount: paymentFromAccount || undefined,
       toAccount: type === "transfer" ? cardAccount : undefined,
@@ -2611,6 +2636,8 @@ function parseGenericCreditCardHtmlStatement(text: string): ParsedItem[] {
     billingDay: meta.billingDay,
     repaymentDay: meta.repaymentDay,
     statementAmount: meta.statementAmount,
+    statementOutflowTotal: meta.statementOutflowTotal,
+    statementInflowTotal: meta.statementInflowTotal,
     statementPeriodStart: meta.statementPeriodStart,
     statementPeriodEnd: meta.statementPeriodEnd,
     statementDueDate: meta.statementDueDate,
@@ -2770,6 +2797,8 @@ function parseStructuredStatement(text: string): ParsedItem[] {
         billingDay: creditCardMeta.billingDay,
         repaymentDay: creditCardMeta.repaymentDay,
         statementAmount: creditCardMeta.statementAmount,
+        statementOutflowTotal: creditCardMeta.statementOutflowTotal,
+        statementInflowTotal: creditCardMeta.statementInflowTotal,
         statementPeriodStart: creditCardMeta.statementPeriodStart,
         statementPeriodEnd: creditCardMeta.statementPeriodEnd,
         statementDueDate: creditCardMeta.statementDueDate,
@@ -2785,16 +2814,16 @@ function parseStructuredStatement(text: string): ParsedItem[] {
     if (amount === 0) continue;
 
     const { counterparty, category, institution } = aliasMatch(line);
-    // 还款券/立减券这类银行补贴直接记收入：既不是还款（transfer），也不是退款。
+    // 含券文案只排除还款/转账关键词误判；方向按退款词或金额负号判断（优惠券负数是费用返还）。
     const isVoucher = isCreditCardVoucherLikeText(line);
     const isRepaymentTransfer = isCreditCardRepaymentLike(line);
-    const isExpenseRefund = !isVoucher && (isExpenseRefundLike(line) || (isCreditCardContext && hasNegativeMoneySign(line)));
-    const isIncome = !isVoucher && !isExpenseRefund && /收入|工资|报销|退款|返现|返利|到账|奖金|红包/i.test(line);
+    const isExpenseRefund = isExpenseRefundLike(line) || (isCreditCardContext && hasNegativeMoneySign(line));
+    const isIncome = !isExpenseRefund && /收入|工资|报销|退款|返现|返利|到账|奖金|红包/i.test(line);
     const isTransfer = !isVoucher && (isRepaymentTransfer || isLikelyTransfer(line));
     const paymentFromAccount = isTransfer ? paymentTailAccountName(line) : "";
     const transferAccounts = isTransfer ? extractDelimitedTransferAccounts(line) : null;
 
-    const type = isVoucher ? "income" : isTransfer ? "transfer" : isIncome ? "income" : "expense";
+    const type = isTransfer ? "transfer" : isIncome ? "income" : "expense";
     const transferDirection = transferAccounts?.transferDirection;
 
     items.push({
@@ -2854,9 +2883,19 @@ function normalizeExplicitStatementFlowDirections(items: ParsedItem[]) {
 
     const hasExplicitOutflow = /[（(]\s*(?:支出|转出)\s*[）)]/.test(source) || /(?:^|\s)(?:消费|取现)(?:\s|$)/.test(source);
     const hasExplicitInflow = /[（(]\s*(?:存入|收入|转入)\s*[）)]/.test(source);
-    // 还款券/立减券是银行补贴，落到收入；无论前面哪条分支把它当成了还款或退款。
-    if (isCreditCardVoucherLikeText(source)) {
-      return { ...item, type: "income" as const, amount, inflow: amount, outflow: undefined, transferDirection: undefined };
+    // 分期行是支出 + 「银行分期」，不是还款转账；旧导出表把部分分期行标成收入/流入。
+    if (isCreditCardInstallmentLikeText(source)) {
+      const installmentCredit = isCreditCardInstallmentCreditText(source);
+      return {
+        ...item,
+        type: "expense" as const,
+        amount,
+        inflow: installmentCredit ? amount : undefined,
+        outflow: installmentCredit ? undefined : amount,
+        category: SYSTEM_BANK_INSTALLMENT_EXPENSE_CATEGORY,
+        transferDirection: undefined,
+        _meta: { ...item._meta, templateLocked: true },
+      };
     }
 
     const isRepaymentTransfer = isCreditCardRepaymentLike(source);

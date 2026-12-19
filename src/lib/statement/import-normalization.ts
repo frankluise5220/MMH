@@ -12,6 +12,7 @@ type StatementImportItemLike = {
   counterparty?: string | null;
   institution?: string | null;
   remark?: string | null;
+  _meta?: { templateLocked?: boolean | null } | null;
 };
 
 type StatementCategoryOption = {
@@ -528,6 +529,8 @@ function alignStatementCategoriesToLedger<T extends StatementImportItemLike>(
 ) {
   return items.map((item) => {
     if (item.type !== "income" && item.type !== "expense") return item;
+    // 模板锁定行（如招行「分期」节）的类型与分类是账单模板的权威结论，学习库不得改写。
+    if (item._meta?.templateLocked) return item;
     const matchedCategoryName = matchExistingCategoryName(item, categories, historicalSamples);
     return {
       ...item,

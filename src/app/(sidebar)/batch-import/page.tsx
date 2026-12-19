@@ -56,6 +56,7 @@ import {
 } from "@/lib/statement/recognizer-pipeline";
 import {
   inferSignedAmountInflowSign,
+  isCreditCardConsumptionLikeText,
   isCreditCardCreditAdjustmentLikeText,
   isCreditCardRepaymentKeywordText,
   isCreditCardRepaymentLikeText,
@@ -628,11 +629,13 @@ function isExpenseRefundImportText(source: string) {
 }
 
 function inferBillType(source: string, inflow: number, outflow: number, counterAccount: string): ParsedItem["type"] {
-  // 先认补贴券：下面的 /还款/ 兜底正则会把「还款券」误判成转账。
-  if (isCreditCardVoucherLikeText(source)) return "income";
   if (isExpenseRefundImportText(source)) return "expense";
+  // 显式消费行（含商户名带「券」「优惠」的）照常记支出；方向由金额符号/流入流出决定。
+  if (isCreditCardConsumptionLikeText(source)) return "expense";
   if (/结息|利息|派息|收入|収入|工资|給与|报销|返现|返利|credit/i.test(source)) return "income";
-  if (/转入|转进|他行转入|账户转入|转出|转账|转给|转到|汇款|跨行转账|取现|还款|振替|返済|repayment|payment/i.test(source)) return "transfer";
+  // 含券文案（还款券等）里的「还款」不是还款动作；方向留给金额流入/流出决定。
+  if (!isCreditCardVoucherLikeText(source)
+    && /转入|转进|他行转入|账户转入|转出|转账|转给|转到|汇款|跨行转账|取现|还款|振替|返済|repayment|payment/i.test(source)) return "transfer";
   if (/installment/i.test(source)) return "expense";
   if (counterAccount) return "transfer";
   if (inflow > 0 && outflow <= 0) return "income";
@@ -927,7 +930,8 @@ function normalRowsToItems(
     }))
     : null;
 
-  return dataRows.map((row) => {
+  // 「分期总额(不计入账单)」是银行明示不计入本期账单的提示行，不是交易。
+  return dataRows.filter((row) => !/不计入账单/.test(row.join(" "))).map((row) => {
     const date = normalizeDateCell(readAny(row, fieldHeaders.transactionDate));
     const rawPostedAt = readAny(row, fieldHeaders.postedAt);
     const postedAt = normalizeOptionalDateCell(rawPostedAt);
@@ -994,8 +998,10 @@ function normalRowsToItems(
     const signedDirection = importMode === "credit_card" && !hasExplicitFlow
       ? signedAmountDirection(rawAmountSigned, signedAmountInflowSign)
       : null;
-    const creditCardSignedInflow = importMode === "credit_card" && !hasExplicitFlow && rawAmount > 0 && signedDirection === "in";
-    const creditCardSignedOutflow = importMode === "credit_card" && !hasExplicitFlow && rawAmount > 0 && signedDirection === "out";
+    const creditCardSignedInflow = importMode === "credit_card" && !hasExplicitFlow && rawAmount > 0
+      && signedDirection === "in";
+    const creditCardSignedOutflow = importMode === "credit_card" && !hasExplicitFlow && rawAmount > 0
+      && signedDirection === "out";
     const rawInferredType = resolvedMajorType ?? (
       importMode === "credit_card" && !hasExplicitFlow && rawAmount > 0
         ? creditCardRepaymentLike ? "transfer" : creditCardSignedInflow && amountLooksIncome ? "income" : "expense"
@@ -1043,12 +1049,11 @@ function normalRowsToItems(
       type = "income";
     }
     // 信用卡流入只有还款/资金账户转入（transfer）或退款/费用冲抵（expense + inflow）；
-    // 非补贴券的「收入」流入一律按退款冲减支出，不能记成收入。
+    // 「收入」流入一律按退款冲减支出，不能记成收入。
     if (
       importMode === "credit_card" &&
       type === "income" &&
-      (explicitFlowDirection === "in" || (!hasExplicitFlow && creditCardSignedInflow)) &&
-      !isCreditCardVoucherLikeText(source)
+      (explicitFlowDirection === "in" || (!hasExplicitFlow && creditCardSignedInflow))
     ) {
       type = "expense";
     }
