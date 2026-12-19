@@ -38,7 +38,9 @@ function fnosVpsX86Url(version) {
 }
 
 function fnosDownloadUrls(version) {
-  const base = `https://github.com/frankluise5220/MMH/releases/download/v${version}`;
+  // 2026-12-19：arm64 直链改走 Gitee Release 镜像（国内下载更快），与
+  // sync-fndepot-source.cjs / bump-release-version.cjs 保持同一套约定。
+  const base = `https://gitee.com/frankluise5220/MMH/releases/download/v${version}`;
   return {
     x86_64: fnosVpsX86Url(version),
     arm64: `${base}/${fnosFpkAssetName(version, "arm64")}`,

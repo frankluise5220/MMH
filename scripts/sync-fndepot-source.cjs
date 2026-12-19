@@ -56,11 +56,13 @@ function readPackageJson() {
 }
 
 // 与 scripts/bump-release-version.cjs 的 fnosDownloadUrls() 保持同一套地址约定。
+// 2026-12-19：arm64 直链改走 Gitee Release 镜像（国内下载更快）；x86 仍走 VPS 直链，
+// VPS 拉包也优先从 Gitee 取（scripts/upload-gitee-release.cjs + gitee-release-mirror.yml）。
 function fnosPackages(repo, version) {
   return {
     x86: { download_url: `http://fnapp.floatingice.win/apps/mmh-${version}.fpk` },
     arm: {
-      download_url: `https://github.com/${repo}/releases/download/v${version}/mmh-fnos-v${version}-${fnosAssetSuffix(version, "arm")}.fpk`,
+      download_url: `https://gitee.com/${repo}/releases/download/v${version}/mmh-fnos-v${version}-${fnosAssetSuffix(version, "arm")}.fpk`,
     },
   };
 }

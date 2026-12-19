@@ -14,7 +14,7 @@
       "download_url": "http://fnapp.floatingice.win/apps/mmh-0.2.05.fpk",
       "download_urls": {
         "x86_64": "http://fnapp.floatingice.win/apps/mmh-0.2.05.fpk",
-        "arm64": "https://github.com/frankluise5220/MMH/releases/download/v0.2.05/mmh-fnos-v0.2.05-arm64-external-node.fpk"
+        "arm64": "https://gitee.com/frankluise5220/MMH/releases/download/v0.2.05/mmh-fnos-v0.2.05-arm64-external-node.fpk"
       },
       "homepage": "https://github.com/frankluise5220/MMH",
       "changelog": "保险新增续期/续保/追加保费/分红/满期动作；信用卡账单日规则统一、独立账单周期与额度变更记录；批量修改按展示口径换算账户与金额方向；新增信用卡账单汇总核对与统一导入提醒；修复含券交易方向、分期行误判转账与缺对手账户并锁定分期分类、eml 中文乱码、交行还款行被过滤、数据库超时误判会话失效。完整说明见 GitHub Release v0.2.05",
