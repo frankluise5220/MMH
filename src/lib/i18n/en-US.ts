@@ -5482,7 +5482,7 @@ const MESSAGES = {
     "basicDetailSelection.amountPlaceholder": "e.g. 100, -50, *2, {inflow}+{outflow}*0.5",
     "basicDetailSelection.inflowPlaceholder": "Enter an amount or field reference, e.g. {outflow}*0.5",
     "basicDetailSelection.outflowPlaceholder": "Enter an amount or field reference, e.g. {inflow}*0.5",
-    "basicDetailSelection.hint.amount": "Changes this row's amount only; the income/expense type stays as it is. On an expense a positive number flows out and a negative number flows in; on an income a positive number flows in and a negative number flows out. Accepts 100, -50, *1.05, {inflow}+{outflow}*0.5, and references like {金额}, {手续费}, {份额}, {净值}, {到账金额} (computed from this row's own values).",
+    "basicDetailSelection.hint.amount": "Changes this row's amount only, read in the direction currently shown in the table: a positive number keeps the current direction and only changes the size; a negative number reverses it (swapping the two accounts when needed). Accepts 100, -50, *1.05, {inflow}+{outflow}*0.5, and references like {金额}, {手续费}, {份额}, {净值}, {到账金额} (computed from this row's own values).",
     "basicDetailSelection.hint.inflow": "Rewrites the row as \"money flowing into this account by X\"; the colour and both accounts change with it. Enter a positive number.",
     "basicDetailSelection.hint.outflow": "Rewrites the row as \"money flowing out of this account by X\"; the colour and both accounts change with it. Enter a positive number.",
     "basicDetailSelection.selectCategory": "Select Category",

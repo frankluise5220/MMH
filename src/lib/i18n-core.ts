@@ -5515,7 +5515,7 @@ const I18N_MESSAGES = {
     "basicDetailSelection.amountPlaceholder": "如 100、-50、*2、{流入}+{流出}*0.5",
     "basicDetailSelection.inflowPlaceholder": "输入金额或引用字段，如 {流出}、{流出}*0.5",
     "basicDetailSelection.outflowPlaceholder": "输入金额或引用字段，如 {流入}、{流入}*0.5",
-    "basicDetailSelection.hint.amount": "只改这一行的金额，收支大类不变（支出还是支出、收入还是收入）。支出交易里正数是流出、负数是流入；收入交易里正数是流入、负数是流出。可写 100、-50、*1.05、{流入}+{流出}*0.5；也可引用 {金额}、{手续费}、{份额}、{净值}、{到账金额}（按该行现值计算）。",
+    "basicDetailSelection.hint.amount": "只改这一行的金额，按表格当前显示的方向理解：正数保持当前方向、只改大小，负数把方向反过来（必要时两端账户随之对调）。可写 100、-50、*1.05、{流入}+{流出}*0.5；也可引用 {金额}、{手续费}、{份额}、{净值}、{到账金额}（按该行现值计算）。",
     "basicDetailSelection.hint.inflow": "整行改成「钱流进本账户 X」，红绿与两端账户随之变化。填正数即可。",
     "basicDetailSelection.hint.outflow": "整行改成「钱从本账户流出 X」，红绿与两端账户随之变化。填正数即可。",
     "basicDetailSelection.selectCategory": "选择分类",

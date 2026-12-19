@@ -5496,7 +5496,7 @@ const MESSAGES = {
     "basicDetailSelection.amountPlaceholder": "例: 100、-50、*2、{流入}+{流出}*0.5",
     "basicDetailSelection.inflowPlaceholder": "金額または項目参照を入力（例: {流出}*0.5）",
     "basicDetailSelection.outflowPlaceholder": "金額または項目参照を入力（例: {流入}*0.5）",
-    "basicDetailSelection.hint.amount": "この行の金額だけを変え、収支区分は変えません（支出は支出、収入は収入のまま）。支出では正の数が流出、負の数が流入。収入では正の数が流入、負の数が流出です。100、-50、*1.05、{流入}+{流出}*0.5 のほか、{金额}、{手续费}、{份额}、{净值}、{到账金额} も参照できます（この行の値で計算）。",
+    "basicDetailSelection.hint.amount": "この行の金額だけを変えます。表に表示されている向きで解釈します：正の数は現在の向きのまま大きさだけを変え、負の数は向きを反転します（必要に応じて両端の口座も入れ替わります）。100、-50、*1.05、{流入}+{流出}*0.5 のほか、{金额}、{手续费}、{份额}、{净值}、{到账金额} も参照できます（この行の値で計算）。",
     "basicDetailSelection.hint.inflow": "行全体を「この口座へ X が流入」に書き換えます。色と両端の口座も変わります。正の数を入力してください。",
     "basicDetailSelection.hint.outflow": "行全体を「この口座から X が流出」に書き換えます。色と両端の口座も変わります。正の数を入力してください。",
     "basicDetailSelection.selectCategory": "カテゴリを選択",

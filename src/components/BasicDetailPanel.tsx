@@ -2006,7 +2006,9 @@ export function BasicDetailPanel({
       //   - 改日期 / 改账户 → 结构档，按影响域作废缓存重取；
       //   - 转账只改对方账户 → 当前视图留补丁，丢掉对方账户那份旧列表。
       // 判定表在 src/lib/entry-edit-refresh.ts，与编辑窗共用同一份口径。
-      const patchedLocally = editPlan !== null && editPlan.refetch === "none";
+      // 只有「本行已就地打过补丁」（单笔编辑的乐观补丁）才配走 patchedLocally 分支；
+      // 批量编辑没有逐行补丁，必须按 text / structure 档继续走取数刷新。
+      const patchedLocally = editPlan !== null && editPlan.refetch === "none" && detail.rowEditPatch != null;
       if (patchedLocally) {
         const rowLeftThisAccount = (detail.balanceAccountIds ?? []).includes(accountId);
         const balanceAccountIds = detail.balanceAccountIds ?? eventAccountIds;

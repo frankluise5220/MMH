@@ -63,14 +63,12 @@ import {
   type EntryBalanceChange,
 } from "@/lib/server/account-balance";
 import { createPlainLedgerEntry } from "@/lib/server/ledger-entry-create";
-import { creditBillEffectiveDate } from "@/lib/credit/billing";
 import { loadCreditCardBillGroupBalances } from "@/lib/server/credit-card-display-balance";
 import { fundArrivalDate as computeFundArrivalDate, resolveFundDates } from "@/lib/fund/confirmDays";
 import { getFundFeeRateByDate } from "@/lib/fund/feeRate";
-import { toNumber, toStatementMonth, startOfDayUtc, formatDateUtc, parseDateTimeInputToUtc, preserveTimeOfDayUtc, resolvePostedAtUtc } from "@/lib/date-utils";
+import { toNumber, startOfDayUtc, formatDateUtc, parseDateTimeInputToUtc, preserveTimeOfDayUtc, resolvePostedAtUtc } from "@/lib/date-utils";
 import { logger } from "@/lib/logger";
-import { isAdvanceFundingAccount, isDepositAccount, isDepositPostingCategoryAllowed, isIncomeExpensePostingAccount, isInsuranceAccount, isLoanOrSettlementAccountKind, isPureInvestmentAccount, isSpecialCashTargetAccount } from "@/lib/account-kind-utils";
-import { inferTransferLiabilityMode, liabilitySourceForMode, ORDINARY_TRANSFER_SOURCE } from "@/lib/liability";
+import { isAdvanceFundingAccount, isDepositAccount, isIncomeExpensePostingAllowed, isInsuranceAccount, isPureInvestmentAccount } from "@/lib/account-kind-utils";
 import { ALL_CASH_DETAIL_SCOPE_ID, cashLedgerAccountIdsOf, isAllCashDetailScope } from "@/lib/all-cash-entries";
 import { getOrCreateInsuranceAccount } from "@/lib/insurance/autoAccount";
 import {
@@ -88,6 +86,13 @@ import { resolveOrCreateAdvanceAccount } from "@/lib/server/advance-account";
 import { CREDIT_BILL_IMPACT_SELECT, invalidateCreditCardCycleCacheForAccountIds } from "@/lib/server/credit-card-cycle-cache";
 import { materializeDueInstallmentPayments } from "@/lib/server/credit-card-installment";
 import { prepareEntryUndo, saveCreatedEntryUndo, saveEntryUndo } from "@/lib/server/entry-undo";
+import {
+  plainEntryClearedFields,
+  plainEntryStatementMonth,
+  transferEntryStatementMonth,
+  transferSourceFor,
+  validateTransferAccounts,
+} from "@/lib/server/entry-mutation-rules";
 import { buildDetailExportRowsForScope } from "@/lib/server/detail-export-rows";
 import { getServerT } from "@/lib/server/i18n";
 import { encodeScheduledTaskMemo } from "@/lib/scheduled-task";
@@ -108,13 +113,12 @@ import {
 } from "@/lib/fund/transactions";
 import { regularInvestRefundNote } from "@/lib/fund/regular-invest-display";
 import { normalizeFundDisplayName, resolveFundName } from "@/lib/fund/fundProfile";
-import { normalizeCurrency, resolveSameCurrencyTransfer } from "@/lib/currency";
+import { normalizeCurrency } from "@/lib/currency";
 import { resolveAdvanceTransfer } from "@/lib/advance-transfer";
 import {
   ENTRY_ORIGIN_MANUAL,
   isCreditCardRepaymentTransfer,
   isFundBuyRefundCashLeg,
-  statementMonthForTransfer,
   TRANSACTION_SOURCE_REGULAR_INVEST_REFUND,
 } from "@/lib/transaction-semantics";
 import { ensureSettlementTransferCategory, resolveCategorySnapshot, resolveCreditCardRepaymentCategory } from "@/lib/default-categories";
@@ -2910,7 +2914,7 @@ export async function POST(req: Request) {
           preferredAccountId: preferredAdvanceAccountId,
         });
         const transfer = resolveAdvanceTransfer({ amount: amountRaw, cashAccount: acc, advanceAccount: resolvedAdvance.account });
-        const statementMonth = statementMonthForTransfer(date, transfer.fromAccount, transfer.toAccount);
+        const statementMonth = transferEntryStatementMonth(date, transfer.fromAccount, transfer.toAccount);
         const created = await tx.txRecord.create({
           data: {
             householdId,
@@ -2950,34 +2954,20 @@ export async function POST(req: Request) {
           tx.account.findUnique({ where: { id: toAccountId }, include: { Institution: true } }),
         ]);
         if (!fromAcc || !toAcc) throw new Error("账户不存在");
-        const fromIsLiability = isLoanOrSettlementAccountKind(fromAcc.kind);
-        const toIsLiability = isLoanOrSettlementAccountKind(toAcc.kind);
-        const liabilitySideCount = Number(fromIsLiability) + Number(toIsLiability);
-        if (liabilitySideCount === 2) {
-          throw new Error("往来款账户之间不能保存为普通转账");
-        }
-        if (entryKind === "liability" && liabilitySideCount !== 1) {
-          throw new Error("往来款账户之间不能保存为普通转账");
-        }
-        const specialCounterparty =
-          liabilitySideCount === 1
-            ? isSpecialCashTargetAccount(fromIsLiability ? toAcc : fromAcc)
-            : isSpecialCashTargetAccount(fromAcc) || isSpecialCashTargetAccount(toAcc);
-        if (specialCounterparty) {
-          throw new Error("基金、存款、贷款和往来款账户不能保存为普通转账，请使用对应的专用记账窗口");
-        }
-        const transferCurrency = resolveSameCurrencyTransfer(fromAcc, toAcc);
-        const liabilityMode = inferTransferLiabilityMode({
-          fromAccount: fromAcc,
-          toAccount: toAcc,
+        const transferValidation = validateTransferAccounts({
+          fromAcc,
+          toAcc,
           entryKind,
-          source: requestedSource,
-          note,
+          existing: requestedSource || note ? { source: requestedSource, note } : null,
         });
+        if (!transferValidation.ok) {
+          throw new DetailValidationError("TRANSFER_ACCOUNTS_NOT_ALLOWED", transferValidation.error);
+        }
+        const { liabilityMode, transferCurrency } = transferValidation;
         const signedTransferAmount = liabilityMode === "collect_in" ? amountAbs : -amountAbs;
-        const transferSource = liabilityMode ? liabilitySourceForMode(liabilityMode) : ORDINARY_TRANSFER_SOURCE;
+        const transferSource = transferSourceFor({ liabilityMode, canPreserveUnchangedSource: false });
 
-        const transferStatementMonth = statementMonthForTransfer(date, fromAcc, toAcc);
+        const transferStatementMonth = transferEntryStatementMonth(date, fromAcc, toAcc);
         const transferCategory = liabilityMode
           ? await ensureSettlementTransferCategory(tx, householdId)
           : isCreditCardRepaymentTransfer({
@@ -3031,6 +3021,7 @@ export async function POST(req: Request) {
     } else if (type === "expense") {
       const accountId = String(body.accountId ?? "").trim();
       const categoryId = String(body.categoryId ?? "").trim();
+      const categoryName = String(body.categoryName ?? "").trim();
       const counterpartyInstitution = counterpartyInstitutionId
         ? await prisma.institution.findFirst({
             where: { id: counterpartyInstitutionId, householdId, type: { in: [...INCOME_EXPENSE_INSTITUTION_TYPES] } },
@@ -3043,20 +3034,14 @@ export async function POST(req: Request) {
       await prisma.$transaction(async (tx) => {
         const [acc, cat] = await Promise.all([
           tx.account.findUnique({ where: { id: accountId }, include: { Institution: true } }),
-          resolveCategorySnapshot(tx, householdId, { categoryId, type: "expense" }),
+          resolveCategorySnapshot(tx, householdId, { categoryId, categoryName, type: "expense" }),
         ]);
         if (!acc) throw new Error("账户不存在");
-        if (!isIncomeExpensePostingAccount(acc)) {
-          // 存款账户参与收支（2026-09-18）：分类白名单内放行（支出=存款手续费/利息支出）。
-          if (!isDepositAccount(acc) || !isDepositPostingCategoryAllowed(cat?.name ?? null, "expense")) {
-            throw new Error("贷款、定期存款、基金/股票持仓和理财账户不能用于普通收支记账");
-          }
+        if (!isIncomeExpensePostingAllowed(acc, cat?.name ?? null, "expense")) {
+          throw new Error("贷款、定期存款、基金/股票持仓和理财账户不能用于普通收支记账");
         }
 
-        const statementMonth =
-          (acc.kind === AccountKind.bank_credit || acc.kind === AccountKind.loan) && acc.billingDay
-            ? toStatementMonth(creditBillEffectiveDate({ type, date, postedAt }) ?? date, acc.billingDay, acc.billingDayTxPeriod)
-            : null;
+        const statementMonth = plainEntryStatementMonth(acc, type, date, postedAt);
         const duplicate = await findRecentManualTransactionDuplicate(tx, {
           householdId,
           type: TransactionType.expense,
@@ -3102,6 +3087,7 @@ export async function POST(req: Request) {
     } else if (type === "income") {
       const accountId = String(body.accountId ?? "").trim();
       const categoryId = String(body.categoryId ?? "").trim();
+      const categoryName = String(body.categoryName ?? "").trim();
       const depositLotId = String(body.depositSourceEntryId ?? "").trim();
       if (depositLotId && (!accountId || !(await depositLotBelongsToAccount({ householdId, accountId, lotId: depositLotId })))) {
         return NextResponse.json(
@@ -3130,7 +3116,7 @@ export async function POST(req: Request) {
       await prisma.$transaction(async (tx) => {
         const [acc, cat, incomeLot] = await Promise.all([
           accountId ? tx.account.findUnique({ where: { id: accountId }, include: { Institution: true } }) : Promise.resolve(null),
-          resolveCategorySnapshot(tx, householdId, { categoryId, type: "income" }),
+          resolveCategorySnapshot(tx, householdId, { categoryId, categoryName, type: "income" }),
           depositLotId
             ? tx.txRecord.findUnique({ where: { id: depositLotId }, select: { currency: true } })
             : Promise.resolve(null),
@@ -3143,15 +3129,9 @@ export async function POST(req: Request) {
           ? normalizeCurrency(incomeLot.currency)
           : acc ? normalizeCurrency(acc.currency) : undefined;
 
-        const statementMonth =
-          acc && (acc.kind === AccountKind.bank_credit || acc.kind === AccountKind.loan) && acc.billingDay
-            ? toStatementMonth(creditBillEffectiveDate({ type, date, postedAt }) ?? date, acc.billingDay, acc.billingDayTxPeriod)
-            : null;
-        if (acc && !isIncomeExpensePostingAccount(acc)) {
-          // 存款账户参与收支（2026-09-18）：分类白名单内放行（收入=存款利息）。
-          if (!isDepositAccount(acc) || !isDepositPostingCategoryAllowed(cat?.name ?? null, "income")) {
-            throw new Error("贷款、定期存款、基金/股票持仓和理财账户不能用于普通收支记账");
-          }
+        const statementMonth = plainEntryStatementMonth(acc, type, date, postedAt);
+        if (acc && !isIncomeExpensePostingAllowed(acc, cat?.name ?? null, "income")) {
+          throw new Error("贷款、定期存款、基金/股票持仓和理财账户不能用于普通收支记账");
         }
         if (acc) {
           const duplicate = await findRecentManualTransactionDuplicate(tx, {
@@ -3173,6 +3153,7 @@ export async function POST(req: Request) {
           householdId,
           type: TransactionType.income,
           date,
+          postedAt,
           amount: amountRaw,
           account: acc,
           category: cat,
@@ -4153,6 +4134,15 @@ export async function PUT(req: Request) {
     if (!entryId && !(type === "investment" && (productType === "wealth" || productType === "advisor" || productType === "bond") && businessTransactionId)) {
       return NextResponse.json({ ok: false, code: "MISSING_ID", error: "缺少 id" }, { status: 400 });
     }
+    if (entryId) {
+      const lockedEntry = await prisma.txRecord.findFirst({
+        where: { id: entryId, householdId: ctx.householdId },
+        select: { reconciledAt: true },
+      });
+      if (lockedEntry?.reconciledAt != null) {
+        return NextResponse.json({ ok: false, code: "ENTRY_RECONCILED", error: "该记录已对账锁定，需先解除对账才能修改" }, { status: 409 });
+      }
+    }
 
     // 编辑前快照：只改备注/分类/标签/往来对象时账单口径没有变化，稍后可以跳过
     // 该卡 140+ 期账单重算（见文件末尾的 invalidate 调用）。
@@ -4304,55 +4294,20 @@ export async function PUT(req: Request) {
           });
           if (!linkedLot) throw new Error("DEPOSIT_LOT_NOT_FOUND");
         }
-        const fromIsLiability = isLoanOrSettlementAccountKind(fromAcc.kind);
-        const toIsLiability = isLoanOrSettlementAccountKind(toAcc.kind);
-        const liabilitySideCount = Number(fromIsLiability) + Number(toIsLiability);
-        if (liabilitySideCount === 2) {
-          throw new Error("往来款账户之间不能保存为普通转账");
-        }
-        if (entryKind === "liability" && liabilitySideCount !== 1) {
-          throw new Error("往来款账户之间不能保存为普通转账");
-        }
-        const liabilityMode = inferTransferLiabilityMode({
-          fromAccount: fromAcc,
-          toAccount: toAcc,
+        const transferValidation = validateTransferAccounts({
+          fromAcc,
+          toAcc,
           entryKind,
-          source: entry.source,
-          note: entry.note,
+          existing: entry,
+          transferAccountsUnchanged,
         });
-        const canPreserveUnchangedSource =
-          transferAccountsUnchanged &&
-          !entryKind &&
-          !liabilityMode &&
-          !!entry.source &&
-          entry.source !== "manual" &&
-          !entry.source.startsWith("liability_");
-        const specialCounterparty =
-          liabilitySideCount === 1
-            ? isSpecialCashTargetAccount(fromIsLiability ? toAcc : fromAcc)
-            : isSpecialCashTargetAccount(fromAcc) || isSpecialCashTargetAccount(toAcc);
-        if (specialCounterparty && !canPreserveUnchangedSource) {
-          throw new Error("基金、存款、贷款和往来款账户不能保存为普通转账，请使用对应的专用记账窗口");
+        if (!transferValidation.ok) {
+          throw new DetailValidationError("TRANSFER_ACCOUNTS_NOT_ALLOWED", transferValidation.error);
         }
-        const transferCurrency = resolveSameCurrencyTransfer(fromAcc, toAcc);
-        const entryHadLiabilitySemantics =
-          String(entry.source ?? "").startsWith("liability_") ||
-          (liabilitySideCount === 1 &&
-            (entry.principalAmount != null ||
-              Math.abs(toNumber(entry.interestAmount)) > 0.005 ||
-              Math.abs(toNumber(entry.feeAmount)) > 0.005));
-        if (
-          !liabilityMode &&
-          entryHadLiabilitySemantics &&
-          (Math.abs(toNumber(entry.interestAmount)) > 0.005 ||
-            Math.abs(toNumber(entry.feeAmount)) > 0.005 ||
-            Math.abs(toNumber(entry.realizedProfit)) > 0.005)
-        ) {
-          throw new Error("有利息或手续费的借入借出记录不能直接改为普通转账");
-        }
+        const { liabilityMode, transferCurrency, canPreserveUnchangedSource } = transferValidation;
         const signedTransferAmount = liabilityMode === "collect_in" ? amountAbs : -amountAbs;
 
-        const transferStatementMonth = statementMonthForTransfer(date, fromAcc, toAcc);
+        const transferStatementMonth = transferEntryStatementMonth(date, fromAcc, toAcc);
         const transferCategory = liabilityMode
           ? await ensureSettlementTransferCategory(tx, householdId)
           : isCreditCardRepaymentTransfer({
@@ -4383,42 +4338,18 @@ export async function PUT(req: Request) {
             note: String(body.noteScope ?? "").trim() === "toNote" ? (entry.note ?? null) : (note || null),
             toNote: String(body.noteScope ?? "").trim() === "toNote" ? (toNote || null) : ((toNote || note) || null),
             currency: transferCurrency,
-            source: liabilityMode
-              ? liabilitySourceForMode(liabilityMode)
-              : canPreserveUnchangedSource
-                ? entry.source
-                : ORDINARY_TRANSFER_SOURCE,
-            fundCode: null,
-            fundName: null,
-            fundProductType: null,
-            fundSubtype: null,
-            fundUnits: null,
-            fundNav: null,
-            fundFee: null,
-            fundConfirmDate: null,
-            fundArrivalDate: null,
-            fundArrivalAmount: null,
-            fundSourceEntryId: null,
-            wealthProductId: null,
-            depositAnnualRate: null,
-            depositInterest: null,
+            source: transferSourceFor({
+              liabilityMode,
+              canPreserveUnchangedSource,
+              existingSource: entry.source,
+            }),
+            ...plainEntryClearedFields(),
             depositSourceEntryId: transferAccountsUnchanged
               ? (bodyHasDepositLot ? (bodyDepositLotId || null) : entry.depositSourceEntryId)
               : null,
-            metalTypeId: null,
-            metalTypeName: null,
-            metalUnitId: null,
-            metalUnitName: null,
-            metalQuantity: null,
-            metalUnitPrice: null,
-            metalFee: null,
-            insuranceProductId: null,
-            insuranceAction: null,
-            insuranceProductName: null,
             principalAmount: liabilityMode ? amountAbs : null,
             interestAmount: liabilityMode ? 0 : null,
             feeAmount: liabilityMode ? 0 : null,
-            realizedProfit: null,
           },
         });
         return;
@@ -5058,7 +4989,7 @@ return;
         });
         advanceAccountId = resolvedAdvance.account.id;
         const transfer = resolveAdvanceTransfer({ amount: amountRaw, cashAccount: acc, advanceAccount: resolvedAdvance.account });
-        const statementMonth = statementMonthForTransfer(date, transfer.fromAccount, transfer.toAccount);
+        const statementMonth = transferEntryStatementMonth(date, transfer.fromAccount, transfer.toAccount);
         await tx.txRecord.update({
           where: { id: entryId },
           data: {
@@ -5119,14 +5050,12 @@ return;
       if (type === "income" && bodyHasDepositLot && !bodyDepositLotId && isDepositAccount(acc)) {
         throw new Error("Deposit account income must be linked to a deposit lot");
       }
-      if (!isIncomeExpensePostingAccount(acc)) {
-        // 存款账户参与收支（2026-09-18）：编辑/改挂到存款账户时按分类白名单放行；
-        // 账户没变（编辑利息收入本身）也放行——与既有 09-17 口径一致。
-        const catName = cat?.name ?? categoryName ?? null;
-        const sameAccount = accountId === entry.accountId;
-        if (!isDepositAccount(acc) || (!isDepositPostingCategoryAllowed(catName, type === "income" ? "income" : "expense") && !sameAccount)) {
-          throw new Error("贷款、定期存款、基金/股票持仓和理财账户不能用于普通收支记账");
-        }
+      // 账户没变时放行（编辑历史记录本身）；改挂账户按创建/批量共用的判定校验，
+      // 存款账户在分类白名单内同样放行。
+      const incomeExpenseCategoryName = cat?.name ?? categoryName ?? null;
+      const sameAccount = accountId === entry.accountId;
+      if (!sameAccount && !isIncomeExpensePostingAllowed(acc, incomeExpenseCategoryName, type === "income" ? "income" : "expense")) {
+        throw new Error("贷款、定期存款、基金/股票持仓和理财账户不能用于普通收支记账");
       }
 
       const isFundTransaction = entry.toAccountId && entry.fundProductType;
@@ -5161,10 +5090,7 @@ return;
         }
       }
 
-      const statementMonth =
-        (acc.kind === AccountKind.bank_credit || acc.kind === AccountKind.loan) && acc.billingDay
-          ? toStatementMonth(creditBillEffectiveDate({ type, date, postedAt }) ?? date, acc.billingDay, acc.billingDayTxPeriod)
-          : null;
+      const statementMonth = plainEntryStatementMonth(acc, type, date, postedAt);
 
       // Income currency follows the posting account; deposit interest inherits the
       // certificate currency. Legacy income rows stored no currency, so back-fill it on
@@ -5194,37 +5120,10 @@ return;
           statementMonth,
           toAccountId: null,
           toAccountName: null,
-          fundCode: null,
-          fundName: null,
-          fundProductType: null,
-          fundSubtype: null,
-          fundUnits: null,
-          fundNav: null,
-          fundFee: null,
-          fundConfirmDate: null,
-          fundArrivalDate: null,
-          fundArrivalAmount: null,
-          fundSourceEntryId: null,
-          wealthProductId: null,
-          depositAnnualRate: null,
-          depositInterest: null,
+          ...plainEntryClearedFields(),
           ...(type === "income"
             ? { depositSourceEntryId: bodyHasDepositLot ? (bodyDepositLotId || null) : (entry.depositSourceEntryId ?? null) }
             : { depositSourceEntryId: null }),
-          metalTypeId: null,
-          metalTypeName: null,
-          metalUnitId: null,
-          metalUnitName: null,
-          metalQuantity: null,
-          metalUnitPrice: null,
-          metalFee: null,
-          insuranceProductId: null,
-          insuranceAction: null,
-          insuranceProductName: null,
-          principalAmount: null,
-          interestAmount: null,
-          feeAmount: null,
-          realizedProfit: null,
         },
       });
 
