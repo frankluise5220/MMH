@@ -92,7 +92,8 @@
     "check:restore-compat": "tsx scripts/verify-restore-compat.ts",
     "bench:reports": "tsx scripts/bench-reports.ts",
     "check:abc-credit-card": "tsx scripts/verify-abc-credit-card.ts",
-    "check:exchange-fund": "tsx scripts/verify-exchange-fund.ts"
+    "check:exchange-fund": "tsx scripts/verify-exchange-fund.ts",
+    "release:gitee": "node scripts/upload-gitee-release.cjs"
   },
   "dependencies": {
     "@ai-sdk/openai": "^3.0.64",
