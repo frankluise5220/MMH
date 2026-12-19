@@ -113,7 +113,22 @@ async function api(pathname, options = {}) {
   }
   const headers = { "user-agent": "mmh-upload-gitee-release", ...(options.headers || {}) };
   if (options.auth !== false) headers.authorization = `token ${token}`;
-  const res = await fetch(url, { method: options.method || "GET", headers, body: options.body });
+  // GitHub Actions runner 到 Gitee 偶发连接超时（undici 默认 connect timeout 10s），
+  // 读/删类请求重试几次；上传大文件不在这里重试，失败后整条命令再跑时按同名不同大小重传。
+  const retries = options.retries ?? 3;
+  let res;
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      res = await fetch(url, { method: options.method || "GET", headers, body: options.body });
+      break;
+    } catch (error) {
+      const cause = error && error.cause ? `${error.cause.code || ""} ${error.cause.message || ""}`.trim() : "";
+      const detail = `${error && error.message ? error.message : String(error)}${cause ? ` (${cause})` : ""}`;
+      if (attempt >= retries) throw new Error(`请求 Gitee 失败 ${url.pathname}: ${detail}`);
+      console.warn(`  warn: 请求 Gitee 失败（第 ${attempt}/${retries} 次）${detail}，稍后重试`);
+      await new Promise((resolve) => setTimeout(resolve, 2000 * attempt));
+    }
+  }
   const text = await res.text();
   let data = null;
   try {
@@ -196,6 +211,7 @@ async function uploadAsset(releaseId, file) {
     method: "POST",
     query: { access_token: token },
     body: form,
+    retries: 1,
   });
   if (res.status < 200 || res.status >= 300) {
     return { ok: false, status: res.status, detail: JSON.stringify(res.data).slice(0, 300) };
