@@ -119,6 +119,8 @@ const ParsedItemSchema = z.object({
     billingDay: z.number().int().min(1).max(31).optional(),
     repaymentDay: z.number().int().min(1).max(31).optional(),
     statementAmount: z.number().finite().optional(),
+    statementOutflowTotal: z.number().finite().optional(),
+    statementInflowTotal: z.number().finite().optional(),
     statementPeriodStart: z.string().optional(),
     statementPeriodEnd: z.string().optional(),
     statementDueDate: z.string().optional(),

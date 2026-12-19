@@ -11,20 +11,67 @@ const EXPLICIT_REPAYMENT_RE =
   /\u94f6\u8054\u5165\u8d26|\u94f6\u8054\u8f6c\u8d26|\u4ed8\u6b3e\u5c3e\u53f7|\u6263\u6b3e\u5c3e\u53f7|\u8fd8\u6b3e\u5c3e\u53f7|\u81ea\u52a8\u8fd8\u6b3e|\u81ea\u52a8\u6263\u6b3e|\u4fe1\u7528\u5361\u8fd8\u6b3e|\u8fd8\u6b3e\u5165\u8d26|\u8fd8\u6b3e\u6210\u529f|\u6210\u529f\u8fd8\u6b3e|\u5df2\u8fd8\u6b3e|repayment|autopay|auto\s*pay|automatic\s+payment|payment\s+(?:received|posted|made|credited)|payment\s*[-\u2013\u2014]\s*thank\s+you|thank\s+you(?:\s+for)?(?:\s+your)?\s+payment/i;
 
 /**
- * 银行补贴类（还款券 / 立减券 / 红包券 / 优惠券）：钱确实是银行给的，属于收入。
+ * 文案里带「券」且不是显式消费/退款/证券等写法（如「还款券」「建行优惠券」）。
  *
- * 「还款券」描述里带「还款」二字，早先把整行当还款转移（transfer），入账金额又挂到
- * 信用卡还款上，账面上就多出一笔假还款（2026-11-16 平安账单实测：只有「口袋银行一键还款」
- * 与「银联在线还款」两笔是真还款，「还款券 ￥-2.58」是补贴）。所以含「券」一律先判为
- * 补贴，不再参与还款/退款/转账判定。
+ * 它只用来阻止把含券文案误认成还款/转账/优惠调整关键词：
+ * 「还款券」里带「还款」二字，早先把整行当还款转移（transfer），账面上就多出一笔假还款
+ * （2026-11-16 平安账单实测：只有「口袋银行一键还款」与「银联在线还款」两笔是真还款）。
+ *
+ * 「券」不是收入标识，也不是支出标识：收支方向由账单表头的类型列/金额符号决定。
+ * 建行「建行优惠券」在表头口径里正数是消费/费用（outflow 34），负数是费用返还（inflow 34）。
+ * 消费行里商户名带「券」也照常记支出（交行实测「消费 买单吧-餐饮优惠券」「消费 ... 扬州赛记30元代金券」）；
+ * 「证券/券商/债券」也不是券。
  */
+const VOUCHER_NON_SUBSIDY_RE = /\u6d88\u8d39|\u652f\u51fa|\u53d6\u73b0|\u9000\u8d27|\u9000\u6b3e|\u64a4\u9500|\u51b2\u6b63|\u8bc1\u5238|\u5238\u5546|\u503a\u5238|\u56fd\u5e93\u5238/;
+
 export function isCreditCardVoucherLikeText(text: string) {
-  return /\u5238/.test(String(text ?? ""));
+  const raw = String(text ?? "");
+  if (!raw.trim()) return false;
+  if (!/\u5238/.test(raw)) return false;
+  if (VOUCHER_NON_SUBSIDY_RE.test(raw)) return false;
+  return true;
+}
+
+const CONSUMPTION_TOKEN_RE =
+  /(?:^|[\s/\\|,.;:：()（）【】\[\]\-_+])(?:\u6d88\u8d39|\u652f\u51fa|\u53d6\u73b0)(?:$|[\s/\\|,.;:：()（）【】\[\]\-_+])/;
+
+/** 显式消费/支出/取现标记（「消费 xxx」「(支出)」）：这类行只记支出流出。 */
+export function isCreditCardConsumptionLikeText(text: string | null | undefined) {
+  const raw = String(text ?? "");
+  if (!raw.trim()) return false;
+  return CONSUMPTION_TOKEN_RE.test(raw);
+}
+
+/**
+ * 信用卡分期行（分期还款 / 分期本金 / 分期利息 / 分期手续费 / 账单分期…）。
+ *
+ * 「分期还款」里带着「还款」二字，但它是信用卡消费的按期入账（支出 + 银行分期），
+ * 不是信用卡还款转账。旧导出表把这类行标成「收入」时，预览层曾按「还款」关键词
+ * 把它改成转账并留空付款方（用户报障：分期行显示「缺对手账户」）。
+ */
+const CREDIT_CARD_INSTALLMENT_RE = /\u5206\u671f\u8fd8\u6b3e|\u5206\u671f\u672c\u91d1|\u5206\u671f\u5229\u606f|\u5206\u671f\u624b\u7eed\u8d39|\u5206\u671f\u4ea4\u6613|\u5206\u671f\u51b2\u62b5|\u5206\u671f\u8f6c\u5206\u671f|\u8d26\u5355\u5206\u671f|\u5206\u671f\s*\d{3}\s*[-\u2014]\s*\d{3}/i;
+
+export function isCreditCardInstallmentLikeText(text: string | null | undefined) {
+  const raw = String(text ?? "");
+  if (!raw.trim()) return false;
+  if (isCreditCardVoucherLikeText(raw)) return false;
+  return CREDIT_CARD_INSTALLMENT_RE.test(raw);
+}
+
+/**
+ * 分期行里属于贷项（财政贴息 / 冲抵 / 退款…）的写法：仍记支出，但方向是流入
+ * （冲减支出）；其余分期行（本金/利息/手续费）都是支出流出。
+ */
+export function isCreditCardInstallmentCreditText(text: string | null | undefined) {
+  const raw = String(text ?? "");
+  if (!raw.trim()) return false;
+  return /\u8d34\u606f|\u51b2\u62b5|\u9000\u6b3e|\u9000\u8d27|\u9000\u56de|\u64a4\u9500|\u51b2\u6b63|\u8fd4\u73b0|\u51cf\u514d|\u5206\u671f\u8f6c\u5206\u671f\u4ed8\u6b3e|credit|refund/i.test(raw);
 }
 
 export function isCreditCardRepaymentLikeText(text: string) {
   const normalized = String(text ?? "");
   if (isCreditCardVoucherLikeText(normalized)) return false;
+  if (isCreditCardInstallmentLikeText(normalized)) return false;
   return EXPLICIT_REPAYMENT_RE.test(normalized) ||
     STANDALONE_REPAYMENT_RE.test(normalized) ||
     STANDALONE_PAYMENT_RE.test(normalized);
@@ -44,6 +91,7 @@ export function isCreditCardRepaymentKeywordText(text: string) {
   const normalized = String(text ?? "");
   if (!normalized.trim()) return false;
   if (isCreditCardVoucherLikeText(normalized)) return false;
+  if (isCreditCardInstallmentLikeText(normalized)) return false;
   return REPAYMENT_KEYWORD_RE.test(normalized);
 }
 
@@ -58,7 +106,8 @@ export function isCreditCardCreditAdjustmentLikeText(text: string) {
   const normalized = String(text ?? "");
   if (!normalized.trim()) return false;
   if (isCreditCardRepaymentLikeText(normalized)) return false;
-  return /\u5237\u5361\u91d1|\u62b5\u6263|\u51b2\u62b5|\u51cf\u514d|\u4f18\u60e0|\u8fd4\u73b0|\u9000\u6b3e|\u9000\u8d27|\u9000\u56de|\u64a4\u9500|\u51b2\u6b63|\u5206\u671f\u8f6c\u5206\u671f\u4ed8\u6b3e|Credit|Refund|Return|Reversal/i.test(normalized);
+  if (isCreditCardConsumptionLikeText(normalized)) return false;
+  return /\u5237\u5361\u91d1|\u62b5\u6263|\u51b2\u62b5|\u51cf\u514d|\u4f18\u60e0(?!\u5238)|\u8fd4\u73b0|\u9000\u6b3e|\u9000\u8d27|\u9000\u56de|\u64a4\u9500|\u51b2\u6b63|\u5206\u671f\u8f6c\u5206\u671f\u4ed8\u6b3e|Credit|Refund|Return|Reversal/i.test(normalized);
 }
 
 function isDefiniteCreditCardInflowText(text: string) {

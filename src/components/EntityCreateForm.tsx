@@ -968,7 +968,7 @@ export function EntityCreateForm(props: EntityCreateFormProps) {
   }
 
   // 勾选「多币种父账户」后，币种/卡号/账单日/期初余额都无意义（父账户不记账）。
-  // 只有资金账户（含信用卡）允许父子层级（2026-10-20 用户裁定）。
+  // 只有资金账户（现金、借记卡、电子钱包）允许父子层级；信用卡不参与（2026-12-18 用户裁定）。
   const aggregateAccountKind = form.kind || form.type || extraFields?.kind || defaultType;
   const isAggregateMode =
     entityType === "account" &&

@@ -56,9 +56,16 @@ import {
   pickSameInstitutionDebitCard,
   sameInstitutionDebitCards,
 } from "@/lib/statement/credit-card-repayment-source";
-import { isCreditCardVoucherLikeText } from "@/lib/statement/amount-direction";
-import { uniqueStatementInfoTexts } from "@/lib/statement/preview-meta";
-import { compareCreditCardProfile, type CreditCardProfileMismatch } from "@/lib/statement/credit-card-summary";
+import {
+  isCreditCardInstallmentCreditText,
+  isCreditCardInstallmentLikeText,
+} from "@/lib/statement/amount-direction";
+import { uniqueStatementInfoTexts, formatStatementMoneyAmount } from "@/lib/statement/preview-meta";
+import {
+  compareCreditCardProfile,
+  compareCreditCardStatementTotals,
+  type CreditCardProfileMismatch,
+} from "@/lib/statement/credit-card-summary";
 import { systemCategoryLabel } from "@/lib/system-category-labels";
 import { useI18n } from "@/lib/i18n";
 import { readAccountDisplaySettings, useAccountDisplaySettings } from "@/lib/client/account-display-settings";
@@ -153,9 +160,12 @@ export type StatementImportPreviewItem = {
     billingDay?: number;
     repaymentDay?: number;
     statementAmount?: number;
+    statementOutflowTotal?: number;
+    statementInflowTotal?: number;
     statementPeriodStart?: string;
     statementPeriodEnd?: string;
     statementDueDate?: string;
+    templateLocked?: boolean;
   };
 };
 
@@ -546,7 +556,7 @@ function isCreditCardStatementRow(
  * 信用卡流入只有两种合法去向：
  *   - 还款 / 资金账户转入 → transfer（由下方转账分支补付款方）
  *   - 退款 / 费用冲抵 → expense + inflow（冲减原消费，绝不能落成收入）
- * 还款券/立减券是银行补贴（既有口径），仍按收入保留。
+ * 含券文案（还款券/建行优惠券…）不单独判收入，按同一规则收口。
  * 「类型」列写了支出的行已在解析阶段落成 expense + inflow，这里兜住没写类型的行。
  */
 function normalizeCreditCardInflowItem(
@@ -563,7 +573,20 @@ function normalizeCreditCardInflowItem(
   const text = [item.rawText, item.remark, item.institution, item.category, item.counterparty]
     .filter(Boolean)
     .join(" ");
-  if (isCreditCardVoucherLikeText(text)) return item;
+  // 分期行（分期还款/分期本金/分期利息/账单分期…）是支出 + 「银行分期」，
+  // 不是还款转账：不能被「还款」关键词改成 transfer 并要求选付款方。
+  if (isCreditCardInstallmentLikeText(text)) {
+    const installmentCredit = isCreditCardInstallmentCreditText(text);
+    return {
+      ...item,
+      type: "expense" as const,
+      amount: inflow || Math.abs(Number(item.amount) || 0),
+      inflow: installmentCredit ? inflow : undefined,
+      outflow: installmentCredit ? undefined : inflow,
+      category: "银行分期",
+      _meta: { ...item._meta, templateLocked: true },
+    };
+  }
   if (isCreditCardRepaymentText(text)) {
     const primaryValue = primaryAccountValue(item, defaultAccountName);
     return {
@@ -1047,6 +1070,53 @@ export function StatementImportPreviewDialog({
       .join(" / ");
     return t("statementImportPreview.profileMismatch", { details });
   }, [accountLookup, rows, t]);
+  // 账单汇总金额 vs 预览里识别出的交易合计：对不上只提示（不改数据、不拦导入），
+  // 并按当前预览里的行实时重算（用户改金额/删行后提示会跟着消失或更新）。
+  const statementTotalsNotice = useMemo(() => {
+    const totalsMeta = rows.find(({ item }) =>
+      item._meta
+      && (item._meta.statementOutflowTotal !== undefined || item._meta.statementInflowTotal !== undefined),
+    )?.item._meta;
+    if (!totalsMeta) return "";
+    let outflow = 0;
+    let inflow = 0;
+    for (const { item } of rows) {
+      const itemOutflow = Number(item.outflow ?? 0);
+      const itemInflow = Number(item.inflow ?? 0);
+      if (itemOutflow > 0 || itemInflow > 0) {
+        outflow += itemOutflow;
+        inflow += itemInflow;
+        continue;
+      }
+      const amount = Math.abs(Number(item.amount ?? 0)) || 0;
+      if (amount <= 0) continue;
+      if (item.type === "income") inflow += amount;
+      else if (item.type === "expense") outflow += amount;
+    }
+    const mismatch = compareCreditCardStatementTotals(
+      {
+        outflowTotal: totalsMeta.statementOutflowTotal,
+        inflowTotal: totalsMeta.statementInflowTotal,
+      },
+      { outflow, inflow },
+    );
+    if (!mismatch) return "";
+    const details = [
+      mismatch.outflow
+        ? t("statementImportPreview.totalsMismatch.outflow", {
+            statement: formatStatementMoneyAmount(mismatch.outflow.statement),
+            recognized: formatStatementMoneyAmount(mismatch.outflow.recognized),
+          })
+        : "",
+      mismatch.inflow
+        ? t("statementImportPreview.totalsMismatch.inflow", {
+            statement: formatStatementMoneyAmount(mismatch.inflow.statement),
+            recognized: formatStatementMoneyAmount(mismatch.inflow.recognized),
+          })
+        : "",
+    ].filter(Boolean).join(" / ");
+    return t("statementImportPreview.totalsMismatch", { details });
+  }, [rows, t]);
 
   useEffect(() => {
     if (!open) return;
@@ -2239,6 +2309,13 @@ export function StatementImportPreviewDialog({
           description={description}
           onClose={closeDialog}
           closeDisabled={busy}
+          notice={(
+            statementProfileNotice || statementTotalsNotice
+              ? [statementProfileNotice, statementTotalsNotice].filter(Boolean).map((text) => (
+                <div key={text} className="truncate" title={text}>{text}</div>
+              ))
+              : null
+          )}
         />
         {/* FT 卡片：页签条流内撑出卡片顶边，活动页签的 -mb-px 压在卡片 1px 上边框上
             （几何同 FolderTabsCard；弹窗是固定高度，故用 ft-card-surface-fill）。 */}
@@ -2252,17 +2329,6 @@ export function StatementImportPreviewDialog({
                 {statementInfoText ? (
                   <div className="shrink-0 truncate border-b border-slate-100 px-4 py-2 text-xs leading-4 text-slate-500" title={statementInfoText}>
                     {statementInfoText}
-                  </div>
-                ) : null}
-                {/* 账单与账户档案不一致（账单日/还款日/额度）：单独一行提醒，不挡住上面的账单信息。 */}
-                {statementProfileNotice ? (
-                  <div
-                    className="shrink-0 truncate border-b border-amber-100 bg-amber-50 px-4 py-2 text-xs leading-4 text-amber-700"
-                    title={statementProfileNotice}
-                    role="status"
-                    aria-live="polite"
-                  >
-                    {statementProfileNotice}
                   </div>
                 ) : null}
 

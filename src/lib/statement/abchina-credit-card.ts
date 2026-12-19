@@ -12,6 +12,8 @@
  * 纯函数、不依赖数据库/网络，供 parse route 与 `check:abc-credit-card` 共用。
  */
 
+import { extractCreditCardStatementTotals } from "@/lib/statement/credit-card-summary";
+
 export type AbchinaParsedItem = {
   rawText: string;
   type: "expense" | "income" | "transfer" | "investment";
@@ -34,6 +36,8 @@ export type AbchinaParsedItem = {
     cardNumberMasked?: string;
     creditLimit?: number;
     statementAmount?: number;
+    statementOutflowTotal?: number;
+    statementInflowTotal?: number;
     statementPeriodStart?: string;
     statementPeriodEnd?: string;
     statementDueDate?: string;
@@ -150,6 +154,10 @@ function extractMeta(plain: string, html: string): Meta {
       }
     }
   }
+
+  const statementTotals = extractCreditCardStatementTotals(plain);
+  if (statementTotals.outflowTotal !== undefined) meta.statementOutflowTotal = statementTotals.outflowTotal;
+  if (statementTotals.inflowTotal !== undefined) meta.statementInflowTotal = statementTotals.inflowTotal;
 
   return meta;
 }

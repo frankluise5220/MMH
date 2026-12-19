@@ -7,6 +7,9 @@ import {
 import {
   inferBalanceBasedInflowSign,
   inferSignedAmountInflowSign,
+  isCreditCardInstallmentCreditText,
+  isCreditCardInstallmentLikeText,
+  isCreditCardConsumptionLikeText,
   isCreditCardRepaymentKeywordText,
   isCreditCardRepaymentLikeText,
   isCreditCardVoucherLikeText,
@@ -91,11 +94,17 @@ type StatementExcelPreviewItem = {
     billingDay?: number;
     repaymentDay?: number;
     statementAmount?: number;
+    statementOutflowTotal?: number;
+    statementInflowTotal?: number;
     statementPeriodStart?: string;
     statementPeriodEnd?: string;
     statementDueDate?: string;
+    templateLocked?: boolean;
   };
 };
+
+/** 银行分期统一三级分类（与 default-categories 的 SYSTEM_BANK_INSTALLMENT_EXPENSE_CATEGORY 一致；本文件在客户端用，不能引 prisma）。 */
+const BANK_INSTALLMENT_CATEGORY = "银行分期";
 
 /**
  * 「余额」列别名，只用于按余额差额反推收支方向（招行流水：「联机余额」）。
@@ -400,17 +409,52 @@ export function parseStatementTemplateRows(
       text: `${typeText} ${category} ${institution} ${remark} ${rowText(row)}`,
     }];
   }));
+  // 显式「消费/支出/取现」行一定是流出：用它们的金额符号反推整表的正负号约定
+  // （消费为负=借记卡口径 正数=流入；消费为正=信用卡口径 正数=流出），
+  // 避免没有关键词/余额样本时把正数行按信用卡默认口径记成支出。
+  const consumptionInflowSign = (() => {
+    let positiveConsumption = 0;
+    let negativeConsumption = 0;
+    for (const row of dataRows) {
+      const rawInflowText = inflowIndex >= 0 ? String(row[inflowIndex] ?? "").trim() : "";
+      const rawOutflowText = outflowIndex >= 0 ? String(row[outflowIndex] ?? "").trim() : "";
+      if (
+        parsePositiveAmountCell(row, inflowIndex) > 0 ||
+        parsePositiveAmountCell(row, outflowIndex) > 0 ||
+        !!rawInflowText ||
+        !!rawOutflowText
+      ) {
+        continue;
+      }
+      const text = [
+        typeIndex >= 0 ? String(row[typeIndex] ?? "").trim() : "",
+        categoryIndex >= 0 ? String(row[categoryIndex] ?? "").trim() : "",
+        merchantIndex >= 0 ? String(row[merchantIndex] ?? "").trim() : "",
+        remarkIndex >= 0 ? String(row[remarkIndex] ?? "").trim() : "",
+        rowText(row),
+      ].join(" ");
+      if (!isCreditCardConsumptionLikeText(text)) continue;
+      const signed = amountIndex >= 0 ? parseAmount(row[amountIndex] ?? "") : null;
+      if (signed === null || signed === 0) continue;
+      if (signed > 0) positiveConsumption += 1;
+      else negativeConsumption += 1;
+    }
+    if (positiveConsumption === negativeConsumption) return null;
+    return positiveConsumption > negativeConsumption ? "negative" : "positive";
+  })();
   // 余额差额是流水事实，优先于关键词推断：借记卡「正数=收入」不会再被套用信用卡口径而整体反向。
   const signedAmountInflowSign = balanceIndex >= 0
     ? inferBalanceBasedInflowSign(dataRows.map((row) => ({
       amount: amountIndex >= 0 ? parseAmount(row[amountIndex] ?? "") : null,
       balance: parseAmount(row[balanceIndex] ?? ""),
-    }))) ?? keywordInflowSign
-    : keywordInflowSign;
+    }))) ?? keywordInflowSign ?? consumptionInflowSign
+    : keywordInflowSign ?? consumptionInflowSign;
 
   return dataRows.flatMap<StatementExcelPreviewItem>((row) => {
     const date = normalizeDate(row[dateIndex] ?? "");
     if (!date) return [];
+    // 「分期总额(不计入账单)」是银行明示不计入本期账单的提示行，不是交易。
+    if (/不计入账单/.test(rowText(row))) return [];
 
     const typeText = String(row[typeIndex] ?? "").trim().toLowerCase();
     const rawOutflow = parsePositiveAmountCell(row, outflowIndex);
@@ -452,7 +496,12 @@ export function parseStatementTemplateRows(
       : null;
     const postedDate = postedIndex >= 0 ? normalizeDate(row[postedIndex] ?? "") : undefined;
     const sourceText = `${typeText} ${category} ${institution} ${remark} ${rowText(row)}`;
-    const isRepayment = !isCreditCardVoucherLikeText(sourceText) && (
+    // 显式消费/支出/取现行只记支出流出，不因商户名含「券」「优惠」被翻成收入。
+    const isExplicitConsumption = isCreditCardConsumptionLikeText(sourceText);
+    // 分期行（分期还款/分期本金/分期利息/账单分期…）一律是支出 + 「银行分期」，
+    // 既不是信用卡还款转账，也不能因为旧表标了「收入」被记成收入。
+    const isInstallment = isCreditCardInstallmentLikeText(sourceText);
+    const isRepayment = !isInstallment && !isCreditCardVoucherLikeText(sourceText) && (
       /转账|转帐|transfer|振替/.test(typeText)
       || (!EXPLICIT_DIRECTION_TYPE_RE.test(typeText) && (
         isCreditCardRepaymentLikeText(sourceText)
@@ -466,9 +515,9 @@ export function parseStatementTemplateRows(
     // 「类型」列明确写了「支出」时，流入只能是退款/费用冲抵（支出 + 流入，冲减原消费），
     // 不能再按流入方向判成收入。信用卡账单的退款行常这样：借贷标志=贷、流入>0、类型=支出。
     const declaredExpenseType = /^(支出|支出金额|expense|outflow|installment)/.test(typeText);
-    // 还款券/立减券是银行补贴：无符号列的普通流水表也要落收入，不能落到支出。
-    const isIncome = isCreditCardVoucherLikeText(sourceText)
-      || (!isRefund && !declaredExpenseType && (/income|收入|収入/.test(typeText) || isSignedInflow));
+    // 含券文案不再单独判收入：方向按表头类型列/金额符号（显式消费、符号推断）决定。
+    const isIncome = !isInstallment && !isExplicitConsumption && !isRefund && !declaredExpenseType
+      && (/income|收入|収入/.test(typeText) || isSignedInflow);
     const rawCounterAccount = counterIndex >= 0
       ? cleanStatementCounterparty(String(row[counterIndex] ?? "").trim())
       : "";
@@ -548,12 +597,18 @@ export function parseStatementTemplateRows(
     const account = accountValue || contextAccount;
     // 投资申赎在流水里只有「钱出去/钱回来」，标的（基金/产品）不在本表：先落成投资类型的
     // 半截记录，账户仍是扣款账户，fundCode/fundName 留空由用户后续补充。
-    const resolvedType = remarkFlowType === "investment"
-      ? "investment" as const
-      : explicitDirection === "out" ? "expense" : isIncome ? "income" : "expense";
-    const accountSideInflow = explicitDirection
-      ? explicitDirection === "in"
-      : isIncome || isRefund || isSignedInflow;
+    const resolvedType = isInstallment
+      ? "expense" as const
+      : remarkFlowType === "investment"
+        ? "investment" as const
+        : explicitDirection === "out" ? "expense" : isIncome ? "income" : "expense";
+    // 分期行的贷项（财政贴息/冲抵/退款）是支出 + 流入，其余分期行是支出 + 流出；
+    // 旧导出表把部分分期行标成「收入/流入」，方向不能被它带偏。
+    const accountSideInflow = isInstallment
+      ? isCreditCardInstallmentCreditText(sourceText)
+      : explicitDirection
+        ? explicitDirection === "in"
+        : isIncome || isRefund || isSignedInflow;
     // SPDB settlement facts: 交易币种 + 原始交易金额&币种 keep the foreign
     // provenance when the posted amount differs from the original spend.
     const settlementCurrency = currencyIndex >= 0 ? normalizeSpdbCurrencyCode(row[currencyIndex] ?? "") : "";
@@ -568,7 +623,7 @@ export function parseStatementTemplateRows(
       inflow: accountSideInflow ? amount : undefined,
       outflow: accountSideInflow ? undefined : amount,
       account,
-      category,
+      category: isInstallment ? BANK_INSTALLMENT_CATEGORY : category,
       institution,
       counterparty: institution || undefined,
       ...wechatMetaFromRow(row, wechatMetaIndexes),
@@ -578,10 +633,11 @@ export function parseStatementTemplateRows(
       postedDate,
       originalCurrency: settlementDiffers ? settlementCurrency : undefined,
       originalAmount: settlementDiffers ? settlementAmount ?? undefined : undefined,
-      _meta: cardLast4 || knownInstitutionName || hasStatementSummary ? {
+      _meta: isInstallment || cardLast4 || knownInstitutionName || hasStatementSummary ? {
         institutionName: knownInstitutionName,
         cardNumberMasked: cardLast4 || undefined,
         ...statementSummaryMeta,
+        templateLocked: isInstallment || undefined,
       } : undefined,
     }];
   });
