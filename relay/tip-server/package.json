@@ -1,0 +1,13 @@
+{
+  "name": "mmh-tip-server",
+  "private": true,
+  "type": "module",
+  "description": "MMH sponsor tip reconciliation service: unique payable amounts + Alipay statement matching + Afdian orders.",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test test/*.test.mjs"
+  }
+}

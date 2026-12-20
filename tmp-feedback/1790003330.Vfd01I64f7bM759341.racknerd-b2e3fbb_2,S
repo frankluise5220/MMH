@@ -1,0 +1,22 @@
+Return-Path: <codex@floatingice.win>
+X-Original-To: mmh@floatingice.win
+Delivered-To: mmh@mx.floatingice.win
+Received: by mx.floatingice.win (Postfix, from userid 0)
+	id A8406678FE; Mon, 21 Sep 2026 11:08:50 -0400 (EDT)
+DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/simple; d=floatingice.win;
+	s=default; t=1790003330;
+	bh=2Q++lAje0mhOrRg4Qgcwama0TN65qNfWbKz3AiL4dmo=;
+	h=From:To:Subject:Date;
+	b=dUNeog6krkStN7+9tqJKvbY6xC2F2E6Bf8JPKjpXfj0df/4X3xk/AlabpsYmBF/Cx
+	 16h/MwzjBB5biDbo9PXh5LAdkNVYbI1P6na5j47t/37O6LkciGqPPCCYpyr8liNFyr
+	 m+MuuD6I3E+zRI0SgQO28ZXt6xDUJdlbD3jBzC2HHkt7wEBdP2RJ885c8uzRzTrYQZ
+	 0sH9+slmKPYgR6MkJOUShOx0wOHcXviNeqRYVBdWDj2C/uFOs5959p7YOX1f4hvopN
+	 biPotViehmX+KMR2is7owa+pUAKGm1BUr8fRQCiC202OASnPyB1vUGf/4umAZAsUzb
+	 GQdKcW/5D7pvA==
+From: codex@floatingice.win
+To: mmh@floatingice.win
+Subject: [delivery-test] mmh mailbox check
+Date: Mon, 21 Sep 2026 11:08:50 -0400
+Message-Id: <20260921150850.A8406678FE@mx.floatingice.win>
+
+Automated delivery test from the mail server setup.

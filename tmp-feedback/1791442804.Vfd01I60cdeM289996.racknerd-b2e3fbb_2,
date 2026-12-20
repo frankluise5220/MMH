@@ -1,0 +1,202 @@
+Return-Path: <>
+X-Original-To: mmh@floatingice.win
+Delivered-To: mmh@floatingice.win
+Received: by mx.floatingice.win (Postfix)
+	id 43D3460D14; Thu,  8 Oct 2026 03:00:04 -0400 (EDT)
+Date: Thu,  8 Oct 2026 03:00:04 -0400 (EDT)
+From: MAILER-DAEMON@mx.floatingice.win (Mail Delivery System)
+Subject: Undelivered Mail Returned to Sender
+To: mmh@floatingice.win
+Auto-Submitted: auto-replied
+MIME-Version: 1.0
+Content-Type: multipart/report; report-type=delivery-status;
+	boundary="B754960CDE.1791442804/mx.floatingice.win"
+Content-Transfer-Encoding: 8bit
+Message-Id: <20261008070004.43D3460D14@mx.floatingice.win>
+
+This is a MIME-encapsulated message.
+
+--B754960CDE.1791442804/mx.floatingice.win
+Content-Description: Notification
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+This is the mail system at host mx.floatingice.win.
+
+I'm sorry to have to inform you that your message could not
+be delivered to one or more recipients. It's attached below.
+
+For further assistance, please send mail to postmaster.
+
+If you do so, please include this problem report. You can
+delete your own text from the attached returned message.
+
+                   The mail system
+
+<frankluise5220@gmail.com>: host gmail-smtp-in.l.google.com[74.125.206.27]
+    said: 550-5.7.25 [107.175.62.109] The IP address sending this message does
+    not have a 550-5.7.25 PTR record setup, or the corresponding forward DNS
+    entry does not 550-5.7.25 match the sending IP. As a policy, Gmail does not
+    accept messages 550-5.7.25 from IPs with missing PTR records. For more
+    information, go to 550-5.7.25
+    https://support.google.com/a?p=sender-guidelines-ip  550-5.7.25 To learn
+    more about Gmail requirements for bulk senders, visit 550 5.7.25
+    https://support.google.com/a?p=sender-guidelines.
+    ffacd0b85a97d-48c724b2000si8432849f8f.418 - gsmtp (in reply to end of DATA
+    command)
+
+--B754960CDE.1791442804/mx.floatingice.win
+Content-Description: Delivery report
+Content-Type: message/delivery-status
+
+Reporting-MTA: dns; mx.floatingice.win
+X-Postfix-Queue-ID: B754960CDE
+X-Postfix-Sender: rfc822; mmh@floatingice.win
+Arrival-Date: Thu,  8 Oct 2026 03:00:01 -0400 (EDT)
+
+Final-Recipient: rfc822; frankluise5220@gmail.com
+Original-Recipient: rfc822;frankluise5220@gmail.com
+Action: failed
+Status: 5.7.25
+Remote-MTA: dns; gmail-smtp-in.l.google.com
+Diagnostic-Code: smtp; 550-5.7.25 [107.175.62.109] The IP address sending this
+    message does not have a 550-5.7.25 PTR record setup, or the corresponding
+    forward DNS entry does not 550-5.7.25 match the sending IP. As a policy,
+    Gmail does not accept messages 550-5.7.25 from IPs with missing PTR
+    records. For more information, go to 550-5.7.25
+    https://support.google.com/a?p=sender-guidelines-ip  550-5.7.25 To learn
+    more about Gmail requirements for bulk senders, visit 550 5.7.25
+    https://support.google.com/a?p=sender-guidelines.
+    ffacd0b85a97d-48c724b2000si8432849f8f.418 - gsmtp
+
+--B754960CDE.1791442804/mx.floatingice.win
+Content-Description: Undelivered Message
+Content-Type: message/rfc822
+Content-Transfer-Encoding: 8bit
+
+Return-Path: <mmh@floatingice.win>
+Received: from [107.175.62.109] (localhost [127.0.0.1])
+	by mx.floatingice.win (Postfix) with ESMTP id B754960CDE
+	for <frankluise5220@gmail.com>; Thu,  8 Oct 2026 03:00:01 -0400 (EDT)
+DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/simple; d=floatingice.win;
+	s=default; t=1791442801;
+	bh=DS3gg+cp3JSwyZiQQ/wmAa3vc8XnCBNSjJZBQ4asYeA=;
+	h=From:To:Subject:Date;
+	b=TH1es2qnBFR8hxxtsfBSuo60pa9Bwjdmx4oJde9qtcrm5peeDXR5ONLMCi5eERNwd
+	 m0uVkBu9f6FFLJiNbKHQU6yhEFI1wX0E1McKa+6HHMGfP7yl2JgM77xlzG/5Uc2dmM
+	 QwL7iRzmecow0UWcnTQdWHCDcJHQST08fD3r2QNW9yUobfZQ++G77uTWD6glE0LcGH
+	 gH/FYcgq02w4wd06hcCNWkP+aLdp5wvTElnMmhwOT5RZRYDz/n4tapH7tRsTolAXHm
+	 QaX0dBPCVfbItP5yEJuHvQMa3ent2RZ6bqaHD5MwSS2bKWX5edlZ3NjTAaXBwDei++
+	 dMho5Re7FNBlQ==
+Content-Type: multipart/mixed; boundary="===============7673125781820725865=="
+MIME-Version: 1.0
+From: mmh@floatingice.win
+To: frankluise5220@gmail.com
+Subject: =?utf-8?b?W01NSF0g6K6k6K+B5pWw5o2u5bqT5aSH5Lu95a6M5oiQOiByZWdpc3RyYXRpb24tMjAyNjEwMDgtMDMwMDAxLnNxbGl0ZTMuZ3o=?=
+Message-Id: <20261008070001.B754960CDE@mx.floatingice.win>
+Date: Thu,  8 Oct 2026 03:00:01 -0400 (EDT)
+
+--===============7673125781820725865==
+Content-Type: text/plain; charset="utf-8"
+MIME-Version: 1.0
+Content-Transfer-Encoding: base64
+
+TU1IIOiupOivgeacjeWKoeaVsOaNruW6k+Wkh+S7veW3suWujOaIkOOAggoK5aSH5Lu95paH5Lu2
+OiByZWdpc3RyYXRpb24tMjAyNjEwMDgtMDMwMDAxLnNxbGl0ZTMuZ3oK5aSn5bCPOiA0Nzg2IOWt
+l+iKggrml7bpl7Q6IHJlZ2lzdHJhdGlvbi0yMDI2MTAwOC0wMzAwMDEuc3FsaXRlMy5negoK5pys
+6YKu5Lu255Sx5a6a5pe25aSH5Lu95Lu75Yqh6Ieq5Yqo5Y+R6YCB44CC
+
+--===============7673125781820725865==
+Content-Type: application/gzip
+MIME-Version: 1.0
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="registration-20261008-030001.sqlite3.gz"
+
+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
+
+--===============7673125781820725865==--
+
+--B754960CDE.1791442804/mx.floatingice.win--

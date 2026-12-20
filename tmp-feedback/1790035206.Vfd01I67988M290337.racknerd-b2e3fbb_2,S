@@ -1,0 +1,764 @@
+Return-Path: <bounces@cf-bounce.notify.cloudflare.com>
+X-Original-To: mmh@mx.floatingice.win
+Delivered-To: mmh@floatingice.win
+Received: from bg-j.cloudflare-smtp.com (bg-j.cloudflare-smtp.com [104.30.16.9])
+	by mx.floatingice.win (Postfix) with ESMTPS id E836567982
+	for <mmh@mx.floatingice.win>; Mon, 21 Sep 2026 20:00:05 -0400 (EDT)
+Authentication-Results: mx.floatingice.win;
+	dkim=pass (2048-bit key, secure) header.d=notify.cloudflare.com header.i=@notify.cloudflare.com header.a=rsa-sha256 header.s=cf-bounce header.b=f948Jh3E;
+	dkim=pass (2048-bit key, secure) header.d=cloudflare-smtp.com header.i=@cloudflare-smtp.com header.a=rsa-sha256 header.s=cf2024-1 header.b=dSRnHwri
+DKIM-Signature: v=1; a=rsa-sha256; s=cf-bounce; d=notify.cloudflare.com; c=relaxed/relaxed;
+	h=To:Subject:Date:From:Feedback-ID:from:reply-to:cc:resent-date
+	:resent-from:resent-to:resent-cc:in-reply-to:references:list-id:list-help
+	:list-unsubscribe:list-unsubscribe-post:list-subscribe:list-post
+	:list-owner:list-archive; t=1790035206; x=1790640006; bh=R9b2yBbGS358AQSh8f
+	DVC2dUZp/jDbVvIOsNHMxOpRY=; b=f948Jh3Eq9Lk2izzyTarq4zt3t/BEuDZ8/QJZVx9YsF9u
+	Ho5sPbe54m2yVQzBqf2Wwyil3Ion58l3xVZGE9051vL0KdvhiWQhDonKil4w1ELO5sBVpQEX/UH
+	OFzIPCX83jqc6D9gK2BN/X4Om1NdZvp8VfAwyfPtiIo3GbD3xzl6Oz8J32WUnJjDzH1CrAnaYf5
+	akmbqDrJQJqPZQABbn0BokIFF4+xTGIMyTz+DusSRDf3NDh69Yg3ViHc8mm9yVXOQQbJxlM2sHL
+	C628Ch7wZgel3VIWtCaGVluTwM/1olhTacMU/Ea0Var/1mUcfRlGv9UzULAERYARA3WydkHw==;
+DKIM-Signature: v=1; a=rsa-sha256; s=cf2024-1; d=cloudflare-smtp.com; c=relaxed/relaxed;
+	h=To:Subject:Date:From:Feedback-ID:from:reply-to:cc:resent-date
+	:resent-from:resent-to:resent-cc:in-reply-to:references:list-id:list-help
+	:list-unsubscribe:list-unsubscribe-post:list-subscribe:list-post
+	:list-owner:list-archive; t=1790035206; x=1790640006; bh=R9b2yBbGS358AQSh8f
+	DVC2dUZp/jDbVvIOsNHMxOpRY=; b=dSRnHwri/J4iMY8hpACi9/pvTRoBrwDxNZG8oqwPV5pEM
+	yra2hmn26PdQSmfYjhWpWoDwD7Z9GyUEU8H0k8WBGYoourmU611UJpBDC2TfzGif55ZnsHhA7Dn
+	PMGk0w7Qnjvr95O1LgaLq6Uhv5rb6bH7r/Hiy3g3HPhKaovDJ9d4LFxv9KhIhEmh1GFyq+inWHr
+	iw/vpcPeg2dqEKFFmcq5KODA6hbQmwxl4TzPcqhi+vJHSmXfKvWq8KLtzH5GO1lwDteSIDRrcCc
+	8IZFc66ank6Sx4cA6KU0s7crDHI7jMrvcCeZePoJdDr7z1ryKseFE6ZLzlPAW38bkwsvcghg==;
+Feedback-ID: notify.cloudflare.com:5:4:Cloudflare
+From: Cloudflare <noreply@notify.cloudflare.com>
+Message-ID: <mTuYI3hKYZZUWHRioyofpbmKTYJJ3GMCavGf@notify.cloudflare.com>
+Date: Tue, 22 Sep 2026 00:00:03 +0000
+Subject: [Action required] Verify your Email Routing address
+To: mmh@mx.floatingice.win
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="U7hZ0M0fd90cMazU9CvPacifStWDgFeh7lg7NZki"
+
+--U7hZ0M0fd90cMazU9CvPacifStWDgFeh7lg7NZki
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+Verify this Email Routing address to start receiving forwarded emails
+
+Verify email address: https://dash.cloudflare.com/email_fwdr/verify?token=
+=3DMcy8-YRrDnf8TiXCKHiprOJz0dEc8T9B8AOn9SSBMs6b29SpSDgaOtXUxGi_itMFyze7nQMZ=
+gcqCP8WV0M9Ha3lKDac2PCLGmJz939yYymfphjHQ7ZJn76BVGi7dUN3_VTDYHYck7b57uUkijRw=
+tAi1GO0QHa58d0MwaKI9gBt40AzlMv8_eht-WsHj9lsTFBj9lKb0CtBg_RRI
+
+
+Account: Jsbyfubin@gmail[.]com's Account
+
+
+
+
+Once you have verified this email address, manage your Email Routing addres=
+ses on the Email page.
+Email page: https://dash.cloudflare.com/?to=3D/:account/:zone/email
+
+Resources
+- Email Routing documentation: https://developers.cloudflare.com/email-rout=
+ing/
+
+Why am I receiving this email?
+This email address was added as an Email Routing destination for the Jsbyfu=
+bin@gmail[.]com's Account account. If you believe you received this in erro=
+r, you can safely ignore it.
+
+Copyright =C2=A9 2026 Cloudflare, Inc.
+101 Townsend Street, San Francisco, CA 94107
+www.cloudflare.com: https://www.cloudflare.com/
+Community: https://community.cloudflare.com/
+Privacy Policy: https://www.cloudflare.com/privacypolicy/
+Facebook: https://www.facebook.com/Cloudflare/
+X: https://x.com/Cloudflare
+LinkedIn: https://www.linkedin.com/company/cloudflare
+
+--U7hZ0M0fd90cMazU9CvPacifStWDgFeh7lg7NZki
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<!DOCTYPE html>
+<html
+  xmlns=3D"http://www.w3.org/1999/xhtml"
+  xmlns:v=3D"urn:schemas-microsoft-com:vml"
+  xmlns:o=3D"urn:schemas-microsoft-com:office:office"
+>
+  <head>
+    <meta charset=3D"utf-8" />
+    <meta http-equiv=3D"X-UA-Compatible" content=3D"IE=3Dedge" />
+    <meta name=3D"viewport" content=3D"width=3Ddevice-width, initial-scale=
+=3D1.0" />
+    <!--[if gte mso 9
+      ]><xml>
+        <o:OfficeDocumentSettings>
+          <o:AllowPNG />
+          <o:PixelsPerInch>96</o:PixelsPerInch>
+        </o:OfficeDocumentSettings>
+      </xml><!
+    [endif]-->
+    <title>[Action required] Verify your Email Routing address</title>
+    <link
+      href=3D"https://fonts.googleapis.com/css?family=3DInter:300,300i,400,=
+400i,600,600i,700,700i,800,800i"
+      rel=3D"stylesheet"
+    />
+    <style>
+      /* CLIENT-SPECIFIC STYLES */
+      img {
+        -ms-interpolation-mode: bicubic;
+      }
+      #outlook a {
+        padding: 0;
+      }
+      table {
+        mso-table-lspace: 0pt;
+        mso-table-rspace: 0pt;
+      }
+      .ReadMsgBody {
+        width: 100%;
+      }
+      .ExternalClass {
+        width: 100%;
+      }
+      p,
+      a,
+      li,
+      td,
+      blockquote {
+        mso-line-height-rule: exactly;
+      }
+      a[href^=3D"tel"],
+      a[href^=3D"sms"] {
+        color: inherit;
+        cursor: default;
+        text-decoration: none;
+      }
+      p,
+      a,
+      li,
+      td,
+      body,
+      table,
+      blockquote {
+        -ms-text-size-adjust: 100%;
+        -webkit-text-size-adjust: 100%;
+      }
+      .ExternalClass,
+      .ExternalClass p,
+      .ExternalClass td,
+      .ExternalClass div,
+      .ExternalClass span,
+      .ExternalClass font {
+        line-height: 100%;
+      }
+      table {
+        border-collapse: collapse;
+      }
+
+      html {
+        -webkit-text-size-adjust: none;
+      }
+
+      #gmailModule,
+      .mobileOnly {
+        display: none !important;
+      }
+
+      a,
+      a:hover {
+        color: #ff6633 !important;
+        text-decoration: none !important;
+      }
+
+      .button a,
+      .button a:hover {
+        color: #FFFFFF !important;
+        text-decoration: none !important;
+      }
+
+      .footer a,
+      .footer a:hover {
+        color: #8f8f8f !important;
+        text-decoration: none !important;
+      }
+
+      a[x-apple-data-detectors] {
+        color: inherit !important;
+        text-decoration: none !important;
+        font-size: inherit !important;
+        font-family: inherit !important;
+        font-weight: inherit !important;
+        line-height: inherit !important;
+      }
+
+      @media only screen and (max-width: 650px) {
+        #bodyTable {
+          width: 100% !important;
+        }
+        #logo-image {
+          max-width: 40% !important;
+        }
+
+        #headline {
+          font-size: 20px;
+          line-height: 28px;
+        }
+
+        img {
+          width: auto !important;
+          max-width: 100% !important;
+          height: auto !important;
+        }
+        .tableStack {
+          width: 100% !important;
+        }
+
+        #fullTextContent,
+        #fullTextContent2,
+        #resourcesText {
+          font-size: 14px;
+          line-height: 20px;
+        }
+
+        .subheading {
+          font-size: 16px !important;
+          line-height: 22px !important;
+        }
+
+        #buttonText a {
+          font-size: 14px !important;
+        }
+
+        .stack-img {
+          padding-top: 10px !important;
+          padding-right: 0% !important;
+          padding-bottom: 10px !important;
+          padding-left: 0% !important;
+          width: 90% !important;
+        }
+
+        .stack {
+          padding-top: 4px !important;
+          padding-right: 5% !important;
+          padding-bottom: 16px !important;
+          padding-left: 5% !important;
+          width: 90% !important;
+        }
+
+        .desktopPad,
+        #gmailModule {
+          display: none !important;
+        }
+        .left img {
+          margin-left: 0 !important;
+        }
+        .center img {
+          margin-left: auto !important;
+          margin-right: auto !important;
+        }
+        .center table {
+          margin-right: auto;
+          margin-left: auto;
+        }
+        .left {
+          text-align: left !important;
+        }
+        .center {
+          text-align: center !important;
+        }
+        .mobileOnly {
+          display: block !important;
+        }
+      }
+    </style>
+    <!--[if gte mso 9]>
+      <style type=3D"text/css">
+        td,
+        p,
+        ul,
+        ol,
+        li {
+          font-family: Arial, sans-serif !important;
+        }
+        ul,
+        ol {
+          margin: 0px 0px 0px 26px !important;
+          padding: 0px !important;
+          list-style-position: inside !important;
+        }
+      </style>
+    <![endif]-->
+  </head>
+  <body
+    bgcolor=3D"#f6f6f6"
+    style=3D"
+      background: #f6f6f6;
+      margin: 0;
+      padding: 0;
+      mso-padding-alt: 0px 0px 0px 0px;
+    "
+  >
+    <div style=3D"display:none; max-height:0; overflow:hidden;">Verify this=
+ address to start receiving forwarded emails for Jsbyfubin@gmail[.]com&#39;=
+s Account &#847; &#847; &#847; &#847; &#847; &#847; &#847; &#847; &#847; &#=
+847; &#847; &#847; &#847; &#847; &#847; &#847; &#847; &#847; &#847; &#847; =
+&#847; &#847; &#847; &#847; &#847; &#847; &#847; &#847; &#847; &#847; &#847=
+; &#847; &#847; &#847; &#847; &#847; &#847; &#847; &#847; &#847;</div>
+    <table role=3D"presentation" width=3D"100%" border=3D"0" cellspacing=3D=
+"0" cellpadding=3D"0" style=3D"background: #f6f6f6; mso-padding-alt: 0px 0p=
+x 0px 0px">
+      <tbody>
+        <tr>
+          <td>
+            <table role=3D"presentation" id=3D"bodyTable" width=3D"650" bor=
+der=3D"0" cellspacing=3D"0" cellpadding=3D"0" align=3D"center" style=3D"mar=
+gin-left: auto; margin-right: auto">
+              <tbody>
+                <tr class=3D"desktopPad">
+                  <td class=3D"footer" style=3D"white-space: normal; color:=
+ #8f8f8f; font-family: Inter, Helvetica, Arial, sans-serif; font-size: 11px=
+; padding-top: 7px; padding-bottom: 7px; text-align: center;">
+                    <div class=3D"content" id=3D"preheaderText"></div>
+                  </td>
+                </tr>
+                <tr>
+                  <td>
+                    <table role=3D"presentation" id=3D"container" class=3D"=
+container" width=3D"100%" border=3D"0" cellpadding=3D"0" cellspacing=3D"0" =
+style=3D"border-collapse: collapse">
+                      <tr class=3D"module" id=3D"header">
+                        <td>
+                          <table role=3D"presentation" width=3D"100%" borde=
+r=3D"0" cellpadding=3D"0" cellspacing=3D"0" style=3D"min-width: 100%">
+                            <!--[if gte mso 9]>
+<tr><td><table role=3D"presentation" width=3D"650" border=3D"0" cellpadding=
+=3D"0" cellspacing=3D"0" style=3D"width:650px;"><![endif]-->
+                            <tbody>
+                              <tr style=3D"white-space: nowrap; background-=
+color: #ffffff;">
+                                <td class=3D"stack" style=3D"border-top: 10=
+px solid #f38020; white-space: normal; padding-top: 25px; padding-left: 40p=
+x; padding-bottom: 25px; padding-right: 40px; background-color: #ffffff;">
+                                  <table class=3D"tableStack" role=3D"prese=
+ntation" width=3D"48%" border=3D"0" cellpadding=3D"0" cellspacing=3D"0" ali=
+gn=3D"left">
+                                    <tbody><tr><td class=3D"stack-img">
+                                      <div class=3D"snippet" id=3D"logo">
+                                        <table role=3D"presentation" width=
+=3D"100%" cellpadding=3D"0" cellspacing=3D"0" border=3D"0">
+                                          <tbody><tr><td class=3D"left">
+                                            <a href=3D"https://www.cloudfla=
+re.com/" target=3D"_blank"><img id=3D"logo-image" src=3D"https://info.cloud=
+flare.com/rs/713-XSC-918/images/CF_logo_horizontal_blktype_1955x285.png?ver=
+sion=3D0" alt=3D"Cloudflare logo" height=3D"37" width=3D"260" constrain=3D"=
+true" imagepreview=3D"false" style=3D"border-style: none;" /></a>
+                                          </td></tr></tbody>
+                                        </table>
+                                      </div>
+                                    </td></tr></tbody>
+                                  </table>
+                                  <table class=3D"tableStack" role=3D"prese=
+ntation" width=3D"48%" border=3D"0" cellpadding=3D"0" cellspacing=3D"0" ali=
+gn=3D"right">
+                                    <tbody><tr><td class=3D"center" style=
+=3D"text-align: right; color: #000000; font-family: Inter, Helvetica, Arial=
+, sans-serif; font-size: 14px; line-height: 21px;">
+                                      <div class=3D"content" id=3D"headerHe=
+adline"></div>
+                                    </td></tr></tbody>
+                                  </table>
+                                </td>
+                              </tr>
+                            <!--[if gte mso 9]></table></td></tr><![endif]-=
+-></tbody>
+                          </table>
+                        </td>
+                      </tr>
+                      <tr class=3D"module desktopPad spacer">
+                        <td><table role=3D"presentation" border=3D"0" cellp=
+adding=3D"0" cellspacing=3D"0" style=3D"min-width: 100%">
+                          <!--[if gte mso 9]><tr><td><table role=3D"present=
+ation" width=3D"650" border=3D"0" cellpadding=3D"0" cellspacing=3D"0" style=
+=3D"width:650px;"><![endif]-->
+                          <tbody><tr style=3D"white-space: nowrap; backgrou=
+nd-color: #ffffff;"><td class=3D"desktopPad" height=3D"25" style=3D"backgro=
+und-color: #ffffff; line-height: 25px; font-size: 25px;">&nbsp;</td></tr>
+                          <!--[if gte mso 9]></table></td></tr><![endif]-->=
+</tbody>
+                        </table></td>
+                      </tr>
+
+                      <!-- HEADLINE -->
+                      <tr class=3D"module" id=3D"headlineModule">
+                        <td>
+                          <table role=3D"presentation" width=3D"100%" borde=
+r=3D"0" cellpadding=3D"0" cellspacing=3D"0" style=3D"min-width: 100%">
+                            <!--[if gte mso 9]><tr><td><table role=3D"prese=
+ntation" width=3D"650" border=3D"0" cellpadding=3D"0" cellspacing=3D"0" sty=
+le=3D"width:650px;"><![endif]-->
+                            <tbody>
+                              <tr style=3D"white-space: nowrap; background-=
+color: #ffffff;">
+                                <td class=3D"stack" style=3D"font-weight: 6=
+00; color: #000000; text-align: left; white-space: normal; font-family: Int=
+er, Helvetica, Arial, sans-serif; font-size: 26px; line-height: 32px; paddi=
+ng-left: 40px; padding-right: 40px; background-color: #ffffff;">
+                                  <div class=3D"content" id=3D"headline">
+                                    Verify this Email Routing address to st=
+art receiving forwarded emails
+                                    <br />
+                                  </div>
+                                </td>
+                              </tr>
+                            <!--[if gte mso 9]></table></td></tr><![endif]-=
+-></tbody>
+                          </table>
+                        </td>
+                      </tr>
+
+                      <!-- SPACING -->
+                      <tr class=3D"module desktopPad spacer">
+                        <td><table role=3D"presentation" border=3D"0" cellp=
+adding=3D"0" cellspacing=3D"0" style=3D"min-width: 100%">
+                          <!--[if gte mso 9]><tr><td><table role=3D"present=
+ation" width=3D"650" border=3D"0" cellpadding=3D"0" cellspacing=3D"0" style=
+=3D"width:650px;"><![endif]-->
+                          <tbody><tr style=3D"white-space: nowrap; backgrou=
+nd-color: #ffffff;"><td class=3D"desktopPad" height=3D"25" style=3D"backgro=
+und-color: #ffffff; line-height: 25px; font-size: 25px;">&nbsp;</td></tr>
+                          <!--[if gte mso 9]></table></td></tr><![endif]-->=
+</tbody>
+                        </table></td>
+                      </tr>
+
+                      <!-- BUTTON -->
+                      <tr class=3D"module" id=3D"buttonModule">
+                        <td>
+                          <table role=3D"presentation" width=3D"100%" borde=
+r=3D"0" cellpadding=3D"0" cellspacing=3D"0" style=3D"min-width: 100%">
+                            <!--[if gte mso 9]><tr><td><table role=3D"prese=
+ntation" width=3D"650" border=3D"0" cellpadding=3D"0" cellspacing=3D"0" sty=
+le=3D"width:650px;"><![endif]-->
+                            <tbody>
+                              <tr style=3D"white-space: nowrap; background-=
+color: #ffffff;">
+                                <td class=3D"stack" style=3D"text-align: le=
+ft; white-space: normal; background-color: #ffffff; padding-left: 40px; pad=
+ding-right: 40px; padding-top: 0px; padding-bottom: 0px;">
+                                  <table role=3D"presentation" class=3D"but=
+ton" border=3D"0" cellpadding=3D"0" cellspacing=3D"0" bgcolor=3D"#FF6633" s=
+tyle=3D"border-radius: 100px; -webkit-border-radius: 100px; border: solid #=
+ff6633 0px; display: inline-block;">
+                                    <tbody>
+                                      <tr>
+                                        <td style=3D"font-family: Inter, He=
+lvetica, Arial, sans-serif; font-size: 15px; padding-top: 12px; padding-rig=
+ht: 27px; padding-bottom: 12px; padding-left: 27px; text-align: center;">
+                                          <div class=3D"content" id=3D"butt=
+onText">
+                                            <a href=3D"https://dash.cloudfl=
+are.com/email_fwdr/verify?token=3DMcy8-YRrDnf8TiXCKHiprOJz0dEc8T9B8AOn9SSBM=
+s6b29SpSDgaOtXUxGi_itMFyze7nQMZgcqCP8WV0M9Ha3lKDac2PCLGmJz939yYymfphjHQ7ZJn=
+76BVGi7dUN3_VTDYHYck7b57uUkijRwtAi1GO0QHa58d0MwaKI9gBt40AzlMv8_eht-WsHj9lsT=
+FBj9lKb0CtBg_RRI" style=3D"text-decoration: none; color: #FFFFFF;" target=
+=3D"_blank">Verify email address</a>
+                                          </div>
+                                        </td>
+                                      </tr>
+                                    </tbody>
+                                  </table>
+                                </td>
+                              </tr>
+                            <!--[if gte mso 9]></table></td></tr><![endif]-=
+-></tbody>
+                          </table>
+                        </td>
+                      </tr>
+
+                      <!-- SPACING -->
+                      <tr class=3D"module desktopPad spacer">
+                        <td><table role=3D"presentation" border=3D"0" cellp=
+adding=3D"0" cellspacing=3D"0" style=3D"min-width: 100%">
+                          <!--[if gte mso 9]><tr><td><table role=3D"present=
+ation" width=3D"650" border=3D"0" cellpadding=3D"0" cellspacing=3D"0" style=
+=3D"width:650px;"><![endif]-->
+                          <tbody><tr style=3D"white-space: nowrap; backgrou=
+nd-color: #ffffff;"><td class=3D"desktopPad" height=3D"25" style=3D"backgro=
+und-color: #ffffff; line-height: 25px; font-size: 25px;">&nbsp;</td></tr>
+                          <!--[if gte mso 9]></table></td></tr><![endif]-->=
+</tbody>
+                        </table></td>
+                      </tr>
+
+                      <!-- BODY -->
+                      <tr class=3D"module" id=3D"fullText1">
+                        <td>
+                          <table role=3D"presentation" width=3D"100%" borde=
+r=3D"0" cellpadding=3D"0" cellspacing=3D"0" style=3D"min-width: 100%">
+                            <!--[if gte mso 9]><tr><td><table role=3D"prese=
+ntation" width=3D"650" border=3D"0" cellpadding=3D"0" cellspacing=3D"0" sty=
+le=3D"width:650px;"><![endif]-->
+                            <tbody>
+                              <tr style=3D"white-space: nowrap; background-=
+color: #ffffff;">
+                                <td class=3D"stack" style=3D"color: #000000=
+; text-align: left; white-space: normal; font-family: Inter, Helvetica, Ari=
+al, sans-serif; font-size: 15px; line-height: 20px; padding-left: 40px; pad=
+ding-right: 40px; background-color: #ffffff; font-weight: normal;">
+                                  <div class=3D"content" id=3D"fullTextCont=
+ent" style=3D"word-wrap: break-word; overflow-wrap: anywhere; word-break: b=
+reak-word;">
+
+<div style=3D"margin: 4px 0 12px 0;">
+<div>Account: Jsbyfubin@gmail[.]com&#39;s Account</div>
+
+</div>
+
+                                    Once you have verified this email addre=
+ss, manage your Email Routing addresses on the <a href=3D"https://dash.clou=
+dflare.com/?to=3D/:account/:zone/email" style=3D"color: #ff6633;" target=3D=
+"_blank">Email page</a>.
+                                  </div>
+                                </td>
+                              </tr>
+                            <!--[if gte mso 9]></table></td></tr><![endif]-=
+-></tbody>
+                          </table>
+                        </td>
+                      </tr>
+
+                      <!-- SPACING -->
+                      <tr class=3D"module desktopPad spacer">
+                        <td><table role=3D"presentation" border=3D"0" cellp=
+adding=3D"0" cellspacing=3D"0" style=3D"min-width: 100%">
+                          <!--[if gte mso 9]><tr><td><table role=3D"present=
+ation" width=3D"650" border=3D"0" cellpadding=3D"0" cellspacing=3D"0" style=
+=3D"width:650px;"><![endif]-->
+                          <tbody><tr style=3D"white-space: nowrap; backgrou=
+nd-color: #ffffff;"><td class=3D"desktopPad" height=3D"25" style=3D"backgro=
+und-color: #ffffff; line-height: 25px; font-size: 25px;">&nbsp;</td></tr>
+                          <!--[if gte mso 9]></table></td></tr><![endif]-->=
+</tbody>
+                        </table></td>
+                      </tr>
+
+                      <!-- RESOURCES -->
+                      <tr class=3D"module" id=3D"fullText2">
+                        <td>
+                          <table role=3D"presentation" width=3D"100%" borde=
+r=3D"0" cellpadding=3D"0" cellspacing=3D"0" style=3D"min-width: 100%">
+                            <!--[if gte mso 9]><tr><td><table role=3D"prese=
+ntation" width=3D"650" border=3D"0" cellpadding=3D"0" cellspacing=3D"0" sty=
+le=3D"width:650px;"><![endif]-->
+                            <tbody>
+                              <tr style=3D"white-space: nowrap; background-=
+color: #ffffff;">
+                                <td class=3D"stack" style=3D"color: #000000=
+; text-align: left; white-space: normal; font-family: Inter, Helvetica, Ari=
+al, sans-serif; font-size: 15px; line-height: 20px; padding-left: 40px; pad=
+ding-right: 40px; background-color: #ffffff; font-weight: normal;">
+                                  <div class=3D"content" id=3D"resourcesTex=
+t">
+                                    <strong class=3D"subheading" style=3D"f=
+ont-size: 18px; line-height: 24px;">Resources</strong>
+                                    <br />
+                                    <a href=3D"https://developers.cloudflar=
+e.com/email-routing/" style=3D"color: #ff6633;" target=3D"_blank">Email Rou=
+ting documentation</a>.
+                                  </div>
+                                </td>
+                              </tr>
+                            <!--[if gte mso 9]></table></td></tr><![endif]-=
+-></tbody>
+                          </table>
+                        </td>
+                      </tr>
+
+                      <!-- SPACING -->
+                      <tr class=3D"module desktopPad spacer">
+                        <td><table role=3D"presentation" border=3D"0" cellp=
+adding=3D"0" cellspacing=3D"0" style=3D"min-width: 100%">
+                          <!--[if gte mso 9]><tr><td><table role=3D"present=
+ation" width=3D"650" border=3D"0" cellpadding=3D"0" cellspacing=3D"0" style=
+=3D"width:650px;"><![endif]-->
+                          <tbody><tr style=3D"white-space: nowrap; backgrou=
+nd-color: #ffffff;"><td class=3D"desktopPad" height=3D"25" style=3D"backgro=
+und-color: #ffffff; line-height: 25px; font-size: 25px;">&nbsp;</td></tr>
+                          <!--[if gte mso 9]></table></td></tr><![endif]-->=
+</tbody>
+                        </table></td>
+                      </tr>
+
+                      <!-- WHY RECEIVED -->
+                      <tr class=3D"module" id=3D"fullText3">
+                        <td>
+                          <table role=3D"presentation" width=3D"100%" borde=
+r=3D"0" cellpadding=3D"0" cellspacing=3D"0" style=3D"min-width: 100%">
+                            <!--[if gte mso 9]><tr><td><table role=3D"prese=
+ntation" width=3D"650" border=3D"0" cellpadding=3D"0" cellspacing=3D"0" sty=
+le=3D"width:650px;"><![endif]-->
+                            <tbody>
+                              <tr style=3D"white-space: nowrap; background-=
+color: #ffffff;">
+                                <td class=3D"stack" style=3D"color: #000000=
+; text-align: left; white-space: normal; font-family: Inter, Helvetica, Ari=
+al, sans-serif; font-size: 15px; line-height: 20px; padding-left: 40px; pad=
+ding-right: 40px; background-color: #ffffff; font-weight: normal;">
+                                  <div class=3D"content" id=3D"fullTextCont=
+ent2" style=3D"word-wrap: break-word; overflow-wrap: anywhere; word-break: =
+break-word;">
+                                    <strong class=3D"subheading" style=3D"f=
+ont-size: 18px; line-height: 24px;">Why am I receiving this email?</strong>
+                                    <br />
+                                    This email address was added as an Emai=
+l Routing destination for the Jsbyfubin@gmail[.]com&#39;s Account account. =
+If you believe you received this in error, you can safely ignore it.
+                                  </div>
+                                </td>
+                              </tr>
+                            <!--[if gte mso 9]></table></td></tr><![endif]-=
+-></tbody>
+                          </table>
+                        </td>
+                      </tr>
+
+                      <!-- FOOTER -->
+
+                      <tr class=3D"module" id=3D"persistentSpacerModule">
+                        <td><table role=3D"presentation" width=3D"100%" bor=
+der=3D"0" cellpadding=3D"0" cellspacing=3D"0" style=3D"min-width: 100%">
+                          <!--[if gte mso 9]><tr><td><table role=3D"present=
+ation" width=3D"650" border=3D"0" cellpadding=3D"0" cellspacing=3D"0" style=
+=3D"width:650px;"><![endif]-->
+                          <tbody><tr style=3D"white-space: nowrap; backgrou=
+nd-color: #f6f6f6;"><td height=3D"25" style=3D"white-space: normal; backgro=
+und-color: #f6f6f6; line-height: 25px; font-size: 25px;">&nbsp;</td></tr>
+                          <!--[if gte mso 9]></table></td></tr><![endif]-->=
+</tbody>
+                        </table></td>
+                      </tr>
+                      <tr class=3D"module" id=3D"footerModule">
+                        <td>
+                          <table role=3D"presentation" width=3D"100%" borde=
+r=3D"0" cellpadding=3D"0" cellspacing=3D"0" style=3D"min-width: 100%">
+                            <!--[if gte mso 9]><tr><td><table role=3D"prese=
+ntation" width=3D"650" border=3D"0" cellpadding=3D"0" cellspacing=3D"0" sty=
+le=3D"width:650px;"><![endif]-->
+                            <tbody>
+                              <tr style=3D"white-space: nowrap">
+                                <td class=3D"stack" style=3D"white-space: n=
+ormal; padding-left: 40px; padding-right: 40px;">
+                                  <div class=3D"snippet" id=3D"footer">
+                                    <table role=3D"presentation" width=3D"1=
+00%" border=3D"0" cellpadding=3D"0" cellspacing=3D"0">
+                                      <tbody>
+                                        <tr>
+                                          <td class=3D"footer" style=3D"fon=
+t-family: Arial, Helvetica, sans-serif; color: #8f8f8f; font-size: 13px; te=
+xt-align: center;">
+                                            Copyright =C2=A9&nbsp;2026 Clou=
+dflare, Inc.<br />
+                                            101 Townsend Street, San Franci=
+sco, CA 94107<br /><br />
+                                            <a href=3D"https://www.cloudfla=
+re.com/" style=3D"color: #8f8f8f; text-decoration: none;" target=3D"_blank"=
+>www.cloudflare.com</a>
+                                            &nbsp;|&nbsp;
+                                            <a href=3D"https://community.cl=
+oudflare.com/" style=3D"color: #8f8f8f; text-decoration: none;" target=3D"_=
+blank">Community</a>
+                                            &nbsp;|&nbsp;
+                                            <a href=3D"https://www.cloudfla=
+re.com/privacypolicy/" style=3D"color: #8f8f8f; text-decoration: none;" tar=
+get=3D"_blank">Privacy Policy</a>
+                                          </td>
+                                        </tr>
+                                        <tr>
+                                          <td style=3D"padding-top: 20px" a=
+lign=3D"center">
+                                            <table role=3D"presentation" bo=
+rder=3D"0" cellpadding=3D"0" cellspacing=3D"0" style=3D"margin-right:auto;m=
+argin-left:auto;" align=3D"center">
+                                              <tbody>
+                                                <tr>
+                                                  <td width=3D"40" align=3D=
+"center" style=3D"padding-right: 2px; padding-left: 2px;">
+                                                    <a href=3D"https://www.=
+facebook.com/Cloudflare/" title=3D"Facebook" target=3D"_blank"><img src=3D"=
+https://info.cloudflare.com/rs/713-XSC-918/images/social-icon-fb-email-108p=
+x.png" width=3D"36" height=3D"36" alt=3D"Facebook" style=3D"display: block;=
+ margin-right: auto; margin-left: auto; border-style: none;" constrain=3D"t=
+rue" imagepreview=3D"false" /></a>
+                                                  </td>
+                                                  <td width=3D"40" align=3D=
+"center" style=3D"padding-right: 2px; padding-left: 2px;">
+                                                    <a href=3D"https://x.co=
+m/Cloudflare" title=3D"X" target=3D"_blank"><img src=3D"https://info.cloudf=
+lare.com/rs/713-XSC-918/images/social-icon-twitter-email-108px.png" width=
+=3D"36" height=3D"36" alt=3D"X" style=3D"display: block; margin-right: auto=
+; margin-left: auto; border-style: none;" constrain=3D"true" imagepreview=
+=3D"false" /></a>
+                                                  </td>
+                                                  <td width=3D"40" align=3D=
+"center" style=3D"padding-right: 2px; padding-left: 2px;">
+                                                    <a href=3D"https://www.=
+linkedin.com/company/cloudflare" title=3D"LinkedIn" target=3D"_blank"><img =
+src=3D"https://info.cloudflare.com/rs/713-XSC-918/images/social-icon-linked=
+in-email-108px.png" width=3D"36" height=3D"36" alt=3D"LinkedIn" style=3D"di=
+splay: block; margin-right: auto; margin-left: auto; border-style: none;" c=
+onstrain=3D"true" imagepreview=3D"false" /></a>
+                                                  </td>
+                                                </tr>
+                                              </tbody>
+                                            </table>
+                                            <br />
+                                          </td>
+                                        </tr>
+                                      </tbody>
+                                    </table>
+                                  </div>
+                                </td>
+                              </tr>
+                            <!--[if gte mso 9]></table></td></tr><![endif]-=
+-></tbody>
+                          </table>
+                        </td>
+                      </tr>
+                    </table>
+                  </td>
+                </tr>
+
+                <tr>
+                  <td>
+                    <table role=3D"presentation" class=3D"hide" id=3D"gmail=
+Module" width=3D"100%" border=3D"0" cellpadding=3D"0" cellspacing=3D"0" sty=
+le=3D"min-width: 100%">
+                      <tbody>
+                        <tr style=3D"white-space: nowrap; background-color:=
+ #ffffff">
+                          <td height=3D"1" class=3D"hide" style=3D"min-widt=
+h: 650px; opacity: 0; font-size: 0px; line-height: 0px;">
+                            <img height=3D"1" src=3D"data:image/gif;base64,=
+R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" style=3D"min-widt=
+h: 650px; max-height: 0px; text-decoration: none; border: none; -ms-interpo=
+lation-mode: bicubic;" alt=3D"" width=3D"650" />
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  </body>
+</html>
+
+--U7hZ0M0fd90cMazU9CvPacifStWDgFeh7lg7NZki--
+

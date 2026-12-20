@@ -1,0 +1,47 @@
+Return-Path: <mmh@floatingice.win>
+X-Original-To: mmh@floatingice.win
+Delivered-To: mmh@floatingice.win
+Received: from [127.0.0.1] (localhost [127.0.0.1])
+	by mx.floatingice.win (Postfix) with ESMTP id A8C9460CF1
+	for <mmh@floatingice.win>; Sat,  3 Oct 2026 08:34:15 -0400 (EDT)
+DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/simple; d=floatingice.win;
+	s=default; t=1791030855;
+	bh=ggb09kHptrsIWG7ikS7+yhF4KgXyzYXUyGIrCEXE8/g=;
+	h=From:To:Subject:Date;
+	b=Kz9TYHxweCFfldeSWUuh5MFcTjLOCUSQa8/DqKFtM1OBgzdMAk/fp6mGaLqrwmKcK
+	 OIoRpYLFJaOxh9G29cUOuKaaaD/RU2Z5MEZa7UdAtFq5vyajLctul53MKB6JyS/F4o
+	 /gatisHiMC/BP+x1S5R6u/u3E65RKtSgH6WZhkYV3hP0OLud+suARtSK8zFs3oSgSX
+	 hKdKbEfbNcHgt7GbeDkhEQCqFbHIBGMYdlwLHGfI5YVVX+u8zmpitwEiwo6pV1I+Ov
+	 JDep+Swvjs18DfJYMTTIE16TiM7VyGAkFQ4GAHa57bJow9DHW3Gj6gPzwhsffJ0mLb
+	 J56guTi6KZT/Q==
+From: MMH <mmh@floatingice.win>
+To: mmh@floatingice.win
+Subject: MMH account registration verification code
+Message-ID: <9e5d7e1b-b158-23b4-2a87-f408f16e6e02@floatingice.win>
+Date: Sat, 03 Oct 2026 12:34:15 +0000
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="--_NmP-ce9fed5dbadd5e97-Part_1"
+
+----_NmP-ce9fed5dbadd5e97-Part_1
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+You are registering an MMH account (email: mmh@floatingice.win).
+
+Verification code: 546649
+Valid for 15 minutes.
+
+If you did not request this, please ignore this email.
+----_NmP-ce9fed5dbadd5e97-Part_1
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<div style=3D"font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',=
+sans-serif;line-height:1.7;color:#0f172a;"><h2 style=3D"margin:0 0 =
+12px;">MMH account registration</h2><p>You are registering an MMH account =
+(email: mmh@floatingice.win).</p><p style=3D"font-size:24px;letter-spacing:=
+6px;font-weight:700;margin:18px 0;">546649</p><p>This code is valid for 15 =
+minutes.</p><p style=3D"color:#64748b;font-size:13px;">If you did not =
+request this, please ignore this email.</p></div>
+----_NmP-ce9fed5dbadd5e97-Part_1--

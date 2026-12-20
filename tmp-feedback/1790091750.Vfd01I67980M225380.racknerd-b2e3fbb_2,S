@@ -1,0 +1,130 @@
+Return-Path: <frankluise5220@gmail.com>
+X-Original-To: mmh@floatingice.win
+Delivered-To: mmh@floatingice.win
+Received: from mail-vs2-f42.google.com (mail-vs2-f42.google.com [74.125.227.42])
+	by mx.floatingice.win (Postfix) with ESMTPS id E07EF67922
+	for <mmh@floatingice.win>; Tue, 22 Sep 2026 11:42:29 -0400 (EDT)
+Authentication-Results: mx.floatingice.win;
+	dkim=pass (2048-bit key, unprotected) header.d=gmail.com header.i=@gmail.com header.a=rsa-sha256 header.s=20251104 header.b=G1keRfIS
+Received: by mail-vs2-f42.google.com with SMTP id 71dfb90a1353d-5c98e1942dfso3169032e0c.3
+        for <mmh@floatingice.win>; Tue, 22 Sep 2026 08:42:29 -0700 (PDT)
+ARC-Seal: i=1; a=rsa-sha256; t=1790091748; cv=none;
+        d=google.com; s=arc-20260327;
+        b=OejlyxaySCA3qxu+ivZLX0scGGwdu4jEpGyUW13hISjEeR4LlrBKbizs/9xz5hOJVT
+         R60yg+du4UO5c1/hwPTRMgbATEQWnMyBkcYnZ79wOjJnjo/FqdUZENi5HN9fr7rQJe9L
+         WPE7EOXbNeOAmBJ8i9vdkfTYhGrqoqvmQETjfZt1dKuz74TJZYmQZIzWdBoiHr8pEe9n
+         zqIVg5+LKi0gTwY9tmo+KHkTf7Y8ugBdg4P3XyrI3J6WtZ0NCIa3iC3Wvi+mm33QPWBv
+         itPERcVu4mDDQMqitRl05plxa75XYNyIPvoSOmm2GCw5RkWXx7J05eY61y3deERaW04a
+         g3jQ==
+ARC-Message-Signature: i=1; a=rsa-sha256; c=relaxed/relaxed; d=google.com; s=arc-20260327;
+        h=to:subject:message-id:date:from:in-reply-to:references:mime-version
+         :dkim-signature;
+        bh=1l739ejxww4KJQxf6YBszHeXfcpo9VnNoOxTL6vgU3U=;
+        fh=sG/9qYaPl+Do7MBTr+fGMhh5eg5WaaQ42MiRxpPYKSo=;
+        b=DC/KCZe3lu8nbmQMbDX05lJYJN+QvM1M6KCE5U1jIY0445V4ViQuswLoWiHgdh1r8L
+         pczd4Ri0Hy1jAFgxxvzy4/U/vrnKiTwMNvqWwe761Ofacn/1h/3gCMWto0JbQ0a4VRBo
+         nRg8f+GTRg5/L4BhU2+krmOJMS+Si3n5gwi83ZUuZLyyEvkx2CBDQ2iZe0XSfitkTAXo
+         aUMuuiUqiXYFf6LzR/BI49wv1zYuU6xIWce+1Ot27noO4BLiKH2xMQTJK7//3f4Uel42
+         CWm9tap5tNsUyGgucplwWRpOhXKCVy8853yiqgxyRValFiRcC0HQQdOoVMnN5L0ggbFA
+         5Mow==;
+        darn=floatingice.win
+ARC-Authentication-Results: i=1; mx.google.com; arc=none
+DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed;
+        d=gmail.com; s=20251104; t=1790091748; x=1790696548; darn=floatingice.win;
+        h=content-type:to:subject:message-id:date:from:in-reply-to:references
+         :mime-version:from:to:cc:subject:date:message-id:reply-to
+         :content-type;
+        bh=1l739ejxww4KJQxf6YBszHeXfcpo9VnNoOxTL6vgU3U=;
+        b=G1keRfISKP7jgWK1QHVlBuOQDd0qbml8AP+NPxtkrS3dhvVO2xZHL7SmPWO94iMypf
+         M6Mx5y9kAlMZJdh/4TwokoZ8dMjgAYLZtQ36/r4e3tUMzankXFhOqPaJ4o36cV7hZiiT
+         NviVklGN8ORWtmIf9plzJlywwYqSjmNqxC728CWhuEEe5GdTVCAJYYq6i3qKZLGPBnRI
+         C9jQJitrkf5/jkXHYwjF0LOSXCZLymeAudib4bRnQPcrJckbYlODpcYF91pfe3Kr51UN
+         Noe0FrnlBiBQrzK7ohfFlLmqg3N45nJubfFZ4jXpB4Xp5RGV4g0fWq6tbTDut4z1U9DK
+         XOWQ==
+X-Google-DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed;
+        d=1e100.net; s=20260707; t=1790091748; x=1790696548;
+        h=content-type:to:subject:message-id:date:from:in-reply-to:references
+         :mime-version:x-gm-gg:x-gm-message-state:from:to:cc:subject:date
+         :message-id:reply-to:content-type;
+        bh=1l739ejxww4KJQxf6YBszHeXfcpo9VnNoOxTL6vgU3U=;
+        b=YSdeSHQrU2gjf9zFUVSsU/oAXx2cDEOraY+bsM6mX8AC2aJh/yShbYUGqZrErQtBP9
+         NbcWKgL/w8wPh0bFyPfu51gD9EDp9TU39mG3OTsh1YVe5oNfqHo7moeQ5ZXYmcAbi0sk
+         ZUlR2V904u7sgPQwYrvtKOiAtPzqOV256KQTF2VB8jya+gSuKTFEqwxuCpZNelpPntEg
+         bOLs9I9wTGdqJiq84vbxLV5HlfDSu4k0A0GsQlbFyXmRJra2XuEuuWZJHxDqXXPs+J8M
+         baXWwjIxwaFDpaiNHYQwQjEHbSZ0/jU+OJrQWi3RI0sTOfERuovObOXuHQqb47izaxqF
+         uodw==
+X-Gm-Message-State: AFuF++kMUkz6e9PNWuDXYBPhDb6tgYhFEMuk7bM6LZMnvZtwwnjqcc9p
+	aHBNe21YY2SMm5U3TfcBKg1K8su7TBu3Cs4lE6+hVZE0p85xnxeFChyWE5QhW+2QfP9HA6he7H8
+	jYKgrqBg+0VaNA1hic/ZCkN0po7WDzispXaQiFi4WQg==
+X-Gm-Gg: AYBFou0TEc31Ctd1LnwNkuBfWF04KH55J4orQMC9uRrnPfh2bR/c5HvYssWvQTZ/bqW
+	LcvSt3pVfvaGTcq64TVZLWjRcwOH+qfxt/U3iT1ZW1RKJ6BS7AZ5COfZts20sr4jxQppmD87Qej
+	RbCxTtcXWv9srnsDBCDZhYhnqd8xq/tUYcJ0aiiTrfE+Hbf5EZmy2NcIL3q6rJqo9pNjcsDDN8m
+	I9NYJJNZDb0YIb+jLKc1AFGbR9XGwXgMHMnea0rQuDdGX4pVZzlmZIICfq9uFq57skNX1FpVt+j
+	gTBpCqjYrixmQxNYpPtMcp2HtlOQ38nW+uaxxJ3RypsthKAgVD6xt8tk77YMAxwTftq3SmHvNZ0
+	k8jmM+krTkgXm
+X-Received: by 2002:a05:6122:20a3:b0:5c9:c60e:3a49 with SMTP id
+ 71dfb90a1353d-5c9c60e3de9mr7289121e0c.21.1790091748358; Tue, 22 Sep 2026
+ 08:42:28 -0700 (PDT)
+MIME-Version: 1.0
+References: <tencent_C13AA57E033F7C26E179B440699DA15FDA05@qq.com>
+In-Reply-To: <tencent_C13AA57E033F7C26E179B440699DA15FDA05@qq.com>
+From: frank l <frankluise5220@gmail.com>
+Date: Tue, 22 Sep 2026 23:42:16 +0800
+X-Gm-Features: AcwNN1XRaxQwFG_tcOGgMQyX8uheoUWBTSUeBOsGdJOe5LPROMv8HP4MUrQ0uqk
+Message-ID: <CAP9MNjCb-nKT0XzJ1jvN5vvdBVb=66ZuWP2FBF54sba27VS-=w@mail.gmail.com>
+Subject: =?UTF-8?B?RndkOiBbTU1IIEJ1Z10g5omL5py655m75b2Vd2VidWnnlYzpnaLmlLblhaXkuLow?=
+To: mmh@floatingice.win
+Content-Type: multipart/alternative; boundary="000000000000c6bfd4065c143661"
+
+--000000000000c6bfd4065c143661
+Content-Type: text/plain; charset="UTF-8"
+Content-Transfer-Encoding: base64
+
+LS0tLS0tLS0tLSBGb3J3YXJkZWQgbWVzc2FnZSAtLS0tLS0tLS0NCuWPkeS7tuS6uu+8miA8c2Vk
+aWxAcXEuY29tPg0KRGF0ZTogMjAyNuW5tDnmnIgyMuaXpeWRqOS6jCAyMjozOA0KU3ViamVjdDog
+W01NSCBCdWddIOaJi+acuueZu+W9lXdlYnVp55WM6Z2i5pS25YWl5Li6MA0KVG86IDxmcmFua2x1
+aXNlNTIyMEBnbWFpbC5jb20+DQoNCg0KKlVzZXI6KiBhZG1pbiAoaWQ6IGNtdHgyMGg0OTAwYnBt
+Z2prb29lZnF1bzgpDQoNCipDb250YWN0Oiogc2VkaWxAcXEuY29tDQoNCipUeXBlOiogQnVnDQoN
+CipBcHAgdmVyc2lvbjoqIDAuMS42NA0KDQrjgJDlpI3njrDmraXpqqTjgJENCjEuIOaJi+acuueZ
+u+W9lXdlYnVp55WM6Z2i5pS25YWl5Li6MA0KMi4g55u05o6l5omT5byA5bCx5Y+v5Lul55yL5Yiw
+77yM5pSv5Ye657uf6K6h5q2j5bi477yM5pS25YWl57uf6K6h5Li6MC4NCuOAkOacn+acm+e7k+ae
+nOOAkQ0KDQrjgJDlrp7pmYXnu5PmnpzjgJENCg0KLS0tLSBFbnZpcm9ubWVudCAtLS0tDQpVUkw6
+IGh0dHA6Ly8xOTIuMTY4LjExLjg6Nzc3Ny9zZXR0aW5ncy9mZWVkYmFjaw0KVUE6IE1vemlsbGEv
+NS4wIChXaW5kb3dzIE5UIDEwLjA7IFdpbjY0OyB4NjQpIEFwcGxlV2ViS2l0LzUzNy4zNg0KKEtI
+VE1MLCBsaWtlIEdlY2tvKSBDaHJvbWUvMTUzLjAuMC4wIFNhZmFyaS81MzcuMzYNCkxhbmd1YWdl
+OiB6aC1DTg0KVmlld3BvcnQ6IDIxMzR4MTE5OQ0KVGltZXpvbmU6IEFzaWEvU2hhbmdoYWkNCi0t
+LS0gUmVjZW50IGxvZ3M6IG5vbmUgLS0tLQ0K
+--000000000000c6bfd4065c143661
+Content-Type: text/html; charset="UTF-8"
+Content-Transfer-Encoding: quoted-printable
+
+<div dir=3D"ltr"><br><br><div class=3D"gmail_quote gmail_quote_container"><=
+div dir=3D"ltr" class=3D"gmail_attr">---------- Forwarded message ---------=
+<br>=E5=8F=91=E4=BB=B6=E4=BA=BA=EF=BC=9A <span dir=3D"auto">&lt;<a href=3D"=
+mailto:sedil@qq.com">sedil@qq.com</a>&gt;</span><br>Date: 2026=E5=B9=B49=E6=
+=9C=8822=E6=97=A5=E5=91=A8=E4=BA=8C 22:38<br>Subject: [MMH Bug] =E6=89=8B=
+=E6=9C=BA=E7=99=BB=E5=BD=95webui=E7=95=8C=E9=9D=A2=E6=94=B6=E5=85=A5=E4=B8=
+=BA0<br>To:  &lt;<a href=3D"mailto:frankluise5220@gmail.com">frankluise5220=
+@gmail.com</a>&gt;<br></div><br><br><p><strong>User:</strong> admin (id: cm=
+tx20h4900bpmgjkooefquo8)</p><p><strong>Contact:</strong> <a href=3D"mailto:=
+sedil@qq.com" target=3D"_blank">sedil@qq.com</a></p><p><strong>Type:</stron=
+g> Bug</p><p><strong>App version:</strong> 0.1.64</p><p>=E3=80=90=E5=A4=8D=
+=E7=8E=B0=E6=AD=A5=E9=AA=A4=E3=80=91<br>1. =E6=89=8B=E6=9C=BA=E7=99=BB=E5=
+=BD=95webui=E7=95=8C=E9=9D=A2=E6=94=B6=E5=85=A5=E4=B8=BA0<br>2. =E7=9B=B4=
+=E6=8E=A5=E6=89=93=E5=BC=80=E5=B0=B1=E5=8F=AF=E4=BB=A5=E7=9C=8B=E5=88=B0=EF=
+=BC=8C=E6=94=AF=E5=87=BA=E7=BB=9F=E8=AE=A1=E6=AD=A3=E5=B8=B8=EF=BC=8C=E6=94=
+=B6=E5=85=A5=E7=BB=9F=E8=AE=A1=E4=B8=BA0.<br>=E3=80=90=E6=9C=9F=E6=9C=9B=E7=
+=BB=93=E6=9E=9C=E3=80=91<br><br>=E3=80=90=E5=AE=9E=E9=99=85=E7=BB=93=E6=9E=
+=9C=E3=80=91</p><pre style=3D"white-space:pre-wrap;background:#f5f7fa;paddi=
+ng:8px;border-radius:6px;font-size:12px">---- Environment ----
+URL: <a href=3D"http://192.168.11.8:7777/settings/feedback" target=3D"_blan=
+k">http://192.168.11.8:7777/settings/feedback</a>
+UA: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, li=
+ke Gecko) Chrome/<a href=3D"http://153.0.0.0" target=3D"_blank">153.0.0.0</=
+a> Safari/537.36
+Language: zh-CN
+Viewport: 2134x1199
+Timezone: Asia/Shanghai
+---- Recent logs: none ----</pre></div></div>
+
+--000000000000c6bfd4065c143661--

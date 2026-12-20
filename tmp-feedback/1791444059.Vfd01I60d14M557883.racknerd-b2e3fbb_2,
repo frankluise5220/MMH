@@ -1,0 +1,100 @@
+Return-Path: <sedil@qq.com>
+X-Original-To: mmh@floatingice.win
+Delivered-To: mmh@floatingice.win
+Received: from xmbghk7.mail.qq.com (xmbghk7.mail.qq.com [43.163.128.52])
+	by mx.floatingice.win (Postfix) with ESMTPS id CFD4560D13
+	for <mmh@floatingice.win>; Thu,  8 Oct 2026 03:20:58 -0400 (EDT)
+Authentication-Results: mx.floatingice.win;
+	dkim=pass (1024-bit key, unprotected) header.d=qq.com header.i=@qq.com header.a=rsa-sha256 header.s=s201512 header.b=MWlv2gVv
+DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed; d=qq.com; s=s201512;
+	t=1791444057; bh=X8TM0ryYwePaWeg4eH6nv+CcACu32ahXdadY4+4wkQs=;
+	h=From:To:Reply-To:Subject:Date;
+	b=MWlv2gVvGt9zNJLV7GUnEyUPw7DBvRni8FneysvKfinqb8Sypgr69PnAEBYKiJe3Q
+	 maPt9IEpdscZb9S2uNnXRCltvuUGDkB+E+F4HFIbZlLyRka6zmqmR24D53orhNebr0
+	 4FgbJf/hYIF1tKufIOE8Z4ey96SEzfrx379sP0+w=
+Received: from [127.0.0.1] ([116.149.207.229])
+	by newxmesmtplogicsvrszc56-0.qq.com (NewEsmtp) with SMTP
+	id 536A0C32; Thu, 08 Oct 2026 15:20:54 +0800
+X-QQ-mid: xmsmtpt1791444054tdwa3xvvh
+Message-ID: <tencent_0B81F6FA40BF93356C3D097EF18CD9F36A06@qq.com>
+X-QQ-XMAILINFO: NVJ0hJNx7N5SnNg8StnA5ul1sQnz49nk463aniS114qantRnzCyPVwfROPoJjA
+	 5Ikyn0z8wnMi9DqiSGu5yPySvPdbWXdoZ1ZG/21yQB6nGlS7J9Vw0Uk23U8KbN5OFKp6gkcLFE7V
+	 8/p62NhcABMs5WNkj1egji2HqjASgflqeXs7+N9GrKtIH4EzB39J+Db4aUEU2nzoN41oqVMspIHc
+	 F0ECvd9zmrlFzzeyH7I2iSpqUtybvL/+kSIT8HlbAV5/u8sTvnb7s9220FUh2Zh60SWvLcwTdVko
+	 G0sFxfqE8fkNpCwtJq2n2242yQFNu1RX6T9qKBQiJdZoh60/2nYiM1A9BM53MrMW3mFDQpZbQb7k
+	 QahkctdyV2DCNWBS7Au61otT9EqelcffiIw5vqbLEknaFpKmuP+BeT5NpRqx1ddKALiwQjJ49/8h
+	 KZk2FY469Ut6q4517I6QhQLRKW4zDdfPO2PNnRnzbjyPyHqpYwdZJn9BtRQ2x3wqPJ1E2Pi2IK2/
+	 X6TiltwzywoKCZQMitUX7G5Xg2aa+4KmnZ1isxhH1AyO+NUIii/6nC/tiTCyhqdgzawW80AFKn1x
+	 gCeMzjFsjEMtMbc8nEC0PAnnhu6Rf5SyetlpAi1pJrMUhI9VHm6geqfnaQvF8mSkg3Ie7RpMd2FW
+	 xEVhTaK4dvfL1eO00bq2z7xzd3CYE6Xrbd3GiQSJrJdSMGzgMxoWOY88XWw7NU2dmKpc6GzkqPT1
+	 V08Nm2ZsUtaYdFnLOeSpsJ4Osu8zZYDltuxK4+DnSQWO/CYh5/e506sV2Ou2cNb8qlgKU8PJ7HaL
+	 Ve5+pJJK7RxhRI9kq+ltiYVMH/6C6jR9zflxHLhlAqlIwwK7JeUlQ/zTtGyYCHMISZ6qpApTtlIe
+	 vwS/NcIfNoh6xk4Yp2zhgy7DaG38ndJVo5nKSkLXOQ2bV1e/e1XjbM7yLyiDOvK+9pHX3QsfAaB+
+	 M3HgRyLeLRWTWmlMEBr2syFvAS5Pkpj8+fr/DZJ5hwjJJZql0PV//ycg9ddnjST6x0HUm0XvEIfd
+	 J2RaxmZL8I89XXYc8fHk0ms3FOO4dPb2DKFH8AZGEiTy8sz6u1JjqYUsWAtvZyoWpEua0BbA==
+X-QQ-XMRINFO: MPJ6Tf5t3I/ylTmHUqvI8+Wpn+Gzalws3A==
+From: sedil@qq.com
+To: frankluise5220@gmail.com, mmh@floatingice.win
+Reply-To: 1341815@qq.com
+Subject: =?UTF-8?Q?=5BMMH_Bug=5D_=E2=80=9Capp/mmh=E2=80=9D?=
+ =?UTF-8?Q?=E5=87=BA=E7=8E=B0=E4=BA=862=E6=AC=A1?=
+ =?UTF-8?Q?=EF=BC=8C=E6=8A=A5404=E9=94=99=E8=AF=AF?=
+X-OQ-MSGID: <3ad0f574-d932-ceac-fdb8-d8763cd301ff@qq.com>
+Date: Thu, 08 Oct 2026 07:20:54 +0000
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="--_NmP-e772ac30505e1ef0-Part_1"
+
+----_NmP-e772ac30505e1ef0-Part_1
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+User: admin (id: cmtx20h4900bpmgjkooefquo8)
+Contact: 1341815@qq.com
+Type: Bug
+App version: 0.1.70
+=E3=80=90=E5=A4=8D=E7=8E=B0=E6=AD=A5=
+=E9=AA=A4=E3=80=91
+1. =E5=88=86=E5=88=AB=E5=9C=A8=E2=80=9C=E5=85=A8=E9=83=A8=E6=94=B6=
+=E6=94=AF=E8=AE=B0=E5=BD=95=E2=80=9D
+2. =E7=82=B9=E5=87=BB=E8=B4=A6=E6=88=B7=E9=93=BE=E6=8E=A5=E6=97=B6
+=E3=80=90=E6=9C=9F=E6=9C=9B=E7=BB=93=E6=9E=9C=E3=80=91
+
+=E3=80=90=E5=AE=9E=E9=99=85=E7=BB=93=E6=9E=9C=E3=80=91
+---- Client logs ----
+---- Environment ----
+URL: http://192.168.11.8:5666/app/mmh/settings/feedback
+UA: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, =
+like Gecko) Chrome/154.0.0.0 Safari/537.36
+Language: zh-CN
+Viewport: 2560x1305
+Timezone: Asia/Shanghai
+---- Recent logs: none ----
+----_NmP-e772ac30505e1ef0-Part_1
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<p><strong>User:</strong> admin (id: cmtx20h4900bpmgjkooefquo8)</p><p><stro=
+ng>Contact:</strong> 1341815@qq.com</p><p><strong>Type:</strong> =
+Bug</p><p><strong>App version:</strong> 0.1.70</p><p>=E3=80=90=E5=A4=8D=
+=E7=8E=B0=E6=AD=A5=E9=AA=A4=E3=80=91
+<br>1. =E5=88=86=E5=88=AB=E5=9C=A8=
+=E2=80=9C=E5=85=A8=E9=83=A8=E6=94=B6=E6=94=AF=E8=AE=B0=E5=BD=95=E2=80=9D
+<b=
+r>2. =E7=82=B9=E5=87=BB=E8=B4=A6=E6=88=B7=E9=93=BE=E6=8E=A5=E6=97=B6
+<br>=
+=E3=80=90=E6=9C=9F=E6=9C=9B=E7=BB=93=E6=9E=9C=E3=80=91
+<br>
+<br>=E3=80=90=
+=E5=AE=9E=E9=99=85=E7=BB=93=E6=9E=9C=E3=80=91</p><pre =
+style=3D"white-space:pre-wrap;background:#f5f7fa;padding:8px;border-radius:=
+6px;font-size:12px;">---- Environment ----
+URL: http://192.168.11.8:5666/app/mmh/settings/feedback
+UA: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, =
+like Gecko) Chrome/154.0.0.0 Safari/537.36
+Language: zh-CN
+Viewport: 2560x1305
+Timezone: Asia/Shanghai
+---- Recent logs: none ----</pre>
+----_NmP-e772ac30505e1ef0-Part_1--
+

@@ -1,0 +1,1 @@
+JSON.stringify(Array.from(document.querySelectorAll("tr.zA")).map(r=>[Array.from(r.querySelectorAll("td")).map(x=>x.innerText.split("\n").join(" ").trim()).join(" | "),Array.from(r.querySelectorAll("span[email]")).map(s=>s.getAttribute("email")).join(",")]))

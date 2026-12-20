@@ -1,0 +1,89 @@
+Return-Path: <fu_b@qq.com>
+X-Original-To: mmh@floatingice.win
+Delivered-To: mmh@floatingice.win
+Received: from out162-62-57-49.mail.qq.com (out162-62-57-49.mail.qq.com [162.62.57.49])
+	by mx.floatingice.win (Postfix) with ESMTPS id A21AD60CDE
+	for <mmh@floatingice.win>; Sat, 26 Sep 2026 05:38:51 -0400 (EDT)
+Authentication-Results: mx.floatingice.win;
+	dkim=pass (1024-bit key, unprotected) header.d=qq.com header.i=@qq.com header.a=rsa-sha256 header.s=s201512 header.b=h/H2wVAd
+DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed; d=qq.com; s=s201512;
+	t=1790415527; bh=zO5qR6I1v12T63Jol4yB+xLmJBF3PDdI2L8QbY3gkqU=;
+	h=From:To:Subject:Date;
+	b=h/H2wVAdPZnNSBFOzcfqI1GYRQs4y2hSH7jbrPzeAzI2slIdRUuJocErmxhHg4htB
+	 sahVfV2S6yMAKBZeaWOVW5f3AGNw48S0y90ZBe9ToCKX49hqZbnoSAsKZ7PCvAx0ZH
+	 s+vetGUlq2VSp8sdsPesKsPwt1LyQCw3h8ITeRE0=
+Received: from [127.0.0.1] ([121.233.148.8])
+	by newxmesmtplogicsvrszc43-0.qq.com (NewEsmtp) with SMTP
+	id 9AE3B865; Sat, 26 Sep 2026 17:38:46 +0800
+X-QQ-mid: xmsmtpt1790415526tjjaiujqa
+Message-ID: <tencent_050AA37DF2F6CB34B9A34F9260AE61DCFA09@qq.com>
+X-QQ-XMAILINFO: OAzfp65MIvpEBpwkfju5tCjjKsfXKYJRcsD0UBLdFRzikysJtanIZrVM/btqNj
+	 2fb1+TtxyngdzIJN2hgLpN42n/v+mAjBZr+AM85KhQBFqrniYSaR1BcG+dK5qHMyWVvyZui041Ew
+	 FA9b34BPBMUaVgipVSFGFiw1qP95qydELhAUkS6bxMuyphRzEKrWefQY7TyEf7OX9cPJqp/sidrT
+	 2P2340kkVGnFib6G5ZzI37iH7mbgAK82qZ/ZvvZCZMC+wtCwu+a0sVW/F/T+S3xVh+5Qf94Xx272
+	 A/XRpY+vZZVMVvHdxr94/RmZXWMTxAtfa/aUDBtCfFoEI5XUvbCL+glL8TzIzX7R2WSoMEuKaIHN
+	 1mzwhtwF0A4NoLrNwKSRFw2xD2B0nI+duToF6+ezMZY5hd7HGUMykvNGyY9V4P1JXavvnb8qXuZu
+	 bZpZGX7EGvC0/HqbF6ypdIs9j+ZeU0BhfV1Wm0P0wjm5pkr6m2Y6laFzwnU/l3zjnmy+Gr3/a4d7
+	 h/I9PEIYtaa+UfIhtjL5FnjGPNX0vqsEb0tqw8nAqkptI6+PnA+fkWA4fu7NtaHusplTP8pGpWmk
+	 j7BRxNb1e4xpbwdknz2dySdsbeI7Ldu6A/5vIuZn8tKCcuh5VuhQQVa8y9kaaVtdn6Q2WLaCX5XK
+	 r4PxJ7yK8Zm1EEXwwGo/Jj11FFoV6bFXG74FzcFpogNka3Lg8G4lnnhbkcY+HZ/3b11iGeA4voNp
+	 fkTTjigiz4GNMQCwKUl8IqW7R/+p52M6BxCd5EUb8F8oRD3zPyddwBOHmFGulMb0oVPy7+DDfxxV
+	 7fbt1yerGsziKhP++uvs5GS07S+rncC8MpR5BjCB+yi7xayVsxOpqwgizmNx+YsvpM3ccPr81OrE
+	 csnGwIRfiXxwzPHUPoFEaJH0yR836ZG2SfLBPzYUaiCoh1fNjDY7HPCKUyuWCNNCHFnHQgxiHHlD
+	 /Gr3MyEq7PQWDkd5gQH/NHaOWYdXiPSaE2CAd6InAl+P5Dd2LpOh6n9GXDRhZLXlMuBrIi5Ph1Uk
+	 q6MDsuid2Wu0OkEJdQlH8g29u1k7RXpZgM3ufA3A==
+X-QQ-XMRINFO: NS+P29fieYNwqS3WCnRCOn9D1NpZuCnCRA==
+From: fu_b@qq.com
+To: frankluise5220@gmail.com, mmh@floatingice.win
+Subject: [MMH Feedback] test232
+X-OQ-MSGID: <f014633b-d8bc-4003-045d-e87cb5bc3cfc@qq.com>
+Date: Sat, 26 Sep 2026 09:38:45 +0000
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="--_NmP-5b88691a0f91f787-Part_1"
+
+----_NmP-5b88691a0f91f787-Part_1
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+User: admin (id: cmpwgtfcd00484kuu1pybt2r2)
+Type: Suggestion
+App version: 0.1.65
+test2223
+---- Client logs ----
+---- Environment ----
+URL: http://192.168.2.199:7777/settings/feedback
+UA: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, =
+like Gecko) Chrome/153.0.0.0 Safari/537.36 Edg/153.0.0.0
+Language: zh-CN
+Viewport: 1272x858
+Timezone: Asia/Shanghai
+---- Recent logs (1) ----
+[17:37:27] [WARN] Image with src "/branding/mmh-logo-pageflip.square.png" =
+was detected as the Largest Contentful Paint (LCP). Please add the =
+`loading=3D"eager"` property if this image is above the fold.
+Read more: https://nextjs.org/docs/app/api-reference/components/image#loadi=
+ng
+----_NmP-5b88691a0f91f787-Part_1
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<p><strong>User:</strong> admin (id: cmpwgtfcd00484kuu1pybt2r2)</p><p><stro=
+ng>Type:</strong> Suggestion</p><p><strong>App version:</strong> 0.1.=
+65</p><p>test2223</p><pre style=3D"white-space:pre-wrap;background:#f5f7fa;=
+padding:8px;border-radius:6px;font-size:12px;">---- Environment ----
+URL: http://192.168.2.199:7777/settings/feedback
+UA: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, =
+like Gecko) Chrome/153.0.0.0 Safari/537.36 Edg/153.0.0.0
+Language: zh-CN
+Viewport: 1272x858
+Timezone: Asia/Shanghai
+---- Recent logs (1) ----
+[17:37:27] [WARN] Image with src &quot;/branding/mmh-logo-pageflip.square.=
+png&quot; was detected as the Largest Contentful Paint (LCP). Please add =
+the `loading=3D&quot;eager&quot;` property if this image is above the fold.=
+
+Read more: https://nextjs.org/docs/app/api-reference/components/image#loadi=
+ng</pre>
+----_NmP-5b88691a0f91f787-Part_1--
+

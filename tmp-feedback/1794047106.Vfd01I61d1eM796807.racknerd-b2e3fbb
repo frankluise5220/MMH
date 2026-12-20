@@ -1,0 +1,29 @@
+Return-Path: <fnstore@floatingice.win>
+X-Original-To: mmh@floatingice.win
+Delivered-To: mmh@floatingice.win
+Received: by mx.floatingice.win (Postfix, from userid 0)
+	id ABE9C64D8A; Sat,  7 Nov 2026 05:25:06 -0500 (EST)
+DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/simple; d=floatingice.win;
+	s=default; t=1794047106;
+	bh=omwCQF+vPtLq9pqot9wmrDL47dDBzAqEk2MmgymDtCM=;
+	h=From:To:Subject:Date;
+	b=clsQSGK9gtErqQeYu64yS5b9onIJiahfek7opQCL4Z5zv92FxJlM+Mb82Eb9YmbF+
+	 +pCFCdI4/ABIyWL+S8kEjvpxwR+BoSJh3g0mx/5cMUvGWarws1cDzQ3tj5s6in2txm
+	 8zla0fAeB5wxCDszZ4KxPy6S3KtaZ+KCd4DRBWksj24PpJOeAjD4bnLBk2g+CTmQ/S
+	 FK7knMu5YGttmOL6RbGMVlXoI8jgAC7oMgGfp8gbfkejWA31PFPHzxUQ75qJKs/5wO
+	 SSHSOIogLh8/Fy85NFVcuwyYov1dCDO42kLsaHnQMvz6udLLR5dDi1TfjsdVS7V4d1
+	 akPrxqZ9it9Aw==
+From: fnstore@floatingice.win
+To: 435675554@qq.com
+Subject: [fnstore] aistream-v1.5.39 成功
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+Message-Id: <20261107102506.ABE9C64D8A@mx.floatingice.win>
+Date: Sat,  7 Nov 2026 05:25:06 -0500 (EST)
+
+邮件：aistream-v1.5.39
+发件人：路人李 <435675554@qq.com>
+状态：done
+线上版本：1.5.39
+
+发布 1.5.39 → 成功

@@ -1,0 +1,88 @@
+Return-Path: <>
+X-Original-To: mmh@floatingice.win
+Delivered-To: mmh@floatingice.win
+Received: by mx.floatingice.win (Postfix)
+	id 7BE3062DAC; Thu,  1 Oct 2026 12:31:51 -0400 (EDT)
+Date: Thu,  1 Oct 2026 12:31:51 -0400 (EDT)
+From: MAILER-DAEMON@mx.floatingice.win (Mail Delivery System)
+Subject: Undelivered Mail Returned to Sender
+To: mmh@floatingice.win
+Auto-Submitted: auto-replied
+MIME-Version: 1.0
+Content-Type: multipart/report; report-type=delivery-status;
+	boundary="52E1F60CF7.1790872311/mx.floatingice.win"
+Content-Transfer-Encoding: 8bit
+Message-Id: <20261001163151.7BE3062DAC@mx.floatingice.win>
+
+This is a MIME-encapsulated message.
+
+--52E1F60CF7.1790872311/mx.floatingice.win
+Content-Description: Notification
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+This is the mail system at host mx.floatingice.win.
+
+I'm sorry to have to inform you that your message could not
+be delivered to one or more recipients. It's attached below.
+
+For further assistance, please send mail to postmaster.
+
+If you do so, please include this problem report. You can
+delete your own text from the attached returned message.
+
+                   The mail system
+
+<test@example.com>: Domain example.com does not accept mail (nullMX)
+
+--52E1F60CF7.1790872311/mx.floatingice.win
+Content-Description: Delivery report
+Content-Type: message/delivery-status
+
+Reporting-MTA: dns; mx.floatingice.win
+X-Postfix-Queue-ID: 52E1F60CF7
+X-Postfix-Sender: rfc822; mmh@floatingice.win
+Arrival-Date: Thu,  1 Oct 2026 12:31:51 -0400 (EDT)
+
+Final-Recipient: rfc822; test@example.com
+Original-Recipient: rfc822;test@example.com
+Action: failed
+Status: 5.1.0
+Diagnostic-Code: X-Postfix; Domain example.com does not accept mail (nullMX)
+
+--52E1F60CF7.1790872311/mx.floatingice.win
+Content-Description: Undelivered Message
+Content-Type: message/rfc822
+Content-Transfer-Encoding: 8bit
+
+Return-Path: <mmh@floatingice.win>
+Received: from [107.175.62.109] (localhost [127.0.0.1])
+	by mx.floatingice.win (Postfix) with ESMTP id 52E1F60CF7
+	for <test@example.com>; Thu,  1 Oct 2026 12:31:51 -0400 (EDT)
+DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/simple; d=floatingice.win;
+	s=default; t=1790872311;
+	bh=E5+ZwfHyrb1vJgZ38Uy0JhtvY5hkLUh/ljUgdt/TTQ8=;
+	h=From:To:Subject:Date;
+	b=sHJgfMXa4NPBBhN2K9WtiQJ8WZBzz78p16MTLeyaY+64XB4TpI77qasEATqdQXW6Z
+	 rPn8Phm+Fs3qwr/NCrWKwv15+3wpxvbGE8nKmwDjeygXFtkH3rO4LwT67jQKAX4jgY
+	 YF0YuSTvemHrld+9W9RGEGaHJwiITBA0QuJR2Ky6qoaVuF14z3AA852CmT25g2W0+o
+	 seJfgEJ5S/BwZb8TFsZ5uD6wRkgYtePStBAsXG7LS4u7xXoeLG4InJgMi+0INyjz2w
+	 S6zgS4MVUBYrvb1xPgl5XL5WeW9S6l7RpLcQnbgrCpDYKISbHpbX+AiixyjrjONOLc
+	 4HZkUI01njCLA==
+From: MMH <mmh@floatingice.win>
+To: test@example.com
+Subject: MMH account registration verification code
+Date: Fri, 02 Oct 2026 00:31:51 +0800
+Message-ID: <179087231124.1.17938794531387249454@floatingice.win>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+You are registering an MMH account (email: test@example.com).
+
+Verification code: 123456
+Valid for 15 minutes.
+
+If you did not request this, please ignore this email.
+
+--52E1F60CF7.1790872311/mx.floatingice.win--

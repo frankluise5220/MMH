@@ -1,0 +1,150 @@
+[
+  {
+    "conversationId": "2ad2161b0c4141888cfba2812f31f4ae",
+    "cwd": "c:/Users/jsbyf/AppData/Local/Temp/486a593d-7d70-4267-abf6-ed0a864a6d8f_workbudy-ds-破甲.zip.d8f",
+    "userId": "44d1498f-ad3a-4973-9f71-c99a3523b210",
+    "title": "准备发布0.1.89 draft",
+    "status": "Working",
+    "createdAt": 1795407233042,
+    "updatedAt": 1795437806679,
+    "revision": 7440,
+    "updatedBy": "ide"
+  },
+  {
+    "conversationId": "059b8eff91374387bf4277648b2adc45",
+    "cwd": "c:/Users/jsbyf/AppData/Local/Temp/486a593d-7d70-4267-abf6-ed0a864a6d8f_workbudy-ds-破甲.zip.d8f",
+    "userId": "44d1498f-ad3a-4973-9f71-c99a3523b210",
+    "title": "信用卡附属卡表单简化改造",
+    "status": "Completed",
+    "createdAt": 1795434069236,
+    "updatedAt": 1795434859729,
+    "revision": 7410,
+    "updatedBy": "ide"
+  },
+  {
+    "conversationId": "d8e948b0340f444181291c0c25cf3d4b",
+    "cwd": "c:/Users/jsbyf/AppData/Local/Temp/486a593d-7d70-4267-abf6-ed0a864a6d8f_workbudy-ds-破甲.zip.d8f",
+    "userId": "44d1498f-ad3a-4973-9f71-c99a3523b210",
+    "title": "QQ邮箱交行账单下载汇总",
+    "status": "Completed",
+    "createdAt": 1795343706218,
+    "updatedAt": 1795415262788
+  },
+  {
+    "conversationId": "25036057aebe4a0b897a52ca2cfa9a61",
+    "cwd": "c:/Users/jsbyf/AppData/Local/Temp/486a593d-7d70-4267-abf6-ed0a864a6d8f_workbudy-ds-破甲.zip.d8f",
+    "userId": "44d1498f-ad3a-4973-9f71-c99a3523b210",
+    "title": "检查mmh邮箱最新bug反馈",
+    "status": "Completed",
+    "createdAt": 1795346524598,
+    "updatedAt": 1795407009510
+  },
+  {
+    "conversationId": "ecad67b6c592468fb8218bf20c519be4",
+    "cwd": "c:/Users/jsbyf/AppData/Local/Temp/486a593d-7d70-4267-abf6-ed0a864a6d8f_workbudy-ds-破甲.zip.d8f",
+    "userId": "44d1498f-ad3a-4973-9f71-c99a3523b210",
+    "title": "新增附属卡字段与账单模式",
+    "status": "Completed",
+    "createdAt": 1795343459164,
+    "updatedAt": 1795354394421
+  },
+  {
+    "conversationId": "db751d42544a43d18a0fa7c175ccc4a6",
+    "cwd": "c:/Users/jsbyf/AppData/Local/Temp/486a593d-7d70-4267-abf6-ed0a864a6d8f_workbudy-ds-破甲.zip.d8f",
+    "userId": "44d1498f-ad3a-4973-9f71-c99a3523b210",
+    "title": ".mh8下放了一个中石化的账单，帮我做一个导入专用模板，用于匹配加油卡电子钱包的，",
+    "status": "Completed",
+    "createdAt": 1795313667166,
+    "updatedAt": 1795317718366
+  },
+  {
+    "conversationId": "80110f8b5da44827b63923eaaa623ec4",
+    "cwd": "c:/Users/jsbyf/AppData/Local/Temp/486a593d-7d70-4267-abf6-ed0a864a6d8f_workbudy-ds-破甲.zip.d8f",
+    "userId": "44d1498f-ad3a-4973-9f71-c99a3523b210",
+    "title": "Gmail POP3 端口配置错误",
+    "status": "Completed",
+    "createdAt": 1795313426501,
+    "updatedAt": 1795313799985
+  },
+  {
+    "conversationId": "dacbf7238d44405bb42d525d5eb92ffd",
+    "cwd": "c:/Users/jsbyf/AppData/Local/Temp/486a593d-7d70-4267-abf6-ed0a864a6d8f_workbudy-ds-破甲.zip.d8f",
+    "userId": "44d1498f-ad3a-4973-9f71-c99a3523b210",
+    "title": "合并账户导入匹配首个账户",
+    "status": "Completed",
+    "createdAt": 1795310737082,
+    "updatedAt": 1795313474573
+  },
+  {
+    "conversationId": "d0c4ddd80ada4f52913253a1e5b22740",
+    "cwd": "c:/Users/jsbyf/AppData/Local/Temp/486a593d-7d70-4267-abf6-ed0a864a6d8f_workbudy-ds-破甲.zip.d8f",
+    "userId": "44d1498f-ad3a-4973-9f71-c99a3523b210",
+    "title": "基金收益计息基数与余额不符",
+    "status": "Completed",
+    "createdAt": 1795243265965,
+    "updatedAt": 1795278022971
+  },
+  {
+    "conversationId": "80f4db3989b04dbc90de0b351691ce44",
+    "cwd": "c:/Users/jsbyf/AppData/Local/Temp/486a593d-7d70-4267-abf6-ed0a864a6d8f_workbudy-ds-破甲.zip.d8f",
+    "userId": "44d1498f-ad3a-4973-9f71-c99a3523b210",
+    "title": "排查浦发9726明细显示错误",
+    "status": "Completed",
+    "createdAt": 1795246567939,
+    "updatedAt": 1795275849136
+  },
+  {
+    "conversationId": "db137c839c1b4a5eb619e56b0ba54933",
+    "cwd": "c:/Users/jsbyf/AppData/Local/Temp/486a593d-7d70-4267-abf6-ed0a864a6d8f_workbudy-ds-破甲.zip.d8f",
+    "userId": "44d1498f-ad3a-4973-9f71-c99a3523b210",
+    "title": "chaimi-ledger 账单导入亮点分析",
+    "status": "Completed",
+    "createdAt": 1795269146204,
+    "updatedAt": 1795275337113
+  },
+  {
+    "conversationId": "2424624be7d94794af0f9556852158d7",
+    "cwd": "c:/Users/jsbyf/AppData/Local/Temp/486a593d-7d70-4267-abf6-ed0a864a6d8f_workbudy-ds-破甲.zip.d8f",
+    "userId": "44d1498f-ad3a-4973-9f71-c99a3523b210",
+    "title": "用户拉取失败是网络问题吗",
+    "status": "Completed",
+    "createdAt": 1795271630419,
+    "updatedAt": 1795275313642
+  },
+  {
+    "conversationId": "1d0a3aee14c34b6eb2e22cf9122856ec",
+    "cwd": "c:/Users/jsbyf/AppData/Local/Temp/486a593d-7d70-4267-abf6-ed0a864a6d8f_workbudy-ds-破甲.zip.d8f",
+    "userId": "44d1498f-ad3a-4973-9f71-c99a3523b210",
+    "title": "支出编辑分期开关修复",
+    "status": "Completed",
+    "createdAt": 1795249932801,
+    "updatedAt": 1795255697029
+  },
+  {
+    "conversationId": "f0072c72a9fb4fb4957c811f0b401efa",
+    "cwd": "c:/Users/jsbyf/AppData/Local/Temp/486a593d-7d70-4267-abf6-ed0a864a6d8f_workbudy-ds-破甲.zip.d8f",
+    "userId": "44d1498f-ad3a-4973-9f71-c99a3523b210",
+    "title": "侧边栏合并账单信用卡显示开关",
+    "status": "Completed",
+    "createdAt": 1795253329177,
+    "updatedAt": 1795255451160
+  },
+  {
+    "conversationId": "cc7a8b7fc6664b05b63bb9f2fe5c01f8",
+    "cwd": "c:/Users/jsbyf/AppData/Local/Temp/486a593d-7d70-4267-abf6-ed0a864a6d8f_workbudy-ds-破甲.zip.d8f",
+    "userId": "44d1498f-ad3a-4973-9f71-c99a3523b210",
+    "title": "在标签页上增加X，用来在编辑窗口删除标签",
+    "status": "Completed",
+    "createdAt": 1795243871536,
+    "updatedAt": 1795255412056
+  },
+  {
+    "conversationId": "2d5ac4c2dd0e44c5929bb09c97dec4c2",
+    "cwd": "c:/Users/jsbyf/AppData/Local/Temp/486a593d-7d70-4267-abf6-ed0a864a6d8f_workbudy-ds-破甲.zip.d8f",
+    "userId": "44d1498f-ad3a-4973-9f71-c99a3523b210",
+    "title": "账单明细页加载5秒正常吗",
+    "status": "Completed",
+    "createdAt": 1795248248021,
+    "updatedAt": 1795248663168
+  }
+]

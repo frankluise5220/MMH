@@ -1,0 +1,6 @@
+### Result
+"发件人 ~ 不限时间 ~ 包含附件 ~ 收件人 ~ 未读邮件 ~ 高级搜索 ~   ~ 按新近度从高到低显示"
+### Ran Playwright code
+```js
+await page.evaluate('() => ((()=>{const m=document.querySelector(\'div[role=main]\');const t=(m?m.innerText:\'\').split(\'\\n\').slice(0,8).join(\' ~ \');return t})())');
+```
