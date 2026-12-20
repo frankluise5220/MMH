@@ -40,6 +40,9 @@ ARG BUCKET_COUNT=96
 WORKDIR /app
 ENV DATABASE_URL=postgresql://build:build@127.0.0.1:5432/build?schema=public
 ENV NEXT_TELEMETRY_DISABLED=1
+# next build 的 TypeScript 检查已超过 Node 默认约 2GB 堆上限（0.2.06 实测 OOM），
+# 只在构建阶段抬高堆上限；最终运行镜像不继承这个环境变量。
+ENV NODE_OPTIONS="--max-old-space-size=4096"
 # Base-path contract: this image serves MMH from the ORIGIN ROOT. Only the fnOS
 # gateway package carries a prefix (/app/mmh, see scripts/build-fnos-app.cjs).
 ENV MMH_BASE_PATH=""
