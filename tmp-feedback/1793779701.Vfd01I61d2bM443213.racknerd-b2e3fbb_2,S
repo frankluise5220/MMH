@@ -1,0 +1,78 @@
+Return-Path: <fu_b@qq.com>
+X-Original-To: mmh@floatingice.win
+Delivered-To: mmh@floatingice.win
+Received: from out162-62-57-87.mail.qq.com (out162-62-57-87.mail.qq.com [162.62.57.87])
+	by mx.floatingice.win (Postfix) with ESMTPS id 6F54861D28
+	for <mmh@floatingice.win>; Wed,  4 Nov 2026 03:08:20 -0500 (EST)
+Authentication-Results: mx.floatingice.win;
+	dkim=pass (1024-bit key, unprotected) header.d=qq.com header.i=@qq.com header.a=rsa-sha256 header.s=s201512 header.b=k3Cgi+Qx
+DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed; d=qq.com; s=s201512;
+	t=1793779696; bh=Jb+VxnUjodSsQRgOlPWDlOX/y3gS0bHFsgPxgV3SwHY=;
+	h=From:To:Subject:Date;
+	b=k3Cgi+QxEVHmREtivbkP80FIIR7BEojSl3CklEuUx776B9T8xZGOi1BVfNr410c8V
+	 Lz/ikVFBtmsHJRABaNFSTjgAkYWoJLsYUUUmIdwuC35/8C83uD837q/+DgOlRjxDj5
+	 9W4LzIITZs+4iMprqDAQGJ7JrLwSmu+dQ4LFWSsY=
+Received: from [127.0.0.1] ([49.71.101.180])
+	by newxmesmtplogicsvrsza73-0.qq.com (NewEsmtp) with SMTP
+	id 20E9DE75; Wed, 04 Nov 2026 16:08:14 +0800
+X-QQ-mid: xmsmtpt1793779694tbb1oe25f
+Message-ID: <tencent_D787FBF49A24D15849ADD73A6EE785123E08@qq.com>
+X-QQ-XMAILINFO: MJf32pulH481Q0QVWddOy1b0xWgXTNWMZ3oFpZc7985IIal9n5eQ9E5j2i0XiH
+	 /uQ6BXdpy0o9LlhQHk5fGVjjuPmhwCEZGoinHhE/ptjA/CKLkG5zlfN2RvbpGpkmESg2yE1kh8Y0
+	 znRmx5c3U1v9M9z99mDnu0lmrGK5r7VYtOJ1/Iuu7XHXK1dwASGr09/2aCKn7QxcLefYm4CJC5mC
+	 Rg5bAqPVZGYfmA6NhTiyikV0Fs3zgwKPGMUSY1no0ITpdLqiRlUhXUwTw/ZTOa/skwCWCD9G7i6w
+	 m5VAFzhZk0aZt6yQVxAGbYvDvgQFK0tYWgLmfRs3E2xmsTgT82BcJnsQo0LkNTlnU0prlciJ5uTG
+	 YuFqc1PBAKc7guaODfKsNJ3tNaPEb/IJ5Kx54/IOK57Yfo86QE+ASDd4F1SiGfKd2HXGDcQ5o+0I
+	 QqgiufuP7yF0+0trvpZjxFbOtDq1pExbgcKuqhTD2LSB6buhWSHxjQhR+Nj0EbOHV1fNu5VMcDui
+	 TE0DE4FHepmDJv2coT2gJm0UZjYVIAtWg0kWp1YRWU+hiFmEDnqLb/1DC3QL83AgjWKdsT5IY/da
+	 TZkHzHxjImHEfzuESXTC6vv0+vNAHOAr+hwzB2WLg3i5IOZbojgkgztRavZPU7AWJId/YkWDNq2H
+	 JRUxhVsPMajJWH43EwGpQQAYAQzQRhxwU7cFGWM06JLfQn3NtZi5pymdpfvPDyn+/paM/A6yKsa0
+	 qpSV5B8tNEsOab2q5/+a7SzPqhpTzPpnVEQfXnFwj+zYWZz3F+mNercSiLSM7+A63tXIihIkFc8p
+	 rlfw7yErpKRjS+81NMgdbfJg85lRm+Dk0Ab51U/AD+243A6ym3o3I1XK5XLEsyKFghC0gk3x6EsA
+	 awuDFDKV2QDhc9P07CaVJvnKVkvLMqqH4vf1ejW6qKZ9Wkw7eetDD/mtzYOLBtiD2d10xMJT+1wS
+	 hzjQqAj/3aGFBJUHI8XiC4b9Tv2rCJT9jyshOMLHrnDOvD0XpnGqvQQpI09LoV13GoRCXqkacKxn
+	 D5ucl3wKqWVXeMA6JPAJgXQ4Pxw+xnmmgZm6a6Gg==
+X-QQ-XMRINFO: MSVp+SPm3vtSI1QTLgDHQqIV1w2oNKDqfg==
+From: fu_b@qq.com
+To: frankluise5220@gmail.com, mmh@floatingice.win
+Subject: [MMH Feedback] test
+X-OQ-MSGID: <e5219e81-b2ef-569d-589e-1089f51179d1@qq.com>
+Date: Wed, 04 Nov 2026 08:08:14 +0000
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="--_NmP-b5bee42ed4fd1964-Part_1"
+
+----_NmP-b5bee42ed4fd1964-Part_1
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+User: admin (id: cmup7mlcw00zo1suudibizq1f)
+Type: Suggestion
+App version: 0.1.81
+imya
+---- Client logs ----
+---- Environment ----
+URL: http://192.168.2.148:7777/settings/feedback
+UA: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, =
+like Gecko) Chrome/156.0.0.0 Safari/537.36 Edg/156.0.0.0
+Language: zh-CN
+Viewport: 2320x1165
+Timezone: Asia/Shanghai
+---- Recent logs: none ----
+----_NmP-b5bee42ed4fd1964-Part_1
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<p><strong>User:</strong> admin (id: cmup7mlcw00zo1suudibizq1f)</p><p><stro=
+ng>Type:</strong> Suggestion</p><p><strong>App version:</strong> 0.1.=
+81</p><p>imya</p><pre style=3D"white-space:pre-wrap;background:#f5f7fa;padd=
+ing:8px;border-radius:6px;font-size:12px;">---- Environment ----
+URL: http://192.168.2.148:7777/settings/feedback
+UA: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, =
+like Gecko) Chrome/156.0.0.0 Safari/537.36 Edg/156.0.0.0
+Language: zh-CN
+Viewport: 2320x1165
+Timezone: Asia/Shanghai
+---- Recent logs: none ----</pre>
+----_NmP-b5bee42ed4fd1964-Part_1--
+

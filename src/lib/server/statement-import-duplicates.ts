@@ -23,8 +23,12 @@ import { recalcAndSaveAccountBalance } from "@/lib/server/account-balance";
  * 在预览里修正；跨日期放宽会让「每月固定同额还款」被判成重复，用户点「覆盖」就把
  * 上个月的记录删掉了。
  *
- * 这里只做**检测**，不写流水；覆盖（软删除旧记录）由调用方显式传 action=delete 触发，
- * 因为删数据必须是用户点过「覆盖」之后的动作。
+ * 邮件账单导入优先级更高（2026-12-20 用户裁定）：传入 `mailImport: true` 时不再要求
+ * 组内笔数一致，改为按「同日期 + 同身份 + 同金额」命中——库里同日期同金额的旧记录
+ * 全部纳入覆盖（软删），旧记录里其它金额的流水保持不动；非邮件导入仍走上面的整组口径。
+ *
+ * 这里只做**检测**，不写流水；覆盖（软删除旧记录）由调用方显式传 action=delete 触发：
+ * 非邮件导入必须等用户点过「覆盖」，邮件导入按优先级口径命中即覆盖。
  */
 
 export type StatementDuplicateItemLike = {
@@ -60,6 +64,16 @@ export type StatementDuplicateGroup = {
 export type StatementDuplicateMergedNote = {
   index: number;
   note: string;
+};
+
+export type StatementDuplicateDetectOptions = {
+  /**
+   * 邮件账单导入优先级更高（2026-12-20 用户裁定）：
+   * 同一日期、同一交易身份（账户 + 类型；转账为 A→B）下，只要金额与导入行相同，
+   * 就把库里这些同日期同金额的旧记录全部覆盖（软删），**不要求组内笔数一致**，
+   * 也不要求金额多重集完全相等；旧记录里其它金额的流水保持不动。
+   */
+  mailImport?: boolean;
 };
 
 export type StatementDuplicateResult = {
@@ -202,7 +216,9 @@ type Bucket = {
 export async function detectStatementImportDuplicates(
   householdId: string,
   items: StatementDuplicateItemLike[],
+  options: StatementDuplicateDetectOptions = {},
 ): Promise<StatementDuplicateResult> {
+  const mailImport = options.mailImport === true;
   // 账户兜底：预览里可能是名字（批量导入页 / 邮件账单），也可能是 `account-id:xxx`。
   const needsNameMatch = items.some((item) =>
     [item.account, item.fromAccount, item.toAccount].some((value) => {
@@ -313,9 +329,80 @@ export async function detectStatementImportDuplicates(
   const groups: StatementDuplicateGroup[] = [];
   const nextNotes: StatementDuplicateMergedNote[] = [];
   let total = 0;
+
+  const pushMergedNote = (index: number, oldNote: string) => {
+    if (!oldNote.trim()) return;
+    const item = items[index];
+    if (!item) return;
+    const currentNote = String(item.remark ?? item.rawText ?? "").trim();
+    const merged = mergeImportNote(currentNote, oldNote);
+    if (merged === currentNote) return;
+    nextNotes.push({ index, note: merged });
+  };
+
   for (const [key, bucket] of buckets) {
     const match = existing.get(key);
     if (!match) continue;
+
+    if (mailImport) {
+      // 邮件导入优先：同日期同身份同金额的旧记录全部覆盖，不要求组内笔数一致。
+      const existingAmounts = new Set(match.amounts);
+      const matchedIncoming = bucket.items.filter((entry) => existingAmounts.has(entry.amountKey));
+      if (matchedIncoming.length === 0) continue;
+      const incomingAmounts = new Set(matchedIncoming.map((entry) => entry.amountKey));
+      const matchedRecordIndexes: number[] = [];
+      match.amounts.forEach((amount, i) => {
+        if (incomingAmounts.has(amount)) matchedRecordIndexes.push(i);
+      });
+      if (matchedRecordIndexes.length === 0) continue;
+      const amountTotal = matchedIncoming.reduce((sum, entry) => sum + Number(entry.amountKey), 0);
+      groups.push({
+        accountId: bucket.accountId,
+        accountName: nameById.get(bucket.accountId) ?? bucket.accountName ?? "",
+        date: bucket.dateKey,
+        type: bucket.type,
+        count: matchedIncoming.length,
+        amountTotal: Math.round(amountTotal * 100) / 100,
+        recordIds: matchedRecordIndexes.map((i) => match.ids[i]),
+        ...(bucket.counterAccountId
+          ? { counterAccountName: nameById.get(bucket.counterAccountId) ?? "" }
+          : {}),
+      });
+      total += matchedIncoming.length;
+
+      // 旧备注按金额配对到新行；旧记录比新行多时，剩余旧备注并入该金额的最后一笔新行，不丢手工备注。
+      const oldNotesByAmount = new Map<string, string[]>();
+      for (const i of matchedRecordIndexes) {
+        const amount = match.amounts[i];
+        const queue = oldNotesByAmount.get(amount);
+        if (queue) queue.push(match.notes[i] ?? "");
+        else oldNotesByAmount.set(amount, [match.notes[i] ?? ""]);
+      }
+      const incomingByAmount = new Map<string, Array<{ index: number; amountKey: string }>>();
+      for (const entry of matchedIncoming) {
+        const list = incomingByAmount.get(entry.amountKey);
+        if (list) list.push(entry);
+        else incomingByAmount.set(entry.amountKey, [entry]);
+      }
+      for (const [amountKey, entries] of incomingByAmount) {
+        const queue = oldNotesByAmount.get(amountKey);
+        if (!queue || queue.length === 0) continue;
+        entries.forEach((entry, entryIndex) => {
+          const isLast = entryIndex === entries.length - 1;
+          let oldNote = queue.shift() ?? "";
+          if (isLast && queue.length > 0) {
+            for (const rest of queue) {
+              if (!rest.trim()) continue;
+              oldNote = mergeImportNote(oldNote, rest);
+            }
+            queue.length = 0;
+          }
+          pushMergedNote(entry.index, oldNote);
+        });
+      }
+      continue;
+    }
+
     // 先比数量：数量不一致就不是同一组交易（例如当天还有别的流水）。
     if (match.ids.length !== bucket.amounts.length) continue;
     // 再比金额：数量相同才逐笔比对（排序后多重集相等 = 金额完全一致）。
@@ -350,14 +437,7 @@ export async function detectStatementImportDuplicates(
     for (const entry of bucket.items) {
       const queue = oldNotesByAmount.get(entry.amountKey);
       if (!queue || queue.length === 0) continue;
-      const oldNote = queue.shift() ?? "";
-      if (!oldNote.trim()) continue;
-      const item = items[entry.index];
-      if (!item) continue;
-      const currentNote = String(item.remark ?? item.rawText ?? "").trim();
-      const merged = mergeImportNote(currentNote, oldNote);
-      if (merged === currentNote) continue;
-      nextNotes.push({ index: entry.index, note: merged });
+      pushMergedNote(entry.index, queue.shift() ?? "");
     }
   }
 

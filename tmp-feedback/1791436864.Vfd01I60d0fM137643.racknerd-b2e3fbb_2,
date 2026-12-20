@@ -1,0 +1,157 @@
+Return-Path: <sedil@qq.com>
+X-Original-To: mmh@floatingice.win
+Delivered-To: mmh@floatingice.win
+Received: from out203-205-221-209.mail.qq.com (out203-205-221-209.mail.qq.com [203.205.221.209])
+	by mx.floatingice.win (Postfix) with ESMTPS id 71C7360CDE
+	for <mmh@floatingice.win>; Thu,  8 Oct 2026 01:21:03 -0400 (EDT)
+Authentication-Results: mx.floatingice.win;
+	dkim=pass (1024-bit key, unprotected) header.d=qq.com header.i=@qq.com header.a=rsa-sha256 header.s=s201512 header.b=Yeep5GTD
+DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed; d=qq.com; s=s201512;
+	t=1791436861; bh=u1xu4yJ4tCxKNsHAKlH5hiHWOL6rEDfN+JL1y1wK8No=;
+	h=From:To:Reply-To:Subject:Date;
+	b=Yeep5GTDQlfwQJvk60FVi2lopHzp/XIlIfwJZC0m7vTY8UmNcDN3wst8bFmMLokMh
+	 YK51zPvWL35tfCxZBhZgnwV38gm9QRVmogTzi2C2k1zl9BKd7Jl0wtHT2tPrPXgHl7
+	 y3L6Qz0LKB3PCh+ffGt+Rmry5l5bF303c/ssRUpY=
+Received: from [127.0.0.1] ([116.149.207.229])
+	by newxmesmtplogicsvrsza63-0.qq.com (NewEsmtp) with SMTP
+	id 53B3329D; Thu, 08 Oct 2026 13:20:59 +0800
+X-QQ-mid: xmsmtpt1791436859tf7816vju
+Message-ID: <tencent_B0B03E041F72C6E1F9B340687DA77FC55A05@qq.com>
+X-QQ-XMAILINFO: NC4p7XQIBeahDNjzmkwsQraqUR/64JqFASeMbk2xLQ17Jb9BePbd9k7hNew4sr
+	 VgE4oA7GAFhqN+Lctwp+g0dto8x/AezRb+IN1aY3/yiJdbwlNeZFDBUbFYojCJhHeo6mhFmzrFzS
+	 183Mfu5DeZOqqxL2kLEaOdiDO04ByzWN0ocrVNJVFy/N3u5AZ5tq9jkO1I6+CM+gEvUbFSL8eJKo
+	 crirAeE5w1p3IjTw5jNL3+I177YQT9JOuCqQFpkQHyfqfZmRUkcL3PwWUR4OqIHjMh7QEeIDl3Io
+	 KQYjdQlbxZqdNxnJW7Kykl4G2XXN31F0thOiXMWLgRet31Wftjy3jesKCOuiycoIIVpAYAR3czoI
+	 JeqUIFhW5WAlio2f7s0V1rf1KwZwXMAZLQScYGyuqHxGXO/5pn4JudTnLRvWIYrF4Vhaubwi5Fzj
+	 r6PEySMyUYcurjUB8A9BlaL/5hYuuysohIX6hawa2bSrjCwqDLSvQCD4ILi5PctxKWpJ8HqzZskn
+	 U8QBqWZFgfPYt26xMgRLT5+tzDT+vIpA/EDS31EgyEmg+JM/vUW4jzEqYXCVD3CQEqiaQgt9tsMF
+	 /wEWS8LEGBUpJFBjotnye5GE0CMEUxCfEOj2XuZ9werqVBTkEg6MwWlYjbTQTCvieMYcG2vTtamc
+	 T3PSK/HfbhDVTnXrQeBmtJXpAuOeZNofSMpkVoHbeQshPOV06gkFn79rGbD8nyOAHmsDUHveTCJ5
+	 MgK1YZSjqoE+N3E9cBOboK/MYV+0izf0F/Cjkeu58Ix/DGiuRRmGFpupXQFaSlxuLQ0n5+TRwKOG
+	 +dzLhVM5TTRbl5pMpo0S9C4UpEFPFT/POVDhQKOndm4L+hvJvpbB/INbIJguwv5S0aCJiQb9Gg1N
+	 UzL60w/R7AFhfDUd1hHELPntWZqLzQy+cMtB1DZHyXAqKo/pMR31P4R9pOw9BrNIkuL7pr7CWZrP
+	 qqnP+JE1puvtqLadR5NgekzHGDrh+YtfFe5S11FHPHJGWnZeMJzV9uxPOdXE3kkDURE3MaQJJwc9
+	 D0vbBEnvlH5bU1gR5VjsVkhptl3c71H3kYnm/jJBpgplj9gt8TLltDT0NfaehEmkgb//boDA==
+X-QQ-XMRINFO: Mp0Kj//9VHAxzExpfF+O8yhSrljjwrznVg==
+From: sedil@qq.com
+To: frankluise5220@gmail.com, mmh@floatingice.win
+Reply-To: sedil@qq.com
+Subject: =?UTF-8?B?W01NSCBGZWVkYmFja10g6LS555So5oql6ZSA6aG1?=
+ =?UTF-8?B?6Z2i5Ye6546w6L+Z5Liq5oql6ZSZ44CC?=
+X-OQ-MSGID: <3125cbfd-72bf-caae-75a3-b8427533a1b7@qq.com>
+Date: Thu, 08 Oct 2026 05:20:59 +0000
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="--_NmP-3264f8103c57ac15-Part_1"
+
+----_NmP-3264f8103c57ac15-Part_1
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+User: admin (id: cmtx20h4900bpmgjkooefquo8)
+Contact: sedil@qq.com
+Type: Suggestion
+App version: 0.1.70
+An error occurred in the Server =
+Components render. The specific message is omitted in production builds to =
+avoid leaking sensitive details. A digest property is included on this =
+error instance which may provide additional details about the nature of the=
+ error.
+
+=E5=BB=BA=E8=AE=AE=E8=B4=B9=E7=94=A8=E6=8A=A5=E9=94=80=E9=A1=B5=E9=9D=A2=
+=EF=BC=8C=E5=8F=AF=E4=BB=A5=E5=9C=A8=E5=90=8E=E5=8F=B0=E8=87=AA=E5=B7=B1=
+=E5=85=B3=E9=97=AD=EF=BC=8C=E5=8F=AF=E4=BB=A5=E6=A0=B9=E6=8D=AE=E4=B8=AA=
+=E4=BA=BA=E6=83=85=E5=86=B5=E6=9D=A5=E5=86=B3=E5=AE=9A=E6=98=AF=E5=90=A6=
+=E5=BC=80=E5=90=AF=E3=80=82
+=E6=9C=89=E9=83=A8=E5=88=86=E4=BD=BF=E7=94=A8=E8=80=85=EF=BC=8C=E6=B2=A1=
+=E6=9C=89=E8=B4=B9=E7=94=A8=E6=8A=A5=E9=94=80=E7=9A=84=E9=9C=80=E6=B1=82=
+=E3=80=82
+---- Client logs ----
+---- Environment ----
+URL: http://192.168.11.8:5666/app/mmh/settings/feedback
+UA: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, =
+like Gecko) Chrome/154.0.0.0 Safari/537.36
+Language: zh-CN
+Viewport: 2560x1305
+Timezone: Asia/Shanghai
+---- Recent logs (4) ----
+[13:18:50] [ERROR] Failed to load reimbursement overview {"objectId":"",=
+"objectType":"counterparty","advanceAccountId":"","errorMessage":"An error =
+occurred in the Server Components render. The specific message is omitted =
+in production builds to avoid leaking sensitive details. A digest property =
+is included on this error instance which may provide addition=E2=80=A6
+[13:18:54] [ERROR] Failed to load reimbursement overview {"objectId":"",=
+"objectType":"counterparty","advanceAccountId":"","errorMessage":"An error =
+occurred in the Server Components render. The specific message is omitted =
+in production builds to avoid leaking sensitive details. A digest property =
+is included on this error instance which may provide addition=E2=80=A6
+[13:18:54] [ERROR] Failed to load reimbursement overview {"objectId":"",=
+"objectType":"counterparty","advanceAccountId":"","errorMessage":"An error =
+occurred in the Server Components render. The specific message is omitted =
+in production builds to avoid leaking sensitive details. A digest property =
+is included on this error instance which may provide addition=E2=80=A6
+[13:18:54] [ERROR] Failed to load reimbursement overview {"objectId":"",=
+"objectType":"counterparty","advanceAccountId":"","errorMessage":"An error =
+occurred in the Server Components render. The specific message is omitted =
+in production builds to avoid leaking sensitive details. A digest property =
+is included on this error instance which may provide =
+addition=E2=80=A6
+----_NmP-3264f8103c57ac15-Part_1
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<p><strong>User:</strong> admin (id: cmtx20h4900bpmgjkooefquo8)</p><p><stro=
+ng>Contact:</strong> sedil@qq.com</p><p><strong>Type:</strong> =
+Suggestion</p><p><strong>App version:</strong> 0.1.70</p><p>An error =
+occurred in the Server Components render. The specific message is omitted =
+in production builds to avoid leaking sensitive details. A digest property =
+is included on this error instance which may provide additional details =
+about the nature of the error.
+<br>
+<br>=E5=BB=BA=E8=AE=AE=E8=B4=B9=
+=E7=94=A8=E6=8A=A5=E9=94=80=E9=A1=B5=E9=9D=A2=EF=BC=8C=E5=8F=AF=E4=BB=A5=
+=E5=9C=A8=E5=90=8E=E5=8F=B0=E8=87=AA=E5=B7=B1=E5=85=B3=E9=97=AD=EF=BC=8C=
+=E5=8F=AF=E4=BB=A5=E6=A0=B9=E6=8D=AE=E4=B8=AA=E4=BA=BA=E6=83=85=E5=86=B5=
+=E6=9D=A5=E5=86=B3=E5=AE=9A=E6=98=AF=E5=90=A6=E5=BC=80=E5=90=AF=E3=80=82
+<b=
+r>=E6=9C=89=E9=83=A8=E5=88=86=E4=BD=BF=E7=94=A8=E8=80=85=EF=BC=8C=
+=E6=B2=A1=E6=9C=89=E8=B4=B9=E7=94=A8=E6=8A=A5=E9=94=80=E7=9A=84=E9=9C=80=
+=E6=B1=82=E3=80=82</p><pre style=3D"white-space:pre-wrap;background:#f5f7fa=
+;padding:8px;border-radius:6px;font-size:12px;">---- Environment ----
+URL: http://192.168.11.8:5666/app/mmh/settings/feedback
+UA: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, =
+like Gecko) Chrome/154.0.0.0 Safari/537.36
+Language: zh-CN
+Viewport: 2560x1305
+Timezone: Asia/Shanghai
+---- Recent logs (4) ----
+[13:18:50] [ERROR] Failed to load reimbursement overview =
+{&quot;objectId&quot;:&quot;&quot;,&quot;objectType&quot;:&quot;counterpart=
+y&quot;,&quot;advanceAccountId&quot;:&quot;&quot;,&quot;errorMessage&quot;:=
+&quot;An error occurred in the Server Components render. The specific =
+message is omitted in production builds to avoid leaking sensitive details.=
+ A digest property is included on this error instance which may provide =
+addition=E2=80=A6
+[13:18:54] [ERROR] Failed to load reimbursement overview =
+{&quot;objectId&quot;:&quot;&quot;,&quot;objectType&quot;:&quot;counterpart=
+y&quot;,&quot;advanceAccountId&quot;:&quot;&quot;,&quot;errorMessage&quot;:=
+&quot;An error occurred in the Server Components render. The specific =
+message is omitted in production builds to avoid leaking sensitive details.=
+ A digest property is included on this error instance which may provide =
+addition=E2=80=A6
+[13:18:54] [ERROR] Failed to load reimbursement overview =
+{&quot;objectId&quot;:&quot;&quot;,&quot;objectType&quot;:&quot;counterpart=
+y&quot;,&quot;advanceAccountId&quot;:&quot;&quot;,&quot;errorMessage&quot;:=
+&quot;An error occurred in the Server Components render. The specific =
+message is omitted in production builds to avoid leaking sensitive details.=
+ A digest property is included on this error instance which may provide =
+addition=E2=80=A6
+[13:18:54] [ERROR] Failed to load reimbursement overview =
+{&quot;objectId&quot;:&quot;&quot;,&quot;objectType&quot;:&quot;counterpart=
+y&quot;,&quot;advanceAccountId&quot;:&quot;&quot;,&quot;errorMessage&quot;:=
+&quot;An error occurred in the Server Components render. The specific =
+message is omitted in production builds to avoid leaking sensitive details.=
+ A digest property is included on this error instance which may provide =
+addition=E2=80=A6</pre>
+----_NmP-3264f8103c57ac15-Part_1--
+

@@ -1,0 +1,84 @@
+Return-Path: <sedil@qq.com>
+X-Original-To: mmh@floatingice.win
+Delivered-To: mmh@floatingice.win
+Received: from out162-62-57-64.mail.qq.com (out162-62-57-64.mail.qq.com [162.62.57.64])
+	by mx.floatingice.win (Postfix) with ESMTPS id BD13A60CDE
+	for <mmh@floatingice.win>; Thu,  8 Oct 2026 01:32:42 -0400 (EDT)
+Authentication-Results: mx.floatingice.win;
+	dkim=pass (1024-bit key, unprotected) header.d=qq.com header.i=@qq.com header.a=rsa-sha256 header.s=s201512 header.b=h31Exx7r
+DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed; d=qq.com; s=s201512;
+	t=1791437559; bh=LtINLEspJuGTonjRZECqDOxNUsKURJG/E5WQHV9n9aA=;
+	h=From:To:Subject:Date;
+	b=h31Exx7rsdizlkUy+OMPFwPi/T7Hmu6XiYViYtPbrw8bwpNgQueO5dvxtNGmngvW+
+	 JY227RgJSuk4N+CU7oQepapO0oaINKNLZpGozTo/YZ/6hf3bD9zRKhH8JIvzkNyJeo
+	 9PSlJtAs+37e8Oo5VEGzezvhps4NdX0896+TLuA8=
+Received: from [127.0.0.1] ([223.247.11.95])
+	by newxmesmtplogicsvrszc56-0.qq.com (NewEsmtp) with SMTP
+	id 8250D437; Thu, 08 Oct 2026 13:32:37 +0800
+X-QQ-mid: xmsmtpt1791437557tymc585ms
+Message-ID: <tencent_DBFFEB3AFD3DD66BF5A5F85833ABCFD60508@qq.com>
+X-QQ-XMAILINFO: Mfa2ogpi8We7o0A3M5ucXBUoh3xk+1j7WwshV6mB8Zg++hzcuBVWvB3WMJn2Bq
+	 g0WjSUKjDS6M18ZWwZsCwkRR0nKBLshrCROdUM23D1YpyGglmZ2dt5JZ8Ik+hMhw3mbeAYozvElY
+	 nU/tnBEeIoXX+rh5gfaLTfxUpMHmptiL0kCazl8nIjBMSscsrNBLzQNVaDWpPR0q8LjDqzld9o3w
+	 W+yqJIK8eXoduCXc/gTo5uB9QPPWCQ8YrqjJej7WQzL57qploDtoLa1CBj1MmwB9zDvcs1dEbbD1
+	 WsjS2WuT4Nm2x4isSLtQe883S7QmxPj6L3gQVYPdegUjpgfq6Q+9kZFDtEaA4z4qlIPHqd0MLdtf
+	 7v7gNtj6JZH7/XtI0zi0eS54MQR71mKG2B+F3WD4B8WAr0mrxdYmxG5jH1zsMJQgbCerxH22eJ0h
+	 lIlzCkgNiDgv4hUlRezmWDwS/kEMjyPbgo4bYi7HP7HLN0vxgWsYxpSG781HiPVpmlAKbeF2RFYY
+	 7HpgCsQGXF7yeoNkvFobm79fZFxlGfhvYA9Q8zdzrMQpN7hWEOyz8sNE0pdGZv926WOpHoVGofX0
+	 Bh8Jqg87jvx2jaiGy8saxMNhD4K5QrBVhro4TfYpdMOZJCGbj2U20MMNid1/RY8wN/KHH18GcpF2
+	 SjBIBDzciJseVsTm5G9ESazvPhaic7NWWV/qDH8LxHucNIfCKTuS5yURrr2BNOIhQHx447grmSmP
+	 gQ5pEGvsj2Fu9rD20tQTv1WH7VyJQ3Hm6Zx4XdI4ZlqdklZyM5bAkLUcXErHL50OGXTzmLgrsA4B
+	 vkIiMr4Q08Y7aX9TwIj/r4sV8aKGNUv2m1fwIkHYLpO0WugwPjxdd8X8q5s5kE+hYsfXLCPwggMI
+	 +pfCKxhIV7NIW7/GeR/Vgqmq0+UYlkBc5JrOD7Ns8eEgsGGIVz1CwKLVtG9WtcNnOCPbh0ChuQcA
+	 aUOvd/uPYWlLj/5ZAISpNbMu5teJBqxeyvt0jq7sVjy9t4WMCPiaKwjhcwmZy/edOSpHzC6cYXEb
+	 JXw5iG8k0hhhH8zFAocjIr8q1SvMj69r2sco6OcA==
+X-QQ-XMRINFO: MSVp+SPm3vtSI1QTLgDHQqIV1w2oNKDqfg==
+From: sedil@qq.com
+To: frankluise5220@gmail.com, mmh@floatingice.win
+Subject: =?UTF-8?B?W01NSCBCdWddIOWFtuS7luato+W4uO+8jOeCuQ==?=
+ =?UTF-8?B?5Ye76LSm5pys77yM5Ye6546wNDA05oql6ZSZ77yM?=
+X-OQ-MSGID: <66c7a57d-ec3e-9c11-ab35-07a0d5ee3aa7@qq.com>
+Date: Thu, 08 Oct 2026 05:32:37 +0000
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="--_NmP-22c8a125081bc921-Part_1"
+
+----_NmP-22c8a125081bc921-Part_1
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+User: admin (id: cmtx20h4900bpmgjkooefquo8)
+Type: Bug
+App version: 0.1.70
+404 | This page could not be found.
+=E5=85=B7=E4=BD=93=E7=9A=84=E5=8E=9F=E5=9B=A0=E6=98=AF=E4=BB=80=E4=B9=88=
+=E3=80=82=E5=A6=82=E4=BD=95=E4=BF=AE=E5=A4=8D
+---- Client logs ----
+---- Environment ----
+URL: http://192.168.11.8:5666/app/mmh/settings/feedback
+UA: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, =
+like Gecko) Chrome/154.0.0.0 Safari/537.36
+Language: zh-CN
+Viewport: 2560x1305
+Timezone: Asia/Shanghai
+---- Recent logs: none ----
+----_NmP-22c8a125081bc921-Part_1
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<p><strong>User:</strong> admin (id: cmtx20h4900bpmgjkooefquo8)</p><p><stro=
+ng>Type:</strong> Bug</p><p><strong>App version:</strong> 0.1.70</p><p>404 =
+| This page could not be found.
+<br>=E5=85=B7=E4=BD=93=E7=9A=84=E5=8E=9F=
+=E5=9B=A0=E6=98=AF=E4=BB=80=E4=B9=88=E3=80=82=E5=A6=82=E4=BD=95=E4=BF=AE=
+=E5=A4=8D</p><pre style=3D"white-space:pre-wrap;background:#f5f7fa;padding:=
+8px;border-radius:6px;font-size:12px;">---- Environment ----
+URL: http://192.168.11.8:5666/app/mmh/settings/feedback
+UA: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, =
+like Gecko) Chrome/154.0.0.0 Safari/537.36
+Language: zh-CN
+Viewport: 2560x1305
+Timezone: Asia/Shanghai
+---- Recent logs: none ----</pre>
+----_NmP-22c8a125081bc921-Part_1--
+
