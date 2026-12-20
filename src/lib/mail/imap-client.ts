@@ -1,8 +1,9 @@
 import { ImapFlow } from "imapflow";
 import { simpleParser } from "mailparser";
 import { createHash } from "node:crypto";
-import { connect as netConnect, type Socket as NetSocket } from "node:net";
+import { connect as netConnect, isIP, type Socket as NetSocket } from "node:net";
 import { connect as tlsConnect, type TLSSocket } from "node:tls";
+import { lookup as dnsLookup } from "node:dns/promises";
 import type { Readable } from "stream";
 import { extractPdfContent } from "@/lib/mail/pdf";
 import { extractSpreadsheetText } from "@/lib/mail/spreadsheet";
@@ -194,9 +195,9 @@ function skipBrokenNamespace(client: InstanceType<typeof ImapFlow>, host: string
   (client as unknown as { run: unknown }).run = patched;
 }
 
-function buildClient(config: ImapConfig) {
+function buildClient(config: ImapConfig, connectHost = config.host) {
   return new ImapFlow({
-    host: config.host,
+    host: connectHost,
     port: config.port,
     secure: config.secure,
     auth: {
@@ -489,23 +490,66 @@ async function scanRecentMailRows(
  * 服务器连上后立刻发 `* OK`，所以在预检里读几个字节就能判定这个端口到底是不是 IMAP
  * —— 端口填成 443（HTTPS 等客户端先说话）这类错误会当场暴露，不用等 15 秒。
  */
-const PROBE_TCP_TIMEOUT_MS = 5000;
+const PROBE_DNS_TIMEOUT_MS = 10000;
+/**
+ * TCP 预检只量「解析完成之后的纯建连」，DNS 单独限时。
+ *
+ * 原先把 DNS 也套在 5 秒里：容器 DNS 走不通的回退名要等 4 秒（实测每次解析
+ * 4.0s），再碰上 QQ 限速建连慢一点就必然撞线，报出「5006ms 未建立 TCP 连接」。
+ * 代码注释里已记过 QQ 限速时建连实测能到 12.4s，这里给足余量（实际连接上限
+ * 仍是 IMAP_OPERATION_TIMEOUT_MS 的 60s）。
+ */
+const PROBE_TCP_TIMEOUT_MS = 20000;
 const PROBE_TLS_TIMEOUT_MS = 5000;
 const PROBE_GREETING_TIMEOUT_MS = 5000;
 const PROBE_GREETING_MAX_BYTES = 80;
 
 type EndpointProbe = {
   /** 失败发生在哪一步；ok=true 时是 "ok"。 */
-  stage: "tcp" | "tls" | "greeting" | "ok";
+  stage: "dns" | "tcp" | "tls" | "greeting" | "ok";
   ok: boolean;
   code?: string;
+  dnsMs?: number;
   tcpMs: number;
   tlsMs?: number;
   greetingMs?: number;
   certName?: string;
+  /** 实际连上的服务器 IP：正式连接复用它，省掉第二次 DNS 解析。 */
+  address?: string;
   /** 服务器返回的头几个字节，用来识别「这个端口不是 IMAP」。 */
   greeting?: string;
 };
+
+type ResolvedAddress = { address: string; family: number };
+
+function resolveHostAddresses(host: string, timeoutMs: number) {
+  return new Promise<{ addresses: ResolvedAddress[]; dnsMs: number }>((resolve, reject) => {
+    const startedAt = Date.now();
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(timeoutError(`dns lookup timeout (${host})`));
+    }, timeoutMs);
+    dnsLookup(host, { all: true, verbatim: true }).then((addresses) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (!addresses.length) {
+        reject(Object.assign(new Error(`no address for ${host}`), { code: "ENOTFOUND" }));
+        return;
+      }
+      // IPv4 优先：容器/内网常没有 IPv6 出口，先试 IPv4 少一次无谓等待。
+      const ordered = [...addresses].sort((a, b) => Number(b.family === 4) - Number(a.family === 4));
+      resolve({ addresses: ordered, dnsMs: Date.now() - startedAt });
+    }).catch((error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(error);
+    });
+  });
+}
 
 function errorCodeOf(error: unknown) {
   return (error as NodeJS.ErrnoException | null)?.code ?? "EUNKNOWN";
@@ -515,10 +559,21 @@ function timeoutError(message: string) {
   return Object.assign(new Error(message), { code: "ETIMEDOUT" });
 }
 
-function connectTcp(host: string, port: number, timeoutMs: number) {
-  return new Promise<{ socket: NetSocket; ms: number }>((resolve, reject) => {
+function connectTcp(host: string, addresses: ResolvedAddress[], port: number, timeoutMs: number) {
+  return new Promise<{ socket: NetSocket; ms: number; address: string }>((resolve, reject) => {
     const startedAt = Date.now();
-    const socket = netConnect({ host, port });
+    // 解析已提前完成：把结果塞给 net.connect 的 lookup，既不再解析一次，
+    // 也保留 Node 自带的 Happy Eyeballs 多地址尝试。
+    const lookup = ((_hostname: string, options: unknown, callback?: unknown) => {
+      const opts = (options && typeof options === "object" ? options : {}) as { all?: boolean };
+      const cb = (typeof options === "function" ? options : callback) as (...args: unknown[]) => void;
+      if (opts.all) {
+        cb(null, addresses);
+      } else {
+        cb(null, addresses[0].address, addresses[0].family);
+      }
+    }) as never;
+    const socket = netConnect({ host, port, lookup });
     const fail = (error: unknown) => {
       socket.destroy();
       reject(error);
@@ -529,7 +584,8 @@ function connectTcp(host: string, port: number, timeoutMs: number) {
       socket.setTimeout(0);
       socket.off("error", fail);
       socket.on("error", () => {});
-      resolve({ socket, ms: Date.now() - startedAt });
+      const remote = socket.remoteAddress ?? addresses[0].address;
+      resolve({ socket, ms: Date.now() - startedAt, address: remote.replace(/^::ffff:/, "") });
     });
   });
 }
@@ -578,13 +634,28 @@ function readGreeting(socket: NetSocket | TLSSocket, timeoutMs: number) {
 }
 
 async function probeEndpoint(host: string, port: number, secure: boolean): Promise<EndpointProbe> {
-  const startedAt = Date.now();
+  let addresses: ResolvedAddress[];
+  let dnsMs: number | undefined;
+  const ipFamily = isIP(host);
+  if (ipFamily) {
+    addresses = [{ address: host, family: ipFamily }];
+  } else {
+    const dnsStartedAt = Date.now();
+    try {
+      const resolved = await resolveHostAddresses(host, PROBE_DNS_TIMEOUT_MS);
+      addresses = resolved.addresses;
+      dnsMs = resolved.dnsMs;
+    } catch (error) {
+      return { stage: "dns", ok: false, code: errorCodeOf(error), dnsMs: Date.now() - dnsStartedAt, tcpMs: 0 };
+    }
+  }
 
-  let tcp: { socket: NetSocket; ms: number };
+  let tcp: { socket: NetSocket; ms: number; address: string };
+  const tcpStartedAt = Date.now();
   try {
-    tcp = await connectTcp(host, port, PROBE_TCP_TIMEOUT_MS);
+    tcp = await connectTcp(host, addresses, port, PROBE_TCP_TIMEOUT_MS);
   } catch (error) {
-    return { stage: "tcp", ok: false, code: errorCodeOf(error), tcpMs: Date.now() - startedAt };
+    return { stage: "tcp", ok: false, code: errorCodeOf(error), dnsMs, tcpMs: Date.now() - tcpStartedAt };
   }
 
   let current: NetSocket | TLSSocket = tcp.socket;
@@ -592,6 +663,7 @@ async function probeEndpoint(host: string, port: number, secure: boolean): Promi
   let certName: string | undefined;
 
   if (secure) {
+    const tlsStartedAt = Date.now();
     try {
       const secured = await upgradeToTls(tcp.socket, host, PROBE_TLS_TIMEOUT_MS);
       current = secured.socket;
@@ -599,7 +671,7 @@ async function probeEndpoint(host: string, port: number, secure: boolean): Promi
       certName = secured.certName;
     } catch (error) {
       tcp.socket.destroy();
-      return { stage: "tls", ok: false, code: errorCodeOf(error), tcpMs: tcp.ms, tlsMs: Date.now() - startedAt - tcp.ms };
+      return { stage: "tls", ok: false, code: errorCodeOf(error), dnsMs, tcpMs: tcp.ms, tlsMs: Date.now() - tlsStartedAt };
     }
   }
 
@@ -613,9 +685,11 @@ async function probeEndpoint(host: string, port: number, secure: boolean): Promi
       ok,
       // 区分「静默不语」与「立刻断开」：后者才是服务端主动拒绝（限流/封禁）。
       code: ok ? undefined : greeting.timedOut ? "ETIMEDOUT" : greeting.closed && !text ? "ECONNRESET" : undefined,
+      dnsMs,
       tcpMs: tcp.ms,
       tlsMs,
       certName,
+      address: tcp.address,
       greetingMs: greeting.ms,
       greeting: text,
     };
@@ -626,6 +700,17 @@ async function probeEndpoint(host: string, port: number, secure: boolean): Promi
 
 function describeProbeFailure(config: ImapConfig, probe: EndpointProbe) {
   const endpoint = `${config.host}:${config.port}`;
+  if (probe.stage === "dns") {
+    switch (probe.code) {
+      case "ETIMEDOUT":
+        return `解析邮件服务器地址 ${config.host} 超时（${probe.dnsMs ?? 0}ms 内 DNS 未返回）：网络不通或 DNS 配置异常`;
+      case "ENOTFOUND":
+      case "EAI_AGAIN":
+        return `无法解析邮件服务器地址 ${config.host}，请检查 IMAP 服务器填写是否正确`;
+      default:
+        return `解析邮件服务器地址 ${config.host} 失败（${probe.code ?? "未知错误"}）`;
+    }
+  }
   if (probe.stage === "tcp") {
     switch (probe.code) {
       case "ENOTFOUND":
@@ -678,8 +763,9 @@ type ImapFailure = {
 function describeProbeTrace(probe: EndpointProbe) {
   const parts = [
     `probe ${probe.ok ? "ok" : `failed@${probe.stage}(${probe.code ?? "-"})`}`,
-    `tcp=${probe.tcpMs}ms`,
   ];
+  if (probe.dnsMs != null) parts.push(`dns=${probe.dnsMs}ms`);
+  parts.push(`tcp=${probe.tcpMs}ms`);
   if (probe.tlsMs != null) parts.push(`tls=${probe.tlsMs}ms`);
   if (probe.certName) parts.push(`cert=${probe.certName}`);
   if (probe.greetingMs != null) parts.push(`greeting=${probe.greetingMs}ms`);
@@ -724,18 +810,19 @@ function describeConnectFailure(config: ImapConfig, error: unknown, probe: Endpo
  * connectAndOpenBox 那样一上来就打开某一个箱。
  */
 export async function connectImap(config: ImapConfig, trace: string[] = []) {
-  const client = buildClient(config);
-  skipBrokenNamespace(client, config.host);
   const endpoint = `${config.host}:${config.port} secure=${config.secure ? "1" : "0"}`;
 
   trace.push(`connect ${endpoint}`);
   const probe = await probeEndpoint(config.host, config.port, config.secure);
   trace.push(describeProbeTrace(probe));
   if (!probe.ok) {
-    client.close();
     throw new Error(describeProbeFailure(config, probe));
   }
 
+  // 正式连接复用预检已连通的 IP：容器 DNS 慢（实测单次 4s）时不再解析第二遍；
+  // SNI 与证书校验仍按原主机名（buildClient 的 tls.servername）。
+  const client = buildClient(config, probe.address);
+  skipBrokenNamespace(client, config.host);
   try {
     await withTimeout(client.connect(), `IMAP connection timed out (${endpoint})`);
     trace.push("connect ok");

@@ -60,11 +60,11 @@ export async function POST(req: NextRequest) {
   // Test IMAP
   try {
     const client = connectAndOpenBox({ host: imapHost, port: imapPort, secure: imapSecure, user: username, password, mailbox }, trace);
-    // 外层预算要大于 connectAndOpenBox 内部「5s TCP 预检 + 15s 连接」，
-    // 否则这里先超时会把里面更具体的原因（TLS 开关不匹配 / 登录被拒）盖掉。
+    // 外层预算要大于 connectAndOpenBox 内部「DNS(≤10s) + 20s TCP 预检 + 连接(≤60s)」，
+    // 否则这里先超时会把里面更具体的原因（DNS 解析失败 / TLS 开关不匹配 / 登录被拒）盖掉。
     const imapResult = await Promise.race([
       client,
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("IMAP connection timed out")), 30000)),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("IMAP connection timed out")), 95000)),
     ]);
     results.push(`IMAP connected (${imapResult.mailbox})`);
     closeImap(imapResult.client);
