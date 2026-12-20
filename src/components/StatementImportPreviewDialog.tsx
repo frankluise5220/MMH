@@ -206,6 +206,8 @@ type StatementImportPreviewDialogProps = {
   sourceOwnerName?: string | null;
   /** 被解析的流水文件名：可据此推断所有人。 */
   sourceFileName?: string | null;
+  /** 邮件账单导入：判重按「同日期同金额全部覆盖」的优先口径，命中即覆盖不弹确认。 */
+  mailImport?: boolean;
   busy?: boolean;
   /** 分批导入进度：宿主分批提交时传入，弹窗底部显示进度条 */
   importProgress?: { imported: number; total: number } | null;
@@ -793,6 +795,7 @@ export function StatementImportPreviewDialog({
   sourceAccountId = null,
   sourceOwnerName = null,
   sourceFileName = null,
+  mailImport = false,
   busy = false,
   importProgress = null,
   tabs = null,
@@ -1807,11 +1810,13 @@ export function StatementImportPreviewDialog({
     const selectedItems = selectedRows.map((row) => previewItemForImport(row.item));
     if (selectedItems.length === 0) return;
     // 唯一判重出口：所有入口（明细页 Excel、设置页邮件、邮件自动导入、AI 助手、批量导入页）
-    // 都在这里，按「日期 + 交易身份」整组比对笔数与金额；必须在宿主分批提交**之前**问，
+    // 都在这里，按「日期 + 交易身份」整组比对笔数与金额；邮件导入走优先口径
+    // （同日期同金额全部覆盖，不要求笔数一致）。必须在宿主分批提交**之前**问，
     // 否则每批只有一部分行，笔数永远对不上。
     const duplicateChoice = await guardStatementDuplicateImport(
       selectedItems as unknown as Array<Record<string, unknown>>,
       t,
+      { mailImport },
     );
     if (duplicateChoice === "cancel") return;
     await onConfirm(selectedItems, {

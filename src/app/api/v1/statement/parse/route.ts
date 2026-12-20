@@ -357,14 +357,92 @@ function decodeHtmlEntities(value: string) {
     .replace(/&#39;/gi, "'");
 }
 
+const HTML_VOID_TAGS = new Set([
+  "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr",
+]);
+
+function parseInlineStyle(attrs: string) {
+  const match = attrs.match(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+  return (match?.[1] ?? match?.[2] ?? match?.[3] ?? "").toLowerCase();
+}
+
+/**
+ * 判断这个开始标签是不是「隐藏元素」。
+ *
+ * 有些银行（中信 2015 年那批）会在真实日期单元格前塞一个隐藏诱饵单元格：
+ * `<font style='font-size:0px'>20150203</font>`（外层 div 还配了 `color:#f0f8ff` 与背景同色），
+ * 解析器以前把隐藏文本一起 strip 出来，于是 20150206 的交易日被识别成 02-03。
+ * 这里只认明确的不可见信号：display:none / visibility:hidden / 同背景色 / 叶子 font-size:0。
+ * 注意布局表（兴业、平安）常给外层 table/td 写 `font-size:0` 而子元素再单独设字号，
+ * 那种带嵌套标签的容器不能整块吞掉，所以 font-size:0 只对不含嵌套标签的纯文本叶子生效。
+ */
+function isHiddenHtmlTag(name: string, attrs: string, html: string, contentStart: number) {
+  const style = parseInlineStyle(attrs);
+  if (!style) return false;
+  if (/(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b/.test(style)) return true;
+  if (/(?:^|;)\s*color\s*:\s*#f0f8ff\b/.test(style)) return true;
+  if (/(?:^|;)\s*font-size\s*:\s*0(?:\.0+)?(?:px|pt|em|rem|%)?\s*(?:;|$)/.test(style)) {
+    if (name === "font") return true;
+    const rest = html.slice(contentStart);
+    const closeIndex = rest.search(new RegExp(`</${name}\\b`, "i"));
+    const inner = closeIndex >= 0 ? rest.slice(0, closeIndex) : "";
+    return !/<[a-z!/]/i.test(inner);
+  }
+  return false;
+}
+
+function removeHiddenHtmlElements(html: string) {
+  if (!/\bstyle\s*=/i.test(html)) return html;
+  const tokenRe = /<!--[\s\S]*?-->|<(\/?)([a-zA-Z][\w:-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/g;
+  let output = "";
+  let cursor = 0;
+  let hiddenTag: string | null = null;
+  let hiddenDepth = 0;
+  let match: RegExpExecArray | null;
+  while ((match = tokenRe.exec(html))) {
+    const [full, slash, rawName, attrs] = match;
+    if (!hiddenTag) output += html.slice(cursor, match.index);
+    cursor = match.index + full.length;
+    if (full.startsWith("<!--")) continue;
+    const name = rawName.toLowerCase();
+    if (slash) {
+      if (hiddenTag) {
+        if (name === hiddenTag) {
+          hiddenDepth -= 1;
+          if (hiddenDepth === 0) hiddenTag = null;
+        }
+        continue;
+      }
+      output += full;
+      continue;
+    }
+    const selfClosing = /\/\s*$/.test(attrs) || HTML_VOID_TAGS.has(name);
+    if (hiddenTag) {
+      if (name === hiddenTag && !selfClosing) hiddenDepth += 1;
+      continue;
+    }
+    if (!selfClosing && isHiddenHtmlTag(name, attrs, html, cursor)) {
+      // 没有对应闭合标签的残缺标记不隐藏，避免把后半篇都吞掉
+      if (new RegExp(`</${name}\\b`, "i").test(html.slice(cursor))) {
+        hiddenTag = name;
+        hiddenDepth = 1;
+        continue;
+      }
+    }
+    output += full;
+  }
+  if (!hiddenTag) output += html.slice(cursor);
+  return output;
+}
+
 function stripHtml(value: string) {
-  return decodeHtmlEntities(value.replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, " "))
+  return decodeHtmlEntities(removeHiddenHtmlElements(value).replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, " "))
     .replace(/\s+/g, " ")
     .trim();
 }
 
 function htmlToLooseText(value: string) {
-  return decodeHtmlEntities(value)
+  return decodeHtmlEntities(removeHiddenHtmlElements(value))
     .replace(/<script\b[\s\S]*?<\/script>/gi, "\n")
     .replace(/<style\b[\s\S]*?<\/style>/gi, "\n")
     .replace(/<a\b[\s\S]*?<\/a>/gi, "\n")
@@ -380,7 +458,15 @@ function htmlToLooseText(value: string) {
 
 function extractTableCells(rowHtml: string) {
   return [...rowHtml.matchAll(/<(?:td|th)\b[^>]*>([\s\S]*?)<\/(?:td|th)>/gi)]
-    .map((match) => stripHtml(match[1]));
+    .map((match) => {
+      const visible = stripHtml(match[1]);
+      if (visible) return visible;
+      // 整格都是隐藏文本（font-size:0 / 同色 / display:none）时直接丢掉，
+      // 不能留成空字符串占一列，否则表头与数据行的列索引会错位。
+      const rawText = decodeHtmlEntities(match[1].replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim();
+      return rawText ? null : "";
+    })
+    .filter((cell): cell is string => cell !== null);
 }
 
 function parseMoney(value: string) {
@@ -1887,7 +1973,7 @@ function parseChinaMerchantsBankCreditCardStatement(text: string): ParsedItem[] 
     if ((rmbAmount === null || rmbAmount === 0) && !foreignCurrency) continue;
     if (rmbAmount === null || rmbAmount === 0) {
       if (foreignCurrency && foreignAmount !== null && foreignAmount !== 0) {
-        const key = `${date}|${postDate ?? ""}|${description}|foreign|${foreignAmount}`;
+        const key = `${date}|${postDate ?? ""}|${rowCardNumberMasked}|${description}|foreign|${foreignAmount}`;
         if (seen.has(key)) continue;
         seen.add(key);
         items.push({
@@ -2538,7 +2624,7 @@ function parseCreditCardHtmlStatement(text: string): ParsedItem[] {
       : rowCardNumberMasked && meta.institutionName
         ? `${meta.institutionName}信用卡(${rowCardNumberMasked})`
         : account;
-    const key = `${date}|${postDate ?? ""}|${description}|${amount}`;
+    const key = `${date}|${postDate ?? ""}|${cardAccount}|${description}|${amount}`;
     if (seen.has(key)) continue;
     seen.add(key);
 

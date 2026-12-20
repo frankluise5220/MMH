@@ -149,6 +149,7 @@ export function StatementMailAutoImportHost() {
         items={items}
         defaultAccountName={job?.accountName ?? ""}
         sourceAccountId={job?.accountId ?? null}
+        mailImport
         busy={busy}
         onClose={() => {
           if (busy) return;

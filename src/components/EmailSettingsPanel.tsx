@@ -2766,6 +2766,7 @@ export function EmailSettingsPanel({
         items={statementPreviewItems}
         defaultAccountName=""
         sourceAccountId={importPreview?.statementAccountId ?? selectedId ?? null}
+        mailImport
         busy={importing}
         onClose={() => {
           if (!importing) {

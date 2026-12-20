@@ -21,7 +21,44 @@ import { emlBodyHtml } from "../src/lib/statement/eml-sheet-reader";
 
 const require = createRequire(import.meta.url);
 const XLSX = require("xlsx");
-const { parseAllTables } = require("../tmp-parse-lib.cjs");
+
+/** 邮件 HTML 里的所有 <table>（含嵌套表）按文档顺序解析成行/单元格。 */
+function parseAllTables(html: string): string[][][] {
+  const stripCell = (cell: string) =>
+    String(cell)
+      .replace(/<br\s*\/?>/gi, " ")
+      .replace(/<[^>]*>/g, "")
+      .replace(/&nbsp;/gi, " ")
+      .replace(/&amp;/gi, "&")
+      .replace(/&lt;/gi, "<")
+      .replace(/&gt;/gi, ">")
+      .replace(/&quot;/gi, '"')
+      .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+      .replace(/\s+/g, " ")
+      .trim();
+  const tagRe = /<\/?table\b[^>]*>/gi;
+  const stack: number[] = [];
+  const found: Array<{ start: number; rows: string[][] }> = [];
+  let m: RegExpExecArray | null;
+  while ((m = tagRe.exec(html))) {
+    if (m[0][1] === "/") {
+      const start = stack.pop();
+      if (start == null) continue;
+      const tableHtml = html.slice(start, m.index + m[0].length);
+      const rows: string[][] = [];
+      for (const tr of tableHtml.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)) {
+        const cells: string[] = [];
+        for (const td of tr[1].matchAll(/<t[dh][^>]*>([\s\S]*?)<\/t[dh]>/gi)) cells.push(stripCell(td[1]));
+        if (cells.some(Boolean)) rows.push(cells);
+      }
+      if (rows.length) found.push({ start, rows });
+    } else {
+      stack.push(m.index);
+    }
+  }
+  found.sort((a, b) => a.start - b.start);
+  return found.map((item) => item.rows);
+}
 
 const EML_ROOT = "e:/fs/wiseme/.mh8/账单/eml";
 const OUT_DIR = "e:/fs/wiseme/.mh8/账单/_账单库";
@@ -518,6 +555,8 @@ type Statement = {
   creditLimit: number | null;
   header: string[];
   rows: DetailRow[];
+  cardTotals: CardTotal[];
+  directionHint: "" | "positive" | "negative";
 };
 
 function monthFromSubject(subject: string, date: Date | null, file = "") {
@@ -529,6 +568,117 @@ function monthFromSubject(subject: string, date: Date | null, file = "") {
   // 主题里没写账期、邮件头也没有 Date（中信个别邮件）→ 用归档文件名里的日期
   m = file.match(/(20\d{2})-(\d{2})-\d{2}/);
   return m ? `${m[1]}-${m[2]}` : "";
+}
+
+type CardTotal = {
+  card4: string;
+  prevBalance: number | null;
+  prevPaid: number | null;
+  newAmount: number | null;
+  newBalance: number | null;
+  minPayment: number | null;
+};
+
+type CardTotalKey = keyof Omit<CardTotal, "card4">;
+type CardTotalLabel = CardTotalKey | "card";
+
+const CARD_TOTAL_LABELS: Array<{ key: CardTotalLabel; re: RegExp }> = [
+  { key: "card", re: /^卡号$|卡号末四位|卡号后四位/ },
+  { key: "prevBalance", re: /上期应还款额|上期对账单金额|上期账单金额/ },
+  { key: "prevPaid", re: /上期已还款额|上期已还款金额/ },
+  { key: "newAmount", re: /本期新增金额|本期新增账款/ },
+  { key: "newBalance", re: /本期应还款额|本期账单余额/ },
+  { key: "minPayment", re: /最低还款额/ },
+];
+
+/**
+ * 账单汇总按卡/整户取数，两种常见版式：
+ *   - 中信：表头「卡号 上期应还款额 - 上期已还款额 + 本期新增金额 = 本期应还款额 最低还款额」，
+ *     每张卡的数值行各是一张小表；
+ *   - 邮储：「本期账单余额 = 上期对账单金额 - 上期已还款金额 + 本期新增账款 + …」，
+ *     表头下一行就是数值。
+ */
+function extractCardTotals(tables: string[][][]): CardTotal[] {
+  const out: CardTotal[] = [];
+  let activeLabels: CardTotalKey[] | null = null;
+  let consumed = 0;
+  const pushTotal = (labels: CardTotalKey[], card4: string, values: number[]) => {
+    const total: CardTotal = {
+      card4,
+      prevBalance: null,
+      prevPaid: null,
+      newAmount: null,
+      newBalance: null,
+      minPayment: null,
+    };
+    labels.forEach((key, index) => {
+      if (index < values.length) total[key] = values[index];
+    });
+    out.push(total);
+  };
+  for (const table of tables) {
+    for (let r = 0; r < table.length; r++) {
+      const cells = table[r].map((c) => String(c ?? "").trim()).filter(Boolean);
+      if (!cells.length) continue;
+      const labels = cells
+        .map((cell) => CARD_TOTAL_LABELS.find((item) => item.re.test(cell))?.key)
+        .filter((key): key is CardTotalLabel => Boolean(key));
+      const dataLabels = labels.filter((key): key is CardTotalKey => key !== "card");
+      const hasNew = dataLabels.includes("newAmount") || dataLabels.includes("newBalance");
+      const hasPrev = dataLabels.includes("prevBalance") || dataLabels.includes("prevPaid");
+      if (hasNew && hasPrev && dataLabels.length >= 2) {
+        const nextRow = table[r + 1]?.map((c) => String(c ?? "").trim()).filter(Boolean) ?? [];
+        const nextValues = nextRow
+          .map((c) => parseAmountCell(c))
+          .filter((amt): amt is AmountToken => Boolean(amt))
+          .map((amt) => amt.sign * amt.value);
+        if (nextRow.length && nextValues.length >= dataLabels.length && !nextRow.some(isDateToken)) {
+          const cardCell = nextRow.find((c) => /(\d{4})$/.test(c) && (/\*/.test(c) || /^\d{4}$/.test(c)));
+          pushTotal(dataLabels, cardCell ? cardCell.slice(-4) : "", nextValues);
+          activeLabels = null;
+          r += 1;
+          continue;
+        }
+        activeLabels = dataLabels;
+        consumed = 0;
+        continue;
+      }
+      if (!activeLabels) continue;
+      if (cells.some(isDateToken)) {
+        activeLabels = null;
+        continue;
+      }
+      const cardCell = cells.find((c) => /(\d{4})$/.test(c) && (/\*/.test(c) || /^\d{4}$/.test(c)));
+      if (!cardCell) {
+        if (consumed > 0) activeLabels = null;
+        continue;
+      }
+      const values = cells
+        .filter((c) => c !== cardCell)
+        .map((c) => parseAmountCell(c))
+        .filter((amt): amt is AmountToken => Boolean(amt))
+        .map((amt) => amt.sign * amt.value);
+      if (values.length < activeLabels.length) {
+        activeLabels = null;
+        continue;
+      }
+      pushTotal(activeLabels, cardCell.slice(-4), values);
+      consumed += 1;
+    }
+  }
+  return out;
+}
+
+/** 账单正文里的「金额符号说明」：+ 号表示支出 / - 号表示还款 / 支出为负 等。 */
+function detectSignLegend(text: string) {
+  const compact = text.replace(/\s+/g, "");
+  if (/支出为[-−—]|支出为负|支出以负|支出用负|支出记负|负数表示支出|[-−—]号(?:表示|代表|为)?支出/.test(compact)) {
+    return "negative" as const;
+  }
+  if (/支出为\+|支出为正|支出以正|支出用正|正数表示支出|\+号(?:表示|代表|为)?支出/.test(compact)) {
+    return "positive" as const;
+  }
+  return "";
 }
 
 function summaryOf(tables: string[][][]) {
@@ -719,6 +869,15 @@ export async function parseStatement(file: string): Promise<Statement | null> {
   const cardCount = new Map<string, number>();
   rows.forEach((r) => r.card4 && cardCount.set(r.card4, (cardCount.get(r.card4) || 0) + 1));
   const card4 = [...cardCount.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "";
+  const cardTotals = extractCardTotals(leafTables).map((t) => (t.card4 ? t : { ...t, card4 }));
+  const mainTotal = cardTotals.find((t) => t.card4 === card4) ?? (cardTotals.length === 1 ? cardTotals[0] : undefined);
+  if (summary.amount == null && mainTotal?.newBalance != null) summary.amount = mainTotal.newBalance;
+  if (summary.minPayment == null && mainTotal?.minPayment != null) summary.minPayment = mainTotal.minPayment;
+  const directionHint = detectSignLegend(
+    `${html.replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ")} ${tables
+      .map((t) => t.map((r) => r.join(" ")).join(" "))
+      .join(" ")}`,
+  );
 
   return {
     file: path.basename(file),
@@ -732,23 +891,68 @@ export async function parseStatement(file: string): Promise<Statement | null> {
     creditLimit: summary.creditLimit != null ? Number(summary.creditLimit) : null,
     header: picked.header,
     rows,
+    cardTotals,
+    directionHint,
   };
 }
 
 // ────────────────────────── 方向与备注 ──────────────────────────
 
 /**
+ * 用账单汇总金额校验「金额正负号 = 支出还是收入」：每张卡「本期新增金额 − 上期已还款额」
+ * 应等于该卡全部流水按方向折算后的净额（支出为正、收入为负）。
+ * 中信 4609 实测：单条「银联商户 -1,606.00」把关键词投票带成负数=支出，
+ * 按汇总算 3,473.00 − 1,606.00 = 1,867.00 与「本期新增金额」完全一致，可纠正方向。
+ */
+function inferDirectionFromCardTotals(rows: DetailRow[], cardTotals: CardTotal[]) {
+  if (!cardTotals.length) return null;
+  const totalsByCard = new Map(cardTotals.map((t) => [t.card4, t]));
+  const matchCount = (direction: "positive" | "negative") => {
+    const netByCard = new Map<string, number>();
+    for (const row of rows) {
+      if (!row.amount || !row.card4 || !totalsByCard.has(row.card4)) continue;
+      const isExpense = row.explicit
+        ? row.explicit === "out"
+        : direction === "positive" ? row.sign === 1 : row.sign === -1;
+      netByCard.set(row.card4, (netByCard.get(row.card4) ?? 0) + (isExpense ? row.amount : -row.amount));
+    }
+    let matched = 0;
+    for (const [card4, net] of netByCard) {
+      const total = totalsByCard.get(card4)!;
+      if (total.newAmount == null) continue;
+      const target = total.newAmount - (total.prevPaid ?? 0);
+      if (Math.abs(net - target) <= 0.05) matched += 1;
+    }
+    return matched;
+  };
+  const positive = matchCount("positive");
+  const negative = matchCount("negative");
+  if (positive > negative) return "positive" as const;
+  if (negative > positive) return "negative" as const;
+  return null;
+}
+
+/**
  * 每张账单的「金额正负号 = 支出还是收入」。
  *
  * 1) 表头自己写了的以表头为准（农行 ETC 账单列名就是「入账金额/币种(支出为-)」，
  *    这类账单里消费全是负数，靠关键词推断会因为摘要里没有「消费/支付」而整体反向）；
- * 2) 否则用消费类摘要的行投票；
- * 3) 都没有就按信用卡惯例：正数=支出。
+ * 2) 账单汇总有「本期新增金额」的按金额对比校验（优先于关键词投票）；
+ * 3) 否则用消费类摘要的行投票；
+ * 4) 都没有就按信用卡惯例：正数=支出。
  */
-function resolveDirection(rows: DetailRow[], header: string[] = []) {
+function resolveDirection(
+  rows: DetailRow[],
+  header: string[] = [],
+  cardTotals: CardTotal[] = [],
+  directionHint: "" | "positive" | "negative" = "",
+) {
+  if (directionHint) return directionHint;
   const headerText = header.join(" ");
   if (/支出为\s*[-−—]|支出为负|支出以负|支出用负|负数表示支出|支出记负/.test(headerText)) return "negative";
   if (/收入为\s*[-−—]|收入为负/.test(headerText)) return "positive";
+  const fromTotals = inferDirectionFromCardTotals(rows, cardTotals);
+  if (fromTotals) return fromTotals;
   const hint = rows.filter((r) => r.explicit === "" && EXPENSE_HINT.test(r.desc) && !INCOME_HINT.test(r.desc));
   const negative = hint.filter((r) => r.sign === -1).length;
   const positive = hint.length - negative;
@@ -761,11 +965,14 @@ function resolveDirection(rows: DetailRow[], header: string[] = []) {
  * 交行账单是个反例：整张表只有一列「交易币种/金额」，还款、退货也是正数，
  * 正负号不含任何方向信息，只有摘要能判断（「转帐还款」「消费退货」）；
  * 而这类摘要同时含「消费」与「退货」两个词，所以收入词要先于支出词。
+ *
+ * 收入词没命中的行按符号 + 账单方向判断：符号与支出方向相反的是退款/冲减
+ * （中信「银联商户 -1,606.00」带「商户」二字，但负数在正数=支出的账单里是流入，
+ * 不能再被消费关键词判成支出）。
  */
 function classifyExpense(row: DetailRow, direction: "positive" | "negative") {
   if (row.explicit) return row.explicit === "out";
   if (INCOME_HINT.test(row.desc)) return false;
-  if (EXPENSE_HINT.test(row.desc)) return true;
   return direction === "positive" ? row.sign === 1 : row.sign === -1;
 }
 
@@ -841,7 +1048,7 @@ async function runBank(dirName: string): Promise<BankResult> {
 }
 
 export function statementImportRows(st: Statement, bank: string, accountNameFor: (card4: string, bank: string) => string) {
-  const direction = resolveDirection(st.rows, st.header);
+  const direction = resolveDirection(st.rows, st.header, st.cardTotals, st.directionHint);
   const out: any[][] = [];
   for (const row of st.rows) {
     // 0 元行（「已享受优惠」之类）没有金额可导入，MMH 也会丢；只在「原始明细」里保留。
@@ -909,7 +1116,7 @@ function buildWorkbook(result: BankResult) {
   const rawBodyRows: Array<[string, string, string[], string[]]> = [];
 
   for (const st of statements) {
-    const direction = resolveDirection(st.rows, st.header);
+    const direction = resolveDirection(st.rows, st.header, st.cardTotals, st.directionHint);
 
     summaryRows.push([
       st.month,
@@ -1075,19 +1282,29 @@ async function runFull(dirs: string[]) {
   if (!dry) {
     const outDir = outArg || FULL_OUT_DIR;
     fs.mkdirSync(outDir, { recursive: true });
-    for (const f of fs.readdirSync(outDir)) {
-      if (f.endsWith("_交易明细.xlsx")) fs.rmSync(path.join(outDir, f));
-    }
     const header = ["日期", "收支大类", "流出", "流入", "账户", "对向账户", "分类", "收支机构", "标签", "备注", "第二备注"];
     const entries = [...rowsByInstitution.entries()].sort((a, b) =>
       (INSTITUTION_FILE_LABEL[a[0]] ?? a[0]).localeCompare(INSTITUTION_FILE_LABEL[b[0]] ?? b[0], "zh-Hans-CN"),
     );
+    // 只清理本次要重写的机构文件；--only 时不能顺手删掉其他银行已导出的文件。
+    const targetNames = new Set(entries.map(([prefix]) => `${INSTITUTION_FILE_LABEL[prefix] ?? prefix}_交易明细.xlsx`));
+    if (!only) {
+      for (const f of fs.readdirSync(outDir)) {
+        if (f.endsWith("_交易明细.xlsx") && !targetNames.has(f)) fs.rmSync(path.join(outDir, f));
+      }
+    }
     for (const [prefix, rows] of entries) {
       const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([header, ...rows]), "导入-交易明细");
       const outPath = path.join(outDir, `${INSTITUTION_FILE_LABEL[prefix] ?? prefix}_交易明细.xlsx`);
-      XLSX.writeFile(wb, outPath, { compression: true });
-      console.log(`已写出 ${outPath} (${rows.length} 行)`);
+      try {
+        XLSX.writeFile(wb, outPath, { compression: true });
+        console.log(`已写出 ${outPath} (${rows.length} 行)`);
+      } catch (e: any) {
+        const altPath = outPath.replace(/\.xlsx$/, "_v2.xlsx");
+        XLSX.writeFile(wb, altPath, { compression: true });
+        console.log(`  ! ${outPath} 写入被占用（${e.code || e.message}），已写 ${altPath}`);
+      }
     }
   }
 }
