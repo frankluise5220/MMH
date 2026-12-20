@@ -45,6 +45,10 @@ import { installPdfCanvasShim } from "../src/lib/mail/pdf-canvas-shim";
 import { STATEMENT_IMPORT_FIELD_HEADERS } from "../src/lib/statement/header-catalog";
 import { parseStatementTemplateRows } from "../src/lib/statement/excel-preview";
 import { inferKnownStatementMerchant } from "../src/lib/statement/merchant-inference";
+import {
+  isHuaxiaCreditCardStatement,
+  parseHuaxiaCreditCardStatement,
+} from "../src/lib/statement/hxb-credit-card";
 
 type Sheet = { sheetName: string; rows: string[][] };
 
@@ -715,6 +719,46 @@ check("信用卡流入：退款行落支出+流入，还款行落转账，都不
   assert.equal(repayment.fromAccount, "付斌·招行·2758");
   assert.equal(repayment.toAccount, "付斌·工行·0839");
   assert.ok(items.every((item) => item.type !== "income"), "信用卡账单不应出现收入行");
+});
+
+// 华夏信用卡 HTML 对账单：表头「交易日/记账日/交易摘要/卡尾号后四位/交易金额」，
+// 明细日期不带年份（10/12），必须按抬头「华夏信用卡对账单(2026/11)」+ 账单日推年份；
+// 还款行按转账+流入，负数非还款按支出+流入，抬头摘要进入 _meta。
+check("华夏信用卡 HTML 对账单：年份推断、还款转转账、退款落支出+流入", () => {
+  const html = `<html><body>
+    <p>尊敬的付斌 先生：您好，特别呈上您 2026 年 11 月份的对账单。</p>
+    <p>华夏信用卡对账单(2026/11)</p>
+    <p>本期应还款 ＄0.00 ￥103.70</p>
+    <p>最低应还款 ＄0.00 ￥10.00</p>
+    <p>账单日 每月11日</p>
+    <p>最后还款日 2026/12/01</p>
+    <p>信用额度 ￥99,000</p>
+    <table>
+      <tr><td>交易日</td><td>记账日</td><td>交易摘要</td><td>卡尾号后四位</td><td>交易金额</td></tr>
+      <tr><td>10/12</td><td>10/12</td><td>支付宝-消费</td><td>7432</td><td>￥35.80</td></tr>
+      <tr><td>10/27</td><td>10/27</td><td>银联信用卡还款 6214865146672758</td><td>7432</td><td>-￥87.28</td></tr>
+      <tr><td>11/05</td><td>11/05</td><td>支付宝-退款</td><td>7432</td><td>-￥34.40</td></tr>
+    </table>
+  </body></html>`;
+  assert.equal(isHuaxiaCreditCardStatement(html), true);
+  assert.equal(isHuaxiaCreditCardStatement(html.replace(/华夏/g, "某某")), false);
+  const items = parseHuaxiaCreditCardStatement(html);
+  assert.equal(items.length, 3);
+  assert.deepEqual(items.map((item) => item.date), ["2026-10-12", "2026-10-27", "2026-11-05"]);
+  assert.equal(items[0].type, "expense");
+  assert.equal(items[0].outflow, 35.8);
+  assert.equal(items[1].type, "transfer");
+  assert.equal(items[1].inflow, 87.28);
+  assert.equal(items[1].toAccount, "付斌的华夏银行信用卡(7432)");
+  assert.equal(items[2].type, "expense");
+  assert.equal(items[2].inflow, 34.4);
+  const meta = items[0]._meta;
+  assert.equal(meta?.billingDay, 11);
+  assert.equal(meta?.statementAmount, 103.7);
+  assert.equal(meta?.minimumPayment, 10);
+  assert.equal(meta?.creditLimit, 99000);
+  assert.equal(meta?.statementDueDate, "2026-12-01");
+  assert.equal(meta?.statementPeriodStart, "2026-10-12");
 });
 
 console.log(`\ncheck:recognizer ok（${assertionCount} 条断言）`);

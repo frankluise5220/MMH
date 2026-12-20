@@ -21,6 +21,7 @@ import {
 import { parseHtmlSheets } from "@/lib/statement/eml-sheet-reader";
 import { parseStatementSheetsStandard } from "@/lib/statement/recognizer-pipeline";
 import { isAbchinaCreditCardStatement, parseAbchinaCreditCardStatement } from "@/lib/statement/abchina-credit-card";
+import { isHuaxiaCreditCardStatement, parseHuaxiaCreditCardStatement } from "@/lib/statement/hxb-credit-card";
 import { TEMPLATE_GUIDE_TITLE_HINTS } from "@/lib/import-template-sample";
 import {
   inferSignedAmountInflowSign,
@@ -2427,6 +2428,12 @@ const CREDIT_CARD_STATEMENT_TEMPLATES: CreditCardStatementTemplate[] = [
     name: "abc-abchina",
     matches: isAbchinaCreditCardStatement,
     parse: (text: string) => parseAbchinaCreditCardStatement(text, (value) => aliasMatch(value)),
+  },
+  {
+    // 华夏信用卡：交易日/记账日/交易摘要/卡尾号后四位/交易金额，MM/DD 日期按账单月份推年份。
+    name: "hxb-huaxia",
+    matches: isHuaxiaCreditCardStatement,
+    parse: (text: string) => parseHuaxiaCreditCardStatement(text, (value) => aliasMatch(value)),
   },
   {
     name: "minsheng",
