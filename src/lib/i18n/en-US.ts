@@ -1545,6 +1545,7 @@ const MESSAGES = {
     "login.error.failedStatus": "Login failed ({status})",
     "login.error.bookRequired": "Select a ledger",
     "login.error.usernameRequired": "Enter a username",
+    "login.error.mmhEmailRequired": "Enter the full MMH account email address (including @)",
     "login.error.passwordRequired": "Enter a password",
     "login.error.mmhPasswordRequired": "Enter the MMH account password",
     "login.error.mmhAccountNotFound": "No MMH user is registered for this email yet. Create one first.",

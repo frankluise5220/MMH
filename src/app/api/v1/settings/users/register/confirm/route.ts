@@ -188,7 +188,7 @@ export async function POST(req: NextRequest) {
 
   let principalId = target.registrationPrincipalId;
   if (!principalId) {
-    const registration = await registerEmailPrincipal({ displayName: normalizedEmail, email: normalizedEmail });
+    const registration = await registerEmailPrincipal({ email: normalizedEmail });
     if (!registration.ok || !registration.principalId) {
       return NextResponse.json(
         { ok: false, code: registration.code ?? "REGISTRATION_SERVICE_ERROR", error: registration.error ?? "Registration service failed." },
