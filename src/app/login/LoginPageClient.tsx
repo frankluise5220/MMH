@@ -798,6 +798,7 @@ export function LoginPageClient({ householdName, fnosGatewayUser }: { householdN
    * configured on this server." reached the login form).
    */
   function mmhErrorText(code: string | undefined, fallback: string | undefined, fallbackKey: string) {
+    if (code === "INVALID_MMH_EMAIL") return t("login.error.mmhEmailRequired");
     if (code === "PRINCIPAL_NOT_FOUND") return t("login.error.mmhAccountNotFound");
     if (code === "REGISTRATION_NOT_CONFIGURED") return t("login.error.mmhNotConfigured");
     if (code === "REGISTRATION_SERVICE_UNREACHABLE") return t("login.error.mmhServiceUnreachable");
@@ -842,6 +843,10 @@ export function LoginPageClient({ householdName, fnosGatewayUser }: { householdN
     // the ledger server-side, so it must not be blocked by this check.
     if (loginMode === "local" && loginHouseholdChoices.length > 0 && !selectedHouseholdId) { setError(t("login.error.bookRequired")); return; }
     if (!trimmedUsername) { setError(t("login.error.usernameRequired")); return; }
+    if (loginMode === "mmh" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedUsername)) {
+      setError(t("login.error.mmhEmailRequired"));
+      return;
+    }
     if (!trimmedPassword) { setError(t("login.error.passwordRequired")); return; }
 
     setLoading(true);
@@ -878,6 +883,10 @@ export function LoginPageClient({ householdName, fnosGatewayUser }: { householdN
   async function handleHouseholdChoice(householdId: string) {
     const credentials = pendingLogin ?? { username: username.trim(), password: password.trim() };
     if (!credentials.username) { setError(t("login.error.usernameRequired")); return; }
+    if (credentials.authMode === "mmh" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(credentials.username)) {
+      setError(t("login.error.mmhEmailRequired"));
+      return;
+    }
     if (!credentials.password) { setError(t("login.error.passwordRequired")); return; }
 
     setLoading(true);

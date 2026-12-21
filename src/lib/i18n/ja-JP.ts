@@ -1554,6 +1554,7 @@ const MESSAGES = {
     "login.error.failedStatus": "ログインに失敗しました（{status}）",
     "login.error.bookRequired": "帳簿を選択してください",
     "login.error.usernameRequired": "ユーザー名を入力してください",
+    "login.error.mmhEmailRequired": "MMH アカウントのメールアドレス全体（@ を含む）を入力してください",
     "login.error.passwordRequired": "パスワードを入力してください",
     "login.error.mmhPasswordRequired": "MMH アカウントパスワードを入力してください",
     "login.error.mmhAccountNotFound": "このメールにはまだ mmh ユーザーが登録されていません。先に mmh ユーザーを作成してください。",

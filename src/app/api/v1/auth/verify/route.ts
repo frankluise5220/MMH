@@ -282,6 +282,14 @@ async function handleMmhLogin(req: NextRequest, email: string, password: string,
   if (!normalizedEmail) {
     return NextResponse.json({ ok: false, code: "USER_NOT_FOUND", error: "请输入 MMH 账户邮箱" }, { status: 401 });
   }
+  // An MMH account IS an email identity. Require the full address here too so
+  // API clients cannot fall back to a local username or an email prefix.
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+    return NextResponse.json(
+      { ok: false, code: "INVALID_MMH_EMAIL", error: "请输入完整的 MMH 账号邮箱地址（含 @）" },
+      { status: 400 },
+    );
+  }
 
   let resolved: Awaited<ReturnType<typeof resolveMmhLoginUsers>>;
   try {

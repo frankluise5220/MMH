@@ -141,7 +141,9 @@ export function mmhDeploymentPlatform(): string {
  *
  * The identity uses provider="email", issuer="mmh", subject=<email>, so the
  * same email can only be bound once across all MMH deployments that share the
- * registration service.
+ * registration service. Both the principal and the identity use the normalized
+ * email as their display name: an MMH account's username IS its email, so the
+ * directory list can never drift from the address that actually signs in.
  *
  * The request also registers THIS deployment with the service (`installation`
  * block, carrying the persisted deployment public key). That is what makes the
@@ -152,7 +154,6 @@ export function mmhDeploymentPlatform(): string {
  * allocates the installation id the reports must be keyed by, returned here.
  */
 export async function registerEmailPrincipal(params: {
-  displayName?: string | null;
   email: string;
 }): Promise<RegisterEmailPrincipalResult> {
   const { baseUrl, apiToken } = getRegistrationConfig();
@@ -165,14 +166,15 @@ export async function registerEmailPrincipal(params: {
     };
   }
 
+  const email = params.email.trim().toLowerCase();
   const publicKey = await getInstallationPublicKey();
   const body = {
-    displayName: params.displayName?.trim() || null,
+    displayName: email,
     identity: {
       provider: "email",
       issuer: "mmh",
-      subject: params.email.trim().toLowerCase(),
-      displayName: params.displayName?.trim() || null,
+      subject: email,
+      displayName: email,
     },
     ...(publicKey
       ? { installation: { platform: mmhDeploymentPlatform(), publicKey } }
