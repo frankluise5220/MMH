@@ -129,7 +129,7 @@ export async function POST(req: NextRequest) {
 
   // Register the central MMH principal first — a failure here must not leave a
   // half-created local user row.
-  const registration = await registerEmailPrincipal({ displayName: name, email });
+  const registration = await registerEmailPrincipal({ email });
   if (!registration.ok || !registration.principalId) {
     return NextResponse.json(
       { ok: false, code: registration.code ?? "REGISTRATION_SERVICE_ERROR", error: registration.error ?? "Registration service failed." },

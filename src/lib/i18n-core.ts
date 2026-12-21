@@ -1557,6 +1557,7 @@ const I18N_MESSAGES = {
     "login.error.failedStatus": "登录失败（{status}）",
     "login.error.bookRequired": "请选择账簿",
     "login.error.usernameRequired": "请输入用户名",
+    "login.error.mmhEmailRequired": "请输入完整的 MMH 账号邮箱地址（含 @）",
     "login.error.passwordRequired": "请输入密码",
     "login.error.mmhPasswordRequired": "请输入 MMH 账号密码",
     "login.error.mmhAccountNotFound": "该邮箱还没有 MMH 用户，请先创建一个 MMH 用户。",

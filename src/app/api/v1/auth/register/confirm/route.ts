@@ -127,7 +127,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, code: "DUPLICATE_EMAIL", error: "This email is already registered." }, { status: 409, headers: cors() });
   }
 
-  const registration = await registerEmailPrincipal({ displayName: adminName, email });
+  const registration = await registerEmailPrincipal({ email });
   if (!registration.ok || !registration.principalId) {
     return NextResponse.json(
       { ok: false, code: registration.code ?? "REGISTRATION_SERVICE_ERROR", error: registration.error ?? "Registration service failed." },
