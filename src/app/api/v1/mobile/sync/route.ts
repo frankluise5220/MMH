@@ -164,6 +164,9 @@ export async function GET(req: Request) {
           repaymentOffsetDays: true,
           creditBillMode: true,
           numberMasked: true,
+          // 多币种账户层级：父账户是统计单元、子账户是记账单元，客户端据此折叠/去重。
+          parentId: true,
+          isAggregate: true,
           institutionId: true,
           groupId: true,
           costBasisMethod: true,
@@ -591,6 +594,8 @@ export async function GET(req: Request) {
           repaymentOffsetDays: account.repaymentOffsetDays,
           creditBillMode: account.creditBillMode,
           numberMasked: account.numberMasked,
+          parentId: account.parentId ?? null,
+          isAggregate: account.isAggregate === true,
           institutionId: account.institutionId,
           institutionName: account.Institution?.name ?? null,
           groupId: account.groupId,

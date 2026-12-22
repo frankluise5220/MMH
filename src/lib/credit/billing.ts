@@ -1,4 +1,5 @@
 import { addDaysUtc, clampDay, startOfDayUtc, toNumber } from "@/lib/date-utils";
+import { normalizeCurrency, normalizeOptionalCurrency } from "@/lib/currency";
 import { TransactionType, type Prisma } from "@prisma/client";
 import {
   CREDIT_CARD_MAX_REPAYMENT_OFFSET_DAYS,
@@ -45,12 +46,24 @@ type CreditBillCumulative = {
 export type CreditBillFlowRow = {
   accountId?: string | null;
   toAccountId?: string | null;
+  /** 主交易币种：跨币种转入多币种信用卡时是转出币种。 */
+  currency?: string | null;
   amount?: unknown;
   /** 交易类型：券包抵扣只随转账进入卡侧全额。 */
   type?: string | null;
   source?: string | null;
   /** 券 / 包抵扣金额：转账到卡时卡侧应按「实付 + 券包」入账。 */
   voucherAmount?: unknown;
+  /**
+   * 跨币种转入多币种信用卡时的入账金额（目标币种子户币种）；缺省 = 同币种，
+   * 卡侧仍按主交易 `amount`。
+   */
+  fundArrivalAmount?: unknown;
+  /**
+   * 转入目标账户的币种（父壳账单视图的卡族扩展通道才有）：跨币种转入卡侧行的
+   * 币种归属按它判定，而不是一律归账单币种。
+   */
+  toAccountCurrency?: string | null;
 };
 
 /**
@@ -142,7 +155,7 @@ function roundMoney(value: number) {
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
-function nextCreditBillStatementMonth(statementMonth: string) {
+export function nextCreditBillStatementMonth(statementMonth: string) {
   const match = statementMonth.match(/^(\d{4})-(\d{2})$/);
   if (!match) return null;
   const year = Number(match[1]);
@@ -174,10 +187,113 @@ export function creditBillUnpaidAmount(row: { effectiveBill?: unknown; paid?: un
   return Math.max(0, roundMoney(toNumber(row.effectiveBill) - toNumber(row.paid)));
 }
 
-export function isCreditBillSettled(row: { isCurrentCycle?: boolean; effectiveBill?: unknown; paid?: unknown }) {
-  const effectiveBill = toNumber(row.effectiveBill);
-  if (row.isCurrentCycle || effectiveBill <= 0) return false;
-  return roundMoney(toNumber(row.paid)) + 0.005 >= roundMoney(effectiveBill);
+export type CreditBillForeignPartLike = {
+  currency?: string | null;
+  amount?: unknown;
+  convertedAmount?: unknown;
+  exchangeRate?: unknown;
+  paidAmount?: unknown;
+  hasOverride?: unknown;
+  nextCycleInflow?: unknown;
+  outflow?: unknown;
+  inflow?: unknown;
+};
+
+type CreditBillForeignLike = {
+  parts?: CreditBillForeignPartLike[] | null;
+} | null;
+
+/** 某币种账单「下一期同币种已还金额」（原币）：手改/导入看该期 paidAmount，推导看下一期流入。 */
+export function creditBillForeignPartPaid(part: CreditBillForeignPartLike) {
+  return part.hasOverride === true
+    ? toNumber(part.paidAmount)
+    : toNumber(part.nextCycleInflow);
+}
+
+/** 某个外币子账单是否已还清：按该币种原币金额比较，不用折算后的汇总金额。 */
+export function isCreditBillForeignPartSettled(part: CreditBillForeignPartLike, isCurrentCycle?: boolean) {
+  if (isCurrentCycle) return false;
+  const amount = roundMoney(toNumber(part.amount));
+  if (amount < 0) return false;
+  if (amount === 0) {
+    return Math.abs(toNumber(part.outflow)) > 0.005 || Math.abs(toNumber(part.inflow)) > 0.005;
+  }
+  return roundMoney(creditBillForeignPartPaid(part)) + 0.005 >= amount;
+}
+
+export function isCreditBillForeignPartCovered(part: CreditBillForeignPartLike) {
+  const amount = roundMoney(toNumber(part.amount));
+  if (amount <= 0.005) return true;
+  return roundMoney(creditBillForeignPartPaid(part)) + 0.005 >= amount;
+}
+
+/**
+ * 外币账单已还金额（折算成账单币种）——仅供展示/兼容使用；
+ * 是否已还判定必须走 `isCreditBillSettled` 的逐币种比较。
+ */
+export function creditBillForeignPaidConverted(
+  foreignBill: { parts?: CreditBillForeignPartLike[] | null } | null | undefined,
+) {
+  let total = 0;
+  for (const part of foreignBill?.parts ?? []) {
+    const amount = toNumber(part.amount);
+    if (amount <= 0.005) continue;
+    const paidOriginal = creditBillForeignPartPaid(part);
+    const covered = Math.min(amount, Math.max(0, paidOriginal));
+    if (covered <= 0.005) continue;
+    const rate = toNumber(part.exchangeRate);
+    if (rate > 0) {
+      total += covered * rate;
+    } else {
+      const converted = toNumber(part.convertedAmount);
+      if (converted > 0) total += (converted * covered) / amount;
+    }
+  }
+  return roundMoney(total);
+}
+
+type CreditBillForeignActivityLike = {
+  parts?: Array<{ outflow?: unknown; inflow?: unknown }> | null;
+} | null;
+
+/** 本期是否有任何交易（含外币部分）：用于区分「已还清为 0」和「纯空白月份」。 */
+export function creditBillHasCycleActivity(row: {
+  expenseAbs?: unknown;
+  income?: unknown;
+  foreignBill?: CreditBillForeignActivityLike;
+}) {
+  if (Math.abs(toNumber(row.expenseAbs)) > 0.005 || Math.abs(toNumber(row.income)) > 0.005) return true;
+  return (row.foreignBill?.parts ?? []).some(
+    (part) => Math.abs(toNumber(part.outflow)) > 0.005 || Math.abs(toNumber(part.inflow)) > 0.005,
+  );
+}
+
+export function isCreditBillSettled(row: {
+  isCurrentCycle?: boolean;
+  effectiveBill?: unknown;
+  cnyEffectiveBill?: unknown;
+  paid?: unknown;
+  expenseAbs?: unknown;
+  income?: unknown;
+  foreignBill?: CreditBillForeignLike;
+}) {
+  if (row.isCurrentCycle) return false;
+  const effectiveBill = roundMoney(toNumber(row.effectiveBill));
+  if (effectiveBill < 0) return false;
+  // 账单金额为 0 但本期有交易（还清 / 收支恰好轧平）也算已还款；纯空白月份仍显示「-」。
+  if (effectiveBill === 0) return creditBillHasCycleActivity(row);
+  const parts = row.foreignBill?.parts ?? [];
+  const foreignConverted = parts.reduce((sum, part) => sum + toNumber(part.convertedAmount), 0);
+  const cnyBill = row.cnyEffectiveBill != null
+    ? roundMoney(toNumber(row.cnyEffectiveBill))
+    : roundMoney(effectiveBill - foreignConverted);
+  // 人民币：下一期人民币流入 vs 本期人民币账单。
+  if (cnyBill > 0.005 && !(roundMoney(toNumber(row.paid)) + 0.005 >= cnyBill)) return false;
+  // 外币：逐币种用下一期同币种流入 vs 本期该币种账单，不拿折算汇总金额互相抵扣。
+  for (const part of parts) {
+    if (!isCreditBillForeignPartCovered(part)) return false;
+  }
+  return true;
 }
 
 export function creditCardDisplayBalanceFromCurrentCycle(
@@ -192,9 +308,13 @@ export function creditCardDisplayBalanceFromCurrentCycle(
 export function signedCreditBillAmountFromCardSide(
   entry: CreditBillFlowEntry,
   billAccountIdSet: ReadonlySet<string>,
+  /** 卡族扩展账户集（父壳 + 全部币种子户）：两侧都按「卡侧」判定（外币子户的消费/退款）。 */
+  extendedAccountIdSet?: ReadonlySet<string>,
 ) {
-  const fromBillAccount = billAccountIdSet.has(entry.accountId ?? "");
-  const toBillAccount = billAccountIdSet.has(entry.toAccountId ?? "");
+  const fromBillAccount = billAccountIdSet.has(entry.accountId ?? "")
+    || extendedAccountIdSet?.has(entry.accountId ?? "") === true;
+  const toBillAccount = billAccountIdSet.has(entry.toAccountId ?? "")
+    || extendedAccountIdSet?.has(entry.toAccountId ?? "") === true;
   if (fromBillAccount && toBillAccount) return 0;
   // 券 / 包抵扣的收入腿（source=voucher）是主转账的内部平衡分录：券包金额已经
   // 算在转入这张卡的那一笔转账上（见下面的 toBillAccount 分支），这里跳过，
@@ -209,7 +329,17 @@ export function signedCreditBillAmountFromCardSide(
    * 于是「账单统计・流出」比明细的流出列多出一笔（2026-11-16 报障：差 19.01）。
    * 明细行金额本身就是按侧别取绝对值的，两边口径必须一致。
    */
-  if (toBillAccount) {
+  if (toBillAccount || extendedAccountIdSet?.has(entry.toAccountId ?? "")) {
+    // 跨币种转入多币种信用卡：主交易 amount 是转出币种实付，卡子户账单按
+    // 入账金额（入账币种）记账；券包是转出币种，已含在用户填的入账口径里，不再叠加。
+    const arrivalAmount = toNumber(entry.fundArrivalAmount);
+    if (
+      entry.fundArrivalAmount != null &&
+      Number.isFinite(arrivalAmount) &&
+      Math.abs(arrivalAmount) > 0
+    ) {
+      return Math.abs(arrivalAmount);
+    }
     // 转账还卡用了券 / 包：卡实际收到「实付 + 券包」，账单与明细都按全额显示。
     const voucher = entry.type === TransactionType.transfer
       ? Math.abs(toNumber(entry.voucherAmount ?? 0))
@@ -217,6 +347,41 @@ export function signedCreditBillAmountFromCardSide(
     return Math.abs(amount) + voucher;
   }
   return null;
+}
+
+/**
+ * 一条流水在「卡账单侧」归属的币种：
+ * - 入账到卡（`toAccountId` 在账单组或卡族扩展集、`accountId` 不在）：钱实际落到
+ *   卡账户。多币种信用卡跨币种转入的 `currency` 是转出币种，归属按**目标账户币种**
+ *   （`toAccountCurrency`，卡族扩展通道提供；缺省归账单币种，与旧口径一致）——
+ *   否则跨币种还款会被算成人民币已还，外币结转链永远不减。
+ * - 转出/消费侧（`accountId` 在账单组）：按 `row.currency`，保留「人民币卡上的
+ *   美元消费」按外币账单归集的口径。
+ */
+export function creditBillFlowRowCurrency(
+  entry: {
+    accountId?: string | null;
+    toAccountId?: string | null;
+    currency?: string | null;
+    toAccountCurrency?: string | null;
+  },
+  billAccountIdSet: ReadonlySet<string>,
+  billFlowCurrency: string,
+  /** 卡族扩展账户集（父壳 + 全部币种子户）：转入这些账户也按「入账到卡」归属。 */
+  extendedAccountIdSet?: ReadonlySet<string>,
+): string {
+  const fromBillAccount = billAccountIdSet.has(entry.accountId ?? "")
+    || extendedAccountIdSet?.has(entry.accountId ?? "") === true;
+  const toBillAccount = billAccountIdSet.has(entry.toAccountId ?? "")
+    || extendedAccountIdSet?.has(entry.toAccountId ?? "") === true;
+  if ((toBillAccount || extendedAccountIdSet?.has(entry.toAccountId ?? "")) && !fromBillAccount) {
+    // 目标币种未知时不能按 normalizeCurrency 默认成 CNY，否则美元子户视图会把
+    // 转入美元子户的还款误判成人民币外币块；未知就归入当前账单币种。
+    const targetCurrency = normalizeOptionalCurrency(entry.toAccountCurrency);
+    if (targetCurrency && targetCurrency !== normalizeCurrency(billFlowCurrency)) return targetCurrency;
+    return normalizeCurrency(billFlowCurrency);
+  }
+  return normalizeCurrency(entry.currency);
 }
 
 /**
@@ -272,8 +437,10 @@ export function creditBillDateRangeWhere(
 export function classifyCreditBillFlowSide(
   entry: CreditBillFlowEntry,
   billAccountIdSet: ReadonlySet<string>,
+  /** 卡族扩展账户集（父壳 + 全部币种子户）：转入这些账户也按卡侧流入计。 */
+  extendedAccountIdSet?: ReadonlySet<string>,
 ): "outflow" | "inflow" | null {
-  const signedAmount = signedCreditBillAmountFromCardSide(entry, billAccountIdSet);
+  const signedAmount = signedCreditBillAmountFromCardSide(entry, billAccountIdSet, extendedAccountIdSet);
   if (signedAmount == null || signedAmount === 0) return null;
   return signedAmount < 0 ? "outflow" : "inflow";
 }

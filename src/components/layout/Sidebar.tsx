@@ -90,7 +90,10 @@ async function getSidebarData() {
   const rawItems = accounts.map((account) => {
     const isInvest = isPureInvestmentAccount(account);
     const investDetail = isInvest ? investBalByAccountId.get(account.id) : null;
-    const balance = account.isAggregate
+    const balance = account.kind === AccountKind.bank_credit
+      // 信用卡（含多币种父卡）余额取账单显示余额；父卡已按子户折算汇总。
+      ? (currentCreditBalanceByAccountId.get(account.id) ?? cashDisplayBalanceByAccountId.get(account.id) ?? Number(account.balance))
+      : account.isAggregate
       // 聚合账户（父账户）没有明细：余额只能用子户折本位币后维护进 `balance` 列的值。
       ? Number(account.balance)
       : isInvest
@@ -99,8 +102,6 @@ async function getSidebarData() {
         ? (insuranceDisplayBalanceByAccountId.get(account.id) ?? 0)
       : isDepositAccount(account)
         ? (cashDisplayBalanceByAccountId.get(account.id) ?? Number(account.balance))
-      : account.kind === AccountKind.bank_credit
-        ? (currentCreditBalanceByAccountId.get(account.id) ?? cashDisplayBalanceByAccountId.get(account.id) ?? Number(account.balance))
       : isLoanOrSettlementAccountKind(account.kind)
         ? (liabilityDisplaySummary.balanceByAccountId.get(account.id) ?? cashDisplayBalanceByAccountId.get(account.id) ?? Number(account.balance))
         : (cashDisplayBalanceByAccountId.get(account.id) ?? Number(account.balance));
@@ -160,6 +161,8 @@ async function getSidebarData() {
         : null,
       // 合并账单组键（同 household + 机构 + 所有人）。只有真正开了合并账单的卡才有值，
       // 客户端据此把一组卡折叠成「机构·信用卡」一条；独立账单的卡保持逐张显示。
+      // 多币种父卡（聚合账户）也是合并账单成员：余额已含子户折算，折叠行沿用父卡口径
+      // （2026-12-22 用户裁定：华夏合并账单在侧边栏必须折叠成一条）。
       creditBillGroupKey: account.kind === AccountKind.bank_credit && account.creditBillMode === "consolidated"
         ? creditBillGroupKey(account)
         : null,

@@ -16,15 +16,74 @@
  * `billStorageIdByAccountId`：汇总求和时按它去重，否则组内 N 张卡会把负债
  * 算成 N 倍。
  */
-import { AccountKind } from "@prisma/client";
+import { AccountKind, type Prisma } from "@prisma/client";
 
 import { creditCardDisplayBalanceFromCurrentCycle } from "@/lib/credit/billing";
+import { normalizeCurrency } from "@/lib/currency";
 import { toNumber } from "@/lib/date-utils";
 import { prisma } from "@/lib/db/prisma";
+import { convertCurrencyAmounts, getConversionRate } from "@/lib/server/fx-rates";
 import {
   createCreditBillAccountResolver,
   type CreditBillAccountInput,
 } from "@/lib/server/credit-card-institution-settings";
+
+type BalanceDb = Prisma.TransactionClient | typeof prisma;
+
+export type ForeignBillConvertedByAccountMonth = Map<string, Map<string, number>>;
+
+/**
+ * 读取指定账单存储账户的外币 BillOverride（币种与该账户账单币种不同），按库内最新汇率折算。
+ * 返回 accountId -> statementMonth -> 折账单币种合计（缺汇率时按 0 计，不访问外网）。
+ * 普通 CNY 卡不传 accountCurrencyById 时目标币种为 CNY，与历史口径一致。
+ */
+export async function loadForeignBillConvertedByAccountMonth(params: {
+  accountIds: readonly string[];
+  householdIdByAccountId?: ReadonlyMap<string, string>;
+  accountCurrencyById?: ReadonlyMap<string, string>;
+  db?: BalanceDb;
+}): Promise<ForeignBillConvertedByAccountMonth> {
+  const db = params.db ?? prisma;
+  const result: ForeignBillConvertedByAccountMonth = new Map();
+  const ids = Array.from(new Set(params.accountIds.map((id) => String(id ?? "").trim()).filter(Boolean)));
+  if (ids.length === 0) return result;
+  const rows = await db.billOverride.findMany({
+    where: { accountId: { in: ids } },
+    select: { accountId: true, statementMonth: true, currency: true, amount: true },
+  });
+  if (rows.length === 0) return result;
+  const householdIdByAccountId = new Map<string, string>(params.householdIdByAccountId ?? []);
+  if (householdIdByAccountId.size === 0) {
+    const accounts = await db.account.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, householdId: true },
+    });
+    for (const account of accounts) householdIdByAccountId.set(account.id, account.householdId);
+  }
+  const fallbackHouseholdId = householdIdByAccountId.values().next().value as string | undefined;
+  const rateCache = new Map<string, number | null>();
+  for (const row of rows) {
+    const currency = normalizeCurrency(row.currency ?? "CNY");
+    if (!row.statementMonth) continue;
+    const targetCurrency = normalizeCurrency(params.accountCurrencyById?.get(row.accountId) ?? "CNY");
+    // 与账单币种相同的 override 由 CreditCardCycle 累计链消费，不能再叠加一次。
+    if (currency === targetCurrency) continue;
+    const householdId = householdIdByAccountId.get(row.accountId) ?? fallbackHouseholdId;
+    if (!householdId) continue;
+    const cacheKey = `${householdId}|${currency}|${targetCurrency}`;
+    let rate = rateCache.get(cacheKey);
+    if (rate === undefined) {
+      const conversion = await getConversionRate({ householdId, fromCurrency: currency, toCurrency: targetCurrency });
+      rate = conversion.rate;
+      rateCache.set(cacheKey, rate);
+    }
+    const converted = rate != null ? Math.round(toNumber(row.amount) * rate * 100) / 100 : 0;
+    const byMonth = result.get(row.accountId) ?? new Map<string, number>();
+    byMonth.set(row.statementMonth, Math.round(((byMonth.get(row.statementMonth) ?? 0) + converted) * 100) / 100);
+    result.set(row.accountId, byMonth);
+  }
+  return result;
+}
 
 export const CREDIT_CARD_CYCLE_BALANCE_SELECT = {
   accountId: true,
@@ -92,6 +151,9 @@ export function creditCardDisplayBalancesFromCycles(
  *
  * 合并账单组会被展开：组内每张卡都拿到同一份「组账单余额」，主卡优先取
  * cycle，主卡没有行时依次取组内其它成员（历史数据可能记在别的成员上）。
+ *
+ * 多币种信用卡父卡（isAggregate）：自身不存账单，余额 = 各币种子户账单显示余额
+ * 折算到父卡币种之和；子户各自保留自己的显示余额。
  */
 export async function loadCreditCardBillGroupBalances(
   accountIds: readonly string[],
@@ -101,52 +163,112 @@ export async function loadCreditCardBillGroupBalances(
   const ids = Array.from(new Set(accountIds.map((id) => String(id ?? "").trim()).filter(Boolean)));
   if (ids.length === 0) return { balanceByAccountId, billStorageIdByAccountId };
 
+  const accountSelect = {
+    id: true,
+    householdId: true,
+    institutionId: true,
+    groupId: true,
+    kind: true,
+    creditBillMode: true,
+    cardRole: true,
+    primaryCardId: true,
+    currency: true,
+    isAggregate: true,
+    parentId: true,
+    createdAt: true,
+  } as const;
+
   const accounts = await prisma.account.findMany({
     where: { id: { in: ids } },
-    select: {
-      id: true,
-      householdId: true,
-      institutionId: true,
-      groupId: true,
-      kind: true,
-      creditBillMode: true,
-      cardRole: true,
-      primaryCardId: true,
-    },
+    select: accountSelect,
   });
 
   const householdIds = Array.from(new Set(accounts.map((account) => account.householdId)));
   const accountSnapshot = householdIds.length > 0
     ? await prisma.account.findMany({
         where: { householdId: { in: householdIds }, kind: AccountKind.bank_credit },
-        select: {
-          id: true,
-          householdId: true,
-          institutionId: true,
-          groupId: true,
-          kind: true,
-          creditBillMode: true,
-          cardRole: true,
-          primaryCardId: true,
-        },
+        select: accountSelect,
       })
     : [];
   const snapshotById = new Map(accountSnapshot.map((account) => [account.id, account]));
   const resolveCreditBillAccountIds = createCreditBillAccountResolver(accountSnapshot);
 
+  // 多币种信用卡父卡的币种子户（按创建时间升序，第一张即默认币种子户）。
+  const childrenByParent = new Map<string, typeof accountSnapshot>();
+  for (const row of accountSnapshot) {
+    if (row.isAggregate || !row.parentId) continue;
+    const parent = snapshotById.get(row.parentId);
+    if (!parent || parent.kind !== AccountKind.bank_credit || !parent.isAggregate) continue;
+    const list = childrenByParent.get(parent.id) ?? [];
+    list.push(row);
+    childrenByParent.set(parent.id, list);
+  }
+  const createdAtMs = (row: { createdAt?: Date | null }) =>
+    row.createdAt ? row.createdAt.getTime() : Number.MAX_SAFE_INTEGER;
+  for (const list of childrenByParent.values()) {
+    list.sort((a, b) => createdAtMs(a) - createdAtMs(b) || a.id.localeCompare(b.id));
+  }
+
+  type LedgerGroup = { storageId: string; memberIds: string[] };
+  type RequestedGroup = {
+    storageId: string;
+    memberIds: string[];
+    isAggregateParent: boolean;
+    parentCurrency?: string;
+    parentHouseholdId?: string;
+    children?: Array<LedgerGroup & { currency: string }>;
+  };
   // Resolve every requested card from one bounded household card snapshot;
   // do not issue primary/group/supplementary lookups once per card.
-  const groupByAccountId = new Map<string, { storageId: string; memberIds: string[] }>();
+  const groupByAccountId = new Map<string, RequestedGroup>();
   for (const account of accounts) {
     if (account.kind !== AccountKind.bank_credit) continue;
     const snapshotAccount = snapshotById.get(account.id) ?? account;
+    if (snapshotAccount.isAggregate) {
+      const children = childrenByParent.get(snapshotAccount.id) ?? [];
+      const childGroups = children.map((child) => {
+        const memberIds = resolveCreditBillAccountIds(child as CreditBillAccountInput);
+        return {
+          currency: normalizeCurrency(child.currency),
+          storageId: memberIds[0] ?? child.id,
+          memberIds,
+        };
+      });
+      groupByAccountId.set(account.id, {
+        storageId: snapshotAccount.id,
+        memberIds: [snapshotAccount.id],
+        isAggregateParent: true,
+        parentCurrency: normalizeCurrency(snapshotAccount.currency),
+        parentHouseholdId: snapshotAccount.householdId,
+        children: childGroups,
+      });
+      continue;
+    }
     const memberIds = resolveCreditBillAccountIds(snapshotAccount as CreditBillAccountInput);
-    groupByAccountId.set(account.id, { storageId: memberIds[0] ?? account.id, memberIds });
+    groupByAccountId.set(account.id, {
+      storageId: memberIds[0] ?? account.id,
+      memberIds,
+      isAggregateParent: false,
+    });
   }
 
   const allCycleAccountIds = new Set(ids);
-  for (const id of ids) {
-    for (const memberId of groupByAccountId.get(id)?.memberIds ?? []) allCycleAccountIds.add(memberId);
+  const ledgerCurrencyById = new Map<string, string>();
+  const householdIdByAccountId = new Map<string, string>();
+  for (const row of accountSnapshot) {
+    ledgerCurrencyById.set(row.id, normalizeCurrency(row.currency));
+    householdIdByAccountId.set(row.id, row.householdId);
+  }
+  for (const account of accounts) {
+    ledgerCurrencyById.set(account.id, normalizeCurrency(account.currency));
+    householdIdByAccountId.set(account.id, account.householdId);
+  }
+  for (const group of groupByAccountId.values()) {
+    for (const memberId of group.memberIds) allCycleAccountIds.add(memberId);
+    for (const child of group.children ?? []) {
+      for (const memberId of child.memberIds) allCycleAccountIds.add(memberId);
+      ledgerCurrencyById.set(child.storageId, child.currency);
+    }
   }
 
   const rows = await prisma.creditCardCycle.findMany({
@@ -154,24 +276,77 @@ export async function loadCreditCardBillGroupBalances(
     select: CREDIT_CARD_CYCLE_BALANCE_SELECT,
   });
   const balanceByCycleAccountId = creditCardDisplayBalancesFromCycles(rows);
+  // 外币账单（如华夏美元账单）折成账单币种后并入显示余额：取与该期 cycle 同一账单月的外币折算额。
+  const chosenCycleByCycleAccountId = new Map<string, { month: string; isCurrent: boolean }>();
+  for (const row of rows) {
+    const accountId = String(row.accountId ?? "").trim();
+    if (!accountId) continue;
+    const previous = chosenCycleByCycleAccountId.get(accountId);
+    if (row.isCurrentCycle) {
+      chosenCycleByCycleAccountId.set(accountId, { month: row.statementMonth, isCurrent: true });
+    } else if (!previous || (!previous.isCurrent && row.statementMonth > previous.month)) {
+      chosenCycleByCycleAccountId.set(accountId, { month: row.statementMonth, isCurrent: false });
+    }
+  }
+  const storageIds = new Set<string>();
+  for (const group of groupByAccountId.values()) {
+    if (group.isAggregateParent) {
+      for (const child of group.children ?? []) storageIds.add(child.storageId);
+    } else {
+      storageIds.add(group.storageId);
+    }
+  }
+  const foreignConvertedByAccountId = await loadForeignBillConvertedByAccountMonth({
+    accountIds: Array.from(storageIds),
+    householdIdByAccountId,
+    accountCurrencyById: ledgerCurrencyById,
+  });
 
-  for (const id of ids) {
-    const group = groupByAccountId.get(id);
-    const members = group?.memberIds ?? [id];
-    // [0] 恒为账单存储账户（主卡），由 getCreditBillAccountIds 保证。
-    const storageId = group?.storageId ?? id;
-    billStorageIdByAccountId.set(id, storageId);
-
+  const resolveLedgerValue = (storageId: string, memberIds: string[]): number | null => {
     let value = balanceByCycleAccountId.get(storageId);
+    let valueMonth = chosenCycleByCycleAccountId.get(storageId)?.month;
+    let ledgerAccountId = storageId;
     if (value == null) {
-      for (const memberId of members) {
+      for (const memberId of memberIds) {
         const candidate = balanceByCycleAccountId.get(memberId);
         if (candidate != null) {
           value = candidate;
+          valueMonth = chosenCycleByCycleAccountId.get(memberId)?.month;
+          ledgerAccountId = memberId;
           break;
         }
       }
     }
+    if (value == null) return null;
+    const foreignConverted = valueMonth
+      ? foreignConvertedByAccountId.get(ledgerAccountId)?.get(valueMonth) ?? 0
+      : 0;
+    return value + foreignConverted;
+  };
+
+  for (const id of ids) {
+    const group = groupByAccountId.get(id);
+    if (!group) continue;
+    if (group.isAggregateParent) {
+      billStorageIdByAccountId.set(id, id);
+      const childBalances: Array<{ amount: number; currency: string }> = [];
+      for (const child of group.children ?? []) {
+        const value = resolveLedgerValue(child.storageId, child.memberIds);
+        if (value != null) childBalances.push({ amount: value, currency: child.currency });
+      }
+      if (childBalances.length > 0 && group.parentHouseholdId && group.parentCurrency) {
+        const conversion = await convertCurrencyAmounts({
+          householdId: group.parentHouseholdId,
+          toCurrency: group.parentCurrency,
+          amounts: childBalances,
+          refreshMissing: true,
+        });
+        balanceByAccountId.set(id, Math.round(conversion.total * 100) / 100);
+      }
+      continue;
+    }
+    billStorageIdByAccountId.set(id, group.storageId);
+    const value = resolveLedgerValue(group.storageId, group.memberIds);
     if (value != null) balanceByAccountId.set(id, value);
   }
 

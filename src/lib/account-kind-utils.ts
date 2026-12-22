@@ -40,14 +40,24 @@ function isFundCashAccountKind(kind: string | null | undefined): kind is FundCas
 }
 
 /**
- * 多币种父/子层级只允许资金账户：现金、借记卡、电子钱包（信用卡不参与，
- * 2026-12-18 用户裁定「信用卡不需要父账户功能」）。
+ * 多币种父/子层级允许资金账户与信用卡：现金、借记卡、电子钱包、信用卡
+ * （2026-12-21 用户裁定：信用卡可以勾选「多币种信用卡」，首次非本币消费/转入时懒升级）。
  * 存款、投资/基金/股票持仓、固定资产、贷款、往来款、保险都不允许挂上级或不设上级。
  */
-const MULTI_CURRENCY_HIERARCHY_KINDS = ["cash", "bank_debit", "ewallet"] as const;
+const MULTI_CURRENCY_HIERARCHY_KINDS = ["cash", "bank_debit", "ewallet", "bank_credit"] as const;
 
 export function supportsMultiCurrencyHierarchy(kind: string | null | undefined): boolean {
   return (MULTI_CURRENCY_HIERARCHY_KINDS as readonly string[]).includes(String(kind ?? ""));
+}
+
+/**
+ * 账户设置页面里手动设置「上级账户 / 多币种父账户」的候选范围。
+ * 信用卡不在此列（2026-12-21 用户裁定：信用卡不在账户设置页面设置父账户，
+ * 只在勾选「多币种信用卡」后由首次外币消费/转入自动懒升级）。
+ */
+export function supportsManualMultiCurrencyHierarchy(kind: string | null | undefined): boolean {
+  const normalized = String(kind ?? "");
+  return normalized !== "bank_credit" && supportsMultiCurrencyHierarchy(normalized);
 }
 
 export function canChangeAccountKindWithRecords(

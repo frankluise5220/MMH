@@ -970,8 +970,10 @@ async function advanceAccountBalanceStep(accountId: string) {
       investProductType: true,
       billingDay: true,
       balanceRecomputedAt: true,
-      // 下面写完余额要判断要不要刷新父级聚合账户，所以 parentId 必须一起取。
+      // 下面写完余额要判断要不要刷新父级聚合账户，所以 parentId 必须一起取；
+      // 多币种信用卡父卡本身是聚合账户，余额由子户账单折算汇总，不能被写成 0。
       parentId: true,
+      isAggregate: true,
     },
   });
   if (!acc) return false;
@@ -987,6 +989,11 @@ async function advanceAccountBalanceStep(accountId: string) {
   };
 
   if (acc.kind === AccountKind.bank_credit) {
+    if (acc.isAggregate) {
+      if (acc.balanceRecomputedAt && localDateKey(acc.balanceRecomputedAt) >= todayKey) return false;
+      const recomputed = await recomputeAggregateAccountBalance(prisma, accountId).catch(() => null);
+      return recomputed != null;
+    }
     if (acc.balanceRecomputedAt && localDateKey(acc.balanceRecomputedAt) >= todayKey) return false;
     const saved = await writeAccountBalance(accountId, 0, todayEnd, acc.balanceRecomputedAt).catch(() => false);
     if (acc.parentId) await refreshParentAggregateBalance(prisma, [accountId]).catch(() => {});
@@ -1045,7 +1052,10 @@ export async function recalcAndSaveAccountBalance(accountId: string) {
   // treated as a plain account. Skip the full transaction-history scan
   // entirely so saving entries on a credit card does not pull its ledger.
   if (acc.kind === AccountKind.bank_credit) {
-    return writeAccountBalance(accountId, 0, asOf, acc.balanceRecomputedAt).catch(() => false);
+    const saved = await writeAccountBalance(accountId, 0, asOf, acc.balanceRecomputedAt).catch(() => false);
+    // 多币种信用卡的父卡余额来自各币种子户的账单显示余额，子户变化后必须同步刷新。
+    if (acc.parentId) await refreshParentAggregateBalance(prisma, [accountId]).catch(() => {});
+    return saved;
   }
 
   const account = {

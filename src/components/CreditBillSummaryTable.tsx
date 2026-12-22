@@ -5,7 +5,7 @@ import { ModalLayer } from "@/components/ModalLayer";
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { CalendarClock, CalendarDays, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, RefreshCw, X } from "lucide-react";
+import { CalendarClock, CalendarDays, ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, ChevronUp, RefreshCw, X } from "lucide-react";
 import { AdvancedDataTable, type AdvancedDataTableColumn } from "@/components/AdvancedDataTable";
 import { CalcInput } from "@/components/CalcInput";
 import { DateStepper } from "@/components/DateStepper";
@@ -16,7 +16,7 @@ import { SimpleModal } from "@/components/SimpleModal";
 import { currentBillingDayFromRules, type CreditBillingDayRuleView } from "@/lib/credit/billing-day-rules";
 import EditBillAmount from "@/components/EditBillAmount";
 import { HANDSET_HIDDEN_CLASS, ViewExcelImportMenuButton, exportRowsToXlsx } from "@/components/ViewExcelImportMenuButton";
-import { formatMoney } from "@/lib/format";
+import { formatCurrencyMoney, formatMoney, formatMoneyYuan } from "@/lib/format";
 import {
   buildCreditCardInstallmentSchedule,
   summarizeCreditCardInstallments,
@@ -33,6 +33,39 @@ import { useI18n } from "@/lib/i18n";
 
 export type { CreditBillingDayRuleView } from "@/lib/credit/billing-day-rules";
 
+export type CreditBillCurrencyPart = {
+  currency: string;
+  /** 原币本期应还金额。 */
+  amount: number;
+  /** 该币种本账期的流出/流入（无 override 时按流水聚合；对账单导入的覆盖记录无此明细）。 */
+  outflow?: number | null;
+  inflow?: number | null;
+  /** 下一期同币种流入（原币）：用于判断本期外币账单是否已还。 */
+  nextCycleInflow?: number | null;
+  /**
+   * 本期流出/流入对应的**实际人民币金额**：跨币种还款行记的是用户实付的转出币种
+   * 数字（如 9840 付 ¥209.10 换 $30.33 入账），不是「原币 × 展示汇率」。缺省时
+   * 前端回退到 inflow × exchangeRate。
+   */
+  outflowCny?: number | null;
+  inflowCny?: number | null;
+  exchangeRate: number | null;
+  rateDate: string | null;
+  /** 折人民币金额（缺汇率时为 0）。 */
+  convertedAmount: number;
+  previousBalance: number | null;
+  paidAmount: number | null;
+  newCharges: number | null;
+  adjustments: number | null;
+  interest: number | null;
+  hasOverride: boolean;
+};
+
+export type CreditBillForeignBill = {
+  parts: CreditBillCurrencyPart[];
+  totalConverted: number;
+};
+
 export type CreditBillSummaryRow = {
   month: string;
   periodStart: string;
@@ -43,11 +76,69 @@ export type CreditBillSummaryRow = {
   expenseAbs: number;
   income: number;
   paid: number;
+  /** 人民币账单金额（不含外币折算）。 */
+  cnyEffectiveBill?: number;
+  /** 总账单金额：人民币账单 + 外币账单折人民币。 */
   effectiveBill: number;
+  /** 该期外币账单明细；没有外币账单时为 null。 */
+  foreignBill?: CreditBillForeignBill | null;
+  /** 人民币账单覆盖记录里的账务摘要数字（导入时写入）。 */
+  cnySummary?: {
+    previousBalance: number | null;
+    paidAmount: number | null;
+    newCharges: number | null;
+    adjustments: number | null;
+    interest: number | null;
+  } | null;
   isCurrentCycle: boolean;
   hasOverride: boolean;
   statementInstallmentPrincipal: number | null;
 };
+
+/** 展开账单行后插入表格的子行：每币种一行，账单列显示币种名而不是月份。 */
+export type CreditBillBreakdownRow = {
+  __breakdown: true;
+  key: string;
+  parentMonth: string;
+  currency: string;
+  currencyLabel: string;
+  isBaseCurrency: boolean;
+  /** 该币种本期账单金额（与 CreditCardCycle.effectiveBill 同号，欠款为正）。 */
+  amount: number;
+  /** 该币种本期流出/流入（原币金额）；未知时为 null。 */
+  outflow: number | null;
+  inflow: number | null;
+  /** 下一期同币种流入（原币）：用于逐币种判断本期账单是否已还。 */
+  nextCycleInflow?: number | null;
+  hasOverride: boolean;
+  exchangeRate: number | null;
+  rateDate: string | null;
+  convertedAmount: number | null;
+  summary: {
+    previousBalance: number | null;
+    paidAmount: number | null;
+    newCharges: number | null;
+    adjustments: number | null;
+    interest: number | null;
+  } | null;
+  /** 展开时挂靠的汇总行：周期/流出/流入/本期金额/还款日/状态与它一致。 */
+  parentRow: CreditBillSummaryRow;
+  isCurrentCycle: boolean;
+};
+
+type CreditBillTableRow = CreditBillSummaryRow | CreditBillBreakdownRow;
+
+function isCreditBillBreakdownRow(row: CreditBillTableRow): row is CreditBillBreakdownRow {
+  return "__breakdown" in row && row.__breakdown === true;
+}
+
+function currencyShortLabel(currency: string, t: (key: string, params?: Record<string, string | number>) => string) {
+  const code = currency.toUpperCase();
+  const key = `entityForm.currency.${code.toLowerCase()}`;
+  const label = t(key);
+  const text = label === key ? code : label;
+  return text.replace(new RegExp(`\\s*${code}$`, "i"), "").trim() || code;
+}
 
 type CreditBillSummaryTableProps = {
   accountId: string;
@@ -122,6 +213,8 @@ export function CreditBillSummaryTable({
   const { t } = useI18n();
   const [localRows, setLocalRows] = useState(rows);
   const [localSelectedBillMonth, setLocalSelectedBillMonth] = useState(selectedBillMonth);
+  const [expandedMonth, setExpandedMonth] = useState("");
+  const lastExpandedMonthRef = useRef("");
   const [billingDaySettingsOpen, setBillingDaySettingsOpen] = useState(false);
   const [billingDayRulesLocal, setBillingDayRulesLocal] = useState<CreditBillingDayRuleView[]>(billingDayRules ?? []);
   const [installmentOpen, setInstallmentOpen] = useState(false);
@@ -136,6 +229,16 @@ export function CreditBillSummaryTable({
   const [installmentSaving, setInstallmentSaving] = useState(false);
   const [installmentError, setInstallmentError] = useState("");
   const [exportOpen, setExportOpen] = useState(false);
+  const [fxModal, setFxModal] = useState<{
+    month: string;
+    items: Array<{
+      currency: string;
+      currencyLabel: string;
+      exchangeRate: number | null;
+      rateDate: string | null;
+      convertedAmount: number;
+    }>;
+  } | null>(null);
   const [exportStartMonth, setExportStartMonth] = useState("");
   const [exportEndMonth, setExportEndMonth] = useState("");
   const [exportError, setExportError] = useState("");
@@ -181,18 +284,22 @@ export function CreditBillSummaryTable({
       const detail = (event as CustomEvent<{
         accountId?: string;
         statementMonth?: string;
+        currency?: string;
         amount?: number;
         hasOverride?: boolean;
       }>).detail;
       if (!detail?.accountId || detail.accountId !== accountId || !detail.statementMonth) return;
       if (typeof detail.amount !== "number") return;
+      // 外币覆盖的折算金额依赖汇率，交给 /api/v1/bill/summary 重取后统一刷新。
+      if ((detail.currency ?? "CNY").toUpperCase() !== "CNY") return;
       const nextAmount = detail.amount;
       setLocalRows((prev) =>
         prev.map((row) =>
           row.month === detail.statementMonth
             ? {
                 ...row,
-                effectiveBill: nextAmount,
+                cnyEffectiveBill: nextAmount,
+                effectiveBill: nextAmount + (row.foreignBill?.totalConverted ?? 0),
                 hasOverride: detail.hasOverride ?? row.hasOverride,
               }
             : row,
@@ -253,7 +360,8 @@ export function CreditBillSummaryTable({
                 detail: {
                   accountId,
                   statementMonth: refreshedRow.month,
-                  amount: refreshedRow.effectiveBill,
+                  currency: "CNY",
+                  amount: refreshedRow.cnyEffectiveBill ?? refreshedRow.effectiveBill,
                   hasOverride: refreshedRow.hasOverride,
                 },
               }),
@@ -284,6 +392,64 @@ export function CreditBillSummaryTable({
     () => localRows.slice((safePage - 1) * pageSize, safePage * pageSize),
     [localRows, pageSize, safePage],
   );
+  // 展开某期后，紧跟在父行下面插入各币种子行（人民币 + 每个外币各一行）；
+  // 子行的「账单」列显示币种名，不再重复月份。
+  const tableRows = useMemo<CreditBillTableRow[]>(() => {
+    if (!expandedMonth) return pagedRows;
+    const out: CreditBillTableRow[] = [];
+    for (const row of pagedRows) {
+      out.push(row);
+      if (row.month !== expandedMonth) continue;
+      const parts = row.foreignBill?.parts ?? [];
+      if (parts.length === 0 && row.cnySummary == null) continue;
+      out.push({
+        __breakdown: true,
+        key: `${row.month}:CNY`,
+        parentMonth: row.month,
+        parentRow: row,
+        currency: "CNY",
+        currencyLabel: currencyShortLabel("CNY", t),
+        isBaseCurrency: true,
+        amount: row.cnyEffectiveBill ?? row.effectiveBill,
+        outflow: row.expenseAbs,
+        inflow: row.income,
+        hasOverride: row.hasOverride,
+        exchangeRate: null,
+        rateDate: null,
+        convertedAmount: null,
+        summary: row.cnySummary ?? null,
+        isCurrentCycle: row.isCurrentCycle,
+      });
+      for (const part of parts) {
+        out.push({
+          __breakdown: true,
+          key: `${row.month}:${part.currency}`,
+          parentMonth: row.month,
+          parentRow: row,
+          currency: part.currency,
+          currencyLabel: currencyShortLabel(part.currency, t),
+          isBaseCurrency: false,
+          amount: part.amount,
+          outflow: part.outflow ?? null,
+          inflow: part.inflow ?? null,
+          nextCycleInflow: part.nextCycleInflow ?? null,
+          hasOverride: part.hasOverride,
+          exchangeRate: part.exchangeRate,
+          rateDate: part.rateDate,
+          convertedAmount: part.convertedAmount,
+          summary: {
+            previousBalance: part.previousBalance,
+            paidAmount: part.paidAmount,
+            newCharges: part.newCharges,
+            adjustments: part.adjustments,
+            interest: part.interest,
+          },
+          isCurrentCycle: row.isCurrentCycle,
+        });
+      }
+    }
+    return out;
+  }, [expandedMonth, pagedRows, t]);
   const exportBillOptions = useMemo(
     () => [...localRows].sort((a, b) => a.periodStart.localeCompare(b.periodStart)),
     [localRows],
@@ -447,19 +613,24 @@ export function CreditBillSummaryTable({
     }
   }
 
-  function selectBillMonth(month: string) {
-    if (localSelectedBillMonth === month) return;
+  // 账单月列表与下方明细面板的联动：光标/点击落在哪一行，明细就显示哪一行的口径——
+  // 汇总折算行显示该期全部流水，人民币行只显示 CNY 流水，外币行只显示该币种流水。
+  const selectBillScope = (month: string, currency?: string) => {
     const href = buildHref((q) => {
       q.set("billMonth", month);
       q.set("billPage", String(safePage));
     });
-    setLocalSelectedBillMonth(month);
+    if (localSelectedBillMonth !== month) setLocalSelectedBillMonth(month);
     replaceCurrentRouteUrl(href);
     window.dispatchEvent(
       new CustomEvent(CREDIT_BILL_DETAIL_SELECTION_EVENT, {
-        detail: { accountId, billMonth: month, href },
+        detail: { accountId, billMonth: month, href, currency },
       }),
     );
+  };
+
+  function selectBillMonth(month: string) {
+    selectBillScope(month, undefined);
   }
 
   // 手动强制重算：账单页平时只读 CreditCardCycle 缓存（记账写入时已经会重建），
@@ -542,6 +713,8 @@ export function CreditBillSummaryTable({
       t("creditBill.inflow"),
       t("creditBillSummary.colNetAmount"),
       t("creditBill.billAmount"),
+      t("creditBillSummary.cnyBill"),
+      t("creditBillSummary.foreignBill"),
       t("creditBillSummary.exportPaid"),
       t("creditBillSummary.exportUnpaid"),
       t("depositShell.colStatus"),
@@ -557,6 +730,8 @@ export function CreditBillSummaryTable({
         row.income,
         row.expenseAbs - row.income,
         row.effectiveBill,
+        row.cnyEffectiveBill ?? row.effectiveBill,
+        row.foreignBill?.totalConverted ?? 0,
         row.paid,
         creditBillUnpaidAmount(row),
         creditBillStatusLabel(row, t),
@@ -584,122 +759,334 @@ export function CreditBillSummaryTable({
 
   const canPrev = safePage > 1;
   const isMobileDevice = useIsMobileDevice();
+  // 移动端展开的币种子行紧跟在卡片后面：展开时滚进视野，收起时带回触发的月份行。
+  useEffect(() => {
+    if (!isMobileDevice) return;
+    if (!expandedMonth) {
+      const previous = lastExpandedMonthRef.current;
+      if (previous) {
+        const trigger = document.querySelector<HTMLElement>(`[data-bill-month-toggle="${previous}"]`);
+        trigger?.scrollIntoView({ block: "nearest" });
+      }
+      lastExpandedMonthRef.current = "";
+      return;
+    }
+    lastExpandedMonthRef.current = expandedMonth;
+    document.querySelector<HTMLElement>(`[data-bill-part-month="${expandedMonth}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [expandedMonth, isMobileDevice]);
   const canNext = safePage < totalPages;
-  const billColumns: AdvancedDataTableColumn<CreditBillSummaryRow>[] = [
+  // 汇总行的流出/流入 = 人民币流水 + 外币按「实际发生」折算：跨币种还款行记的是
+  // 用户实付的转出币种数字（如 9840 付 ¥209.10 换 $30.33），part.inflowCny/outflowCny
+  // 有值时优先用，缺省回退「原币 × 展示汇率」。子行仍显示各自原币数字。
+  const convertedTotalsForRow = (row: CreditBillTableRow): { outflow: number; inflow: number } | null => {
+    if (isCreditBillBreakdownRow(row)) return null;
+    const parts = row.foreignBill?.parts ?? [];
+    if (parts.length === 0) return null;
+    let outflow = row.expenseAbs;
+    let inflow = row.income;
+    for (const part of parts) {
+      const partOutflow = part.outflowCny ?? (part.outflow != null && part.exchangeRate != null ? part.outflow * part.exchangeRate : null);
+      const partInflow = part.inflowCny ?? (part.inflow != null && part.exchangeRate != null ? part.inflow * part.exchangeRate : null);
+      if (partOutflow != null) outflow = Math.round((outflow + partOutflow) * 100) / 100;
+      if (partInflow != null) inflow = Math.round((inflow + partInflow) * 100) / 100;
+    }
+    return { outflow, inflow };
+  };
+
+  const fxItemsForRow = (row: CreditBillTableRow) => {
+    if (isCreditBillBreakdownRow(row)) {
+      if (row.isBaseCurrency) return [];
+      return [{
+        currency: row.currency,
+        currencyLabel: row.currencyLabel,
+        exchangeRate: row.exchangeRate,
+        rateDate: row.rateDate,
+        convertedAmount: row.convertedAmount ?? 0,
+      }];
+    }
+    return (row.foreignBill?.parts ?? []).map((part) => ({
+      currency: part.currency,
+      currencyLabel: currencyShortLabel(part.currency, t),
+      exchangeRate: part.exchangeRate,
+      rateDate: part.rateDate,
+      convertedAmount: part.convertedAmount,
+    }));
+  };
+
+  const openFxModal = (row: CreditBillTableRow) => {
+    const items = fxItemsForRow(row);
+    if (items.length === 0) return;
+    const month = isCreditBillBreakdownRow(row) ? row.parentRow.month : row.month;
+    setFxModal({ month, items });
+  };
+
+  const renderFxAction = (row: CreditBillTableRow) => {
+    if (fxItemsForRow(row).length === 0) return null;
+    return (
+      <button
+        type="button"
+        onClick={(event) => {
+          event.stopPropagation();
+          openFxModal(row);
+        }}
+        className="h-6 whitespace-nowrap rounded-md border border-slate-200 bg-white px-2 text-[11px] text-slate-600 hover:bg-blue-50 hover:text-blue-700"
+      >
+        {t("creditBillSummary.showFxRate")}
+      </button>
+    );
+  };
+
+  // 展开的非本币账单子行：金额是原币（USD/HKD…），加币种标识与明细页原币徽标同源
+  // （formatCurrencyMoney：USD→$、未知币种→代码前缀）；人民币子行保持裸数字。
+  const breakdownFlowMoney = (row: CreditBillBreakdownRow, value: number) =>
+    row.isBaseCurrency ? formatMoney(value) : formatCurrencyMoney(value, row.currency);
+
+  const renderBreakdownAmountCell = (row: CreditBillBreakdownRow) => {
+    if (row.isBaseCurrency && row.isCurrentCycle) {
+      return <span className="flex w-full justify-end pr-4 tabular-nums text-slate-400">-</span>;
+    }
+    return (
+      <span className="flex w-full justify-end pr-4">
+        <EditBillAmount
+          accountId={accountId}
+          statementMonth={row.parentMonth}
+          currency={row.currency}
+          currentAmount={row.amount}
+          hasOverride={row.hasOverride}
+          displayMultiplier={-1}
+          postOverrideAdjustment={0}
+          italic
+        />
+      </span>
+    );
+  };
+
+  // 行点击的明细口径：汇总行=整期全部（含外币折算），人民币行=CNY 流水，
+  // 外币行=该币种流水。月份 / 期间列的按钮仍按整期切（保持原行为）。
+  const rowDetailCurrency = (row: CreditBillTableRow): string | undefined => {
+    if (isCreditBillBreakdownRow(row)) return row.isBaseCurrency ? "CNY" : row.currency;
+    return undefined;
+  };
+
+  const billColumns: AdvancedDataTableColumn<CreditBillTableRow>[] = [
     {
       key: "month",
       label: t("creditBill.bill"),
-      width: 118,
-      minWidth: 104,
+      width: 96,
+      minWidth: 88,
       hideable: false,
       render: (row) => {
-        return (
-          <button type="button" onClick={(event) => { event.stopPropagation(); selectBillMonth(row.month); }} className="block text-left">
-            <span className={`whitespace-nowrap font-semibold ${row.isCurrentCycle ? "text-amber-600" : "text-blue-700"}`}>
-              {row.month}{row.isCurrentCycle ? `（${t("creditBill.currentCycle")}）` : row.month === settledBillMonth ? `（${t("creditBill.currentBill")}）` : ""}
+        if (isCreditBillBreakdownRow(row)) {
+          return (
+            <span className="flex items-center gap-1 pl-4" data-bill-part-month={row.parentMonth}>
+              <span className="font-medium text-slate-600">{row.currencyLabel}</span>
             </span>
-          </button>
+          );
+        }
+        const hasBreakdown = (row.foreignBill?.parts.length ?? 0) > 0 || row.cnySummary != null;
+        const expanded = expandedMonth === row.month;
+        return (
+          <span className="flex items-center gap-1">
+            <button type="button" onClick={(event) => { event.stopPropagation(); selectBillMonth(row.month); }} className="block text-left">
+              <span className={`whitespace-nowrap font-semibold ${row.isCurrentCycle ? "text-amber-600" : "text-blue-700"}`}>
+                {row.month}{row.isCurrentCycle ? `（${t("creditBill.currentCycle")}）` : row.month === settledBillMonth ? `（${t("creditBill.currentBill")}）` : ""}
+              </span>
+            </button>
+            {hasBreakdown ? (
+              <button
+                type="button"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setExpandedMonth((prev) => (prev === row.month ? "" : row.month));
+                }}
+                data-bill-month-toggle={row.month}
+                className={`${isMobileDevice ? "h-8 w-8" : "h-5 w-5"} inline-flex shrink-0 items-center justify-center rounded text-slate-400 hover:bg-slate-100 hover:text-slate-700`}
+                title={expanded ? t("creditBillSummary.collapseBreakdown") : t("creditBillSummary.expandBreakdown")}
+                aria-label={expanded ? t("creditBillSummary.collapseBreakdown") : t("creditBillSummary.expandBreakdown")}
+                aria-expanded={expanded}
+              >
+                {expanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+              </button>
+            ) : null}
+          </span>
         );
       },
     },
     {
       key: "period",
       label: t("creditBill.period"),
-      width: 150,
-      minWidth: 128,
+      width: 116,
+      minWidth: 102,
       hideable: true,
-      render: (row) => (
-        <button
-          type="button"
-          onClick={(event) => { event.stopPropagation(); selectBillMonth(row.month); }}
-          className="block whitespace-nowrap text-left tabular-nums text-slate-700"
-        >
-          {row.periodLabel}
-        </button>
-      ),
+      render: (row) => {
+        const periodLabel = isCreditBillBreakdownRow(row) ? row.parentRow.periodLabel : row.periodLabel;
+        const month = isCreditBillBreakdownRow(row) ? row.parentRow.month : row.month;
+        return (
+          <button
+            type="button"
+            onClick={(event) => { event.stopPropagation(); selectBillMonth(month); }}
+            className="block whitespace-nowrap text-left tabular-nums text-slate-700"
+          >
+            {periodLabel}
+          </button>
+        );
+      },
     },
     {
       key: "expense",
       label: t("creditBill.outflow"),
-      width: 104,
-      minWidth: 88,
+      width: 86,
+      minWidth: 72,
       align: "right",
       hideable: true,
-      render: (row) => <span className="tabular-nums text-emerald-700">{formatMoney(row.expenseAbs)}</span>,
+      render: (row) => {
+        if (isCreditBillBreakdownRow(row)) {
+          if (row.outflow == null) return <span className="tabular-nums text-slate-400">-</span>;
+          return <span className="block pr-4 tabular-nums text-emerald-700">{breakdownFlowMoney(row, row.outflow)}</span>;
+        }
+        const totals = convertedTotalsForRow(row);
+        const value = totals ? totals.outflow : row.expenseAbs;
+        return <span className="tabular-nums text-emerald-700">{formatMoney(value)}</span>;
+      },
     },
     {
       key: "income",
       label: t("creditBill.inflow"),
-      width: 104,
-      minWidth: 88,
+      width: 86,
+      minWidth: 72,
       align: "right",
       hideable: true,
-      render: (row) => <span className="tabular-nums text-red-600">{formatMoney(row.income)}</span>,
+      render: (row) => {
+        if (isCreditBillBreakdownRow(row)) {
+          if (row.inflow == null) return <span className="tabular-nums text-slate-400">-</span>;
+          return <span className="block pr-4 tabular-nums text-red-600">{breakdownFlowMoney(row, row.inflow)}</span>;
+        }
+        const totals = convertedTotalsForRow(row);
+        const value = totals ? totals.inflow : row.income;
+        return <span className="tabular-nums text-red-600">{formatMoney(value)}</span>;
+      },
     },
     {
       key: "netAmount",
       label: t("creditBillSummary.colNetAmount"),
-      width: 112,
-      minWidth: 96,
+      width: 92,
+      minWidth: 80,
       align: "right",
       hideable: true,
       render: (row) => {
-        const net = row.expenseAbs - row.income;
+        let net: number | null;
+        if (isCreditBillBreakdownRow(row)) {
+          net = row.outflow != null && row.inflow != null ? row.outflow - row.inflow : null;
+        } else {
+          const totals = convertedTotalsForRow(row);
+          net = totals ? totals.outflow - totals.inflow : row.expenseAbs - row.income;
+        }
+        if (net == null) return <span className="tabular-nums text-slate-400">-</span>;
         const tone = net > 0 ? "text-emerald-700" : net < 0 ? "text-red-600" : "text-slate-500";
+        if (isCreditBillBreakdownRow(row)) {
+          return <span className={`block pr-4 tabular-nums ${tone}`}>{breakdownFlowMoney(row, net)}</span>;
+        }
         return <span className={`tabular-nums ${tone}`}>{formatMoney(net)}</span>;
       },
     },
     {
       key: "billAmount",
       label: t("creditBill.billAmount"),
-      width: 122,
-      minWidth: 96,
+      width: 104,
+      minWidth: 86,
       align: "right",
       hideable: true,
-      render: (row) => row.isCurrentCycle ? (
-        <span className="tabular-nums text-slate-400">-</span>
-      ) : (
-        <EditBillAmount
-          accountId={accountId}
-          statementMonth={row.month}
-          currentAmount={row.effectiveBill}
-          hasOverride={row.hasOverride}
-          displayMultiplier={-1}
-          postOverrideAdjustment={0}
-        />
-      ),
+      render: (row) => {
+        if (isCreditBillBreakdownRow(row)) return renderBreakdownAmountCell(row);
+        return row.isCurrentCycle ? (
+          <span className="flex w-full justify-end tabular-nums text-slate-400">-</span>
+        ) : (row.foreignBill?.parts.length ?? 0) > 0 ? (
+          <span className="flex w-full justify-end tabular-nums font-medium text-slate-800">{formatMoneyYuan(-row.effectiveBill)}</span>
+        ) : (
+          <span className="flex w-full justify-end">
+            <EditBillAmount
+              accountId={accountId}
+              statementMonth={row.month}
+              currentAmount={row.effectiveBill}
+              hasOverride={row.hasOverride}
+              displayMultiplier={-1}
+              postOverrideAdjustment={0}
+            />
+          </span>
+        );
+      },
     },
     {
       key: "dueDate",
       label: t("creditBill.dueDate"),
-      width: 112,
-      minWidth: 96,
+      width: 92,
+      minWidth: 80,
       hideable: true,
-      render: (row) => <span className="whitespace-nowrap tabular-nums text-slate-700">{row.dueLabel}</span>,
+      render: (row) => {
+        const source = isCreditBillBreakdownRow(row) ? row.parentRow : row;
+        return <span className="whitespace-nowrap tabular-nums text-slate-700">{source.dueLabel}</span>;
+      },
     },
     {
       key: "status",
       label: t("depositShell.colStatus"),
-      width: 92,
-      minWidth: 76,
+      width: 80,
+      minWidth: 68,
       hideable: true,
       render: (row) => {
-        const settled = isCreditBillSettled(row);
+        if (isCreditBillBreakdownRow(row)) {
+          if (row.isCurrentCycle) {
+            return <span className="whitespace-nowrap text-amber-600">{t("creditBill.currentCycle")}</span>;
+          }
+          if (row.amount < 0) {
+            return <span className="whitespace-nowrap rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-medium text-blue-700">{t("creditBillSummary.status.overpaid")}</span>;
+          }
+          if (row.amount > 0) {
+            // 逐币种比较：人民币看下一期人民币流入，外币看下一期同币种流入（原币）。
+            const paidOriginal = row.isBaseCurrency
+              ? row.parentRow.paid
+              : row.hasOverride
+                ? row.summary?.paidAmount ?? 0
+                : row.nextCycleInflow ?? 0;
+            if (paidOriginal + 0.005 >= row.amount) {
+              return <span className="whitespace-nowrap rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700">{t("creditBill.settled")}</span>;
+            }
+            return <span className="whitespace-nowrap text-slate-500">{t("creditBillSummary.status.pending")}</span>;
+          }
+          // 该币种账单为 0 但本期有交易（已还清）→ 已还款；完全空白才显示「-」。
+          if (Math.abs(Number(row.outflow ?? 0)) > 0.005 || Math.abs(Number(row.inflow ?? 0)) > 0.005) {
+            return <span className="whitespace-nowrap rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700">{t("creditBill.settled")}</span>;
+          }
+          return <span className="text-slate-300">-</span>;
+        }
+        const source = row;
+        const settled = isCreditBillSettled(source);
         if (settled) {
           return <span className="whitespace-nowrap rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700">{t("creditBill.settled")}</span>;
         }
-        if (row.isCurrentCycle) {
+        if (source.isCurrentCycle) {
           return <span className="whitespace-nowrap text-amber-600">{t("creditBill.currentCycle")}</span>;
         }
-        if (row.effectiveBill < 0) {
+        if (source.effectiveBill < 0) {
           return <span className="whitespace-nowrap rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-medium text-blue-700">{t("creditBillSummary.status.overpaid")}</span>;
         }
-        if (row.effectiveBill > 0) {
+        if (source.effectiveBill > 0) {
           return <span className="whitespace-nowrap text-slate-500">{t("creditBillSummary.status.pending")}</span>;
         }
         return <span className="text-slate-300">-</span>;
       },
     },
+    // 操作列（「显示汇率」）暂时不显示（2026-12-22 用户裁定）；要恢复时把下面
+    // 的列定义放回数组即可（renderFxAction / openFxModal / fxDialog 都还在）。
+    // {
+    //   key: "actions",
+    //   label: t("creditBillSummary.colActions"),
+    //   width: 84,
+    //   minWidth: 72,
+    //   align: "center",
+    //   hideable: false,
+    //   render: (row) => renderFxAction(row),
+    // },
   ];
 
   // 导出弹层桌面 / 手机共用一份：两套卡片分支都要能打开同一个弹层。
@@ -750,6 +1137,38 @@ export function CreditBillSummaryTable({
     </SimpleModal>
   ) : null;
 
+  const fxDialog = fxModal ? (
+    <SimpleModal
+      open={!!fxModal}
+      onClose={() => setFxModal(null)}
+      title={`${t("creditBillSummary.fxRate")} · ${fxModal.month}`}
+    >
+      <div className="space-y-2 text-xs">
+        {fxModal.items.map((item) => (
+          <div key={item.currency} className="rounded-md border border-slate-200 bg-slate-50/60 px-3 py-2">
+            <div className="mb-1 font-medium text-slate-700">{item.currencyLabel}</div>
+            <div className="flex items-center justify-between gap-2 text-slate-600">
+              <span>{t("creditBillSummary.fxRate")}</span>
+              <span className="tabular-nums">
+                {item.exchangeRate != null ? item.exchangeRate : t("creditBillSummary.rateMissing")}
+              </span>
+            </div>
+            {item.rateDate ? (
+              <div className="flex items-center justify-between gap-2 text-slate-500">
+                <span>{t("creditBillSummary.rateDate")}</span>
+                <span className="tabular-nums">{item.rateDate}</span>
+              </div>
+            ) : null}
+            <div className="flex items-center justify-between gap-2 text-slate-600">
+              <span>{t("creditBillSummary.convertedAmount")}</span>
+              <span className="tabular-nums font-medium text-slate-800">{formatMoney(item.convertedAmount)}</span>
+            </div>
+          </div>
+        ))}
+      </div>
+    </SimpleModal>
+  ) : null;
+
   if (isMobileDevice) {
     return (
       <div className={["panel-surface overflow-hidden", fillHeight ? "flex h-full min-h-0 flex-col" : "", className ?? ""].filter(Boolean).join(" ")}>
@@ -757,12 +1176,18 @@ export function CreditBillSummaryTable({
           <MobileRecordCards
             layout="flow"
             columns={billColumns}
-            rows={pagedRows}
-            rowKey={(row) => row.month}
+            rows={tableRows}
+            rowKey={(row) => (isCreditBillBreakdownRow(row) ? row.key : row.month)}
             titleKey="month"
+            rowActions={undefined}
             emptyText={t("creditBillSummary.empty")}
-            onRowClick={(row) => selectBillMonth(row.month)}
-            isRowSelected={(row) => (localSelectedBillMonth ? localSelectedBillMonth === row.month : activeStatementMonth === row.month)}
+            onRowClick={(row) => {
+              selectBillScope(isCreditBillBreakdownRow(row) ? row.parentMonth : row.month, rowDetailCurrency(row));
+            }}
+            isRowSelected={(row) => {
+              if (isCreditBillBreakdownRow(row)) return false;
+              return localSelectedBillMonth ? localSelectedBillMonth === row.month : activeStatementMonth === row.month;
+            }}
             toolbar={(
               <div className="space-y-2">
                 <div className="flex min-w-0 items-center gap-2">
@@ -854,6 +1279,7 @@ export function CreditBillSummaryTable({
           onRulesChanged={setBillingDayRulesLocal}
         />
         {exportDialog}
+        {fxDialog}
       </div>
     );
   }
@@ -862,9 +1288,10 @@ export function CreditBillSummaryTable({
     <div className={["panel-surface overflow-hidden", fillHeight ? "flex h-full min-h-0 flex-col" : "", className ?? ""].filter(Boolean).join(" ")}>
       <div className={fillHeight ? "min-h-0 flex-1" : "min-h-0"}>
         <AdvancedDataTable
-          storageKey="mmh_credit_bill_summary_table_v1"          columns={billColumns}
-          rows={pagedRows}
-          rowKey={(row) => row.month}
+          storageKey="mmh_credit_bill_summary_table_v1"
+          columns={billColumns}
+          rows={tableRows}
+          rowKey={(row) => (isCreditBillBreakdownRow(row) ? row.key : row.month)}
           showFilters={false}
           fillHeight={fillHeight}
           minTableWidth={760}
@@ -972,8 +1399,11 @@ export function CreditBillSummaryTable({
               </button>
             </div>
           )}
-          onRowClick={(row) => selectBillMonth(row.month)}
+          onRowClick={(row) => {
+            selectBillScope(isCreditBillBreakdownRow(row) ? row.parentMonth : row.month, rowDetailCurrency(row));
+          }}
           rowClassName={(row) => {
+            if (isCreditBillBreakdownRow(row)) return "bg-slate-50/70";
             const active = localSelectedBillMonth ? localSelectedBillMonth === row.month : activeStatementMonth === row.month;
             return `cursor-pointer hover:bg-blue-50/40 ${active ? "bg-blue-50" : ""}`;
           }}
@@ -989,6 +1419,7 @@ export function CreditBillSummaryTable({
         onRulesChanged={setBillingDayRulesLocal}
       />
       {exportDialog}
+      {fxDialog}
       {installmentOpen ? (
         <ModalLayer className="fixed inset-0 flex items-center justify-center bg-slate-900/25 px-4">
           <div className="w-full max-w-lg overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xl">

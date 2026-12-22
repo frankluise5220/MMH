@@ -28,7 +28,7 @@ import {
 import { useI18n } from "@/lib/i18n";
 import { FIXED_ASSET_TYPES, isFixedAssetAccountLike } from "@/lib/fixed-asset";
 import { LOAN_TYPES } from "@/lib/loan-type";
-import { isDepositAccount, supportsMultiCurrencyHierarchy } from "@/lib/account-kind-utils";
+import { isDepositAccount, supportsManualMultiCurrencyHierarchy } from "@/lib/account-kind-utils";
 import { todayDateLocalYmd } from "@/lib/date-utils";
 import { formatAmountDraft } from "@/lib/format";
 
@@ -973,7 +973,7 @@ export function EntityCreateForm(props: EntityCreateFormProps) {
   const isAggregateMode =
     entityType === "account" &&
     form.isAggregate === "true" &&
-    supportsMultiCurrencyHierarchy(aggregateAccountKind);
+    supportsManualMultiCurrencyHierarchy(aggregateAccountKind);
   const shouldShowInitialBalanceFields =
     includeInitialBalanceFields &&
     entityType === "account" &&
@@ -989,7 +989,7 @@ export function EntityCreateForm(props: EntityCreateFormProps) {
    * 勾选后币种锁定账簿本位币、隐藏卡号/账单/期初余额（父账户不记账）。
    */
   function renderAggregateToggle() {
-    if (entityType !== "account" || mode !== "full" || !supportsMultiCurrencyHierarchy(aggregateAccountKind)) return null;
+    if (entityType !== "account" || mode !== "full" || !supportsManualMultiCurrencyHierarchy(aggregateAccountKind)) return null;
     return (
       <div className="col-span-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 md:col-span-4">
         <label className="flex cursor-pointer items-start gap-2">
@@ -1242,7 +1242,7 @@ export function EntityCreateForm(props: EntityCreateFormProps) {
       const aggregateMode =
         entityType === "account" &&
         form.isAggregate === "true" &&
-        supportsMultiCurrencyHierarchy(aggregateAccountKind);
+        supportsManualMultiCurrencyHierarchy(aggregateAccountKind);
       for (const field of config.fullFields) {
         if (field.condition && !field.condition(form)) continue;
         // 父账户不携带记账属性：币种由服务端锁为本位币，卡号/账单/额度一律不提交。

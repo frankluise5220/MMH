@@ -21,6 +21,23 @@ import {
   isCreditCardRepaymentKeywordText,
 } from "@/lib/statement/amount-direction";
 
+/** 华夏账单按币种分开的账务摘要（人民币账务信息 / 美元账务信息两块）。 */
+export type HxbStatementCurrencySummary = {
+  currency: string;
+  /** 本期应还款 */
+  statementAmount: number;
+  /** 上期账单金额 */
+  previousBalance: number;
+  /** 本期已还金额 */
+  paidAmount: number;
+  /** 本期账单金额 */
+  newCharges: number;
+  /** 本期调整金额 */
+  adjustments: number;
+  /** 循环利息 */
+  interest: number;
+};
+
 export type HxbParsedItem = {
   rawText: string;
   type: "expense" | "income" | "transfer" | "investment";
@@ -47,6 +64,7 @@ export type HxbParsedItem = {
     billingDay?: number;
     repaymentDay?: number;
     statementAmount?: number;
+    statementSummaries?: HxbStatementCurrencySummary[];
     statementPeriodStart?: string;
     statementPeriodEnd?: string;
     statementDueDate?: string;
@@ -208,6 +226,41 @@ function periodFromStatementMonth(year: number, month: number, billingDay?: numb
   return start && end ? { start, end } : undefined;
 }
 
+/**
+ * 新版华夏账单在交易表前分成「人民币账务信息」「美元账务信息」两块，每块公式行
+ * 后面紧跟六个数：本期应还款 / 上期账单金额 / 本期已还金额 / 本期账单金额 /
+ * 本期调整金额 / 循环利息。按币种各取一份，供导入时分别落人民币账单与外币账单。
+ */
+function parseAccountSummaryBlock(
+  plain: string,
+  marker: string,
+  currency: string,
+): HxbStatementCurrencySummary | null {
+  const start = plain.indexOf(marker);
+  if (start < 0) return null;
+  const after = plain.slice(start + marker.length);
+  const end = after.search(/交易日|人民币账务信息|美元账务信息|收费标准|还款须知/);
+  const block = end >= 0 ? after.slice(0, end) : after.slice(0, 300);
+  const numbers = [...block.matchAll(/([-−－]?)\s*[￥¥＄$]\s*([-−－]?)\s*([\d,]+(?:\.\d+)?)/g)]
+    .map((match) => {
+      const value = Number(match[3].replace(/,/g, ""));
+      const negative = Boolean(match[1] || match[2]);
+      return negative ? -Math.abs(value) : value;
+    })
+    .filter((value) => Number.isFinite(value));
+  if (numbers.length < 6) return null;
+  const [statementAmount, previousBalance, paidAmount, newCharges, adjustments, interest] = numbers;
+  return {
+    currency,
+    statementAmount,
+    previousBalance,
+    paidAmount,
+    newCharges,
+    adjustments,
+    interest,
+  };
+}
+
 function extractMeta(plain: string, statementYearMonth: { year: number; month: number } | null): HuaxiaMeta {
   const meta: HuaxiaMeta = { institutionName: INSTITUTION_NAME };
   const ownerName = extractStatementOwnerName(plain);
@@ -256,6 +309,30 @@ function extractMeta(plain: string, statementYearMonth: { year: number; month: n
     ?? plain.match(/本期应还金额[\s\S]{0,40}?RMB\s*[:：]?\s*([\d,]+(?:\.\d+)?)/)?.[1];
   const statementAmount = parseMoneyAmount(statementAmountRaw);
   if (statementAmount !== undefined) meta.statementAmount = statementAmount;
+
+  const statementSummaries: HxbStatementCurrencySummary[] = [];
+  const cnySummary = parseAccountSummaryBlock(plain, "人民币账务信息", "CNY");
+  if (cnySummary) statementSummaries.push(cnySummary);
+  const usdSummary = parseAccountSummaryBlock(plain, "美元账务信息", "USD");
+  if (usdSummary) statementSummaries.push(usdSummary);
+  if (statementSummaries.length === 0 && statementAmount !== undefined) {
+    statementSummaries.push({
+      currency: "CNY",
+      statementAmount,
+      previousBalance: 0,
+      paidAmount: 0,
+      newCharges: statementAmount,
+      adjustments: 0,
+      interest: 0,
+    });
+  }
+  if (statementSummaries.length > 0) {
+    meta.statementSummaries = statementSummaries;
+    if (meta.statementAmount === undefined) {
+      const cny = statementSummaries.find((item) => item.currency === "CNY");
+      if (cny) meta.statementAmount = cny.statementAmount;
+    }
+  }
 
   const minimumPaymentRaw = plain.match(/最低应还款[\s\S]{0,16}?[￥¥]\s*([\d,]+(?:\.\d+)?)/)?.[1]
     ?? plain.match(/最低还款额[\s\S]{0,40}?RMB\s*[:：]?\s*([\d,]+(?:\.\d+)?)/)?.[1];
@@ -434,13 +511,17 @@ export function parseHuaxiaCreditCardStatement(
 
   for (const tx of transactions) {
     const { date, postedDate, description, amount, amountRaw, cardLast4 } = tx;
+    const currency = rowCurrency(amountRaw);
     const isRepayment = !isCreditCardInstallmentLikeText(description) && isCreditCardRepaymentKeywordText(description);
+    // 外币账单的「购汇美元还款」没有可对应的账本账户（人民币卡账户还的是人民币账单），
+    // 按外币收入记到卡上，由外币账单摘要冲抵；不能当转账，否则导入会因付款方为空失败。
+    const isForeignRepayment = isRepayment && currency === "USD";
     const isInflow = isRepayment || amount < 0;
     const absAmount = Math.abs(amount);
-    const type: HxbParsedItem["type"] = isRepayment ? "transfer" : "expense";
+    const type: HxbParsedItem["type"] = isForeignRepayment ? "income" : isRepayment ? "transfer" : "expense";
     const alias = matchAlias(description);
     const account = statementAccountName(meta, cardLast4 || primaryCardMasked);
-    const fromAccount = isRepayment ? extractPaymentTailAccount(description) : "";
+    const fromAccount = isRepayment && !isForeignRepayment ? extractPaymentTailAccount(description) : "";
     const cardRole: "primary" | "supplementary" =
       primaryCardMasked && cardLast4 && cardLast4 !== primaryCardMasked ? "supplementary" : "primary";
     const key = `${date}|${postedDate}|${cardLast4}|${description}|${amount}`;
@@ -457,13 +538,13 @@ export function parseHuaxiaCreditCardStatement(
       outflow: !isInflow ? absAmount : undefined,
       account,
       fromAccount: fromAccount || undefined,
-      toAccount: isRepayment ? account : undefined,
+      toAccount: isRepayment && !isForeignRepayment ? account : undefined,
       counterparty: alias.counterparty || undefined,
       institution: alias.institution || undefined,
       category: alias.category || undefined,
       remark,
       postedDate,
-      currency: rowCurrency(amountRaw),
+      currency,
       _meta: {
         institutionName: INSTITUTION_NAME,
         ownerName: meta.ownerName,
@@ -474,6 +555,7 @@ export function parseHuaxiaCreditCardStatement(
         billingDay: meta.billingDay,
         repaymentDay: meta.repaymentDay,
         statementAmount: meta.statementAmount,
+        statementSummaries: meta.statementSummaries,
         statementPeriodStart: meta.statementPeriodStart,
         statementPeriodEnd: meta.statementPeriodEnd,
         statementDueDate: meta.statementDueDate,

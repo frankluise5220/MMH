@@ -3,6 +3,8 @@ import type { DetailEntry } from "@/components/DetailViewClient";
 import type { CreditBillSummaryRow } from "@/components/CreditBillSummaryTable";
 import { prisma } from "@/lib/db/prisma";
 import { addDaysUtc, businessTodayUtcStart, startOfDayUtc, toNumber, formatDateUtc } from "@/lib/date-utils";
+import { normalizeCurrency } from "@/lib/currency";
+import { getConversionRate } from "@/lib/server/fx-rates";
 import { getHouseholdTimeZone } from "@/lib/server/household-preferences";
 import {
   CREDIT_CARD_MANUAL_CYCLE_LOCK_SOURCE,
@@ -19,15 +21,17 @@ import {
   isCreditBillSettled,
   mergeCreditCardCycleLockSources,
   mergeCreditBillSummariesWithCascade,
+  nextCreditBillStatementMonth,
   normalizeBillingDayTxPeriod,
   signedCreditBillAmountFromCardSide,
+  creditBillFlowRowCurrency,
   classifyCreditBillFlowSide,
   summarizeCreditBillSignedFlows,
 } from "@/lib/credit/billing";
 import { partitionCreditCycles } from "@/lib/server/credit-cycles";
 import { markInitialBillingDayRules } from "@/lib/credit/billing-day-rules";
 import { normalizeCreditCardInstallmentStatementMonths, materializeDueInstallmentPayments } from "@/lib/server/credit-card-installment";
-import { createCreditBillAccountResolver } from "@/lib/server/credit-card-institution-settings";
+import { createCreditBillAccountResolver, getCreditBillFamilyAccountIds } from "@/lib/server/credit-card-institution-settings";
 import { reconcileCreditCardBillingDayRulesFromAccounts } from "@/lib/server/credit-card-billing-day-rules";
 import { buildEntryBusinessLinkSummary } from "@/lib/server/entry-business-link";
 import {
@@ -41,6 +45,7 @@ import {
 type SelectedBillAccount = {
   id: string;
   kind: AccountKind;
+  currency?: string | null;
   billingDay: number | null;
   repaymentDay: number | null;
   repaymentOffsetDays?: number | null;
@@ -188,6 +193,51 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
 
   const billAccountIdSet = new Set(billAccountIds);
   const scopedBillAccountIds = billAccountIds.length > 0 ? billAccountIds : selectedAccount ? [selectedAccount.id] : [];
+  // 账单周期只汇总与账单存储账户同币种的流水：多币种信用卡的父卡解析到默认币种子户账单，
+  // 此时必须用子户的币种（父卡币种恒为本位币）；普通卡仍用账户自身币种。
+  let billFlowCurrency = normalizeCurrency(selectedAccount?.currency);
+  if (selectedAccount && billStorageAccountId && billStorageAccountId !== selectedAccount.id) {
+    const storageAccount = await prisma.account.findUnique({
+      where: { id: billStorageAccountId },
+      select: { currency: true },
+    });
+    if (storageAccount) billFlowCurrency = normalizeCurrency(storageAccount.currency);
+  }
+  // 父壳账单视图（多币种信用卡）：通道要覆盖整张卡族（父壳 + 全部币种子户），否则
+  // 跨币种消费 / 跨币种还款的行两侧都不在账单组里，结转链与明细都看不到（2026-12-21
+  // 报障：9840 转人民币到美元子户还款，账单里整行消失）。子户 / 普通卡账单组不变。
+  const familyCurrencyByAccountId = new Map<string, string>();
+  let extendedFamilyAccountIds: string[] = [];
+  if (selectedAccount) {
+    extendedFamilyAccountIds = await getCreditBillFamilyAccountIds(prisma, selectedAccount);
+    // 账单组自身的账户（含 USD 子户视图的币种子户）也要有币种，否则转入这些账户的
+    // 行 toAccountCurrency 取不到，会被误判成 CNY。
+    const currencyAccountIds = [...new Set([...scopedBillAccountIds, ...extendedFamilyAccountIds])];
+    if (currencyAccountIds.length > 0) {
+      const familyRows = await prisma.account.findMany({
+        where: { id: { in: currencyAccountIds }, householdId },
+        select: { id: true, currency: true },
+      });
+      for (const row of familyRows) {
+        familyCurrencyByAccountId.set(row.id, normalizeCurrency(row.currency));
+      }
+    }
+  }
+  /** 卡族扩展账户集：转入这些账户也按「入账到卡」判定（父壳视图的币种子户）。 */
+  const familyAccountIdSet = new Set(extendedFamilyAccountIds);
+  const isBillCurrencyRow = (row: { accountId?: string | null; toAccountId?: string | null; currency?: string | null }) =>
+    creditBillFlowRowCurrency(
+      { ...row, toAccountCurrency: row.toAccountId ? familyCurrencyByAccountId.get(row.toAccountId) ?? null : null },
+      billAccountIdSet,
+      billFlowCurrency,
+      familyAccountIdSet,
+    ) === billFlowCurrency;
+  /** 卡族扩展通道里的行：转入卡侧的目标账户可能是其它币种子户。 */
+  const withFamilyToCurrency = <T extends { toAccountId?: string | null }>(row: T) => ({
+    ...row,
+    toAccountCurrency: row.toAccountId ? familyCurrencyByAccountId.get(row.toAccountId) ?? null : null,
+  });
+
 
   // Lazy materialization: create installment payment rows that became due
   // since the last daily job, so the bill view is correct even if the job
@@ -268,11 +318,12 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
   // Bump this timestamp whenever the credit-bill flow calculation logic
   // changes (e.g. classifyCreditBillFlowSide). It forces persisted cycle
   // summaries to be recomputed with the new logic instead of reusing stale
-  // cached values. Last bumped: 2026-11-16 (`signedCreditBillAmountFromCardSide`
-  // now treats every row whose destination is the card as inflow with
-  // `Math.abs(amount)`, so refunds stored positive are no longer counted as
-  // outflow; every persisted cycle has to be recomputed).
-  const creditBillSummaryLogicUpdatedAt = new Date(Date.UTC(2026, 10, 16, 0, 0, 0));
+  // cached values. Last bumped: 2026-12-22 08:00Z (consolidated bill group opened
+  // from a plain single-currency card now also pulls in the multi-currency family
+  // children of its group, so foreign repayments reach 6718/7900 too; previous
+  // bump 2026-12-22 06:00Z, 2026-12-21, 2026-11-16 for
+  // `signedCreditBillAmountFromCardSide`).
+  const creditBillSummaryLogicUpdatedAt = new Date(Date.UTC(2026, 11, 22, 8, 0, 0));
   const latestBillingDayRuleUpdatedAt = billingDayRules.reduce<Date | null>(
     (latest, rule) => (!latest || rule.updatedAt > latest ? rule.updatedAt : latest),
     null,
@@ -343,6 +394,47 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
         orderBy: { statementMonth: "desc" },
       })
     : [];
+  // 账单周期/累计链只认与账单币种一致的 BillOverride（普通卡即 CNY，多币种外币子户即该子户币种）；
+  // 其它币种的账单（如人民币卡上的美元账单）单独按库内最新汇率折成账单币种，
+  // 只叠加到展示的总账单与余额上，不参与 CreditCardCycle 的累计链。
+  const ledgerBillOverrides = billOverrides.filter(
+    (override) => normalizeCurrency(override.currency ?? "CNY") === billFlowCurrency,
+  );
+  const foreignBillOverrides = billOverrides.filter(
+    (override) => normalizeCurrency(override.currency ?? "CNY") !== billFlowCurrency,
+  );
+  const foreignBillByMonth = new Map<string, NonNullable<CreditBillSummaryRow["foreignBill"]>>();
+  const foreignRateCache = new Map<string, { rate: number | null; rateDate: string | null }>();
+  for (const override of foreignBillOverrides) {
+    const currency = normalizeCurrency(override.currency ?? "CNY");
+    if (currency === billFlowCurrency || !override.statementMonth) continue;
+    let rateInfo = foreignRateCache.get(currency);
+    if (!rateInfo) {
+      const conversion = await getConversionRate({ householdId, fromCurrency: currency, toCurrency: billFlowCurrency });
+      rateInfo = { rate: conversion.rate, rateDate: conversion.rateDate };
+      foreignRateCache.set(currency, rateInfo);
+    }
+    const amount = toNumber(override.amount);
+    const convertedAmount = rateInfo.rate != null ? Math.round(amount * rateInfo.rate * 100) / 100 : 0;
+    const monthEntry = foreignBillByMonth.get(override.statementMonth) ?? { parts: [], totalConverted: 0 };
+    monthEntry.parts.push({
+      currency,
+      amount,
+      outflow: null,
+      inflow: null,
+      exchangeRate: rateInfo.rate,
+      rateDate: rateInfo.rateDate,
+      convertedAmount,
+      previousBalance: override.previousBalance != null ? toNumber(override.previousBalance) : null,
+      paidAmount: override.paidAmount != null ? toNumber(override.paidAmount) : null,
+      newCharges: override.newCharges != null ? toNumber(override.newCharges) : null,
+      adjustments: override.adjustments != null ? toNumber(override.adjustments) : null,
+      interest: override.interest != null ? toNumber(override.interest) : null,
+      hasOverride: true,
+    });
+    monthEntry.totalConverted = Math.round((monthEntry.totalConverted + convertedAmount) * 100) / 100;
+    foreignBillByMonth.set(override.statementMonth, monthEntry);
+  }
   // 持久化周期不一定可信：手工改期/对账单导入会按提交值落库，一旦某期结束日
   // 落在邻月（例如 2017-06 被写成 05.01 ~ 05.31），相邻月份就会被挤成「两个月
   // 一期」，而这一期自己的流水没有周期可落。这类周期一律丢弃，按账单日规则重算，
@@ -402,7 +494,7 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
     null,
   );
   const billOverrideAmountByMonthInitial = new Map(
-    billOverrides.map((override) => [override.statementMonth, toNumber(override.amount)]),
+    ledgerBillOverrides.map((override) => [override.statementMonth, toNumber(override.amount)]),
   );
   const importedStatementCycleNeedsRecalc = persistedCyclesInitial.some((cycle) => {
     if (!hasCreditCardCycleLockSource(cycle.lockSource, CREDIT_CARD_STATEMENT_IMPORT_CYCLE_LOCK_SOURCE)) return false;
@@ -473,6 +565,7 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
     isBillAccount && selectedAccount && hasBillingDayRules
       ? await (async () => {
           // 月份列表同样从通道派生：整卡流水已经在内存里，不再扫一遍库。
+          // 非账单币种流水（如人民币卡上的美元消费）也要占一个账期，否则外币消费月份在账单列表里不可见。
           const rows = entryChannel.activeRows;
           const candidateMonths = new Set<string>();
           for (const row of rows) {
@@ -571,6 +664,7 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
             if (!(row.accountId && billAccountIdSet.has(row.accountId)) && !(row.toAccountId && billAccountIdSet.has(row.toAccountId))) {
               return false;
             }
+            if (!isBillCurrencyRow(row)) return false;
             const effective = creditBillEntryEffectiveDate(row);
             if (!effective) return false;
             const ms = effective.getTime();
@@ -581,13 +675,22 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
           const paidDecimal = entryChannel.activeRows.reduce((sum, row) => {
             if (row.type !== TransactionType.transfer) return sum;
             if (!row.toAccountId || !billAccountIdSet.has(row.toAccountId)) return sum;
+            if (!isBillCurrencyRow(row)) return sum;
             if (toNumber(row.amount) >= 0) return sum;
             if (!(row.date instanceof Date)) return sum;
             const ms = row.date.getTime();
-            return ms >= cycleEndExclusiveMs && ms < repayEndExclusiveMs
-              // 券 / 包抵扣：卡实际收到「实付 + 券包」，已还金额按全额算。
-              ? sum.plus(row.amount).minus(toNumber(row.voucherAmount ?? 0))
-              : sum;
+            if (ms < cycleEndExclusiveMs || ms >= repayEndExclusiveMs) return sum;
+            // 跨币种转入：实付主交易是转出币种，卡侧已还按入账金额（账单币种）算。
+            const arrivalAmount = toNumber(row.fundArrivalAmount);
+            if (
+              row.fundArrivalAmount != null &&
+              Number.isFinite(arrivalAmount) &&
+              Math.abs(arrivalAmount) > 0
+            ) {
+              return sum.minus(Math.abs(arrivalAmount));
+            }
+            // 券 / 包抵扣：卡实际收到「实付 + 券包」，已还金额按全额算。
+            return sum.minus(Math.abs(toNumber(row.amount))).minus(toNumber(row.voucherAmount ?? 0));
           }, new Prisma.Decimal(0));
           const paidAgg = { _sum: { amount: paidDecimal } };
 
@@ -737,6 +840,159 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
       }
     : null;
 
+  // 非账单币种流水按账期窗口、按币种聚合成外币账单（如人民币卡上的美元消费）：
+  // 没有 BillOverride（对账单导入 / 用户手改）时也要能在账单行展开看到各币种账单，
+  // 并折算进总账单与余额。同一账期同一币种已有 override 时以 override 为准。
+  // 结转口径（2026-12-21 用户裁定）：某期 30 美元消费没还清时，后续每期都要带着
+  // 这笔未清外币账单——与人民币累计链同构，每期金额 = 上期未还 + 本期流出 − 本期流入；
+  // 某期已有 override 时该期以 override 金额为结转基数（外部事实重置链条）。
+  if (isBillAccount && selectedAccount && creditCycleDefinitions.length > 0) {
+    const findCycleMonthByDate = (date: Date | null) => {
+      if (!date) return undefined;
+      const timestamp = date.getTime();
+      return creditCycleDefinitions.find(
+        (cycle) => timestamp >= cycle.start.getTime() && timestamp < cycle.endExclusive.getTime(),
+      )?.month;
+    };
+    const derivedForeignByMonth = new Map<string, Map<string, { outflow: number; inflow: number; outflowCny: number | null; inflowCny: number | null }>>();
+    for (const rawRow of entryChannel.activeRows) {
+      const row = withFamilyToCurrency(rawRow);
+      if (isBillCurrencyRow(row)) continue;
+      const currency = creditBillFlowRowCurrency(row, billAccountIdSet, billFlowCurrency, familyAccountIdSet);
+      if (!currency || currency === billFlowCurrency) continue;
+      const effective = creditBillEntryEffectiveDate(row);
+      if (!effective) continue;
+      const month = findCycleMonthByDate(effective);
+      if (!month) continue;
+      const side = classifyCreditBillFlowSide(row, billAccountIdSet, familyAccountIdSet);
+      if (!side) continue;
+      const signedAmount = signedCreditBillAmountFromCardSide(row, billAccountIdSet, familyAccountIdSet);
+      if (signedAmount == null) continue;
+      // 流水的主交易金额与币种是用户实际支付的那一侧（如 9840 付 ¥209.10 换 $30.33
+      // 入账）：汇总行的流出/流入要优先用这笔实际金额，而不是「原币 × 展示汇率」。
+      const rowCurrency = normalizeCurrency(row.currency);
+      const actualCny = rowCurrency === billFlowCurrency
+        ? Math.abs(toNumber(row.amount))
+        : null;
+      const byCurrency = derivedForeignByMonth.get(month)
+        ?? new Map<string, { outflow: number; inflow: number; outflowCny: number | null; inflowCny: number | null }>();
+      const totals = byCurrency.get(currency) ?? { outflow: 0, inflow: 0, outflowCny: null, inflowCny: null };
+      if (side === "outflow") {
+        totals.outflow += Math.abs(signedAmount);
+        if (actualCny != null) totals.outflowCny = (totals.outflowCny ?? 0) + actualCny;
+      } else {
+        totals.inflow += Math.abs(signedAmount);
+        if (actualCny != null) totals.inflowCny = (totals.inflowCny ?? 0) + actualCny;
+      }
+      byCurrency.set(currency, totals);
+      derivedForeignByMonth.set(month, byCurrency);
+    }
+    const foreignOverrideAmountByKey = new Map<string, number>();
+    for (const override of foreignBillOverrides) {
+      if (!override.statementMonth) continue;
+      foreignOverrideAmountByKey.set(
+        `${override.statementMonth}|${normalizeCurrency(override.currency ?? "CNY")}`,
+        toNumber(override.amount),
+      );
+    }
+    const pushDerivedForeignPart = (
+      month: string,
+      currency: string,
+      outstanding: number,
+      previousOutstanding: number,
+      monthOutflow: number,
+      monthInflow: number,
+      monthOutflowCny?: number | null,
+      monthInflowCny?: number | null,
+    ) => {
+      // 本期还清后余额为 0 也要保留这一期：只要本期有该币种的交易（还款 / 消费），
+      // 账单行就要能展开出该币种子行并看到交易记录（2026-12-22 用户报障）。
+      const hasActivity = Math.abs(monthOutflow) >= 0.005 || Math.abs(monthInflow) >= 0.005;
+      if (Math.abs(outstanding) < 0.005 && !hasActivity) return;
+      const monthEntry = foreignBillByMonth.get(month) ?? { parts: [], totalConverted: 0 };
+      // 该期该币种已有 override（对账单导入 / 用户手改）时以 override 为准，不叠加推导值。
+      if (monthEntry.parts.some((part) => part.currency === currency)) return;
+      monthEntry.parts.push({
+        currency,
+        amount: outstanding,
+        outflow: Math.round(monthOutflow * 100) / 100,
+        inflow: Math.round(monthInflow * 100) / 100,
+        outflowCny: monthOutflowCny != null ? Math.round(monthOutflowCny * 100) / 100 : null,
+        inflowCny: monthInflowCny != null ? Math.round(monthInflowCny * 100) / 100 : null,
+        exchangeRate: null,
+        rateDate: null,
+        convertedAmount: 0,
+        previousBalance: Math.round(previousOutstanding * 100) / 100,
+        paidAmount: Math.round(monthInflow * 100) / 100,
+        newCharges: Math.round(monthOutflow * 100) / 100,
+        adjustments: null,
+        interest: null,
+        hasOverride: false,
+      });
+      foreignBillByMonth.set(month, monthEntry);
+    };
+    // 结转必须按账期升序走完整个月份列表（没有外币活动的月份也要把未清余额滚下去）。
+    const sortedForeignCycleMonths = [...creditCycleDefinitions].sort((a, b) => a.month.localeCompare(b.month));
+    const foreignOutstandingByCurrency = new Map<string, number>();
+    for (const cycle of sortedForeignCycleMonths) {
+      const monthActivity = derivedForeignByMonth.get(cycle.month);
+      for (const [currency, previousOutstanding] of foreignOutstandingByCurrency) {
+        if (monthActivity?.has(currency)) continue;
+        const overrideAmount = foreignOverrideAmountByKey.get(`${cycle.month}|${currency}`);
+        const outstanding = overrideAmount !== undefined ? overrideAmount : previousOutstanding;
+        foreignOutstandingByCurrency.set(currency, outstanding);
+        pushDerivedForeignPart(cycle.month, currency, outstanding, previousOutstanding, 0, 0);
+      }
+      for (const [currency, totals] of monthActivity ?? []) {
+        const previousOutstanding = foreignOutstandingByCurrency.get(currency) ?? 0;
+        const overrideAmount = foreignOverrideAmountByKey.get(`${cycle.month}|${currency}`);
+        const outstanding = overrideAmount !== undefined
+          ? overrideAmount
+          : Math.round((previousOutstanding + totals.outflow - totals.inflow) * 100) / 100;
+        foreignOutstandingByCurrency.set(currency, outstanding);
+        pushDerivedForeignPart(
+          cycle.month,
+          currency,
+          outstanding,
+          previousOutstanding,
+          totals.outflow,
+          totals.inflow,
+          totals.outflowCny,
+          totals.inflowCny,
+        );
+      }
+    }
+    // 折算放最后：同一币种共用一次汇率，未清余额与当月活动分别折算进 totalConverted。
+    for (const [month, monthEntry] of foreignBillByMonth) {
+      let totalConverted = 0;
+      for (const part of monthEntry.parts) {
+        let rateInfo = foreignRateCache.get(part.currency);
+        if (!rateInfo) {
+          const conversion = await getConversionRate({ householdId, fromCurrency: part.currency, toCurrency: billFlowCurrency });
+          rateInfo = { rate: conversion.rate, rateDate: conversion.rateDate };
+          foreignRateCache.set(part.currency, rateInfo);
+        }
+        part.exchangeRate = rateInfo.rate;
+        part.rateDate = rateInfo.rateDate;
+        part.convertedAmount = rateInfo.rate != null ? Math.round(part.amount * rateInfo.rate * 100) / 100 : 0;
+        totalConverted = Math.round((totalConverted + part.convertedAmount) * 100) / 100;
+      }
+      monthEntry.totalConverted = totalConverted;
+      foreignBillByMonth.set(month, monthEntry);
+    }
+    // 下一期同币种流入：用来判断本期外币账单是否已还（与人民币 paid 取下一期收入同口径）。
+    for (const [month, monthEntry] of foreignBillByMonth) {
+      const nextMonth = nextCreditBillStatementMonth(month);
+      const nextEntry = nextMonth ? foreignBillByMonth.get(nextMonth) : undefined;
+      for (const part of monthEntry.parts) {
+        const nextPart = nextEntry?.parts.find((item) => item.currency === part.currency);
+        part.nextCycleInflow = nextPart
+          ? Math.round(toNumber(nextPart.inflow ?? nextPart.paidAmount) * 100) / 100
+          : 0;
+      }
+    }
+  }
+
   const creditCycleActivityRows =
     creditCycleCacheStale &&
     isBillAccount &&
@@ -746,6 +1002,7 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
           const rangeStartMs = creditCycleDateRange!.start.getTime();
           const rangeEndExclusiveMs = creditCycleDateRange!.endExclusive.getTime();
           return entryChannel.activeRows.filter((row) => {
+            if (!isBillCurrencyRow(row)) return false;
             const effective = creditBillEntryEffectiveDate(row);
             if (!effective) return false;
             const ms = effective.getTime();
@@ -840,7 +1097,7 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
   });
 
   const cachedOverrideByMonth = new Map<string, number>(
-    billOverrides
+    ledgerBillOverrides
       .filter((override) => !!override.statementMonth)
       .map((override) => [override.statementMonth, Number(override.amount)]),
   );
@@ -878,7 +1135,7 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
         // 前者，保住「用户最后一次手改优先」的既有口径。
         overrides: [
           ...Array.from(lockedCycleBillByMonth, ([statementMonth, amount]) => ({ statementMonth, amount })),
-          ...billOverrides.map((override) => ({
+          ...ledgerBillOverrides.map((override) => ({
             statementMonth: override.statementMonth,
             amount: Number(override.amount),
           })),
@@ -1024,37 +1281,71 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
     cumulativeByMonth,
   );
   const displayBillRows = billSummariesWithCumulative
-    .filter((s) => hideZeroBills ? !(s.expenseAbs === 0 && s.income === 0 && s.bill === 0 && s.paid === 0 && !s.isCurrentCycle) : true)
-    .filter((s) => hideSettledBills ? !isCreditBillSettled(s) : true);
+    .filter((s) => hideZeroBills ? !(s.expenseAbs === 0 && s.income === 0 && s.bill === 0 && s.paid === 0 && !s.isCurrentCycle && !foreignBillByMonth.has(s.month)) : true)
+    .filter((s) => {
+      if (!hideSettledBills) return true;
+      const foreignBill = foreignBillByMonth.get(s.month) ?? null;
+      const foreignConverted = foreignBill?.totalConverted ?? 0;
+      return !isCreditBillSettled({
+        ...s,
+        cnyEffectiveBill: s.effectiveBill,
+        effectiveBill: Math.round((s.effectiveBill + foreignConverted) * 100) / 100 || 0,
+        foreignBill,
+      });
+    });
 
   const billListPageSize = 10;
   const totalPages = Math.ceil(displayBillRows.length / billListPageSize);
   const currentPage = Math.min(billPage, totalPages || 1);
-  const creditBillSummaryRows: CreditBillSummaryRow[] = displayBillRows.map((s) => ({
-    month: s.month,
-    periodStart: ymdUtc(s.start),
-    periodEnd: ymdUtc(s.end),
-    dueDate: s.due ? ymdUtc(s.due) : "",
-    periodLabel: `${mdUtcDots(s.start)} ~ ${mdUtcDots(s.end)}`,
-    dueLabel: s.due ? ymdUtc(s.due) : "-",
-    expenseAbs: s.expenseAbs,
-    income: s.income,
-    paid: s.paid,
-    effectiveBill: s.effectiveBill,
-    isCurrentCycle: s.isCurrentCycle,
-    hasOverride: billOverrides.some((o) => o.statementMonth === s.month),
-    statementInstallmentPrincipal: statementInstallmentPrincipalByMonth.get(s.month) ?? null,
-  }));
+  const creditBillSummaryRows: CreditBillSummaryRow[] = displayBillRows.map((s) => {
+    const foreignBill = foreignBillByMonth.get(s.month) ?? null;
+    const foreignConverted = foreignBill?.totalConverted ?? 0;
+    const cnyOverride = ledgerBillOverrides.find((o) => o.statementMonth === s.month);
+    const cnySummary = cnyOverride && [
+      cnyOverride.previousBalance,
+      cnyOverride.paidAmount,
+      cnyOverride.newCharges,
+      cnyOverride.adjustments,
+      cnyOverride.interest,
+    ].some((value) => value != null)
+      ? {
+          previousBalance: cnyOverride.previousBalance != null ? toNumber(cnyOverride.previousBalance) : null,
+          paidAmount: cnyOverride.paidAmount != null ? toNumber(cnyOverride.paidAmount) : null,
+          newCharges: cnyOverride.newCharges != null ? toNumber(cnyOverride.newCharges) : null,
+          adjustments: cnyOverride.adjustments != null ? toNumber(cnyOverride.adjustments) : null,
+          interest: cnyOverride.interest != null ? toNumber(cnyOverride.interest) : null,
+        }
+      : null;
+    return {
+      month: s.month,
+      periodStart: ymdUtc(s.start),
+      periodEnd: ymdUtc(s.end),
+      dueDate: s.due ? ymdUtc(s.due) : "",
+      periodLabel: `${mdUtcDots(s.start)} ~ ${mdUtcDots(s.end)}`,
+      dueLabel: s.due ? ymdUtc(s.due) : "-",
+      expenseAbs: s.expenseAbs,
+      income: s.income,
+      paid: s.paid,
+      cnyEffectiveBill: Math.round(s.effectiveBill * 100) / 100 || 0,
+      effectiveBill: Math.round((s.effectiveBill + foreignConverted) * 100) / 100 || 0,
+      foreignBill,
+      cnySummary,
+      isCurrentCycle: s.isCurrentCycle,
+      hasOverride: Boolean(cnyOverride),
+      statementInstallmentPrincipal: statementInstallmentPrincipalByMonth.get(s.month) ?? null,
+    };
+  });
 
   const creditBillMonth = creditCardBill?.statementMonth ?? "";
   const selectedCreditBillMonth = showAllCreditBillDetails ? "" : (selectedBillMonth || creditBillMonth);
   const creditBillBalanceValue = (() => {
     if (!currentStatementMonth) return (creditCardBill?.remain ?? 0) - (creditCardBill?.overpaid ?? 0);
+    const foreignConverted = foreignBillByMonth.get(currentStatementMonth)?.totalConverted ?? 0;
     const effective = effectiveBillByMonth.get(currentStatementMonth);
-    if (effective !== undefined) return effective;
+    if (effective !== undefined) return Math.round((effective + foreignConverted) * 100) / 100;
     const cum = cumulativeByMonth.get(currentStatementMonth);
-    if (cum) return cum.cumulativeRemain - cum.cumulativeOverpaid;
-    return (creditCardBill?.remain ?? 0) - (creditCardBill?.overpaid ?? 0);
+    if (cum) return Math.round((cum.cumulativeRemain - cum.cumulativeOverpaid + foreignConverted) * 100) / 100;
+    return Math.round(((creditCardBill?.remain ?? 0) - (creditCardBill?.overpaid ?? 0) + foreignConverted) * 100) / 100;
   })();
 
   const creditCardBillDetails =
@@ -1076,7 +1367,14 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
             types: CREDIT_BILL_DETAIL_TYPES,
             take: Math.max(1, entryChannel.activeCount),
           });
-          const details: DetailEntry[] = cycleEntries.map((e) => ({
+          const details: DetailEntry[] = cycleEntries.map((e) => {
+            // 卡族扩展通道：转入父壳/其它币种子户也算「转入卡」，跨币种行按
+            // 入账金额（入账币种）显示。
+            const transferToBillAccount = e.type === TransactionType.transfer
+              && (billAccountIdSet.has(e.toAccountId ?? "") || familyAccountIdSet.has(e.toAccountId ?? ""));
+            const arrivalAmountAbs = e.fundArrivalAmount != null ? Math.abs(toNumber(e.fundArrivalAmount)) : 0;
+            const useArrivalAmount = transferToBillAccount && arrivalAmountAbs > 0;
+            return {
             id: e.id,
             date: toYmdOrNull(e.date) ?? "",
             postedAt: toDateOnlyUtcOrNull(e.postedAt),
@@ -1085,13 +1383,15 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
             transferGroupId: e.transferGroupId ?? null,
             dayOrder: e.dayOrder ?? 0,
             amount: toNumber(
-              e.type === TransactionType.transfer && billAccountIdSet.has(e.toAccountId ?? "")
-                // 与 /api/v1/bill/details 一致：行金额不加券包，卡侧全额口径由
-                // signedCreditBillAmountFromCardSide 统一处理，避免明细表重复计入。
-                ? Math.abs(toNumber(e.amount))
+              transferToBillAccount
+                // 跨币种转入多币种信用卡按入账金额显示；同币种保持原值（行金额不加券包，
+                // 卡侧全额口径由 signedCreditBillAmountFromCardSide 统一处理）。
+                ? (useArrivalAmount ? arrivalAmountAbs : Math.abs(toNumber(e.amount)))
                 : e.amount,
             ),
-            currency: e.currency ?? e.account?.currency ?? e.toAccount?.currency ?? "CNY",
+            currency: useArrivalAmount
+              ? (e.toAccount?.currency ?? e.currency ?? "CNY")
+              : (e.currency ?? e.account?.currency ?? e.toAccount?.currency ?? "CNY"),
             runningBalance: null,
             type: e.type,
             categoryId: e.categoryId,
@@ -1117,6 +1417,7 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
             toAccountId: e.toAccountId,
             toAccountName: e.toAccountName,
             toAccountKind: e.toAccount?.kind ?? null,
+            toAccountCurrency: e.toAccount?.currency ?? null,
             toAccountLiabilityDirection: e.toAccount?.liabilityDirection ?? null,
             toAccountIsSettlementAccount: isSettlementLiabilityAccountId(e.toAccountId),
             note: e.note,
@@ -1160,7 +1461,8 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
               tagId: et.tagId,
               Tag: et.Tag ? { name: et.Tag.name, color: et.Tag.color } : null,
             })),
-          }));
+            };
+          });
           return { cycleEntries, details };
         })()
       : null;
@@ -1213,12 +1515,16 @@ export async function refreshCreditCardCycleCachesForAccountIds(params: {
       institutionId: true,
       groupId: true,
       kind: true,
+      currency: true,
       billingDay: true,
       repaymentDay: true,
       repaymentOffsetDays: true,
       creditBillMode: true,
       cardRole: true,
       primaryCardId: true,
+      isAggregate: true,
+      parentId: true,
+      createdAt: true,
       billingDayTxPeriod: true,
     },
   });
@@ -1234,6 +1540,10 @@ export async function refreshCreditCardCycleCachesForAccountIds(params: {
       creditBillMode: true,
       cardRole: true,
       primaryCardId: true,
+      currency: true,
+      isAggregate: true,
+      parentId: true,
+      createdAt: true,
     },
   });
   const resolveCreditBillAccountIds = createCreditBillAccountResolver(accountSnapshot);

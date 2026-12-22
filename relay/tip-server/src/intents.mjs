@@ -59,6 +59,14 @@ export function normalizeChannel(value) {
   return channel;
 }
 
+/** MMH passes its signed-in user id so the tip can be tied to an account. */
+export function normalizeMmhUserId(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 64) return null;
+  return trimmed;
+}
+
 export function publicIntent(row) {
   if (!row) return null;
   return {
@@ -72,6 +80,7 @@ export function publicIntent(row) {
     expiresAt: Number(row.expires_at),
     claimedAt: row.claimed_at === null ? null : Number(row.claimed_at),
     confirmedAt: row.confirmed_at === null ? null : Number(row.confirmed_at),
+    mmhUserId: row.mmh_user_id ?? null,
   };
 }
 
@@ -95,6 +104,7 @@ export function createIntent(db, options) {
     email = null,
     note = null,
     source = null,
+    mmhUserId = null,
     channel = "alipay",
     clientIp = null,
     now = Date.now(),
@@ -103,13 +113,14 @@ export function createIntent(db, options) {
   } = options;
 
   const normalizedChannel = normalizeChannel(channel);
+  const normalizedMmhUserId = normalizeMmhUserId(mmhUserId);
   expireIntents(db, now);
 
   const insert = db.prepare(
     `INSERT INTO intents
-       (id, base_cents, payable_cents, tier, email, status, source, note, channel,
+       (id, base_cents, payable_cents, tier, email, status, source, note, mmh_user_id, channel,
         client_ip, created_at, expires_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
 
   if (normalizedChannel === "afdian") {
@@ -123,6 +134,7 @@ export function createIntent(db, options) {
       email,
       source ? String(source).slice(0, 120) : null,
       note ? String(note).slice(0, 500) : null,
+      normalizedMmhUserId,
       normalizedChannel,
       clientIp,
       now,
@@ -153,6 +165,7 @@ export function createIntent(db, options) {
         email,
         source ? String(source).slice(0, 120) : null,
         note ? String(note).slice(0, 500) : null,
+        normalizedMmhUserId,
         normalizedChannel,
         clientIp,
         now,

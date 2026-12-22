@@ -307,6 +307,7 @@ export type DetailEntry = {
   toAccountId: string | null;
   toAccountName: string | null;
   toAccountKind?: string | null;
+  toAccountCurrency?: string | null;
   toAccountLiabilityDirection?: string | null;
   toAccountIsSettlementAccount?: boolean | null;
   toAccountInstitutionName?: string | null;
@@ -558,6 +559,7 @@ function buildBasicEntryEditPayload(entry: DetailEntry, currentAccountId?: strin
     originalCurrency: entry.originalCurrency ?? null,
     originalAmount: entry.originalAmount != null ? toNumber(entry.originalAmount) : null,
     voucherAmount: entry.voucherAmount != null ? toNumber(entry.voucherAmount) : null,
+    fundArrivalAmount: entry.fundArrivalAmount != null ? toNumber(entry.fundArrivalAmount) : null,
     installmentPlan: entry.installmentPlan ?? null,
     locationId: entry.locationId ?? undefined,
     locationName: entry.locationName ?? undefined,
@@ -565,6 +567,9 @@ function buildBasicEntryEditPayload(entry: DetailEntry, currentAccountId?: strin
     fromAccountName: entry.type === "transfer" ? entry.accountName ?? undefined : undefined,
     toAccountId: entry.toAccountId ?? undefined,
     toAccountName: entry.toAccountName ?? undefined,
+    // 转入卡侧的入账币种：目标子户 meta 不在下拉里时，弹窗靠它判「跨币种」，
+    // 避免入账金额被误判同币种而只读（2026-12-21 报障）。
+    arrivalCurrency: entry.toAccountCurrency ?? null,
     tagIds: entry.entryTags?.map((item) => item.tagId) ?? [],
     currency: entry.currency ?? null,
     tags: entry.entryTags?.map((item) => ({

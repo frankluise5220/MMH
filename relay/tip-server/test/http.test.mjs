@@ -14,11 +14,11 @@ function beijingTimestamp(date) {
   )}:${pad(shifted.getUTCMinutes())}:${pad(shifted.getUTCSeconds())}`;
 }
 
-function statementCsv({ amount, paidAt }) {
+function statementCsv({ amount, paidAt, memo = "" }) {
   return [
     "支付宝交易记录明细查询",
     "交易号,商家订单号,交易创建时间,付款时间,最近修改时间,交易来源地,类型,交易对方,商品名称,金额（元）,收/支,交易状态,服务费（元）,成功退款（元）,备注,资金状态",
-    `2026113000001,,${paidAt},${paidAt},${paidAt},其他,即时到账交易,张三,赞赏,${amount},收入,交易成功,0.00,0.00,,已支出`,
+    `2026113000001,,${paidAt},${paidAt},${paidAt},其他,即时到账交易,张三,赞赏,${amount},收入,交易成功,0.00,0.00,"${memo}",已支出`,
   ].join("\n");
 }
 
@@ -44,12 +44,13 @@ test("creates a quote, imports the statement and confirms the tip end to end", a
     const created = await fetch(`${app.base}/api/intents`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ amount: "19.90", tier: "19.90", email: "payer@example.com" }),
+      body: JSON.stringify({ amount: "19.90", tier: "19.90", email: "payer@example.com", mmhUserId: "mmh-user-abc" }),
     });
     assert.equal(created.status, 201);
     const { data: intent } = await created.json();
     assert.equal(intent.status, "pending");
     assert.ok(intent.payableCents > 1990 && intent.payableCents <= 2089);
+    assert.equal(intent.mmhUserId, "mmh-user-abc", "intent must carry the MMH user id to recognise the donor");
 
     const imported = await fetch(`${app.base}/api/admin/ledger/import`, {
       method: "POST",
@@ -57,6 +58,7 @@ test("creates a quote, imports the statement and confirms the tip end to end", a
       body: statementCsv({
         amount: (intent.payableCents / 100).toFixed(2),
         paidAt: beijingTimestamp(new Date()),
+        memo: "payer@example.com",
       }),
     });
     assert.equal(imported.status, 200);
@@ -68,6 +70,13 @@ test("creates a quote, imports the statement and confirms the tip end to end", a
     const { data: after } = await polled.json();
     assert.equal(after.status, "confirmed");
     assert.equal(after.email, undefined, "public payload must not leak the payer email");
+    assert.equal(after.mmhUserId, "mmh-user-abc", "confirmed intent keeps the donor identity");
+
+    const adminList = await fetch(`${app.base}/api/admin/intents`, {
+      headers: { "x-admin-token": ADMIN_TOKEN },
+    });
+    const { data: rows } = await adminList.json();
+    assert.equal(rows.find((row) => row.id === intent.id)?.mmhUserId, "mmh-user-abc");
   } finally {
     await app.close();
   }

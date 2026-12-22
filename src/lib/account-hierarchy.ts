@@ -21,6 +21,24 @@ export function isAggregateAccount(account?: AccountHierarchyLike | null): boole
   return account?.isAggregate === true;
 }
 
+type MultiCurrencyCreditCardLike = {
+  kind?: string | null;
+  parentId?: string | null;
+  isAggregate?: boolean | null;
+  allowForeignCurrency?: boolean | null;
+};
+
+/**
+ * 多币种信用卡（2026-12-22 用户裁定）：账户设置里这类卡不显示「人民币」，而是显示
+ * 「多币种」。聚合父卡本身就是多币种壳；根信用卡看「多币种信用卡」开关；
+ * 币种子户各自按币种显示，不参与此判定。
+ */
+export function isMultiCurrencyCreditCard(account?: MultiCurrencyCreditCardLike | null): boolean {
+  if (!account || account.kind !== "bank_credit") return false;
+  if (account.isAggregate === true) return true;
+  return !account.parentId && account.allowForeignCurrency !== false;
+}
+
 /** 可记账账户：子账户或未升级的普通账户。写入路径必须落到这一级。 */
 
 /**

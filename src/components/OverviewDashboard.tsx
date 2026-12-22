@@ -54,6 +54,8 @@ function baseAmount(item: { balance: number; convertedBalance?: number | null })
 }
 
 type CreditAccountItem = AccountItem & {
+  /** 多币种信用卡币种子户：由父卡行汇总代表，列表与合计都不再重复计入。 */
+  parentId?: string | null;
   creditLimit: number;
   availableLimit: number;
   currentBill: number;
@@ -292,7 +294,7 @@ export function OverviewDashboard({
   const creditBillOf = (account: CreditAccountItem) => account.convertedCurrentBill ?? account.currentBill;
   const paidOf = (account: CreditAccountItem) => account.convertedPaid ?? account.paid;
   const creditCards = creditAccountList
-    .filter((account) => creditBillOf(account) > 0)
+    .filter((account) => !account.parentId && creditBillOf(account) > 0)
     .sort((a, b) => creditBillOf(b) - creditBillOf(a))
     .slice(0, 10);
   const creditBillTotal = creditCards.reduce((sum, account) => sum + Math.max(0, creditBillOf(account)), 0);

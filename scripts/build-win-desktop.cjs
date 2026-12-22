@@ -681,6 +681,43 @@ function applyRuntimeMigrations(db) {
   if (tableExists(db, "CreditCardCreditLimit") && tableExists(db, "Account")) {
     db.exec("INSERT OR IGNORE INTO \\\"CreditCardCreditLimit\\\" (\\\"id\\\", \\\"accountId\\\", \\\"effectiveDate\\\", \\\"creditLimit\\\") SELECT 'cccl_' || \\\"id\\\" || '_19000101', \\\"id\\\", '1900-01-01 00:00:00', \\\"creditLimit\\\" FROM \\\"Account\\\" WHERE \\\"kind\\\" = 'bank_credit' AND \\\"creditLimit\\\" IS NOT NULL");
   }
+  // 2026-12-21 信用卡账单按币种分开：BillOverride 加 currency 与账务摘要五列，唯一键扩成
+  // (accountId, statementMonth, currency)，存量行全部视为人民币账单。与 prisma/migrations/
+  // 20261221_add_bill_override_currency 及 build-fnos-package.cjs 的同名迁移同义。
+  // 漏掉这段：升级后的桌面库打开信用卡账单页会报 no such column: currency。
+  if (tableExists(db, "BillOverride")) {
+    const billOverrideColumns = db.prepare("PRAGMA table_info(\\\"BillOverride\\\")").all().map((column) => column.name);
+    const billOverrideNewColumns = ["currency", "previousBalance", "paidAmount", "newCharges", "adjustments", "interest"];
+    if (!billOverrideNewColumns.every((column) => billOverrideColumns.includes(column))) {
+      for (const indexName of ["BillOverride_accountId_statementMonth_key", "BillOverride_accountId_statementMonth_currency_key", "BillOverride_accountId_idx", "BillOverride_statementMonth_idx"]) {
+        db.exec("DROP INDEX IF EXISTS \\\"" + indexName + "\\\"");
+      }
+      db.exec("DROP TABLE IF EXISTS \\\"BillOverride__currency_fix\\\"");
+      db.exec("ALTER TABLE \\\"BillOverride\\\" RENAME TO \\\"BillOverride__currency_fix\\\"");
+      db.exec("CREATE TABLE \\\"BillOverride\\\" (\\\"id\\\" TEXT NOT NULL PRIMARY KEY, \\\"accountId\\\" TEXT NOT NULL, \\\"statementMonth\\\" TEXT NOT NULL, \\\"currency\\\" TEXT NOT NULL DEFAULT 'CNY', \\\"amount\\\" DECIMAL NOT NULL, \\\"previousBalance\\\" DECIMAL, \\\"paidAmount\\\" DECIMAL, \\\"newCharges\\\" DECIMAL, \\\"adjustments\\\" DECIMAL, \\\"interest\\\" DECIMAL, \\\"note\\\" TEXT, \\\"createdAt\\\" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, \\\"updatedAt\\\" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, CONSTRAINT \\\"BillOverride_accountId_fkey\\\" FOREIGN KEY (\\\"accountId\\\") REFERENCES \\\"Account\\\"(\\\"id\\\") ON DELETE CASCADE ON UPDATE CASCADE)");
+      const billOverrideTargetColumns = ["id", "accountId", "statementMonth", "currency", "amount", "previousBalance", "paidAmount", "newCharges", "adjustments", "interest", "note", "createdAt", "updatedAt"];
+      const billOverrideSelect = billOverrideTargetColumns.map((column) => column === "currency" ? (billOverrideColumns.includes("currency") ? "\\\"currency\\\"" : "'CNY'") : (billOverrideColumns.includes(column) ? "\\\"" + column + "\\\"" : "NULL")).join(", ");
+      const billOverrideInsert = billOverrideTargetColumns.map((column) => "\\\"" + column + "\\\"").join(", ");
+      db.exec("INSERT INTO \\\"BillOverride\\\" (" + billOverrideInsert + ") SELECT " + billOverrideSelect + " FROM \\\"BillOverride__currency_fix\\\"");
+      db.exec("DROP TABLE \\\"BillOverride__currency_fix\\\"");
+      db.exec("CREATE UNIQUE INDEX IF NOT EXISTS \\\"BillOverride_accountId_statementMonth_currency_key\\\" ON \\\"BillOverride\\\"(\\\"accountId\\\", \\\"statementMonth\\\", \\\"currency\\\")");
+      db.exec("CREATE INDEX IF NOT EXISTS \\\"BillOverride_accountId_idx\\\" ON \\\"BillOverride\\\"(\\\"accountId\\\")");
+      db.exec("CREATE INDEX IF NOT EXISTS \\\"BillOverride_statementMonth_idx\\\" ON \\\"BillOverride\\\"(\\\"statementMonth\\\")");
+    }
+    // 2026-12-21 赞赏意图关联：把本地 SponsorTipIntent 关联到 tip-server 意图，
+    // 用于认出打赏者身份并在对账确认后回写状态。与 fnOS MIGRATIONS / prisma 迁移同义。
+    if (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'SponsorTipIntent'").get()) {
+      addColumnIfMissing(db, "SponsorTipIntent", "confirmedAt", "DATETIME");
+      addColumnIfMissing(db, "SponsorTipIntent", "tipIntentId", "TEXT");
+      db.exec("CREATE UNIQUE INDEX IF NOT EXISTS \\\"SponsorTipIntent_tipIntentId_key\\\" ON \\\"SponsorTipIntent\\\"(\\\"tipIntentId\\\")");
+    }
+  }
+  // 2026-12-21 多币种信用卡开关：Account.allowForeignCurrency 默认开启，存量卡与升级前
+  // 行为一致。与 prisma/migrations/20261221_add_account_allow_foreign_currency 及
+  // build-fnos-package.cjs 的同名迁移同义。
+  if (tableExists(db, "Account")) {
+    addColumnIfMissing(db, "Account", "allowForeignCurrency", "BOOLEAN NOT NULL DEFAULT 1");
+  }
 }
 
 fs.mkdirSync(dataDir, { recursive: true });

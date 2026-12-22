@@ -9,7 +9,7 @@ export type CreditBillDetailData = {
   cycle?: { statementMonth?: string; periodLabel?: string; isCurrentCycle?: boolean } | null;
 };
 
-type Scope = { householdId: string; accountId: string; billMonth: string; accountIds: readonly string[] };
+type Scope = { householdId: string; accountId: string; billMonth: string; currency?: string; accountIds: readonly string[] };
 type Stored = { scope: Scope; data: CreditBillDetailData; expiresAt: number; bytes: number };
 type Request = { scope: Scope; valid: boolean; promise: Promise<CreditBillDetailData | undefined> };
 
@@ -22,7 +22,7 @@ export class CreditBillDetailCache {
   constructor(private maxBytes = 8 * 1024 * 1024, private ttlMs = 10 * 60 * 1000) {}
 
   private key(scope: Scope) {
-    return JSON.stringify([scope.householdId, scope.accountId, scope.billMonth, [...scope.accountIds].sort()]);
+    return JSON.stringify([scope.householdId, scope.accountId, scope.billMonth, scope.currency ?? "", [...scope.accountIds].sort()]);
   }
 
   read(scope: Scope) {

@@ -3929,6 +3929,40 @@ const MIGRATIONS = [
       createCreditCardCreditLimitTable(db);
     },
   },
+  {
+    // 2026-12-21 信用卡账单按币种分开：BillOverride 加 currency 与账务摘要五列，
+    // 唯一键扩成 (accountId, statementMonth, currency)。存量行全部视为人民币账单。
+    // 与 prisma/migrations/20261221_add_bill_override_currency 及
+    // build-win-desktop.cjs 的 applyRuntimeMigrations 同义。
+    version: "20261221_add_bill_override_currency",
+    description: "Add BillOverride.currency and statement summary columns, unique per currency",
+    apply(db) {
+      rebuildBillOverrideCurrency(db);
+    },
+  },
+  {
+    version: "20261221_add_sponsor_tip_intent_link",
+    description: "Link sponsor tips to tip-server intents (donor identity + confirmation timestamp)",
+    apply(db) {
+      if (tableExists(db, "SponsorTipIntent")) {
+        addColumnIfMissing(db, "SponsorTipIntent", "confirmedAt", "DATETIME");
+        addColumnIfMissing(db, "SponsorTipIntent", "tipIntentId", "TEXT");
+        db.exec('CREATE UNIQUE INDEX IF NOT EXISTS "SponsorTipIntent_tipIntentId_key" ON "SponsorTipIntent"("tipIntentId")');
+      }
+    },
+  },
+  {
+    // 2026-12-21 多币种信用卡开关：Account.allowForeignCurrency 默认开启，存量卡与升级前
+    // 行为一致。与 prisma/migrations/20261221_add_account_allow_foreign_currency 及
+    // build-win-desktop.cjs 的 applyRuntimeMigrations 同义。
+    version: "20261221_account_allow_foreign_currency",
+    description: "Add Account.allowForeignCurrency for multi-currency credit cards",
+    apply(db) {
+      if (tableExists(db, "Account")) {
+        addColumnIfMissing(db, "Account", "allowForeignCurrency", "BOOLEAN NOT NULL DEFAULT 1");
+      }
+    },
+  },
 ];
 
 // 到期日「周年 − 1 天」→ 周年；返回 null 表示不是旧口径。
@@ -4005,6 +4039,72 @@ function rebuildDebtAgreementToAccount(db) {
   db.exec("DROP TABLE " + quoteIdent("DebtAgreement__account_fix"));
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS " + quoteIdent("DebtAgreement_accountId_key") + " ON " + quoteIdent("DebtAgreement") + "(" + quoteIdent("accountId") + ")");
   db.exec("CREATE INDEX IF NOT EXISTS " + quoteIdent("DebtAgreement_householdId_dueDate_idx") + " ON " + quoteIdent("DebtAgreement") + "(" + quoteIdent("householdId") + ", " + quoteIdent("dueDate") + ")");
+}
+
+function rebuildBillOverrideCurrency(db) {
+  if (!tableExists(db, "BillOverride")) return;
+  const columns = db.prepare("PRAGMA table_info(" + quoteIdent("BillOverride") + ")").all().map((column) => column.name);
+  if (!columns.length) return;
+  const requiredColumns = ["currency", "previousBalance", "paidAmount", "newCharges", "adjustments", "interest"];
+  if (requiredColumns.every((column) => columns.includes(column))) return;
+
+  for (const indexName of [
+    "BillOverride_accountId_statementMonth_key",
+    "BillOverride_accountId_statementMonth_currency_key",
+    "BillOverride_accountId_idx",
+    "BillOverride_statementMonth_idx",
+  ]) {
+    db.exec("DROP INDEX IF EXISTS " + quoteIdent(indexName));
+  }
+  db.exec("DROP TABLE IF EXISTS " + quoteIdent("BillOverride__currency_fix"));
+  db.exec("ALTER TABLE " + quoteIdent("BillOverride") + " RENAME TO " + quoteIdent("BillOverride__currency_fix"));
+  db.exec(
+    "CREATE TABLE " + quoteIdent("BillOverride") + " (" +
+      '"id" TEXT NOT NULL PRIMARY KEY, ' +
+      '"accountId" TEXT NOT NULL, ' +
+      '"statementMonth" TEXT NOT NULL, ' +
+      '"currency" TEXT NOT NULL DEFAULT \\'CNY\\', ' +
+      '"amount" DECIMAL NOT NULL, ' +
+      '"previousBalance" DECIMAL, ' +
+      '"paidAmount" DECIMAL, ' +
+      '"newCharges" DECIMAL, ' +
+      '"adjustments" DECIMAL, ' +
+      '"interest" DECIMAL, ' +
+      '"note" TEXT, ' +
+      '"createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, ' +
+      '"updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, ' +
+      'CONSTRAINT "BillOverride_accountId_fkey" FOREIGN KEY ("accountId") REFERENCES "Account"("id") ON DELETE CASCADE ON UPDATE CASCADE' +
+    ")",
+  );
+  const targetColumns = [
+    "id",
+    "accountId",
+    "statementMonth",
+    "currency",
+    "amount",
+    "previousBalance",
+    "paidAmount",
+    "newCharges",
+    "adjustments",
+    "interest",
+    "note",
+    "createdAt",
+    "updatedAt",
+  ];
+  const selectParts = targetColumns.map((column) => {
+    if (column === "currency") return columns.includes("currency") ? quoteIdent("currency") : "'CNY'";
+    if (columns.includes(column)) return quoteIdent(column);
+    return "NULL";
+  });
+  const quotedColumns = targetColumns.map((column) => quoteIdent(column)).join(", ");
+  db.exec(
+    "INSERT INTO " + quoteIdent("BillOverride") + " (" + quotedColumns + ") " +
+      "SELECT " + selectParts.join(", ") + " FROM " + quoteIdent("BillOverride__currency_fix"),
+  );
+  db.exec("DROP TABLE " + quoteIdent("BillOverride__currency_fix"));
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS " + quoteIdent("BillOverride_accountId_statementMonth_currency_key") + " ON " + quoteIdent("BillOverride") + "(" + quoteIdent("accountId") + ", " + quoteIdent("statementMonth") + ", " + quoteIdent("currency") + ")");
+  db.exec("CREATE INDEX IF NOT EXISTS " + quoteIdent("BillOverride_accountId_idx") + " ON " + quoteIdent("BillOverride") + "(" + quoteIdent("accountId") + ")");
+  db.exec("CREATE INDEX IF NOT EXISTS " + quoteIdent("BillOverride_statementMonth_idx") + " ON " + quoteIdent("BillOverride") + "(" + quoteIdent("statementMonth") + ")");
 }
 
 function rebuildReimbursementItemsNullableSources(db) {

@@ -38,10 +38,16 @@ export async function OPTIONS() {
   return new NextResponse(null, { status: 204, headers: cors() });
 }
 
+function normalizeOverrideCurrency(value: unknown): string {
+  const raw = String(value ?? "").trim().toUpperCase();
+  return raw || "CNY";
+}
+
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   const accountId = searchParams.get("accountId") ?? "";
   const statementMonth = searchParams.get("statementMonth") ?? "";
+  const currencyParam = searchParams.get("currency");
   if (!accountId || !statementMonth) {
     return NextResponse.json({ ok: true, overrides: [] }, { headers: cors() });
   }
@@ -50,8 +56,12 @@ export async function GET(req: Request) {
     return NextResponse.json({ ok: false, code: "ACCOUNT_NOT_FOUND", error: "账户不存在" }, { status: 404, headers: cors() });
   }
   const overrides = await prisma.billOverride.findMany({
-    where: { accountId: storageAccountId, statementMonth: { startsWith: statementMonth.slice(0, 7) } },
-    orderBy: { statementMonth: "desc" },
+    where: {
+      accountId: storageAccountId,
+      statementMonth: { startsWith: statementMonth.slice(0, 7) },
+      ...(currencyParam ? { currency: normalizeOverrideCurrency(currencyParam) } : {}),
+    },
+    orderBy: [{ statementMonth: "desc" }, { currency: "asc" }],
   });
   return NextResponse.json({ ok: true, overrides }, { headers: cors() });
 }
@@ -60,6 +70,7 @@ const SaveSchema = z.object({
   accountId: z.string(),
   statementMonth: z.string(),
   amount: z.number(),
+  currency: z.string().optional(),
   note: z.string().optional(),
 });
 
@@ -71,12 +82,13 @@ export async function POST(req: Request) {
       return NextResponse.json({ ok: false, code: "MISSING_FIELDS", error: "缺少必填字段" }, { status: 400, headers: cors() });
     }
     const { accountId, statementMonth, amount, note } = parse.data;
+    const currency = normalizeOverrideCurrency(parse.data.currency);
     const storageAccountId = await resolveBillStorageAccountId(accountId);
     if (!storageAccountId) {
       return NextResponse.json({ ok: false, code: "ACCOUNT_NOT_FOUND", error: "账户不存在" }, { status: 404, headers: cors() });
     }
     const existing = await prisma.billOverride.findFirst({
-      where: { accountId: storageAccountId, statementMonth },
+      where: { accountId: storageAccountId, statementMonth, currency },
     });
     let override;
     if (existing) {
@@ -86,7 +98,7 @@ export async function POST(req: Request) {
       });
     } else {
       override = await prisma.billOverride.create({
-        data: { accountId: storageAccountId, statementMonth, amount: String(amount), note },
+        data: { accountId: storageAccountId, statementMonth, currency, amount: String(amount), note },
       });
     }
     revalidateAfterTxChange();
@@ -101,6 +113,7 @@ export async function DELETE(req: Request) {
   const { searchParams } = new URL(req.url);
   const accountId = searchParams.get("accountId") ?? "";
   const statementMonth = searchParams.get("statementMonth") ?? "";
+  const currency = normalizeOverrideCurrency(searchParams.get("currency"));
   if (!accountId || !statementMonth) {
     return NextResponse.json({ ok: false, code: "MISSING_PARAMS", error: "缺少参数" }, { status: 400, headers: cors() });
   }
@@ -110,7 +123,7 @@ export async function DELETE(req: Request) {
   }
 
   const existing = await prisma.billOverride.findFirst({
-    where: { accountId: storageAccountId, statementMonth },
+    where: { accountId: storageAccountId, statementMonth, currency },
   });
   if (!existing) {
     return NextResponse.json({ ok: false, code: "RECORD_NOT_FOUND", error: "账单覆盖记录不存在" }, { status: 404, headers: cors() });

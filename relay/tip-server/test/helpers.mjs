@@ -9,8 +9,8 @@ export function fixedRandom() {
   return () => 0;
 }
 
-export function newIntent(db, { baseCents = 1990, tier = "19.90", now, email = null } = {}) {
-  return createIntent(db, { baseCents, tier, email, now, random: fixedRandom() });
+export function newIntent(db, { baseCents = 1990, tier = "19.90", now, email = null, mmhUserId = null } = {}) {
+  return createIntent(db, { baseCents, tier, email, mmhUserId, now, random: fixedRandom() });
 }
 
 /** Alipay-style export: title rows, quoted memo with a comma, an expense row. */

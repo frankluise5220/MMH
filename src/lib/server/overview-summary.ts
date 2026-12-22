@@ -17,6 +17,11 @@ import { computeInsuranceAccountDisplayBalances } from "@/lib/insurance/balance"
 import { getMaintainedAccountBalances } from "@/lib/server/account-balance";
 import { computeLiabilityDisplaySummary } from "@/lib/server/liability-display-summary";
 import { getConversionRate, getHouseholdBaseCurrency, type ConversionRate } from "@/lib/server/fx-rates";
+import { loadForeignBillConvertedByAccountMonth } from "@/lib/server/credit-card-display-balance";
+import {
+  createCreditBillAccountResolver,
+  type CreditBillAccountInput,
+} from "@/lib/server/credit-card-institution-settings";
 import type { HouseholdContext } from "@/lib/server/household-scope";
 import { isLegacyDepositAccount, isPureInvestmentAccount } from "@/lib/account-kind-utils";
 import { getIncomeExpenseStatisticAmount } from "@/lib/transaction-statistics";
@@ -535,76 +540,73 @@ export async function computeOverviewSummary(
     };
   });
 
-  // 合并账单的分组键是「机构 + 所有人」。同一家银行里不同家庭成员的信用卡
-  // 各出一份账单，不能因为机构相同就合并（账单周期、额度、当期应还都会串人）。
-  // 这里仍走数据库查询并 orderBy id，是为了和 getCreditBillAccountIds 选出
-  // 同一个 billStorageAccountId（含已停用卡），否则概览读不到账单周期。
-  const consolidatedInstitutionIds = Array.from(new Set(
-    creditAccounts
-      .filter((account) => account.creditBillMode === "consolidated" && !!account.institutionId)
-      .map((account) => account.institutionId!),
-  ));
-  const consolidatedGroupAccounts = consolidatedInstitutionIds.length > 0
-    ? await prisma.account.findMany({
-        where: {
-          ...hidFilter,
-          kind: AccountKind.bank_credit,
-          creditBillMode: "consolidated",
-          institutionId: { in: consolidatedInstitutionIds },
-        },
-        select: { id: true, institutionId: true, groupId: true },
-        orderBy: { id: "asc" },
-      })
-    : [];
-  const billGroupKey = (account: { institutionId: string | null; groupId: string | null }) =>
-    `${account.institutionId ?? ""}:${account.groupId ?? ""}`;
-  const consolidatedStorageIdByOwnerInstitution = new Map<string, string>();
-  for (const account of consolidatedGroupAccounts) {
-    const key = billGroupKey(account);
-    if (!consolidatedStorageIdByOwnerInstitution.has(key)) {
-      consolidatedStorageIdByOwnerInstitution.set(key, account.id);
-    }
-  }
-  // 附属卡（2026-11-22 裁定）：卡别=附属卡无条件跟随主卡账单；billMode=supplementary
-  // 仅为历史数据兼容。去重键取主卡那份，主卡合并账单时再归到它的组主卡。
-  const isSupplementaryBillAccount = (account: { cardRole?: string | null; creditBillMode: string }) =>
-    account.cardRole === "supplementary" || account.creditBillMode === "supplementary";
-  const supplementaryPrimaryIds = creditAccounts
-    .filter((account) => isSupplementaryBillAccount(account) && !!account.primaryCardId)
-    .map((account) => account.primaryCardId as string);
-  const supplementaryPrimaryRows = supplementaryPrimaryIds.length > 0
-    ? await prisma.account.findMany({
-        where: { id: { in: Array.from(new Set(supplementaryPrimaryIds)) }, ...hidFilter },
-        select: { id: true, institutionId: true, groupId: true, creditBillMode: true },
-      })
-    : [];
-  const primaryById = new Map(supplementaryPrimaryRows.map((row) => [row.id, row]));
+  // 合并账单的分组键是「机构 + 所有人 + 币种」。同一家银行里不同家庭成员的信用卡
+  // 各出一份账单，不能因为机构相同就合并（账单周期、额度、当期应还都会串人）；
+  // 多币种信用卡的币种子户各记各的币种账单。分组口径统一交给 resolver，
+  // 避免这里再手写一套与账单页/侧边栏分叉的规则。
+  const creditSnapshot = await prisma.account.findMany({
+    where: { ...hidFilter, kind: AccountKind.bank_credit },
+    select: {
+      id: true,
+      householdId: true,
+      institutionId: true,
+      groupId: true,
+      kind: true,
+      creditBillMode: true,
+      cardRole: true,
+      primaryCardId: true,
+      currency: true,
+      isAggregate: true,
+      parentId: true,
+      createdAt: true,
+    },
+  });
+  const creditSnapshotById = new Map(creditSnapshot.map((account) => [account.id, account]));
+  const creditAccountById = new Map(creditAccounts.map((account) => [account.id, account]));
+  const resolveCreditBillAccountIds = createCreditBillAccountResolver(creditSnapshot);
   const creditStorageIdByAccountId = new Map(
     creditAccounts.map((account) => {
-      if (isSupplementaryBillAccount(account)) {
-        const primary = account.primaryCardId ? primaryById.get(account.primaryCardId) : null;
-        if (!primary) return [account.id, account.id] as const;
-        const storageId = primary.creditBillMode === "consolidated" && primary.institutionId
-          ? consolidatedStorageIdByOwnerInstitution.get(billGroupKey(primary)) ?? primary.id
-          : primary.id;
-        return [account.id, storageId] as const;
-      }
-      if (account.creditBillMode !== "consolidated" || !account.institutionId) {
-        return [account.id, account.id] as const;
-      }
-      const storageId = consolidatedStorageIdByOwnerInstitution.get(billGroupKey(account)) ?? account.id;
-      return [account.id, storageId] as const;
+      // 多币种信用卡父卡（聚合账户）不存账单：单独一行展示折算后的汇总余额，
+      // 不能并到默认币种子户里，否则父行会丢掉其它币种子户。
+      if (account.isAggregate) return [account.id, account.id] as const;
+      const snapshotAccount = creditSnapshotById.get(account.id);
+      const resolverInput: CreditBillAccountInput = snapshotAccount ?? {
+        id: account.id,
+        householdId: ctx.householdId,
+        institutionId: account.institutionId,
+        kind: account.kind,
+        creditBillMode: account.creditBillMode,
+        cardRole: account.cardRole,
+        groupId: account.groupId,
+        primaryCardId: account.primaryCardId,
+        currency: account.currency,
+        isAggregate: account.isAggregate,
+        parentId: account.parentId,
+      };
+      const memberIds = resolveCreditBillAccountIds(resolverInput);
+      return [account.id, memberIds[0] ?? account.id] as const;
     }),
   );
   const creditIds = Array.from(new Set(creditStorageIdByAccountId.values()));
+  // 父卡自身没有 CreditCardCycle / BillOverride，只查真正存账单的账户。
+  const cycleAccountIds = creditIds.filter((id) => !creditSnapshotById.get(id)?.isAggregate);
   const currentCycles =
-    creditIds.length > 0
+    cycleAccountIds.length > 0
       ? await prisma.creditCardCycle.findMany({
-          where: { accountId: { in: creditIds }, isCurrentCycle: true },
-          select: { accountId: true, expenseAbs: true, income: true, effectiveBill: true, paid: true, cumulativeRemain: true, cumulativeOverpaid: true, dueDate: true },
+          where: { accountId: { in: cycleAccountIds }, isCurrentCycle: true },
+          select: { accountId: true, statementMonth: true, expenseAbs: true, income: true, effectiveBill: true, paid: true, cumulativeRemain: true, cumulativeOverpaid: true, dueDate: true },
         })
       : [];
   const cycleByAccountId = new Map(currentCycles.map((cycle) => [cycle.accountId, cycle]));
+  const foreignConvertedByAccountId = cycleAccountIds.length > 0
+    ? await loadForeignBillConvertedByAccountMonth({
+        accountIds: cycleAccountIds,
+        householdIdByAccountId: new Map(cycleAccountIds.map((id) => [id, ctx.householdId])),
+        accountCurrencyById: new Map(
+          creditSnapshot.map((account) => [account.id, currencyOf(account)]),
+        ),
+      })
+    : new Map<string, Map<string, number>>();
 
   const creditAccountsByStorageId = new Map<string, typeof creditAccounts>();
   for (const account of creditAccounts) {
@@ -612,6 +614,48 @@ export async function computeOverviewSummary(
     const list = creditAccountsByStorageId.get(storageId) ?? [];
     list.push(account);
     creditAccountsByStorageId.set(storageId, list);
+  }
+  // 父卡 -> 其下币种子户的账单存储 id（去重：同币种合并账单的子户归到同一份账单）。
+  const childStorageIdsByParentId = new Map<string, string[]>();
+  for (const account of creditAccounts) {
+    if (account.isAggregate || !account.parentId) continue;
+    const parent = creditAccountById.get(account.parentId);
+    if (!parent || !parent.isAggregate) continue;
+    const storageId = creditStorageIdByAccountId.get(account.id) ?? account.id;
+    const list = childStorageIdsByParentId.get(parent.id) ?? [];
+    if (!list.includes(storageId)) list.push(storageId);
+    childStorageIdsByParentId.set(parent.id, list);
+  }
+  type CreditLedgerMetrics = {
+    currency: string;
+    cycle: (typeof currentCycles)[number] | undefined;
+    balance: number;
+    currentBill: number;
+    currentAmount: number;
+    paid: number;
+    dueDate: string | null;
+  };
+  const creditMetricsByStorageId = new Map<string, CreditLedgerMetrics>();
+  for (const [storageId, groupAccounts] of creditAccountsByStorageId) {
+    const storageAccount = groupAccounts.find((account) => account.id === storageId) ?? groupAccounts[0];
+    if (storageAccount.isAggregate) continue;
+    const groupCurrency = currencyOf(storageAccount);
+    const cycle = cycleByAccountId.get(storageId);
+    const foreignConverted = cycle?.statementMonth
+      ? foreignConvertedByAccountId.get(storageId)?.get(cycle.statementMonth) ?? 0
+      : 0;
+    const balance = cycle
+      ? toNumber(cycle.cumulativeRemain) - toNumber(cycle.cumulativeOverpaid) + foreignConverted
+      : groupAccounts.reduce((sum, account) => sum + toNumber(account.balance), 0);
+    creditMetricsByStorageId.set(storageId, {
+      currency: groupCurrency,
+      cycle,
+      balance,
+      currentBill: toNumber(cycle?.effectiveBill) + foreignConverted,
+      currentAmount: toNumber(cycle?.expenseAbs) - toNumber(cycle?.income),
+      paid: toNumber(cycle?.paid),
+      dueDate: dateToIso(cycle?.dueDate),
+    });
   }
   const creditAccountList: CreditAccountRow[] = Array.from(creditAccountsByStorageId.entries()).map(([storageId, groupAccounts]) => {
     const storageAccount = groupAccounts.find((account) => account.id === storageId) ?? groupAccounts[0];
@@ -630,20 +674,82 @@ export async function computeOverviewSummary(
       creditCardLabelTemplate,
       accountRenderSettings(accountLabelFields, fx.baseCurrency),
     );
-    const groupCurrency = currencyOf(storageAccount);
-    const groupRate = fx.rateOf(groupCurrency);
-    const convert = (amount: number) => fx.convert(amount, groupCurrency);
-    const creditLimit = groupAccounts.reduce((sum, account) => sum + toNumber(account.creditLimit), 0);
-    const cycle = cycleByAccountId.get(storageId);
-    const balance = cycle
-      ? toNumber(cycle.cumulativeRemain) - toNumber(cycle.cumulativeOverpaid)
-      : groupAccounts.reduce((sum, account) => sum + toNumber(account.balance), 0);
-    const currentAmount = toNumber(cycle?.expenseAbs) - toNumber(cycle?.income);
     const institutionName = display.institutionName;
     const consolidatedInstitutionName =
       storageAccount.Institution?.name?.trim() ||
       storageAccount.Institution?.shortName?.trim() ||
       institutionName;
+
+    if (storageAccount.isAggregate) {
+      // 多币种信用卡父卡：各币种子户账单折本位币汇总，再折回父卡币种作为「自身币种」金额；
+      // 行内展示（converted*）直接用本位币汇总，避免再乘一次父卡汇率。
+      const childMetrics = (childStorageIdsByParentId.get(storageId) ?? [])
+        .map((childStorageId) => creditMetricsByStorageId.get(childStorageId))
+        .filter((metrics): metrics is CreditLedgerMetrics => !!metrics);
+      const sumBase = (pick: (metrics: CreditLedgerMetrics) => number): number | null => {
+        let total = 0;
+        for (const metrics of childMetrics) {
+          const value = fx.convert(pick(metrics), metrics.currency);
+          if (value == null) return null;
+          total += value;
+        }
+        return Math.round(total * 100) / 100;
+      };
+      const parentCurrency = currencyOf(storageAccount);
+      const parentRate = fx.rateOf(parentCurrency)?.rate ?? null;
+      const baseBalance = sumBase((metrics) => metrics.balance) ?? 0;
+      const baseCurrentBill = sumBase((metrics) => metrics.currentBill) ?? 0;
+      const baseCurrentAmount = sumBase((metrics) => metrics.currentAmount) ?? 0;
+      const basePaid = sumBase((metrics) => metrics.paid) ?? 0;
+      const toParent = (baseAmount: number) => (parentRate == null || parentRate === 0 ? baseAmount : baseAmount / parentRate);
+      const balance = toParent(baseBalance);
+      const currentBill = toParent(baseCurrentBill);
+      const currentAmount = toParent(baseCurrentAmount);
+      const paid = toParent(basePaid);
+      const creditLimit = toNumber(storageAccount.creditLimit);
+      const groupRate = fx.rateOf(parentCurrency);
+      const convert = (amount: number) => fx.convert(amount, parentCurrency);
+      return {
+        id: storageId,
+        name: display.label,
+        kind: storageAccount.kind,
+        balance,
+        groupName: storageAccount.AccountGroup?.name?.trim() || translate(language, "invest.noOwner"),
+        institutionName,
+        currency: parentCurrency,
+        convertedBalance: sumBase((metrics) => metrics.balance),
+        fxRate: groupRate?.rate ?? null,
+        fxRateDate: groupRate?.rateDate ?? null,
+        fxRateMissing: fx.isMissing(parentCurrency) || childMetrics.some((metrics) => fx.isMissing(metrics.currency)),
+        creditLimit,
+        availableLimit: Math.max(0, creditLimit - Math.max(0, balance)),
+        currentAmount,
+        billingDay: storageAccount.billingDay,
+        repaymentDay: storageAccount.repaymentDay,
+        creditBillMode: storageAccount.creditBillMode,
+        currentBill,
+        paid,
+        remain: toParent(sumBase((metrics) => toNumber(metrics.cycle?.cumulativeRemain)) ?? 0),
+        dueDate: childMetrics[0]?.dueDate ?? null,
+        convertedCreditLimit: convert(creditLimit),
+        convertedCurrentBill: sumBase((metrics) => metrics.currentBill),
+        convertedPaid: sumBase((metrics) => metrics.paid),
+        convertedCurrentAmount: sumBase((metrics) => metrics.currentAmount),
+        parentId: null,
+        isAggregate: true,
+      };
+    }
+
+    const groupCurrency = currencyOf(storageAccount);
+    const groupRate = fx.rateOf(groupCurrency);
+    const convert = (amount: number) => fx.convert(amount, groupCurrency);
+    const creditLimit = groupAccounts.reduce((sum, account) => sum + toNumber(account.creditLimit), 0);
+    const metrics = creditMetricsByStorageId.get(storageId);
+    const cycle = metrics?.cycle;
+    const balance = metrics?.balance ?? 0;
+    const currentBill = metrics?.currentBill ?? 0;
+    const currentAmount = metrics?.currentAmount ?? 0;
+    const paid = metrics?.paid ?? 0;
 
     return {
       id: storageId,
@@ -663,15 +769,17 @@ export async function computeOverviewSummary(
       billingDay: storageAccount.billingDay,
       repaymentDay: storageAccount.repaymentDay,
       creditBillMode: isConsolidatedGroup ? "consolidated" : storageAccount.creditBillMode,
-      currentBill: toNumber(cycle?.effectiveBill),
-      paid: toNumber(cycle?.paid),
+      currentBill,
+      paid,
       remain: toNumber(cycle?.cumulativeRemain),
       dueDate: dateToIso(cycle?.dueDate),
       // Base-currency mirrors of the amounts this card renders; null when the rate is missing.
       convertedCreditLimit: convert(creditLimit),
-      convertedCurrentBill: convert(toNumber(cycle?.effectiveBill)),
-      convertedPaid: convert(toNumber(cycle?.paid)),
+      convertedCurrentBill: convert(currentBill),
+      convertedPaid: convert(paid),
       convertedCurrentAmount: convert(currentAmount),
+      parentId: storageAccount.parentId ?? null,
+      isAggregate: false,
     };
   });
 
@@ -729,11 +837,13 @@ export async function computeOverviewSummary(
   const loan = liabilityDisplaySummary.totalPayable;
   const loanReceivable = liabilityDisplaySummary.totalReceivable;
 
-  const creditUsedTotal = creditAccountList.reduce((sum, account) => sum + Math.max(0, account.convertedBalance ?? 0), 0);
-  const creditLimitTotal = creditAccountList.reduce((sum, account) => sum + (account.convertedCreditLimit ?? 0), 0);
+  // 多币种子户已由父卡汇总代表，合计只统计根账户（与资金账户同一口径），避免双计。
+  const creditTotalRows = creditAccountList.filter((account) => !account.parentId);
+  const creditUsedTotal = creditTotalRows.reduce((sum, account) => sum + Math.max(0, account.convertedBalance ?? 0), 0);
+  const creditLimitTotal = creditTotalRows.reduce((sum, account) => sum + (account.convertedCreditLimit ?? 0), 0);
   const creditAvailableTotal = Math.max(0, creditLimitTotal - creditUsedTotal);
-  const creditCurrentAmountTotal = creditAccountList.reduce((sum, account) => sum + (account.convertedCurrentAmount ?? 0), 0);
-  const creditCurrentBillTotal = creditAccountList.reduce((sum, account) => sum + (account.convertedCurrentBill ?? 0), 0);
+  const creditCurrentAmountTotal = creditTotalRows.reduce((sum, account) => sum + (account.convertedCurrentAmount ?? 0), 0);
+  const creditCurrentBillTotal = creditTotalRows.reduce((sum, account) => sum + (account.convertedCurrentBill ?? 0), 0);
 
   const liquidAssets = cash + bankDebit + ewallet + deposit + Math.max(0, other);
   const liabilities = loan + creditUsedTotal;

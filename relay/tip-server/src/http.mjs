@@ -12,7 +12,7 @@ import {
   verifyAfdianOrderSign,
 } from "./afdian.mjs";
 import { logEvent } from "./db.mjs";
-import { claimIntent, createIntent, getIntent, listIntents, normalizeChannel, normalizeEmail, parseBaseCents, publicIntent, rejectIntent, TipError } from "./intents.mjs";
+import { claimIntent, createIntent, getIntent, listIntents, normalizeChannel, normalizeEmail, normalizeMmhUserId, parseBaseCents, publicIntent, rejectIntent, TipError } from "./intents.mjs";
 import { importLedgerEntries, parseStatementInput } from "./ledger.mjs";
 import { attachEntryToIntent, reconcile } from "./reconcile.mjs";
 import { renderAdminPage } from "./admin-page.mjs";
@@ -221,6 +221,7 @@ export function createTipHandlers({ db, adminToken, now = () => Date.now(), rand
         email,
         note: body?.note,
         source: body?.source,
+        mmhUserId: normalizeMmhUserId(body?.mmhUserId),
         channel,
         clientIp: ip,
         now: current,

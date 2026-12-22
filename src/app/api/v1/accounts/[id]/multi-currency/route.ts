@@ -31,13 +31,24 @@ export async function POST(_req: NextRequest, context: RouteContext) {
     }
     const account = await prisma.account.findUnique({
       where: { id: accountId },
-      select: { id: true, householdId: true },
+      select: { id: true, householdId: true, kind: true },
     });
     if (!account) {
       return NextResponse.json({ ok: false, code: "ACCOUNT_NOT_FOUND", error: "Account not found" }, { status: 404 });
     }
     if (account.householdId !== householdId) {
       return NextResponse.json({ ok: false, code: "FORBIDDEN", error: "Account belongs to another household" }, { status: 403 });
+    }
+    // 信用卡不在设置页手动升级为多币种父账户：它在首次非本币消费/转入时自动懒升级。
+    if (account.kind === "bank_credit") {
+      return NextResponse.json(
+        {
+          ok: false,
+          code: "ACCOUNT_MANUAL_MULTI_CURRENCY_NOT_ALLOWED",
+          error: "Credit card accounts switch to multi-currency automatically on the first foreign-currency transaction",
+        },
+        { status: 400 },
+      );
     }
 
     const result = await upgradeAccountToMultiCurrency({ householdId, accountId });

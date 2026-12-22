@@ -14,11 +14,12 @@ import { prisma } from "@/lib/db/prisma";
 import { formatMoney, formatMoneyYuan } from "@/lib/format";
 import { pnlClassFromRedUp } from "@/lib/client/colors";
 import { creditCardDisplayBalanceFromCurrentCycle } from "@/lib/credit/billing";
-import { loadCreditCardBillGroupBalances } from "@/lib/server/credit-card-display-balance";
+import { loadCreditCardBillGroupBalances, loadForeignBillConvertedByAccountMonth } from "@/lib/server/credit-card-display-balance";
 import { creditBillGroupKey as buildCreditBillGroupKey } from "@/lib/server/credit-card-institution-settings";
 import { isCreditCardMonthEndBillingDay } from "@/lib/credit/rules";
 import { getMaintainedAccountBalances } from "@/lib/server/account-balance";
-import { getHouseholdBaseCurrency } from "@/lib/server/fx-rates";
+import { getHouseholdBaseCurrency, convertCurrencyAmounts } from "@/lib/server/fx-rates";
+import { normalizeCurrency } from "@/lib/currency";
 import { getHouseholdScope } from "@/lib/server/household-scope";
 import { ACCOUNT_LABEL_FIELDS_COOKIE, accountLabelFieldsFromCookieValue } from "@/lib/server/account-label-fields";
 import { getServerT } from "@/lib/server/i18n";
@@ -30,6 +31,7 @@ type SearchParams = Promise<Record<string, string | string[] | undefined>>;
 
 type CurrentCreditCycle = {
   accountId: string;
+  statementMonth: string;
   expenseAbs: Prisma.Decimal | number | string | null;
   income: Prisma.Decimal | number | string | null;
   effectiveBill: Prisma.Decimal | number | string | null;
@@ -138,6 +140,7 @@ export default async function AccountsPage({ searchParams }: { searchParams: Sea
           where: { accountId: { in: creditIds }, isCurrentCycle: true },
           select: {
             accountId: true,
+            statementMonth: true,
             expenseAbs: true,
             income: true,
             effectiveBill: true,
@@ -163,6 +166,11 @@ export default async function AccountsPage({ searchParams }: { searchParams: Sea
     currentCyclesPromise,
     loadCreditCardBillGroupBalances(creditIds),
   ]);
+  const foreignBillConvertedByAccountId = await loadForeignBillConvertedByAccountMonth({
+    accountIds: Array.from(new Set([...creditIds, ...creditBillGroup.billStorageIdByAccountId.values()])),
+    householdIdByAccountId: new Map(accounts.map((account) => [account.id, account.householdId])),
+    accountCurrencyById: new Map(accounts.map((account) => [account.id, normalizeCurrency(account.currency)])),
+  });
   const currentCreditBalanceByAccountId = creditBillGroup.balanceByAccountId;
   const creditBillStorageIdByAccountId = creditBillGroup.billStorageIdByAccountId;
   const cycleByAccountId = new Map<string, CurrentCreditCycle>(currentCycles.map((cycle) => [cycle.accountId, cycle]));
@@ -192,6 +200,82 @@ export default async function AccountsPage({ searchParams }: { searchParams: Sea
       };
     });
 
+  const creditMetricByStorageId = new Map<string, {
+    balance: number;
+    creditLimit: number;
+    currentAmount: number;
+    currentBill: number;
+    paid: number;
+    remain: number;
+    dueDate: Date | null;
+    currency: string;
+  }>();
+  for (const account of accounts) {
+    if (account.kind !== AccountKind.bank_credit || account.isAggregate) continue;
+    const storageId = creditBillStorageIdByAccountId.get(account.id) ?? account.id;
+    if (creditMetricByStorageId.has(storageId)) continue;
+    // 合并账单组只有主卡有 cycle 行：非主卡也取主卡那一份，组内账单数字才能一致。
+    const cycle = cycleByAccountId.get(storageId) ?? cycleByAccountId.get(account.id);
+    const foreignConverted = cycle?.statementMonth
+      ? foreignBillConvertedByAccountId.get(storageId)?.get(cycle.statementMonth) ?? 0
+      : 0;
+    const balance = currentCreditBalanceByAccountId.get(account.id)
+      ?? (cycle ? creditCardDisplayBalanceFromCurrentCycle(cycle) + foreignConverted : toNumber(account.balance));
+    creditMetricByStorageId.set(storageId, {
+      balance,
+      creditLimit: toNumber(account.creditLimit),
+      currentAmount: toNumber(cycle?.expenseAbs) - toNumber(cycle?.income),
+      currentBill: toNumber(cycle?.effectiveBill) + foreignConverted,
+      paid: toNumber(cycle?.paid),
+      remain: toNumber(cycle?.cumulativeRemain) + foreignConverted,
+      dueDate: cycle?.dueDate ?? null,
+      currency: normalizeCurrency(account.currency),
+    });
+  }
+  // 多币种信用卡父卡：各币种子户账单指标折本位币后汇总。
+  const creditFxConversion = await convertCurrencyAmounts({
+    householdId: ctx.householdId,
+    toCurrency: baseCurrency,
+    refreshMissing: false,
+    amounts: accounts.map((account) => ({ amount: 0, currency: account.currency })),
+  });
+  const creditFxRateByCurrency = new Map(creditFxConversion.rates.map((rate) => [rate.fromCurrency, rate]));
+  const convertCreditToBase = (amount: number, currency: string) => {
+    const rate = creditFxRateByCurrency.get(currency)?.rate;
+    return rate == null ? 0 : amount * rate;
+  };
+  const creditParentMetricById = new Map<string, {
+    balance: number;
+    creditLimit: number;
+    currentAmount: number;
+    currentBill: number;
+    paid: number;
+    remain: number;
+    dueDate: Date | null;
+  }>();
+  for (const parent of accounts) {
+    if (parent.kind !== AccountKind.bank_credit || !parent.isAggregate) continue;
+    const childStorageIds = new Set<string>();
+    for (const child of accounts) {
+      if (child.kind !== AccountKind.bank_credit || child.isAggregate || child.parentId !== parent.id) continue;
+      childStorageIds.add(creditBillStorageIdByAccountId.get(child.id) ?? child.id);
+    }
+    const childMetrics = Array.from(childStorageIds)
+      .map((storageId) => creditMetricByStorageId.get(storageId))
+      .filter((metric): metric is NonNullable<typeof metric> => !!metric);
+    const sumBase = (pick: (metric: (typeof childMetrics)[number]) => number) =>
+      Math.round(childMetrics.reduce((sum, metric) => sum + convertCreditToBase(pick(metric), metric.currency), 0) * 100) / 100;
+    creditParentMetricById.set(parent.id, {
+      balance: sumBase((metric) => metric.balance),
+      creditLimit: convertCreditToBase(toNumber(parent.creditLimit), normalizeCurrency(parent.currency)),
+      currentAmount: sumBase((metric) => metric.currentAmount),
+      currentBill: sumBase((metric) => metric.currentBill),
+      paid: sumBase((metric) => metric.paid),
+      remain: sumBase((metric) => metric.remain),
+      dueDate: childMetrics[0]?.dueDate ?? null,
+    });
+  }
+
   const creditAccounts = accounts
     .filter((account) => account.kind === AccountKind.bank_credit)
     .map((account) => {
@@ -207,21 +291,32 @@ export default async function AccountsPage({ searchParams }: { searchParams: Sea
         AccountGroup: account.AccountGroup,
         Counterparty: account.Counterparty,
       }, creditCardLabelTemplate, accountRenderSettings(accountLabelFields, baseCurrency));
-      // 合并账单组只有主卡有 cycle 行：非主卡也取主卡那一份，组内账单数字才能一致。
       const creditBillStorageId = creditBillStorageIdByAccountId.get(account.id) ?? account.id;
-      const cycle = cycleByAccountId.get(creditBillStorageId) ?? cycleByAccountId.get(account.id);
-      const balance = currentCreditBalanceByAccountId.get(account.id)
-        ?? (cycle ? creditCardDisplayBalanceFromCurrentCycle(cycle) : toNumber(account.balance));
-      const creditLimit = toNumber(account.creditLimit);
-      const currentAmount = toNumber(cycle?.expenseAbs) - toNumber(cycle?.income);
+      const parentMetric = account.isAggregate ? creditParentMetricById.get(account.id) : null;
+      const childMetric = parentMetric ? null : creditMetricByStorageId.get(creditBillStorageId);
+      const rawMetric = parentMetric ?? childMetric;
+      // 页面上的信用卡数字统一按本位币展示；子户指标原本是自己币种，展示前折算。
+      const toBase = (value: number) => (childMetric ? convertCreditToBase(value, childMetric.currency) : value);
+      const balance = rawMetric ? toBase(rawMetric.balance) : toNumber(account.balance);
+      const creditLimit = rawMetric
+        ? toBase(rawMetric.creditLimit)
+        : (account.isAggregate
+          ? convertCreditToBase(toNumber(account.creditLimit), normalizeCurrency(account.currency))
+          : toNumber(account.creditLimit));
+      const currentAmount = rawMetric ? toBase(rawMetric.currentAmount) : 0;
+      const currentBill = rawMetric ? toBase(rawMetric.currentBill) : 0;
+      const paid = rawMetric ? toBase(rawMetric.paid) : 0;
+      const remain = rawMetric ? toBase(rawMetric.remain) : 0;
+      const dueDate = rawMetric?.dueDate ?? null;
       return {
         id: account.id,
         name: display.label,
         hoverTitle: display.hoverTitle,
         kind: account.kind,
         creditBillStorageId,
-        // 合并账单组键：与侧边栏折叠用同一份口径（同机构 + 同所有人）。
-        creditBillGroupKey: account.creditBillMode === "consolidated" ? buildCreditBillGroupKey(account) : null,
+        // 合并账单组键：与侧边栏折叠用同一份口径（同机构 + 同所有人 + 同币种）。
+        // 多币种信用卡父卡余额已汇总各币种子户，不参与按币种的合并折叠。
+        creditBillGroupKey: account.creditBillMode === "consolidated" && !account.isAggregate ? buildCreditBillGroupKey(account) : null,
         institutionName: account.Institution?.name?.trim() || account.Institution?.shortName?.trim() || "",
         groupName: account.AccountGroup?.name?.trim() || t("batchImport.ownerUnset"),
         balance,
@@ -231,10 +326,12 @@ export default async function AccountsPage({ searchParams }: { searchParams: Sea
         billingDay: account.billingDay,
         repaymentDay: account.repaymentDay,
         repaymentOffsetDays: account.repaymentOffsetDays,
-        currentBill: toNumber(cycle?.effectiveBill),
-        paid: toNumber(cycle?.paid),
-        remain: toNumber(cycle?.cumulativeRemain),
-        dueDate: cycle?.dueDate ?? null,
+        currentBill,
+        paid,
+        remain,
+        dueDate,
+        parentId: account.parentId ?? null,
+        isAggregate: account.isAggregate === true,
       };
     });
 
@@ -244,17 +341,21 @@ export default async function AccountsPage({ searchParams }: { searchParams: Sea
   const loanTotal = moneyAccounts
     .filter((account) => account.kind === AccountKind.loan || account.kind === AccountKind.settlement)
     .reduce((sum, account) => sum + Math.abs(Math.min(0, account.balance)), 0);
-  // 合并账单组内每张卡显示同一份账单余额，合计按账单组去重（组额度仍是每张卡各算）。
+  // 合并账单组内每张卡显示同一份账单余额，合计按账单组去重（组额度仍是每张卡各算）；
+  // 多币种子户已由父卡汇总代表，合计只统计根账户，避免双计。
   const creditBillGroupLeaders = (() => {
     const seen = new Set<string>();
     return creditAccounts.filter((account) => {
+      if (account.parentId) return false;
       if (seen.has(account.creditBillStorageId)) return false;
       seen.add(account.creditBillStorageId);
       return true;
     });
   })();
   const creditUsedTotal = creditBillGroupLeaders.reduce((sum, account) => sum + Math.max(0, account.balance), 0);
-  const creditLimitTotal = creditAccounts.reduce((sum, account) => sum + account.creditLimit, 0);
+  const creditLimitTotal = creditAccounts
+    .filter((account) => !account.parentId)
+    .reduce((sum, account) => sum + account.creditLimit, 0);
   const creditAvailableTotal = Math.max(0, creditLimitTotal - creditUsedTotal);
   const creditCurrentAmountTotal = creditBillGroupLeaders.reduce((sum, account) => sum + account.currentAmount, 0);
   const creditBillTotal = creditBillGroupLeaders.reduce((sum, account) => sum + account.currentBill, 0);

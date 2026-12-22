@@ -66,6 +66,16 @@ type ParsedItemMeta = {
   billingDay?: number;
   repaymentDay?: number;
   statementAmount?: number;
+  /** 对账单按币种拆分的账务摘要（华夏新版：人民币账务信息 / 美元账务信息各一份）。 */
+  statementSummaries?: Array<{
+    currency: string;
+    statementAmount: number;
+    previousBalance: number;
+    paidAmount: number;
+    newCharges: number;
+    adjustments: number;
+    interest: number;
+  }>;
   statementOutflowTotal?: number;
   statementInflowTotal?: number;
   statementPeriodStart?: string;

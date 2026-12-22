@@ -88,3 +88,36 @@ test("lets an admin attach a mismatched statement line to a tip", () => {
   assert.equal(getIntent(db, intent.id).status, "confirmed");
   assert.equal(db.prepare("SELECT status FROM ledger_entries").get().status, "matched");
 });
+
+test("MMH tip matches by memo email on a fixed amount long after the quote", () => {
+  const db = testDatabase();
+  const intent = newIntent(db, { baseCents: 1990, now: T0, email: "donor@example.com", mmhUserId: "u-123" });
+  const paidAt = T0 + 60_000; // payer pays right after self-reporting
+  importLedgerEntries(
+    db,
+    [entry({ amountCents: 1990, paidAt, memo: "谢谢 donor@example.com", externalId: "mmh-1" })],
+    { now: paidAt },
+  );
+  const importTime = T0 + 3 * 24 * 60 * 60 * 1000; // author imports the statement days later
+  const summary = reconcile(db, { now: importTime });
+  assert.equal(summary.matched, 1);
+  const row = getIntent(db, intent.id);
+  assert.equal(row.status, "confirmed");
+  assert.equal(row.mmh_user_id, "u-123");
+});
+
+test("two MMH tips sharing a fixed QR amount are told apart by memo email", () => {
+  const db = testDatabase();
+  newIntent(db, { baseCents: 1990, now: T0, email: "alice@example.com", mmhUserId: "u-alice" });
+  newIntent(db, { baseCents: 1990, now: T0, email: "bob@example.com", mmhUserId: "u-bob" });
+  importLedgerEntries(
+    db,
+    [entry({ amountCents: 1990, paidAt: T0 + 60_000, memo: "支持 bob@example.com", externalId: "mmh-bob" })],
+    { now: T0 },
+  );
+  assert.equal(reconcile(db, { now: T0 + 120_000 }).matched, 1);
+  const bob = db.prepare("SELECT * FROM intents WHERE mmh_user_id = 'u-bob'").get();
+  const alice = db.prepare("SELECT * FROM intents WHERE mmh_user_id = 'u-alice'").get();
+  assert.equal(bob.status, "confirmed");
+  assert.equal(alice.status, "pending");
+});

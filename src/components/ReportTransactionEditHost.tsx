@@ -92,6 +92,8 @@ export function ReportTransactionEditHost({
     }
 
     const submittedType = formValue(formData, "type");
+    const arrivalCurrency = formValue(formData, "arrivalCurrency");
+    const fundArrivalAmountRaw = formValue(formData, "fundArrivalAmount");
     const response = await fetch("/api/v1/transactions/detail", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -104,6 +106,9 @@ export function ReportTransactionEditHost({
         accountId: formValue(formData, "accountId"),
         fromAccountId: formValue(formData, "fromAccountId"),
         toAccountId: formValue(formData, "toAccountId"),
+        // 多币种信用卡转账：入账币种与跨币种入账金额必须透传，否则 PUT 会按目标账户币种重算。
+        ...(arrivalCurrency ? { arrivalCurrency } : {}),
+        ...(fundArrivalAmountRaw ? { fundArrivalAmount: numericFormValue(formData, "fundArrivalAmount") } : {}),
         categoryId: formValue(formData, "categoryId"),
         // Advance rows must keep the record's own settlement account; without
         // it the server falls back to the counterparty's first settlement

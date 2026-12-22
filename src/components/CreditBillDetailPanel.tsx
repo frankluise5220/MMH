@@ -170,18 +170,21 @@ export function CreditBillDetailPanel({
       const detail = (event as CustomEvent<CreditBillDetailSelectionDetail>).detail;
       if (!detail?.accountId || detail.accountId !== accountId) return;
       const billMonth = detail.billMonth || "all";
+      // 明细范围币种：汇总行不传（整期），人民币行 "CNY"，外币行该币种。
+      const scopeCurrency = (detail.currency ?? "").toUpperCase();
       const seq = ++selectionFetchSeqRef.current;
       // 账单月切换（含「所有账单明细」的 all）统一走客户端取数换表格：
       // URL 已由发起方用 replaceCurrentRouteUrl 记好，这里不再 router.replace ——
       // 那是 RSC 导航，会把整页（汇总、侧栏、统计）重跑一遍。
       // /api/v1/bill/details 本身支持 billMonth=all，返回的就是整份账单明细。
-      const scope = { householdId, accountId, billMonth, accountIds: billAccountIds ?? [accountId] };
+      const scope = { householdId, accountId, billMonth, currency: scopeCurrency, accountIds: billAccountIds ?? [accountId] };
       const cached = creditBillDetailCache.read(scope);
       setIsSwitchLoading(!cached);
       const request = cached
         ? Promise.resolve(cached)
         : creditBillDetailCache.load(scope, async () => {
             const params = new URLSearchParams({ accountId, billMonth });
+            if (scopeCurrency) params.set("currency", scopeCurrency);
             const response = await fetch(`/api/v1/bill/details?${params.toString()}`, { cache: "no-store" });
             const payload = await response.json().catch(() => null) as CreditBillDetailPayload | null;
             if (!response.ok || !payload?.ok) {
@@ -216,13 +219,17 @@ export function CreditBillDetailPanel({
             rows: nextPageSize,
             page: nextDetailAll ? 1 : clampPage(storedPreference?.detailPage ?? 1, nextTotalPages),
           });
-          setClientScopeKey(`${accountId}:${billMonth}:credit-bill-detail`);
+          setClientScopeKey(`${accountId}:${billMonth}:${scopeCurrency || "all"}:credit-bill-detail`);
+          // 标题标注明细口径：汇总行=整期全部，人民币行/外币行带币种短名。
+          const currencyKey = `entityForm.currency.${scopeCurrency.toLowerCase()}`;
+          const currencyText = scopeCurrency ? (t(currencyKey) === currencyKey ? scopeCurrency : t(currencyKey)) : "";
+          const currencySuffix = currencyText ? ` · ${currencyText.replace(new RegExp(`\\s*${scopeCurrency}$`, "i"), "").trim() || scopeCurrency}` : "";
           if (data.showAllDetails) {
-            setClientTitle(t("creditBill.allDetails"));
+            setClientTitle(`${t("creditBill.allDetails")}${currencySuffix}`);
           } else {
             const cycle = data.cycle;
             const statementMonth = cycle?.statementMonth || billMonth;
-            setClientTitle(t("creditBill.detailTitleWithMonth", { month: statementMonth }));
+            setClientTitle(`${t("creditBill.detailTitleWithMonth", { month: statementMonth })}${currencySuffix}`);
           }
         })
         .catch((error) => {
