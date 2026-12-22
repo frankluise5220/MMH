@@ -160,6 +160,15 @@ export type StatementImportPreviewItem = {
     billingDay?: number;
     repaymentDay?: number;
     statementAmount?: number;
+    statementSummaries?: Array<{
+      currency: string;
+      statementAmount: number;
+      previousBalance: number;
+      paidAmount: number;
+      newCharges: number;
+      adjustments: number;
+      interest: number;
+    }>;
     statementOutflowTotal?: number;
     statementInflowTotal?: number;
     statementPeriodStart?: string;

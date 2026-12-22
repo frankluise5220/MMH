@@ -60,6 +60,7 @@ const creditBillEntrySelectArgs = Prisma.validator<Prisma.TxRecordDefaultArgs>()
     deletedAt: true,
     type: true,
     amount: true,
+    currency: true,
     accountId: true,
     toAccountId: true,
     categoryName: true,
@@ -73,6 +74,8 @@ const creditBillEntrySelectArgs = Prisma.validator<Prisma.TxRecordDefaultArgs>()
     fundArrivalDate: true,
     // 券 / 包抵扣：转账还卡时卡侧按「实付 + 券包」入账（见 credit/billing.ts）。
     voucherAmount: true,
+    // 跨币种转入多币种信用卡：卡侧按入账金额（入账币种）入账。
+    fundArrivalAmount: true,
   },
 });
 

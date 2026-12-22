@@ -48,7 +48,7 @@ const PAGE = String.raw`<!doctype html>
 
 <h2>待确认 / 已确认</h2>
 <div class="card"><table id="intents"><thead><tr>
-  <th>应付金额</th><th>渠道</th><th>档位</th><th>状态</th><th>邮箱</th><th>创建时间</th><th>来源</th><th>操作</th>
+  <th>应付金额</th><th>渠道</th><th>档位</th><th>状态</th><th>邮箱</th><th>MMH用户</th><th>创建时间</th><th>来源</th><th>操作</th>
 </tr></thead><tbody></tbody></table></div>
 
 <h2>待人工核对的流水</h2>
@@ -92,13 +92,14 @@ async function load() {
       el("td", row.tier),
       el("td", ""),
       el("td", row.email || "—"),
+      el("td", row.mmhUserId || "—"),
       el("td", time(row.createdAt)),
       el("td", row.afdianOrderId ? "afdian " + String(row.afdianOrderId).slice(-6) : row.source || "—"),
       el("td", ""),
     );
     const statusCell = tr.children[3];
     statusCell.append(el("span", row.status, { class: "pill s-" + row.status }));
-    const actions = tr.children[7];
+    const actions = tr.children[8];
     if (row.status === "pending" || row.status === "claimed" || row.status === "expired") {
       const confirm = el("button", "确认到账", { class: "primary" });
       confirm.onclick = async () => {

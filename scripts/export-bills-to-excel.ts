@@ -164,16 +164,23 @@ type AmountToken = { value: number; sign: 1 | -1; currency: string; direction: "
 function parseAmountCell(cell: string, allowBareInteger = false): AmountToken | null {
   const raw = String(cell || "").trim();
   if (!raw || raw.length > 40) return null;
-  const compact = raw.replace(/\s+/g, "");
+  // 有的账单把负号放在币种符号前（`-￥87.28`、`- ¥34.40`）：先把各种减号统一成 `-`，
+  // 再把币种符号/代码从数字里剥掉，否则 `(-?)(\d...)` 取不到负号，退款/还款会被当成正数支出。
+  const normalized = raw.replace(/[−－﹣]/g, "-");
+  const compact = normalized.replace(/\s+/g, "");
+  const numeric = compact.replace(
+    /[￥¥＄$]|(?:CNY|RMB|USD|HKD|JPY|EUR|GBP|THB|AUD|CAD|SGD|CHF|TWD|MOP|KRW)(?![A-Z])|(?:人民币|美元|港币|日元|欧元|英镑|泰铢)/gi,
+    "",
+  );
   const hasCurrency =
-    /[￥¥$]/.test(compact) ||
+    /[￥¥＄$]/.test(compact) ||
     /(?:CNY|RMB|USD|HKD|JPY|EUR|GBP|THB|AUD|CAD|SGD|CHF|TWD|MOP|KRW)(?![A-Z])/i.test(compact) ||
     /(人民币|美元|港币|日元|欧元|英镑|泰铢)/.test(compact);
-  const decimal = /-?\d{1,3}(?:,\d{3})*\.\d{2}/.test(compact) || /-?\d+\.\d{2}(?!\d)/.test(compact);
+  const decimal = /-?\d{1,3}(?:,\d{3})*\.\d{2}/.test(numeric) || /-?\d+\.\d{2}(?!\d)/.test(numeric);
   if (!hasCurrency && !decimal && !allowBareInteger) return null;
-  const m = compact.match(/(-?)((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)/);
+  const m = numeric.match(/(-?)((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)/);
   if (!m) return null;
-  if (!hasCurrency && !decimal && !/^-?\d{1,6}$/.test(compact)) return null;
+  if (!hasCurrency && !decimal && !/^-?\d{1,6}$/.test(numeric)) return null;
   const value = Number(m[2].replace(/,/g, ""));
   if (!Number.isFinite(value)) return null;
   const currency = normalizeCurrency(
@@ -729,22 +736,25 @@ export function collectLeafTables(html: string): string[][][] {
   return out;
 }
 
-/** 同一份账单里「电脑版 + 手机版」会把整表重复一遍；按重复倍数只保留一份。 */
+/** 同一份账单里「电脑版 + 手机版」会把整表重复一遍：只有整条明细流恰好是同一段的整数次重复时才折叠成一份。
+ *  不能按「每行出现次数 ÷ 重复倍数」折叠：账单里真实存在同日期、同摘要、同金额的多笔交易（如两笔 10 元电费），
+ *  那样会被误删一笔。 */
 function dedupeRows(rows: DetailRow[]): DetailRow[] {
+  if (rows.length < 2) return rows;
   const keyOf = (r: DetailRow) => `${r.tradeDate}|${r.desc}|${r.amount}|${r.sign}|${r.card4}`;
-  const counts = new Map<string, number>();
-  rows.forEach((r) => counts.set(keyOf(r), (counts.get(keyOf(r)) || 0) + 1));
-  const factor = Math.max(1, Math.round(rows.length / Math.max(1, counts.size)));
-  const kept = new Map<string, number>();
-  const out: DetailRow[] = [];
-  for (const r of rows) {
-    const key = keyOf(r);
-    const n = kept.get(key) ?? 0;
-    if (n >= Math.ceil((counts.get(key) || 1) / factor)) continue;
-    kept.set(key, n + 1);
-    out.push(r);
+  const keys = rows.map(keyOf);
+  for (let p = 1; p * 2 <= rows.length; p++) {
+    if (rows.length % p !== 0) continue;
+    let repeated = true;
+    for (let i = p; i < rows.length; i++) {
+      if (keys[i] !== keys[i - p]) {
+        repeated = false;
+        break;
+      }
+    }
+    if (repeated) return rows.slice(0, p);
   }
-  return out;
+  return rows;
 }
 
 export async function parseStatement(file: string): Promise<Statement | null> {
@@ -935,19 +945,29 @@ function inferDirectionFromCardTotals(rows: DetailRow[], cardTotals: CardTotal[]
 /**
  * 每张账单的「金额正负号 = 支出还是收入」。
  *
+ * 0) 银行口径固定的直接取银行口径：华夏银行信用卡账单正数=支出、负数=还款/退款
+ *    （与 src/lib/statement/hxb-credit-card.ts 一致；不能靠摘要投票，像「积分换年费 -680」
+ *    这种负数退款行会被投成支出方向，把整张账单的正负号翻过来）；
  * 1) 表头自己写了的以表头为准（农行 ETC 账单列名就是「入账金额/币种(支出为-)」，
  *    这类账单里消费全是负数，靠关键词推断会因为摘要里没有「消费/支付」而整体反向）；
  * 2) 账单汇总有「本期新增金额」的按金额对比校验（优先于关键词投票）；
  * 3) 否则用消费类摘要的行投票；
  * 4) 都没有就按信用卡惯例：正数=支出。
  */
+const BANK_DIRECTION: Record<string, "positive" | "negative"> = {
+  华夏银行: "positive",
+};
+
 function resolveDirection(
   rows: DetailRow[],
   header: string[] = [],
   cardTotals: CardTotal[] = [],
   directionHint: "" | "positive" | "negative" = "",
+  bank = "",
 ) {
   if (directionHint) return directionHint;
+  const known = BANK_DIRECTION[bank];
+  if (known) return known;
   const headerText = header.join(" ");
   if (/支出为\s*[-−—]|支出为负|支出以负|支出用负|负数表示支出|支出记负/.test(headerText)) return "negative";
   if (/收入为\s*[-−—]|收入为负/.test(headerText)) return "positive";
@@ -1048,7 +1068,7 @@ async function runBank(dirName: string): Promise<BankResult> {
 }
 
 export function statementImportRows(st: Statement, bank: string, accountNameFor: (card4: string, bank: string) => string) {
-  const direction = resolveDirection(st.rows, st.header, st.cardTotals, st.directionHint);
+  const direction = resolveDirection(st.rows, st.header, st.cardTotals, st.directionHint, bank);
   const out: any[][] = [];
   for (const row of st.rows) {
     // 0 元行（「已享受优惠」之类）没有金额可导入，MMH 也会丢；只在「原始明细」里保留。
@@ -1116,7 +1136,7 @@ function buildWorkbook(result: BankResult) {
   const rawBodyRows: Array<[string, string, string[], string[]]> = [];
 
   for (const st of statements) {
-    const direction = resolveDirection(st.rows, st.header, st.cardTotals, st.directionHint);
+    const direction = resolveDirection(st.rows, st.header, st.cardTotals, st.directionHint, result.bank);
 
     summaryRows.push([
       st.month,

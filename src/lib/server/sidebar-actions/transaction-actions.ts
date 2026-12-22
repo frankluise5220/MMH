@@ -62,6 +62,8 @@ import {
 } from "@/lib/investment-cash-note";
 import { linkExpenseToFixedAsset, syncLinkedFixedAssetTransactionFromCashEntry } from "@/lib/property/transactions";
 import { normalizeCurrency, resolveSameCurrencyTransfer } from "@/lib/currency";
+import { resolveCreditCardCurrencyAccount, resolveTransferArrivalAccount } from "@/lib/server/account-hierarchy";
+import { resolveTransferEntryCurrency } from "@/lib/server/entry-mutation-rules";
 import { alignRepayRowsToExistingLegs } from "@/lib/repay-group-edit";
 import { resolveAdvanceTransfer } from "@/lib/advance-transfer";
 import { findRecentManualTransactionDuplicate } from "@/lib/server/transaction-dedupe";
@@ -672,6 +674,65 @@ async function createSplitWealthTransaction(
   revalidateAfterFundShellChange();
   return createdCashEntryId;
 }
+/**
+ * 信用卡非本币消费/转入的懒升级入口：同币种原样返回，非本币自动升级并按币种落到子户。
+ * 关闭「多币种信用卡」的卡片直接拒绝（前端与服务端都拦）。
+ */
+async function resolveCreditCardPostingAccountOrThrow(params: {
+  householdId: string;
+  accountId: string;
+  currency: string;
+  t: (key: string) => string;
+}): Promise<{ id: string; name: string; currency: string }> {
+  const resolved = await resolveCreditCardCurrencyAccount({
+    householdId: params.householdId,
+    accountId: params.accountId,
+    currency: params.currency,
+  });
+  if (!resolved.ok) {
+    if (resolved.code === "ACCOUNT_FOREIGN_CURRENCY_DISABLED") {
+      throw new Error(params.t("sidebar.action.creditCardForeignCurrencyDisabled"));
+    }
+    if (resolved.code === "ACCOUNT_NOT_FOUND") {
+      throw new Error(params.t("sidebar.action.accountNotFound"));
+    }
+    throw new Error(resolved.error);
+  }
+  return { id: resolved.account.id, name: resolved.account.name, currency: resolved.account.currency };
+}
+
+/**
+ * 转账入账币种 / 入账金额的统一解析（多币种信用卡）：取/建币种子户，跨币种时给出
+ * 入账金额（手填优先，缺省按汇率折算）；关闭多币种、非信用卡跨币种、缺汇率直接拒绝。
+ */
+async function resolveTransferArrivalOrThrow(params: {
+  householdId: string;
+  toAccountId: string;
+  fromCurrency: string | null | undefined;
+  paidAmountAbs: number;
+  arrivalCurrency?: string | null;
+  fundArrivalAmount?: number | null;
+  t: (key: string) => string;
+}) {
+  const resolved = await resolveTransferArrivalAccount(params);
+  if (!resolved.ok) {
+    if (resolved.code === "ACCOUNT_FOREIGN_CURRENCY_DISABLED") {
+      throw new Error(params.t("sidebar.action.creditCardForeignCurrencyDisabled"));
+    }
+    if (resolved.code === "ACCOUNT_NOT_FOUND") {
+      throw new Error(params.t("sidebar.action.accountNotFound"));
+    }
+    if (resolved.code === "FX_RATE_UNAVAILABLE") {
+      throw new Error(params.t("txForm.alert.fxRateUnavailable"));
+    }
+    if (resolved.code === "ACCOUNT_CROSS_CURRENCY_NOT_ALLOWED") {
+      throw new Error(params.t("txForm.alert.transferCurrencyMismatch"));
+    }
+    throw new Error(resolved.error);
+  }
+  return resolved;
+}
+
 export async function createTransaction(formData: FormData) {
   "use server";
   const t = await getServerT();
@@ -774,6 +835,28 @@ export async function createTransaction(formData: FormData) {
       const createdOutflowById = new Map<string, { id: string; name: string }>();
       // 同一批的各笔转账共用一个批次 id：被还款账户的明细据此折叠成一行展示。
       const transferGroupId = randomUUID();
+      // 多币种信用卡：每行资金账户的币种可能不同，先按币种解析出对应的币种子户再开事务。
+      const combinedRepayTargetByRow = new Map<string, string>();
+      const repayTargetPreview = await prisma.account.findUnique({
+        where: { id: targetAccountId },
+        select: { id: true, kind: true },
+      });
+      if (repayTargetPreview?.kind === AccountKind.bank_credit) {
+        for (const row of repayRows) {
+          const funding = await prisma.account.findUnique({
+            where: { id: row.accountId },
+            select: { id: true, currency: true },
+          });
+          if (!funding) continue;
+          const resolvedTarget = await resolveCreditCardPostingAccountOrThrow({
+            householdId,
+            accountId: targetAccountId,
+            currency: normalizeCurrency(funding.currency),
+            t,
+          });
+          combinedRepayTargetByRow.set(row.accountId, resolvedTarget.id);
+        }
+      }
       await prisma.$transaction(async (tx) => {
         const target = await tx.account.findUnique({ where: { id: targetAccountId }, include: { Institution: true } });
         if (!target) throw new Error(t("sidebar.action.accountNotFound"));
@@ -805,6 +888,11 @@ export async function createTransaction(formData: FormData) {
             throw new Error(t("sidebar.action.specialTargetTransferNotAllowed"));
           }
 
+          const resolvedTargetId = combinedRepayTargetByRow.get(row.accountId);
+          const rowTarget = resolvedTargetId
+            ? (await tx.account.findUnique({ where: { id: resolvedTargetId }, include: { Institution: true } })) ?? target
+            : target;
+
           const liabilityMode = inferTransferLiabilityMode({
             fromAccount: fromAcc,
             toAccount: target,
@@ -815,9 +903,9 @@ export async function createTransaction(formData: FormData) {
           if (targetIsLiability && liabilityMode !== "repay_out") {
             throw new Error(t("sidebar.action.combinedRepayTargetNotLiability"));
           }
-          const rowCurrency = resolveSameCurrencyTransfer(fromAcc, target);
+          const rowCurrency = resolveSameCurrencyTransfer(fromAcc, rowTarget);
           const signedAmount = -row.amount;
-          const transferStatementMonth = statementMonthForTransfer(date, fromAcc, target);
+          const transferStatementMonth = statementMonthForTransfer(date, fromAcc, rowTarget);
           const voucherShare = liabilityMode && paidAmountAbs > 0
             ? (rowIndex === repayRows.length - 1
                 ? round2(voucherAmount - voucherAssigned)
@@ -844,7 +932,7 @@ export async function createTransaction(formData: FormData) {
             type: TransactionType.transfer,
             date,
             accountId: fromAcc.id,
-            toAccountId: target.id,
+            toAccountId: rowTarget.id,
             amount: signedAmount,
             categoryId: transferCategory?.id ?? null,
             note,
@@ -856,8 +944,8 @@ export async function createTransaction(formData: FormData) {
             data: {
               accountId: fromAcc.id,
               accountName: fromAcc.name,
-              toAccountId: target.id,
-              toAccountName: target.name,
+              toAccountId: rowTarget.id,
+              toAccountName: rowTarget.name,
               amount: signedAmount,
               type: TransactionType.transfer,
               date,
@@ -910,7 +998,7 @@ export async function createTransaction(formData: FormData) {
       });
 
       if (createdIds.length > 0) {
-        combinedRepayAccountIds.push(targetAccountId, ...repayRows.map((row) => row.accountId));
+        combinedRepayAccountIds.push(targetAccountId, ...combinedRepayTargetByRow.values(), ...repayRows.map((row) => row.accountId));
         await applyEntryChangesToAccountBalances(createdIds.map((entryId) => ({ entryId }))).catch(() => {});
         createdEntryId = createdIds[0];
         // 公共尾会把 createdEntryId 再收进撤销组，这里只补其余几笔，避免重复登记。
@@ -924,11 +1012,35 @@ export async function createTransaction(formData: FormData) {
       if (formFromAccountId === formToAccountId) return { ok: false as const, error: t("sidebar.action.transferAccountsSame") };
       const fromAccountId = formFromAccountId;
       const toAccountId = formToAccountId;
+      // 多币种信用卡 / 入账币种：按用户选择的入账币种解析/建立币种子户（缺省 = 目标账户币种）；
+      // 跨币种转入仅限开启多币种的信用卡，入账金额落 fundArrivalAmount。
+      const arrivalCurrencyField = formData.get("arrivalCurrency");
+      const arrivalCurrencyRaw = typeof arrivalCurrencyField === "string" ? arrivalCurrencyField.trim() : null;
+      const arrivalAmountRaw = parseMoneyInput(formData.get("fundArrivalAmount"));
+      let resolvedTransferToAccountId = toAccountId;
+      let transferFundArrivalAmount: number | null = null;
+      const preTransferFrom = await prisma.account.findUnique({
+        where: { id: fromAccountId },
+        select: { id: true, currency: true },
+      });
+      if (preTransferFrom) {
+        const arrival = await resolveTransferArrivalOrThrow({
+          householdId,
+          toAccountId,
+          fromCurrency: preTransferFrom.currency,
+          paidAmountAbs: amountAbs,
+          arrivalCurrency: arrivalCurrencyRaw,
+          fundArrivalAmount: arrivalAmountRaw,
+          t,
+        });
+        resolvedTransferToAccountId = arrival.toAccountId;
+        transferFundArrivalAmount = arrival.fundArrivalAmount;
+      }
 
       await prisma.$transaction(async (tx) => {
         const [fromAcc, toAcc] = await Promise.all([
           tx.account.findUnique({ where: { id: fromAccountId }, include: { Institution: true } }),
-          tx.account.findUnique({ where: { id: toAccountId }, include: { Institution: true } }),
+          tx.account.findUnique({ where: { id: resolvedTransferToAccountId }, include: { Institution: true } }),
         ]);
         if (!fromAcc || !toAcc) throw new Error(t("sidebar.action.accountNotFound"));
         const counterpartyInstitution = counterpartyInstitutionId
@@ -952,7 +1064,7 @@ export async function createTransaction(formData: FormData) {
           throw new Error(t("sidebar.action.specialTargetTransferNotAllowed"));
         }
 
-        const transferCurrency = resolveSameCurrencyTransfer(fromAcc, toAcc);
+        const transferCurrency = resolveTransferEntryCurrency(fromAcc, toAcc);
         const liabilityMode = inferTransferLiabilityMode({
           fromAccount: fromAcc,
           toAccount: toAcc,
@@ -1014,6 +1126,7 @@ export async function createTransaction(formData: FormData) {
             interestAmount: liabilityMode ? 0 : null,
             feeAmount: liabilityMode ? 0 : null,
             voucherAmount: appliedVoucher > 0 ? round2(appliedVoucher) : null,
+            fundArrivalAmount: transferFundArrivalAmount,
             ...{ householdId },
           },
         });
@@ -1048,10 +1161,24 @@ export async function createTransaction(formData: FormData) {
       const originalCurrencyInput = String(formData.get("originalCurrency") ?? "").trim().toUpperCase() || null;
       const originalAmountInputRaw = Number(formData.get("originalAmount"));
       const originalAmountInput = Number.isFinite(originalAmountInputRaw) && originalAmountInputRaw !== 0 ? originalAmountInputRaw : null;
+      // 多币种信用卡：外币消费自动懒升级并落到对应币种子户；关闭多币种则直接拒绝。
+      let resolvedExpenseAccountId = accountId;
+      const preExpenseAcc = accountId
+        ? await prisma.account.findUnique({ where: { id: accountId }, select: { id: true, kind: true, currency: true } })
+        : null;
+      if (preExpenseAcc?.kind === AccountKind.bank_credit) {
+        const resolvedExpense = await resolveCreditCardPostingAccountOrThrow({
+          householdId,
+          accountId,
+          currency: recordCurrency ?? normalizeCurrency(preExpenseAcc.currency),
+          t,
+        });
+        resolvedExpenseAccountId = resolvedExpense.id;
+      }
 
       await prisma.$transaction(async (tx) => {
         const [acc, cat] = await Promise.all([
-          tx.account.findUnique({ where: { id: accountId }, include: { Institution: true } }),
+          tx.account.findUnique({ where: { id: resolvedExpenseAccountId }, include: { Institution: true } }),
           categoryId ? tx.category.findUnique({ where: { id: categoryId } }) : Promise.resolve(null),
         ]);
         if (!acc) throw new Error(t("sidebar.action.accountNotFound"));
@@ -3750,6 +3877,51 @@ export async function updateTransactionFromDialog(formData: FormData) {
     let independentFundCategoryId: string | null = null;
     let independentFundCategoryName: string | null = null;
     const touchedAccountIds = new Set<string>();
+    // 多币种信用卡：编辑时同样按提交的入账币种解析目标子户（含懒升级）；关闭多币种则拒绝。
+    let resolvedEditExpenseAccountId = String(formData.get("accountId") ?? "").trim();
+    let resolvedEditTransferToAccountId = String(formData.get("toAccountId") ?? "").trim();
+    let editTransferFundArrivalAmount: number | null = null;
+    if (type === "transfer") {
+      const editFromId = String(formData.get("fromAccountId") ?? "").trim();
+      const editToId = resolvedEditTransferToAccountId;
+      const editArrivalCurrencyField = formData.get("arrivalCurrency");
+      const editArrivalCurrencyRaw = typeof editArrivalCurrencyField === "string" ? editArrivalCurrencyField.trim() : null;
+      const editArrivalAmountRaw = parseMoneyInput(formData.get("fundArrivalAmount"));
+      const preFrom = editFromId
+        ? await prisma.account.findUnique({ where: { id: editFromId }, select: { id: true, currency: true } })
+        : null;
+      if (preFrom) {
+        const arrival = await resolveTransferArrivalOrThrow({
+          householdId: ctx.householdId,
+          toAccountId: editToId,
+          fromCurrency: preFrom.currency,
+          paidAmountAbs: amountAbs,
+          arrivalCurrency: editArrivalCurrencyRaw,
+          fundArrivalAmount: editArrivalAmountRaw,
+          t,
+        });
+        resolvedEditTransferToAccountId = arrival.toAccountId;
+        editTransferFundArrivalAmount = arrival.fundArrivalAmount;
+      }
+    } else if (type === "expense") {
+      const editAccountId = resolvedEditExpenseAccountId;
+      const preAcc = editAccountId
+        ? await prisma.account.findUnique({ where: { id: editAccountId }, select: { id: true, kind: true, currency: true } })
+        : null;
+      if (preAcc?.kind === AccountKind.bank_credit) {
+        const formCurrencyRaw = formData.get("currency");
+        const desiredCurrency = formCurrencyRaw != null
+          ? (String(formCurrencyRaw).trim().toUpperCase() || normalizeCurrency(preAcc.currency))
+          : normalizeCurrency(preAcc.currency);
+        const resolvedExpense = await resolveCreditCardPostingAccountOrThrow({
+          householdId: ctx.householdId,
+          accountId: editAccountId,
+          currency: desiredCurrency,
+          t,
+        });
+        resolvedEditExpenseAccountId = resolvedExpense.id;
+      }
+    }
     await prisma.$transaction(async (tx) => {
       const entry = await tx.txRecord.findUnique({
         where: { id: entryId },
@@ -3769,7 +3941,7 @@ export async function updateTransactionFromDialog(formData: FormData) {
         if (!formFromAccountId || !formToAccountId) throw new Error(t("sidebar.action.transferAccountsRequired"));
         if (formFromAccountId === formToAccountId) throw new Error(t("sidebar.action.transferAccountsSame"));
         const fromAccountId = formFromAccountId;
-        const toAccountId = formToAccountId;
+        const toAccountId = resolvedEditTransferToAccountId;
 
         const [fromAcc, toAcc] = await Promise.all([
           tx.account.findUnique({ where: { id: fromAccountId } }),
@@ -3834,7 +4006,7 @@ export async function updateTransactionFromDialog(formData: FormData) {
           throw new Error(t("sidebar.action.specialTargetTransferNotAllowed"));
         }
 
-        const transferCurrency = resolveSameCurrencyTransfer(fromAcc, toAcc);
+        const transferCurrency = resolveTransferEntryCurrency(fromAcc, toAcc);
         const entryHadLiabilitySemantics =
           String(entry.source ?? "").startsWith("liability_") ||
           (liabilitySideCount === 1 &&
@@ -3899,6 +4071,7 @@ export async function updateTransactionFromDialog(formData: FormData) {
             interestAmount: liabilityMode ? 0 : null,
             feeAmount: liabilityMode ? 0 : null,
             realizedProfit: null,
+            fundArrivalAmount: editTransferFundArrivalAmount,
             depositSourceEntryId: transferAccountsUnchanged
               ? (formHasDepositLot ? (formDepositLotId || null) : entry.depositSourceEntryId)
               : null,
@@ -4202,7 +4375,7 @@ export async function updateTransactionFromDialog(formData: FormData) {
       }
 
       if (type !== "expense" && type !== "income") throw new Error(t("sidebar.action.invalidType"));
-      const accountId = String(formData.get("accountId") ?? "").trim();
+      const accountId = resolvedEditExpenseAccountId;
       const categoryId = String(formData.get("categoryId") ?? "").trim();
       const keepFundDetail = formData.get("keepFundDetail") === "true";
       const formHasDepositLot = formData.has("depositSourceEntryId");
@@ -4585,6 +4758,28 @@ async function updateCombinedRepayGroupFromDialog(formData: FormData) {
   let firstLegOutflow: { id: string; name: string } | null = null;
 
   try {
+    // 多币种信用卡：编辑合并还款时同样按每行资金账户币种解析目标子户。
+    const combinedRepayTargetByRow = new Map<string, string>();
+    const targetPreview = await prisma.account.findUnique({
+      where: { id: targetAccountId },
+      select: { id: true, kind: true },
+    });
+    if (targetPreview?.kind === AccountKind.bank_credit) {
+      for (const row of repayRows) {
+        const funding = await prisma.account.findUnique({
+          where: { id: row.accountId },
+          select: { id: true, currency: true },
+        });
+        if (!funding) continue;
+        const resolvedTarget = await resolveCreditCardPostingAccountOrThrow({
+          householdId: ctx.householdId,
+          accountId: targetAccountId,
+          currency: normalizeCurrency(funding.currency),
+          t,
+        });
+        combinedRepayTargetByRow.set(row.accountId, resolvedTarget.id);
+      }
+    }
     await prisma.$transaction(async (tx) => {
       const target = await tx.account.findUnique({ where: { id: targetAccountId }, include: { Institution: true } });
       if (!target) throw new Error(t("sidebar.action.accountNotFound"));
@@ -4614,6 +4809,11 @@ async function updateCombinedRepayGroupFromDialog(formData: FormData) {
         if (isSpecialCashTargetAccount(fromAcc)) {
           throw new Error(t("sidebar.action.specialTargetTransferNotAllowed"));
         }
+        const resolvedTargetId = combinedRepayTargetByRow.get(row.accountId);
+        const rowTarget = resolvedTargetId
+          ? (await tx.account.findUnique({ where: { id: resolvedTargetId }, include: { Institution: true } })) ?? target
+          : target;
+        if (resolvedTargetId) touchedAccountIds.add(resolvedTargetId);
         const liabilityMode = inferTransferLiabilityMode({
           fromAccount: fromAcc,
           toAccount: target,
@@ -4627,8 +4827,8 @@ async function updateCombinedRepayGroupFromDialog(formData: FormData) {
         touchedAccountIds.add(fromAcc.id);
         if (rowIndex === 0) firstLegOutflow = { id: fromAcc.id, name: fromAcc.name };
 
-        const rowCurrency = resolveSameCurrencyTransfer(fromAcc, target);
-        const transferStatementMonth = statementMonthForTransfer(date, fromAcc, target);
+        const rowCurrency = resolveSameCurrencyTransfer(fromAcc, rowTarget);
+        const transferStatementMonth = statementMonthForTransfer(date, fromAcc, rowTarget);
         const voucherShare = liabilityMode && paidAmountAbs > 0
           ? (rowIndex === repayRows.length - 1
               ? round2(voucherAmount - voucherAssigned)
@@ -4649,8 +4849,8 @@ async function updateCombinedRepayGroupFromDialog(formData: FormData) {
         const recordData = {
           accountId: fromAcc.id,
           accountName: fromAcc.name,
-          toAccountId: target.id,
-          toAccountName: target.name,
+          toAccountId: rowTarget.id,
+          toAccountName: rowTarget.name,
           amount: -row.amount,
           type: TransactionType.transfer,
           date,

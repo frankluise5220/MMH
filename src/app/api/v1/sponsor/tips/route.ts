@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db/prisma";
 import { getCurrentUser } from "@/lib/server/auth";
 import { getCachedHouseholdScope } from "@/lib/server/household-scope";
+import { createTipIntent } from "@/lib/server/sponsor-tip-server";
 
 export const runtime = "nodejs";
 
@@ -15,6 +16,8 @@ type SponsorTipRecord = {
   amount: { toString(): string };
   status: string;
   claimedAt: Date | null;
+  confirmedAt?: Date | null;
+  tipIntentId?: string | null;
   createdAt: Date;
 };
 
@@ -25,6 +28,8 @@ function tipResponse(record: SponsorTipRecord) {
     amount: record.amount.toString(),
     status: record.status,
     claimedAt: record.claimedAt?.toISOString() ?? null,
+    confirmedAt: record.confirmedAt?.toISOString() ?? null,
+    tipIntentId: record.tipIntentId ?? null,
     createdAt: record.createdAt.toISOString(),
   };
 }
@@ -79,6 +84,21 @@ export async function POST(req: NextRequest) {
   }
 
   const { householdId } = await getCachedHouseholdScope();
+
+  // Recognise the donor: create a tip-server intent carrying the server-side
+  // user id, so the author can see who paid once the statement is reconciled.
+  // The static-QR flow still works when the service is absent or unreachable.
+  let tipIntentId: string | null = null;
+  if (!customAmount) {
+    const created = await createTipIntent({
+      amountCents: Math.round(Number(amount) * 100),
+      email,
+      mmhUserId: currentUser.id,
+      tier: "custom",
+    });
+    tipIntentId = created?.id ?? null;
+  }
+
   const record = await prisma.sponsorTipIntent.create({
     data: {
       userId: currentUser.id,
@@ -87,6 +107,7 @@ export async function POST(req: NextRequest) {
       amount,
       status: "claimed",
       claimedAt: new Date(),
+      tipIntentId,
     },
   });
 

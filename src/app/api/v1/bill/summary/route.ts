@@ -14,7 +14,7 @@ import { AccountKind } from "@prisma/client";
 import { NextResponse } from "next/server";
 
 import { prisma } from "@/lib/db/prisma";
-import { getCreditBillAccountIds } from "@/lib/server/credit-card-institution-settings";
+import { getCreditBillAccountIds, getCreditBillFamilyAccountIds } from "@/lib/server/credit-card-institution-settings";
 import { loadCreditBillPageData } from "@/lib/server/credit-bill-page-data";
 import { creditBillScopeKey, loadCreditBillEntryChannel } from "@/lib/server/credit-bill-entry-channel";
 import { getHouseholdScope } from "@/lib/server/household-scope";
@@ -44,6 +44,7 @@ export async function GET(request: Request) {
         cardRole: true,
         primaryCardId: true,
         billingDayTxPeriod: true,
+        currency: true,
       },
     });
     if (!account) {
@@ -51,6 +52,11 @@ export async function GET(request: Request) {
     }
 
     const billAccountIds = await getCreditBillAccountIds(prisma, account);
+    // 父壳/默认子户视图的通道要覆盖整张卡族（父壳 + 全部币种子户），跨币种还款
+    // 行才能进外币结转链（与账单页 RSC 同口径）。卡族是账单组的扩展而不是替换：
+    // 合并账单组里其它卡的明细必须保留（2026-12-22 用户报障）。
+    const billFamilyAccountIds = await getCreditBillFamilyAccountIds(prisma, account);
+    const billChannelAccountIds = [...new Set([...billAccountIds, ...billFamilyAccountIds])];
     const data = await loadCreditBillPageData({
       householdId,
       selectedAccount: account,
@@ -66,7 +72,7 @@ export async function GET(request: Request) {
       categoryLabels: new Map(),
       isSettlementLiabilityAccountId: () => false,
       isCreditCardRepaymentForDisplay: () => false,
-      entryChannel: await loadCreditBillEntryChannel(householdId, creditBillScopeKey(billAccountIds)),
+      entryChannel: await loadCreditBillEntryChannel(householdId, creditBillScopeKey(billChannelAccountIds)),
     });
 
     return NextResponse.json({
