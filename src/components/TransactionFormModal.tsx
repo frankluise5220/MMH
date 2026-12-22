@@ -1544,7 +1544,11 @@ export function TransactionFormModal({
   // 转入信用卡且开启多币种：转账界面提供入账币种选择，并在实付右侧显示入账币种与入账金额。
   const transferFromMeta = fromAccountId ? accountMetaById.get(fromAccountId) : undefined;
   const transferToMeta = toAccountId ? accountMetaById.get(toAccountId) : undefined;
-  const transferFromCurrency = normalizeCurrencyLabel(transferFromMeta?.currency);
+  // 编辑态若转出账户不在当前下拉里（兜底选项没有 currency），用原记录的币种兜底，
+  // 否则会默认成 CNY，把外币同币种入账误判成跨币种而放开编辑。
+  const transferFromCurrency = normalizeCurrencyLabel(
+    transferFromMeta?.currency ?? (editEntryId ? editOriginalRef.current?.currency : undefined),
+  );
   const transferToAccountCurrency = normalizeCurrencyLabel(transferToMeta?.currency);
   const showTransferArrival = txType === "transfer"
     && transferToMeta?.kind === "bank_credit"
