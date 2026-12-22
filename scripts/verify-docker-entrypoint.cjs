@@ -496,6 +496,59 @@ expect(
     /MAX_FRESH_LAYERS/.test(layerGate),
   "The layer gate must hard-fail on total layer count (overlay2 stops at 128), not only on per-layer size and fresh-layer count: 0.1.89 passed the size checks and still made the image unpullable.",
 );
+// 多架构（2026-12-22，issue #34）：镜像同时发布 linux/amd64 与 linux/arm64。
+// 0.1.81 锚点只有 amd64 子 manifest，arm64 无法 FROM 它，必须走独立的
+// Dockerfile.anchor 底座；底座缺了 prisma CLI / dotenv / 本平台 schema-engine，
+// entrypoint 的 `prisma db push` 在 arm64 容器里就会直接失败。
+const anchorDockerfile = fs.readFileSync(path.join(root, "Dockerfile.anchor"), "utf8");
+const upgradeSimScript = fs.readFileSync(path.join(root, "scripts", "docker-upgrade-sim.sh"), "utf8");
+expect(
+  /^ARG ARM64_BASE_IMAGE=ghcr\.io\/[\w-]+\/mmh:anchor-arm64\s*$/m.test(dockerfile) &&
+    /^FROM \$\{BASE_IMAGE\}$/m.test(dockerfile) &&
+    /^ARG BASE_IMAGE=ghcr\.io\/[\w-]+\/mmh:0\.1\.81\s*$/m.test(dockerfile),
+  "Dockerfile must keep the fixed 0.1.81 anchor for amd64 and declare ARM64_BASE_IMAGE=...:anchor-arm64 for arm64; 0.1.81 has no arm64 manifest.",
+);
+expect(
+  /^ARG NODE_RUNTIME_IMAGE=node:20-bookworm-slim$/m.test(anchorDockerfile) &&
+    /postgresql-client openssl ca-certificates gosu/.test(anchorDockerfile) &&
+    /npm install --omit=dev --ignore-scripts --no-package-lock "prisma@\$\{PRISMA_CLI_VERSION\}" "dotenv@\$\{DOTENV_VERSION\}"/.test(anchorDockerfile) &&
+    /node node_modules\/@prisma\/engines\/dist\/scripts\/postinstall\.js/.test(anchorDockerfile) &&
+    /test -n "\$\(ls node_modules\/@prisma\/engines\/schema-engine-\* 2>\/dev\/null\)"/.test(anchorDockerfile) &&
+    /COPY --chown=node:node --from=prisma-deps \/opt\/prisma-runtime\/node_modules \.\/node_modules/.test(anchorDockerfile),
+  "Dockerfile.anchor must mirror the 0.1.81 runtime: node:20-bookworm-slim, postgresql-client/gosu/openssl/ca-certificates, prisma CLI + dotenv, and the arm64 schema-engine binary; the standalone tree does not carry them and the entrypoint runs `prisma db push` on boot.",
+);
+expect(
+  /^ENV NODE_ENV=production$/m.test(dockerfile) &&
+    /^ENV TZ=Asia\/Shanghai$/m.test(dockerfile) &&
+    /^ENV PORT=7777$/m.test(dockerfile) &&
+    /^ENV HOSTNAME=0\.0\.0\.0$/m.test(dockerfile),
+  "Dockerfile final stage must declare its runtime ENV (NODE_ENV/TZ/PORT/HOSTNAME) instead of relying on the 0.1.81 base, so the arm64 anchor has the same runtime defaults.",
+);
+expect(
+  /arch: amd64[\s\S]*?runner: ubuntu-latest[\s\S]*?base_tag: 0\.1\.81/.test(workflow) &&
+    /arch: arm64[\s\S]*?runner: ubuntu-22\.04-arm[\s\S]*?base_tag: anchor-arm64/.test(workflow) &&
+    /push-by-digest=true/.test(workflow) &&
+    /docker buildx imagetools create/.test(workflow) &&
+    /--file Dockerfile\.anchor/.test(workflow) &&
+    /--arch amd64 --since "\$baseline"/.test(workflow) &&
+    /--arch arm64 --since "\$anchor_tag"/.test(workflow) &&
+    /--arch arm64 --since-image "\$updater_base"/.test(workflow),
+  "docker-build.yml must build amd64 (ubuntu-latest) and arm64 (ubuntu-22.04-arm) as separate platform manifests, merge them with `docker buildx imagetools create`, and run the layer gate on both architectures against their own baselines.",
+);
+expect(
+  /arch: arm64[\s\S]*?runner: ubuntu-22\.04-arm/.test(upgradeSim) &&
+    /"architecture":"arm64"/.test(upgradeSim) &&
+    /No published tag below \$\{image_tag\} with a linux\/\$\{ARCH\} image/.test(upgradeSim),
+  "docker-upgrade-sim.yml must run an arm64 job on a native arm64 runner and only pick base tags whose GHCR manifest actually contains a linux/arm64 image (none existed before 0.2.07).",
+);
+expect(
+  /if \[ "\$\{BASE_TAGS:-\}" = "none" \]; then/.test(upgradeSimScript),
+  'scripts/docker-upgrade-sim.sh must accept BASE_TAGS="none" to run only the fresh-install case for a new architecture.',
+);
+expect(
+  /--arch/.test(layerGate) && /--since-image/.test(layerGate) && /function parseImageReference/.test(layerGate),
+  "check-image-layer-sizes.mjs must support --arch and --since-image so arm64 images can be gated against anchor-arm64 and Docker Hub base images.",
+);
 expect(
   /dropdb --force -U/.test(updaterServer) &&
     /dropdb --if-exists -U/.test(updaterServer) &&

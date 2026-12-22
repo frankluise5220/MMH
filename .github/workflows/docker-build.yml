@@ -33,9 +33,24 @@ concurrency:
   group: docker-build-${{ github.event_name == 'push' && github.sha || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'push' }}
 
+# 多架构镜像（2026-12-22，issue #34）：
+#   - 构建按平台拆成两个原生 runner（ubuntu-latest = linux/amd64，
+#     ubuntu-22.04-arm = linux/arm64），各自 `push-by-digest=true` 推单个平台
+#     manifest，再由 merge 任务用 `docker buildx imagetools create` 合并成一个
+#     多架构 index 并挂上所有标签；
+#   - amd64 仍以 0.1.81 为固定底座（层复用不变）；arm64 没有 0.1.81 的 manifest，
+#     改用 Dockerfile.anchor 构建的 anchor-arm64 底座（只在不存在时构建一次）；
+#   - 两个平台都要过层体积门禁（各用自己平台的基线）。
 jobs:
-  build-push:
+  prepare:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      republish_enabled: ${{ steps.republish.outputs.enabled }}
+      republish_tag: ${{ steps.republish.outputs.tag }}
+      publish_main: ${{ steps.branch.outputs.publish_main }}
+      prisma_cli: ${{ steps.prisma-runtime.outputs.cli }}
+      dotenv_version: ${{ steps.prisma-runtime.outputs.dotenv }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -59,16 +74,6 @@ jobs:
       # dies on `Cannot find module '.prisma/client/default'` (2026-11-03).
       - name: Generate Prisma client
         run: npx prisma generate
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Login to GitHub Container Registry
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Read package version
         id: package
@@ -179,22 +184,6 @@ jobs:
           echo "dotenv=$dotenv" >> "$GITHUB_OUTPUT"
           echo "prisma runtime: prisma=$cli dotenv=$dotenv"
 
-      - name: Build and push
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          build-args: |
-            PRISMA_CLI_VERSION=${{ steps.prisma-runtime.outputs.cli }}
-            DOTENV_VERSION=${{ steps.prisma-runtime.outputs.dotenv }}
-            APP_COMMIT=${{ github.sha }}
-            APP_COMMIT_MESSAGE=${{ github.event.head_commit.message }}
-            APP_COMMIT_DATE=${{ github.event.head_commit.timestamp }}
-            APP_VERSION=${{ steps.package.outputs.version }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
       - name: Compute updater image tags
         id: meta-updater
         uses: docker/metadata-action@v5
@@ -207,20 +196,186 @@ jobs:
             type=raw,value=main,enable=${{ steps.branch.outputs.publish_main == 'true' }}
             type=sha,prefix=sha-,format=short
 
-      - name: Build and push updater
+      # 多行 tags 不适合当 job output 传递，写成 artifact 交给 merge 任务。
+      - name: Export image tag lists
+        shell: bash
+        env:
+          APP_TAGS: ${{ steps.meta.outputs.tags }}
+          UPDATER_TAGS: ${{ steps.meta-updater.outputs.tags }}
+        run: |
+          set -euo pipefail
+          mkdir -p image-tags
+          printf '%s\n' "$APP_TAGS" | sed '/^$/d' > image-tags/app.txt
+          printf '%s\n' "$UPDATER_TAGS" | sed '/^$/d' > image-tags/updater.txt
+          echo "app tags:"; cat image-tags/app.txt
+          echo "updater tags:"; cat image-tags/updater.txt
+          test -s image-tags/app.txt
+          test -s image-tags/updater.txt
+
+      - name: Upload image tag lists
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-tags
+          path: image-tags/
+
+  build:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-latest
+            base_tag: 0.1.81
+          - arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-22.04-arm
+            base_tag: anchor-arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # arm64 没有 0.1.81 锚点（该镜像只有 amd64 子 manifest），底座改为
+      # Dockerfile.anchor 构建的 anchor-arm64。只在不存在时构建，保证层稳定。
+      - name: Ensure arm64 runtime anchor base image
+        if: matrix.arch == 'arm64'
+        shell: bash
+        env:
+          ANCHOR_IMAGE: ghcr.io/${{ github.repository_owner }}/mmh:${{ matrix.base_tag }}
+        run: |
+          set -euo pipefail
+          if docker buildx imagetools inspect "$ANCHOR_IMAGE" >/dev/null 2>&1; then
+            echo "anchor base image already exists: $ANCHOR_IMAGE"
+            exit 0
+          fi
+          echo "building arm64 runtime anchor: $ANCHOR_IMAGE"
+          docker buildx build \
+            --file Dockerfile.anchor \
+            --platform linux/arm64 \
+            --provenance=false \
+            --push \
+            --tag "$ANCHOR_IMAGE" \
+            .
+
+      - name: Build app image (${{ matrix.arch }})
+        id: build-app
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          provenance: false
+          outputs: type=image,name=ghcr.io/${{ github.repository_owner }}/mmh,push-by-digest=true,name-canonical=true,push=true
+          build-args: |
+            BASE_IMAGE=ghcr.io/${{ github.repository_owner }}/mmh:${{ matrix.base_tag }}
+            PRISMA_CLI_VERSION=${{ needs.prepare.outputs.prisma_cli }}
+            DOTENV_VERSION=${{ needs.prepare.outputs.dotenv_version }}
+            APP_COMMIT=${{ github.sha }}
+            APP_COMMIT_MESSAGE=${{ github.event.head_commit.message }}
+            APP_COMMIT_DATE=${{ github.event.head_commit.timestamp }}
+            APP_VERSION=${{ needs.prepare.outputs.version }}
+          cache-from: type=gha,scope=mmh-app-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=mmh-app-${{ matrix.arch }}
+
+      - name: Build updater image (${{ matrix.arch }})
+        id: build-updater
         uses: docker/build-push-action@v6
         with:
           context: .
           file: ./Dockerfile.updater
-          push: true
-          tags: ${{ steps.meta-updater.outputs.tags }}
+          platforms: ${{ matrix.platform }}
+          provenance: false
+          outputs: type=image,name=ghcr.io/${{ github.repository_owner }}/mmh-updater,push-by-digest=true,name-canonical=true,push=true
           build-args: |
             APP_COMMIT=${{ github.sha }}
             APP_COMMIT_MESSAGE=${{ github.event.head_commit.message }}
             APP_COMMIT_DATE=${{ github.event.head_commit.timestamp }}
-            APP_VERSION=${{ steps.package.outputs.version }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+            APP_VERSION=${{ needs.prepare.outputs.version }}
+          cache-from: type=gha,scope=mmh-updater-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=mmh-updater-${{ matrix.arch }}
+
+      - name: Write platform digests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p digests
+          echo "${{ steps.build-app.outputs.digest }}" > "digests/app-${{ matrix.arch }}.digest"
+          echo "${{ steps.build-updater.outputs.digest }}" > "digests/updater-${{ matrix.arch }}.digest"
+          test -n "${{ steps.build-app.outputs.digest }}"
+          test -n "${{ steps.build-updater.outputs.digest }}"
+          cat digests/*.digest
+
+      - name: Upload platform digests
+        uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ matrix.arch }}
+          path: digests/
+
+  merge:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Download image tag lists
+        uses: actions/download-artifact@v4
+        with:
+          name: image-tags
+          path: image-tags
+
+      - name: Download platform digests
+        uses: actions/download-artifact@v4
+        with:
+          pattern: digest-*
+          merge-multiple: true
+          path: digests
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # 把两个平台的 manifest 合并成一个多架构 index，挂上所有标签。
+      - name: Merge and push multi-arch images
+        shell: bash
+        env:
+          MMH_IMAGE_OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          owner="$(printf '%s' "$MMH_IMAGE_OWNER" | tr '[:upper:]' '[:lower:]')"
+          for repo in mmh mmh-updater; do
+            prefix="app"
+            [ "$repo" = "mmh-updater" ] && prefix="updater"
+            amd="$(tr -d '[:space:]' < "digests/${prefix}-amd64.digest")"
+            arm="$(tr -d '[:space:]' < "digests/${prefix}-arm64.digest")"
+            test -n "$amd" && test -n "$arm"
+            tag_args=()
+            while IFS= read -r tag; do
+              [ -n "$tag" ] || continue
+              tag_args+=(-t "$tag")
+            done < "image-tags/${prefix}.txt"
+            echo "merging $repo: amd64=$amd arm64=$arm"
+            docker buildx imagetools create "${tag_args[@]}" \
+              "ghcr.io/${owner}/${repo}@${amd}" \
+              "ghcr.io/${owner}/${repo}@${arm}"
+          done
 
       # 层体积门禁（2026-11-06，0.1.82 升级卡死事故）。
       # 国内镜像站按**单个 blob** 断线：约 10–12 MB 以上的层会下到 100% 后校验失败，
@@ -229,7 +384,8 @@ jobs:
       # 的「一键更新」永久卡在「拉取镜像」。
       # 判定口径是**差集**而不是绝对值：基础镜像层（node:20-bookworm 的 201.75 MB、
       # docker:28-cli 的 20.74 MB …）在存量用户本地已经存在，按 blob digest 直接跳过。
-      # 基线固定为 Dockerfile 的 BASE_IMAGE（用户正在跑的原版 0.1.81）。
+      # 基线固定为 Dockerfile 的 BASE_IMAGE（用户正在跑的原版 0.1.81）；arm64 没有
+      # 0.1.81，基线分别是 anchor-arm64（app）与 docker:28.5.2-cli（updater 底座）。
       # 新增层每层 ≤ 4.5 MB（8.75 MB 实测会卡），且新增层数/总增量也受限，
       # 防止为了缩单层而把 19 层放大成 38 层、破坏层复用。
       # 红的时候 latest 已经指向坏镜像，必须立刻用 .github/workflows/retag.yml 把
@@ -240,35 +396,41 @@ jobs:
           MMH_IMAGE_OWNER: ${{ github.repository_owner }}
         run: |
           set -euo pipefail
-          app_tag="$(printf '%s\n' "${{ steps.meta.outputs.tags }}" | sed -n '1p' | sed 's|.*:||')"
-          updater_tag="$(printf '%s\n' "${{ steps.meta-updater.outputs.tags }}" | sed -n '1p' | sed 's|.*:||')"
+          owner="$(printf '%s' "$MMH_IMAGE_OWNER" | tr '[:upper:]' '[:lower:]')"
+          app_tag="$(printf '%s\n' "$(sed -n '1p' image-tags/app.txt)" | sed 's|.*:||')"
+          updater_tag="$(printf '%s\n' "$(sed -n '1p' image-tags/updater.txt)" | sed 's|.*:||')"
           # 门禁基线必须等于 Dockerfile 的 BASE_IMAGE：存量用户跑的是原版 0.1.81
           # （含旧 updater），新镜像就是 FROM 它构建的。自动取「上一个发布 tag」
           # 会在下一版选中坏掉的 0.1.82，差集里混进 0.1.81 的大层而误判。
           # 从 Dockerfile 直接解析，保证两者永远一致。
           baseline="$(sed -n 's|^ARG BASE_IMAGE=ghcr\.io/.*/mmh:\([0-9][0-9.]*\)$|\1|p' Dockerfile | tail -1)"
           test -n "$baseline" || { echo "Dockerfile 里找不到固定的 BASE_IMAGE tag" >&2; exit 1; }
-          echo "审计 mmh:${app_tag} 与 mmh-updater:${updater_tag}；基线=${baseline:-无}"
+          anchor_tag="$(sed -n 's|^ARG ARM64_BASE_IMAGE=ghcr\.io/.*/mmh:\([^[:space:]]*\)$|\1|p' Dockerfile | tail -1)"
+          test -n "$anchor_tag" || { echo "Dockerfile 里找不到 ARM64_BASE_IMAGE tag" >&2; exit 1; }
+          updater_base="$(sed -n 's|^FROM \(docker:[^[:space:]]*\)$|\1|p' Dockerfile.updater | tail -1)"
+          test -n "$updater_base" || { echo "Dockerfile.updater 里找不到底座镜像" >&2; exit 1; }
+          echo "审计 mmh:${app_tag} 与 mmh-updater:${updater_tag}；amd64 基线=${baseline}，arm64 基线=${anchor_tag} / ${updater_base}"
           # 基线镜像必须真的在 registry 里，否则 --since 会退化成“只报告不判定”，
           # 大层就会一路绿灯（2026-11-06 事故）。这里把它变成硬失败。
-          if [ -n "${baseline:-}" ]; then
-            if ! docker buildx imagetools inspect "ghcr.io/${MMH_IMAGE_OWNER}/mmh:${baseline}" >/dev/null 2>&1; then
-              echo "基线镜像 ghcr.io/${MMH_IMAGE_OWNER}/mmh:${baseline} 不存在，无法做增量判定" >&2
+          for ref in "ghcr.io/${owner}/mmh:${baseline}" "ghcr.io/${owner}/mmh:${anchor_tag}"; do
+            if ! docker buildx imagetools inspect "$ref" >/dev/null 2>&1; then
+              echo "基线镜像 $ref 不存在，无法做增量判定" >&2
               exit 1
             fi
-          fi
-          since_args=()
-          if [ -n "$baseline" ]; then
-            since_args=(--since "$baseline")
-          else
-            echo "没有可对比的发布 tag：只输出全量报告，不判定（首次发版）"
-          fi
-          node scripts/check-image-layer-sizes.mjs --repo mmh --tag "$app_tag" "${since_args[@]}"
-          node scripts/check-image-layer-sizes.mjs --repo mmh-updater --tag "$updater_tag" "${since_args[@]}"
-          if [ -z "$baseline" ]; then
-            exit 0
-          fi
-          if [ "${{ steps.republish.outputs.enabled }}" = "true" ] || [ "${{ github.event_name }}" = "release" ]; then
-            node scripts/check-image-layer-sizes.mjs --repo mmh --tag latest "${since_args[@]}"
-            node scripts/check-image-layer-sizes.mjs --repo mmh-updater --tag latest "${since_args[@]}"
+          done
+          gate_app() {
+            local tag="$1"
+            node scripts/check-image-layer-sizes.mjs --repo mmh --tag "$tag" --arch amd64 --since "$baseline"
+            node scripts/check-image-layer-sizes.mjs --repo mmh --tag "$tag" --arch arm64 --since "$anchor_tag"
+          }
+          gate_updater() {
+            local tag="$1"
+            node scripts/check-image-layer-sizes.mjs --repo mmh-updater --tag "$tag" --arch amd64 --since "$baseline"
+            node scripts/check-image-layer-sizes.mjs --repo mmh-updater --tag "$tag" --arch arm64 --since-image "$updater_base"
+          }
+          gate_app "$app_tag"
+          gate_updater "$updater_tag"
+          if [ "${{ needs.prepare.outputs.republish_enabled }}" = "true" ] || [ "${{ github.event_name }}" = "release" ]; then
+            gate_app latest
+            gate_updater latest
           fi

@@ -20,6 +20,10 @@
 //   node scripts/check-image-layer-sizes.mjs --repo mmh-updater --tag latest
 //   node scripts/check-image-layer-sizes.mjs --tag 0.1.83 --max-mb 4.5     # 显式阈值
 //
+// 多架构：--arch 指定审计哪个平台子 manifest（默认 amd64）。arm64 的基线不一定是
+// 同仓库 tag（updater 的底座是 Docker Hub 的 docker:28.5.2-cli），所以基线除了
+// --since <tag> 之外还支持 --since-image <任意 registry 引用>。
+//
 // 退出码 1 表示存在超线的**新增**层，不要发布（或不要把 latest 指向它）。
 
 const OWNER = process.env.MMH_IMAGE_OWNER || "frankluise5220";
@@ -38,7 +42,15 @@ const MAX_FRESH_LAYERS = 100;
 // 一次性成本，用层数上限去拦它没有意义——拦的是"层数失控"，不是"下载量"。
 
 function parseArgs(argv) {
-  const args = { only: null, tag: "latest", since: null, maxMb: HARD_LIMIT_MB, reportOnly: false };
+  const args = {
+    only: null,
+    tag: "latest",
+    since: null,
+    sinceImage: null,
+    arch: "amd64",
+    maxMb: HARD_LIMIT_MB,
+    reportOnly: false,
+  };
   for (let i = 0; i < argv.length; i += 1) {
     const key = argv[i];
     const value = argv[i + 1];
@@ -50,6 +62,12 @@ function parseArgs(argv) {
       i += 1;
     } else if (key === "--since") {
       args.since = value;
+      i += 1;
+    } else if (key === "--since-image") {
+      args.sinceImage = value;
+      i += 1;
+    } else if (key === "--arch") {
+      args.arch = value;
       i += 1;
     } else if (key === "--max-mb") {
       args.maxMb = Number(value);
@@ -104,28 +122,106 @@ async function fetchManifest(repo, reference, token, accept) {
   });
 }
 
-async function resolveLayers(name, tag) {
+const INDEX_ACCEPT = [
+  "application/vnd.oci.image.index.v1+json",
+  "application/vnd.docker.distribution.manifest.list.v2+json",
+];
+const MANIFEST_ACCEPT = [
+  "application/vnd.oci.image.manifest.v1+json",
+  "application/vnd.docker.distribution.manifest.v2+json",
+];
+
+function pickPlatformLayers(manifest, label, arch) {
+  if (!Array.isArray(manifest.manifests)) {
+    return {
+      digest: "(single-arch manifest)",
+      childDigest: null,
+      layers: Array.isArray(manifest.layers) ? manifest.layers : [],
+    };
+  }
+  const child = manifest.manifests.find(
+    (entry) => entry?.platform?.architecture === arch && entry?.platform?.os === "linux",
+  );
+  if (!child) throw new Error(`${label} 没有 linux/${arch} 的 manifest`);
+  return { digest: child.digest, childDigest: child.digest, layers: [] };
+}
+
+async function resolveLayers(name, tag, arch = "amd64") {
   const repo = `${OWNER}/${name}`;
   const token = await ghcrToken(repo);
-  const indexAccept = [
-    "application/vnd.oci.image.index.v1+json",
-    "application/vnd.docker.distribution.manifest.list.v2+json",
-  ];
-  const manifestAccept = [
-    "application/vnd.oci.image.manifest.v1+json",
-    "application/vnd.docker.distribution.manifest.v2+json",
-  ];
-  let manifest = await fetchManifest(repo, tag, token, indexAccept);
-  let digest = "(single-arch manifest)";
-  if (Array.isArray(manifest.manifests)) {
-    const amd64 = manifest.manifests.find(
-      (entry) => entry?.platform?.architecture === "amd64" && entry?.platform?.os === "linux",
-    );
-    if (!amd64) throw new Error(`${repo}:${tag} 没有 linux/amd64 的 manifest`);
-    digest = amd64.digest;
-    manifest = await fetchManifest(repo, digest, token, manifestAccept);
+  const manifest = await fetchManifest(repo, tag, token, INDEX_ACCEPT);
+  const picked = pickPlatformLayers(manifest, `${repo}:${tag}`, arch);
+  if (!picked.childDigest) return { repo, digest: picked.digest, layers: picked.layers };
+  const child = await fetchManifest(repo, picked.childDigest, token, MANIFEST_ACCEPT);
+  return { repo, digest: picked.digest, layers: Array.isArray(child.layers) ? child.layers : [] };
+}
+
+// 外部基线（例如 Docker Hub 的 docker:28.5.2-cli，updater 的底座）。
+function parseImageReference(ref) {
+  let rest = String(ref || "").trim();
+  if (!rest) throw new Error("空的镜像引用");
+  let reference = "latest";
+  const at = rest.indexOf("@");
+  if (at > 0) {
+    reference = rest.slice(at + 1);
+    rest = rest.slice(0, at);
   }
-  return { repo, digest, layers: Array.isArray(manifest.layers) ? manifest.layers : [] };
+  const lastColon = rest.lastIndexOf(":");
+  if (lastColon > rest.lastIndexOf("/")) {
+    reference = rest.slice(lastColon + 1);
+    rest = rest.slice(0, lastColon);
+  }
+  const parts = rest.split("/").filter(Boolean);
+  let host = "docker.io";
+  if (parts.length > 1 && (/[.:]/.test(parts[0]) || parts[0] === "localhost")) {
+    host = parts.shift();
+  }
+  let repo = parts.join("/");
+  if (host === "docker.io" || host === "registry-1.docker.io") {
+    host = "docker.io";
+    if (!repo.includes("/")) repo = `library/${repo}`;
+  }
+  if (!repo) throw new Error(`无法解析镜像引用：${ref}`);
+  return { host, repo, reference };
+}
+
+async function resolveImageRefLayers(ref, arch = "amd64") {
+  const parsed = parseImageReference(ref);
+  let base;
+  let tokenUrl;
+  if (parsed.host === "ghcr.io") {
+    base = "https://ghcr.io";
+    tokenUrl = `https://ghcr.io/token?scope=repository:${parsed.repo}:pull&service=ghcr.io`;
+  } else if (parsed.host === "docker.io") {
+    base = "https://registry-1.docker.io";
+    tokenUrl = `https://auth.docker.io/token?service=registry.docker.io&scope=repository:${parsed.repo}:pull`;
+  } else {
+    throw new Error(`不支持的基线 registry：${parsed.host}`);
+  }
+  const token = await withRetry(`获取 ${parsed.host} token（${parsed.repo}）`, async () => {
+    const res = await fetch(tokenUrl);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const body = await res.json();
+    if (!body?.token) throw new Error("响应里没有 token");
+    return body.token;
+  });
+  const fetchAt = async (reference, accept) =>
+    withRetry(`读取 ${parsed.host}/${parsed.repo}:${reference}`, async () => {
+      const res = await fetch(`${base}/v2/${parsed.repo}/manifests/${reference}`, {
+        headers: { Authorization: `Bearer ${token}`, Accept: accept.join(",") },
+      });
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        throw new Error(`HTTP ${res.status} ${text.slice(0, 200)}`);
+      }
+      return res.json();
+    });
+  const manifest = await fetchAt(parsed.reference, INDEX_ACCEPT);
+  const label = `${parsed.host}/${parsed.repo}:${parsed.reference}`;
+  const picked = pickPlatformLayers(manifest, label, arch);
+  if (!picked.childDigest) return { repo: label, digest: picked.digest, layers: picked.layers };
+  const child = await fetchAt(picked.childDigest, MANIFEST_ACCEPT);
+  return { repo: label, digest: picked.digest, layers: Array.isArray(child.layers) ? child.layers : [] };
 }
 
 function formatMb(bytes) {
@@ -149,9 +245,9 @@ async function main() {
   for (const name of repos) {
     let result;
     try {
-      result = await resolveLayers(name, args.tag);
+      result = await resolveLayers(name, args.tag, args.arch);
     } catch (error) {
-      console.error(`\n✗ ${name}:${args.tag} 读取失败`);
+      console.error(`\n✗ ${name}:${args.tag} [linux/${args.arch}] 读取失败`);
       console.error(`  ${error.message}`);
       console.error("  发布前必须能从 GHCR 读到 manifest；读不到就不要发布。");
       failed = true;
@@ -160,7 +256,8 @@ async function main() {
 
     const { layers } = result;
     const all = summarize(layers);
-    console.log(`\n${name}:${args.tag}  (${result.digest.slice(0, 19)}…)`);
+    const baselineLabel = args.sinceImage || args.since;
+    console.log(`\n${name}:${args.tag} [linux/${args.arch}]  (${result.digest.slice(0, 19)}…)`);
     console.log(
       `  全量：layers=${all.count}/${MAX_TOTAL_LAYERS}  total=${formatMb(all.total)} MB  max=${formatMb(all.max)} MB` +
         "（含基础镜像层，存量用户本地已有，不用再下载）",
@@ -177,9 +274,15 @@ async function main() {
     }
 
     let baseline = null;
-    if (args.since) {
+    if (args.sinceImage) {
       try {
-        baseline = await resolveLayers(name, args.since);
+        baseline = await resolveImageRefLayers(args.sinceImage, args.arch);
+      } catch (error) {
+        console.warn(`  ! 基线 ${args.sinceImage} 读取失败，退化成全量报告：${error.message}`);
+      }
+    } else if (args.since) {
+      try {
+        baseline = await resolveLayers(name, args.since, args.arch);
       } catch (error) {
         console.warn(`  ! 基线 ${name}:${args.since} 读取失败，退化成全量报告：${error.message}`);
       }
@@ -187,7 +290,7 @@ async function main() {
 
     if (!baseline) {
       // 没有基线就没法区分「用户已有的基础层」和「本次新增的层」，只报不判定。
-      console.log(`  增量：无基线（${args.since ? `--since ${args.since} 不可用` : "未指定 --since"}），跳过判定`);
+      console.log(`  增量：无基线（${baselineLabel ? `基线 ${baselineLabel} 不可用` : "未指定 --since / --since-image"}），跳过判定`);
       layers
         .map((layer, index) => ({ index: index + 1, size: layer.size, digest: layer.digest }))
         .filter((layer) => layer.size > maxBytes)
@@ -206,7 +309,7 @@ async function main() {
     const oversized = fresh.filter((layer) => layer.size > maxBytes);
 
     console.log(
-      `  增量（vs ${args.since}）：${freshSummary.count} 层  ${formatMb(freshSummary.total)} MB  最大 ${formatMb(freshSummary.max)} MB` +
+      `  增量（vs ${baselineLabel}）：${freshSummary.count} 层  ${formatMb(freshSummary.total)} MB  最大 ${formatMb(freshSummary.max)} MB` +
         `；复用 ${keptSummary.count} 层 ${formatMb(keptSummary.total)} MB`,
     );
     for (const layer of [...fresh].sort((a, b) => b.size - a.size)) {
@@ -228,7 +331,7 @@ async function main() {
       }
       if (tooManyFresh) {
         console.error(
-          `  ✗ 相对 ${args.since} 新增 ${fresh.length} 层，超过 ${maxFreshLayers} 层：说明又多出了计划外的层，层数会重新开始累积。`,
+          `  ✗ 相对 ${baselineLabel} 新增 ${fresh.length} 层，超过 ${maxFreshLayers} 层：说明又多出了计划外的层，层数会重新开始累积。`,
         );
       }
       console.error("    修法：层的内容应由文件路径决定（固定桶），不要按「这版改了什么」临时叠层。");

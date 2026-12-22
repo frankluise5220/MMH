@@ -15,13 +15,20 @@
 #   - 某文件没改 → 它在同一桶、桶内容不变 → 层 digest 不变 → 用户跳过；
 #   - 某文件改了 → 只有它所在的那一桶变化 → 用户只下这一桶（≤4.5 MB）。
 #
-# 于是层数恒为 19 + 96 = 115，不再随版本增长；增量复用靠内容寻址，不再靠堆叠层。
+# 于是层数恒为「底座 + 96 桶 + 1 层收尾校验」（amd64：19 + 97 = 116；arm64 的
+# anchor-arm64 底座 8 层，合计 105），不再随版本增长；增量复用靠内容寻址，不再靠堆叠层。
 # 代价只有一次：切到这个结构的首版，96 个桶的 digest 全是新的，用户要完整下载
 # 一遍应用文件（约 250 MB，但仍是 96 个小 blob，不会触发断线）。
 #
 # 96 是"层数上限"和"桶体积"之间的取中：应用树超过约 400 MB 时单桶会逼近 4.5 MB，
 # 那时需要整体换桶数（+1 次全量下载），而不是逐版加桶。
+#
+# 多架构：0.1.81 锚点只有 linux/amd64，arm64 无法 FROM 它。CI 的 arm64 构建把
+# BASE_IMAGE 覆盖为 ARM64_BASE_IMAGE（由 Dockerfile.anchor 构建的 arm64 运行时
+# 底座，内容对齐 0.1.81 runtime 阶段的系统依赖），amd64 继续沿用 0.1.81 锚点，
+# 两个平台的最终镜像再由 buildx imagetools 合并成一个多架构 index。
 ARG BASE_IMAGE=ghcr.io/frankluise5220/mmh:0.1.81
+ARG ARM64_BASE_IMAGE=ghcr.io/frankluise5220/mmh:anchor-arm64
 ARG NODE_BUILD_IMAGE=node:20-bookworm
 # 兼容 CI 现有的 build-args；prisma 运行时整层复用 BASE_IMAGE，不再单独安装。
 ARG PRISMA_CLI_VERSION=7.8.0
@@ -69,7 +76,7 @@ COPY prisma ./prisma/
 COPY next.config.ts tsconfig.json ./
 RUN npx prisma generate \
   && npx prisma db push --help >/dev/null \
-  && test -x node_modules/@prisma/engines/schema-engine-debian-openssl-3.0.x
+  && test -n "$(ls node_modules/@prisma/engines/schema-engine-* 2>/dev/null)"
 
 COPY . .
 # 源码映射（*.map）只是调试产物，运行时不加载，但 npm 包会带上很多：pdf-parse 一个包
@@ -149,10 +156,18 @@ ENV APP_COMMIT=${APP_COMMIT}
 ENV APP_COMMIT_MESSAGE=${APP_COMMIT_MESSAGE}
 ENV APP_COMMIT_DATE=${APP_COMMIT_DATE}
 ENV APP_VERSION=${APP_VERSION}
+# 0.1.81 底座里这些运行时默认值原本由它的 ENV 提供；arm64 底座没有这些值，
+# 所以统一在这里显式声明，两个平台的运行环境保持一致。
+WORKDIR /app
 ENV NODE_ENV=production
 ENV TZ=Asia/Shanghai
+ENV NEXT_TELEMETRY_DISABLED=1
+ENV MMH_NODE_MAX_OLD_SPACE_MB=auto
+ENV PG_POOL_MAX=4
+ENV PORT=7777
+ENV HOSTNAME=0.0.0.0
 
-# 每条 COPY 是一层：b0..b95 合计 96 层，加上底座 19 层恒为 115 层。
+# 每条 COPY 是一层：b0..b95 合计 96 层，加上底座 19 层与收尾校验 1 层恒为 116 层（arm64 105 层）。
 # 桶的内容只由文件路径和文件内容决定，所以没改的桶在用户本地是 Already exists。
 COPY --chown=node:node --from=build /app/buckets/b0/ /app/
 COPY --chown=node:node --from=build /app/buckets/b1/ /app/
