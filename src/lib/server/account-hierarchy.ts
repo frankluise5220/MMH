@@ -325,6 +325,8 @@ export async function resolveTransferArrivalAccount(params: {
   /** 转出账户属性：单币种账户（不支持多币种或已关闭多币种）不能改交易币种（信用卡入账除外）。 */
   fromAccountKind?: string | null;
   fromAllowForeignCurrency?: boolean | null;
+  /** 转出账户是不是聚合父账户（多币种信用卡父卡）：父卡不能落账，按转出币种解析到币种子户。 */
+  fromIsAggregate?: boolean | null;
   /** 付款方实付金额（绝对值）：缺入账金额时按汇率折算。 */
   paidAmountAbs: number;
   arrivalCurrency?: string | null;
@@ -349,6 +351,27 @@ export async function resolveTransferArrivalAccount(params: {
   const fromIsMultiCurrency = supportsMultiCurrencyHierarchy(params.fromAccountKind)
     && params.fromAllowForeignCurrency !== false;
 
+  // 多币种信用卡父卡（聚合账户）不能落账：转出侧传的是父卡时，按转出币种解析/懒升级到对应子户。
+  let resolvedFromAccountId = params.fromAccountId;
+  if (params.fromIsAggregate === true) {
+    const resolvedFrom = await resolveMultiCurrencyPostingAccount({
+      householdId: params.householdId,
+      accountId: params.fromAccountId,
+      currency: fromCurrency,
+    });
+    if (!resolvedFrom.ok) {
+      return {
+        ok: false,
+        code:
+          resolvedFrom.code === "ACCOUNT_KIND_NOT_ALLOWED"
+            ? "ACCOUNT_HIERARCHY_KIND_NOT_ALLOWED"
+            : resolvedFrom.code,
+        error: resolvedFrom.error,
+      };
+    }
+    resolvedFromAccountId = resolvedFrom.account.id;
+  }
+
   // 2026-12-22 用户裁定：转账两边有一侧是单币种账户时不允许修改交易币种
   // （只能按入账账户币种入账）；仅入账账户是信用卡时例外。
   if (requested && requested !== targetCurrency && target.kind !== "bank_credit") {
@@ -371,7 +394,7 @@ export async function resolveTransferArrivalAccount(params: {
     }
     return {
       ok: true,
-      fromAccountId: params.fromAccountId,
+      fromAccountId: resolvedFromAccountId,
       toAccountId: target.id,
       arrivalCurrency: targetCurrency,
       fundArrivalAmount: null,
@@ -403,7 +426,7 @@ export async function resolveTransferArrivalAccount(params: {
   if (target.kind !== "bank_credit" && fromIsMultiCurrency && arrivalCurrency !== fromCurrency) {
     const resolvedFrom = await resolveMultiCurrencyPostingAccount({
       householdId: params.householdId,
-      accountId: params.fromAccountId,
+      accountId: resolvedFromAccountId,
       currency: arrivalCurrency,
     });
     if (!resolvedFrom.ok) {
@@ -434,7 +457,7 @@ export async function resolveTransferArrivalAccount(params: {
   if (arrivalCurrency === fromCurrency) {
     return {
       ok: true,
-      fromAccountId: params.fromAccountId,
+      fromAccountId: resolvedFromAccountId,
       toAccountId,
       arrivalCurrency,
       fundArrivalAmount: null,
@@ -460,7 +483,7 @@ export async function resolveTransferArrivalAccount(params: {
   if (Number.isFinite(provided) && provided > 0) {
     return {
       ok: true,
-      fromAccountId: params.fromAccountId,
+      fromAccountId: resolvedFromAccountId,
       toAccountId,
       arrivalCurrency,
       fundArrivalAmount: Math.round(provided * 100) / 100,
@@ -480,7 +503,7 @@ export async function resolveTransferArrivalAccount(params: {
   }
   return {
     ok: true,
-    fromAccountId: params.fromAccountId,
+    fromAccountId: resolvedFromAccountId,
     toAccountId,
     arrivalCurrency,
     fundArrivalAmount: converted,
