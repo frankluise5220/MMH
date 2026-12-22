@@ -1,0 +1,66 @@
+# arm64 专用运行时底座（对应 amd64 的 0.1.81 锚点镜像）。
+#
+# amd64 应用镜像固定 FROM ghcr.io/<owner>/mmh:0.1.81（19 层，存量用户本地已有）。
+# 但 0.1.81 只有 linux/amd64 子 manifest，arm64 构建无法 FROM 它，所以这里按
+# 0.1.81 runtime 阶段的最小等价内容单独做一个 arm64 底座：
+#   - node:20-bookworm-slim（node 20 运行时 + node 用户）
+#   - entrypoint / 运维实际用到的系统工具：psql（postgresql-client）、gosu、
+#     openssl、ca-certificates
+#   - prisma 运行时（prisma CLI + dotenv + 本平台的 schema-engine 二进制），
+#     对应 0.1.81 的 prisma-deps 阶段；应用启动时要跑 `prisma db push`，
+#     standalone 树本身不带这些文件。
+# 应用文件仍全部由 Dockerfile 的 96 个路径哈希桶覆盖，底座只负责运行时。
+#
+# 发布方式：docker-build.yml 的 arm64 构建任务在镜像不存在时构建并推送
+# ghcr.io/<owner>/mmh:anchor-arm64（Dockerfile 的 ARM64_BASE_IMAGE），之后各版
+# 复用同一份层。改了这个文件就要换新 tag（例如 anchor-arm64-v2），否则 arm64
+# 用户的增量层会变，同时也需要同步改 Dockerfile 的 ARM64_BASE_IMAGE。
+ARG NODE_RUNTIME_IMAGE=node:20-bookworm-slim
+ARG PRISMA_CLI_VERSION=7.8.0
+ARG DOTENV_VERSION=17.4.2
+
+FROM ${NODE_RUNTIME_IMAGE} AS prisma-deps
+
+ARG PRISMA_CLI_VERSION
+ARG DOTENV_VERSION
+
+WORKDIR /opt/prisma-runtime
+ENV NEXT_TELEMETRY_DISABLED=1
+
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends openssl ca-certificates \
+  && rm -rf /var/lib/apt/lists/*
+
+RUN printf "{\n  \"name\": \"prisma-runtime\",\n  \"private\": true\n}\n" > package.json \
+  && npm config set fetch-retries 5 \
+  && npm config set fetch-retry-factor 2 \
+  && npm config set fetch-retry-mintimeout 20000 \
+  && npm config set fetch-retry-maxtimeout 120000 \
+  && npm config set fetch-timeout 1200000 \
+  && npm config set audit false \
+  && npm config set fund false \
+  && npm install --omit=dev --ignore-scripts --no-package-lock "prisma@${PRISMA_CLI_VERSION}" "dotenv@${DOTENV_VERSION}" \
+  && node node_modules/@prisma/engines/dist/scripts/postinstall.js \
+  && test -n "$(ls node_modules/@prisma/engines/schema-engine-* 2>/dev/null)"
+
+FROM ${NODE_RUNTIME_IMAGE}
+
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends postgresql-client openssl ca-certificates gosu \
+  && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+ENV NODE_ENV=production
+ENV TZ=Asia/Shanghai
+ENV NEXT_TELEMETRY_DISABLED=1
+ENV MMH_NODE_MAX_OLD_SPACE_MB=auto
+ENV PG_POOL_MAX=4
+ENV PORT=7777
+ENV HOSTNAME=0.0.0.0
+
+COPY --chown=node:node --from=prisma-deps /opt/prisma-runtime/node_modules ./node_modules
+RUN mkdir -p /app/data \
+  && chown -R node:node /app/data
+
+LABEL org.opencontainers.image.title="MMH arm64 runtime anchor"
+LABEL org.opencontainers.image.source="https://github.com/frankluise5220/MMH"

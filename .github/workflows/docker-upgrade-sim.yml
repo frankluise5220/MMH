@@ -8,6 +8,11 @@ name: Docker Upgrade Simulation
 #
 # A failure here blocks publishing the draft release for the target tag:
 # the draft must stay unpublished until this run is green (playbook section 8).
+#
+# 2026-12-22 起镜像同时发布 linux/amd64 与 linux/arm64：amd64 在 ubuntu-latest
+# 上跑完整升级路径；arm64 在原生 ubuntu-22.04-arm 上跑同一套脚本，基线只取
+# GHCR 上真实带 arm64 子 manifest 的旧 tag（0.2.07 之前没有，所以首版只有
+# fresh-install），用真实 arm64 容器验证 Prisma 引擎、entrypoint 与健康检查。
 
 on:
   workflow_dispatch:
@@ -28,10 +33,18 @@ on:
 
 jobs:
   upgrade-sim:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-22.04-arm
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -47,11 +60,17 @@ jobs:
       - name: Resolve target and base image tags
         id: resolve
         shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
           : > /tmp/mmh-upgrade-sim.log
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "target_tag=${{ github.event.inputs.target_tag }}" >> "$GITHUB_OUTPUT"
-            echo "base_tags=${{ github.event.inputs.base_tags }}" >> "$GITHUB_OUTPUT"
+            if [ "${ARCH}" = "arm64" ]; then
+              echo "base_tags=none" >> "$GITHUB_OUTPUT"
+            else
+              echo "base_tags=${{ github.event.inputs.base_tags }}" >> "$GITHUB_OUTPUT"
+            fi
             # 手动触发时可指向任意镜像（如 main push 产出的 sha-<commit> 快照），
             # 用于在打 tag 之前先验证 entrypoint 修复。
             echo "target_image=${{ github.event.inputs.target_image }}" >> "$GITHUB_OUTPUT"
@@ -74,23 +93,33 @@ jobs:
             # the gate would go red for the wrong reason.
             echo "target_image=ghcr.io/${{ github.repository_owner }}/mmh:sha-${head_sha:0:7}" >> "$GITHUB_OUTPUT"
             floor="0.1.52"
-            bases="${floor}"
+            bases=""
+            if [ "${ARCH}" = "amd64" ]; then bases="${floor}"; fi
             # Resolve the previous published release from the remote tag list:
             # authoritative and independent of clone depth. `git describe
             # --tags --abbrev=0 "${tag}~1"` silently returned nothing on a
             # tag-less/shallow runner, so every run degraded to the 0.1.52
             # floor and the 0.1.65 -> 0.1.66 upgrade blocker was never
             # simulated (migration-failure-ledger section 23).
-            # 基线必须是 GHCR 上真实存在的镜像，不能只看 git tag：0.1.95 的
+            # 基线必须是 GHCR 上真实存在对应架构的镜像，不能只看 git tag：0.1.95 的
             # Release 一直是 draft、GHCR 从没有 0.1.95 标签；0.1.89 的镜像 135 层
             # 超过 overlay2 上限，任何机器都拉不下来。拿这些 tag 当基线会让 gate
             # 因「基线自己不可用」而变红，掩盖真正的升级问题。这里不再维护排除
-            # 名单，而是从高到低探测候选 tag 的 manifest，取第一个真实存在的。
+            # 名单，而是从高到低探测候选 tag 的 manifest，取第一个真实存在的；
+            # arm64 还要求 manifest index 里有 arm64 子项（0.2.07 之前都没有）。
             repo="$(printf '%s' "${{ github.repository_owner }}/mmh" | tr '[:upper:]' '[:lower:]')"
             registry_has_tag() {
-              local tag="$1" token code
+              local tag="$1" token body code
               token="$(curl -fsSL "https://ghcr.io/token?service=ghcr.io&scope=repository:${repo}:pull" 2>/dev/null | sed -n 's/.*"token":"\([^"]*\)".*/\1/p' || true)"
               [ -n "${token}" ] || return 1
+              if [ "${ARCH}" = "arm64" ]; then
+                body="$(curl -fsSL -H "Authorization: Bearer ${token}" \
+                  -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json" \
+                  "https://ghcr.io/v2/${repo}/manifests/${tag}" 2>/dev/null || true)"
+                [ -n "${body}" ] || return 1
+                printf '%s' "${body}" | tr -d ' ' | grep -q '"architecture":"arm64"'
+                return
+              fi
               code="$(curl -s -o /dev/null -w '%{http_code}' \
                 -H "Authorization: Bearer ${token}" \
                 -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json" \
@@ -113,20 +142,20 @@ jobs:
                 prev="${cand}"
                 break
               fi
-              echo "Candidate base ${cand} has no image in GHCR; skipping."
+              echo "Candidate base ${cand} has no ${ARCH} image in GHCR; skipping."
             done
-            # Only a base strictly above the floor is worth adding: GHCR has no
-            # 0.1.49-0.1.51 image, so pulling one would fail the job for nothing.
-            if [ -n "$prev" ] && [ "$prev" != "${floor}" ] \
-              && [ "$(printf '%s\n%s\n' "${floor}" "$prev" | sort -V | head -n1)" = "${floor}" ]; then
-              bases="${prev} ${bases}"
-            elif [ -z "$prev" ]; then
-              echo "No published tag below ${image_tag}; only the ${floor} floor will run."
+            if [ -n "$prev" ]; then
+              if [ "${ARCH}" = "amd64" ]; then
+                bases="${prev} ${bases}"
+              else
+                bases="${prev}"
+              fi
             else
-              echo "Previous tag ${prev} is not above the ${floor} floor; running the floor only."
+              echo "No published tag below ${image_tag} with a linux/${ARCH} image; running the fresh-install case only."
             fi
+            [ -n "${bases}" ] || bases="none"
             echo "base_tags=${bases}" >> "$GITHUB_OUTPUT"
-            echo "Build ref ${tag} -> target ${image_tag}, bases: ${bases}"
+            echo "Build ref ${tag} -> target ${image_tag} (linux/${ARCH}), bases: ${bases}"
           fi
 
       # workflow_run 路径把目标镜像写成 ghcr.io/...:sha-<commit>，而
@@ -134,6 +163,7 @@ jobs:
       # preflight 的 docker image inspect 会直接失败（2026-11-05 v0.1.82 就是这么红的：
       # main push 的 commit 与 v0.1.82 tag 相同，workflow_run 不再 skip）。
       # 所以先显式拉取；workflow_dispatch 不传 target_image，由脚本自己 pull。
+      # 多架构 index 在各自 runner 上会拉到本机架构的子 manifest。
       - name: Pull target image
         if: steps.resolve.outputs.skip != 'true' && steps.resolve.outputs.target_image != ''
         shell: bash
@@ -154,6 +184,6 @@ jobs:
         if: always() && steps.resolve.outputs.skip != 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: docker-upgrade-sim-${{ steps.resolve.outputs.target_tag || 'manual' }}
+          name: docker-upgrade-sim-${{ steps.resolve.outputs.target_tag || 'manual' }}-${{ matrix.arch }}
           path: /tmp/mmh-upgrade-sim.log
           if-no-files-found: ignore

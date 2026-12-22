@@ -25,6 +25,8 @@
 #
 # Tags are GHCR *image* tags (no leading v), e.g. 0.1.63 not v0.1.63.
 # Without arguments, BASE_TAGS defaults to 0.1.52 (official upgrade floor).
+# Pass BASE_TAGS="none" (or an empty list) to run only the fresh-install case —
+# used for a new architecture (arm64) before any published base has that arch.
 #
 # Environment overrides:
 #   MMH_IMAGE_REPO  default ghcr.io/frankluise5220/mmh
@@ -70,7 +72,11 @@ EOF
 }
 
 [ -n "$TARGET_TAG" ] || usage
-[ -n "$BASE_TAGS" ] || BASE_TAGS="0.1.52"
+if [ "${BASE_TAGS:-}" = "none" ]; then
+  BASE_TAGS=""
+elif [ -z "${BASE_TAGS:-}" ]; then
+  BASE_TAGS="0.1.52"
+fi
 
 # Full reference of the target image. Defaults to the GHCR tag; the
 # override exists so a locally built image can be simulated before the
