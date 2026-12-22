@@ -1054,6 +1054,25 @@ ensure_bill_override_currency_unique() {
   return 1
 }
 
+ensure_sponsor_tip_intent_link_unique() {
+  # 0.2.07 赞赏记录关联 tip-server 的 intent：SponsorTipIntent 新增
+  # confirmedAt / tipIntentId 与 @@unique([tipIntentId])。该表在 0.2.06 已存在，
+  # 不预先建索引的话 push 会打印
+  #   "A unique constraint covering the columns [tipIntentId] on the table
+  #    SponsorTipIntent will be added"
+  # 并以 "Use the --accept-data-loss flag" 退出 1（2026-12-22 preflight 实测
+  # 0.2.06 -> 0.2.07 红；0.1.52 没有这张表，push 直接新建所以不触发）。
+  # 存量行的 tipIntentId 全为 NULL，PostgreSQL 把 NULL 视为互不相同，不会冲突。
+  if ensure_unique_index "SponsorTipIntent" \
+    'ALTER TABLE "SponsorTipIntent" ADD COLUMN IF NOT EXISTS "confirmedAt" TIMESTAMP(3); ALTER TABLE "SponsorTipIntent" ADD COLUMN IF NOT EXISTS "tipIntentId" TEXT;' \
+    'CREATE UNIQUE INDEX IF NOT EXISTS "SponsorTipIntent_tipIntentId_key" ON "SponsorTipIntent"("tipIntentId");'; then
+    mmh_log "ensured SponsorTipIntent.tipIntentId column and unique index"
+    return 0
+  fi
+  mmh_log "WARNING: could not ensure SponsorTipIntent.tipIntentId unique index; schema sync may refuse to start on an upgraded database."
+  return 1
+}
+
 list_prisma_copy_tables() {
   psql_mmh -tAc "SELECT quote_ident(n.nspname) || '.' || quote_ident(c.relname) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relname ~* '_copy';"
 }
@@ -1212,6 +1231,8 @@ ensure_category_type_name_unique || true
 # 0.2.07 把 BillOverride 的唯一键从 (accountId, statementMonth) 扩成
 # (accountId, statementMonth, currency)，同样必须先替换索引。
 ensure_bill_override_currency_unique || true
+# 0.2.07 SponsorTipIntent 新增 tipIntentId @unique，表在 0.2.06 已存在。
+ensure_sponsor_tip_intent_link_unique || true
 
 PUSH_OUTPUT="$(mktemp)"
 PUSH_OK=0
