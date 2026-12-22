@@ -346,6 +346,18 @@ expect(
 );
 
 expect(
+  /ensure_sponsor_tip_intent_link_unique/.test(entrypoint) &&
+    /ADD COLUMN IF NOT EXISTS "confirmedAt" TIMESTAMP\(3\)/.test(entrypoint) &&
+    /ADD COLUMN IF NOT EXISTS "tipIntentId" TEXT/.test(entrypoint) &&
+    /CREATE UNIQUE INDEX IF NOT EXISTS "SponsorTipIntent_tipIntentId_key"/.test(entrypoint) &&
+    /ON "SponsorTipIntent"\("tipIntentId"\)/.test(entrypoint) &&
+    /ensure_sponsor_tip_intent_link_unique \|\| true/.test(entrypoint) &&
+    entrypoint.indexOf("ensure_sponsor_tip_intent_link_unique || true") > entrypoint.indexOf("run_compat_migrations") &&
+    entrypoint.indexOf("ensure_sponsor_tip_intent_link_unique || true") < entrypoint.indexOf("prisma db push >"),
+  "Docker entrypoint must pre-create SponsorTipIntent.tipIntentId and its unique index before schema sync: SponsorTipIntent already exists in 0.2.06, so without this the 0.2.06 -> 0.2.07 push prints the data-loss bullet and exits 78 (2026-12-22 preflight-docker-upgrade measured it after the BillOverride fix).",
+);
+
+expect(
   /fetch-tags:\s*true/.test(upgradeSim) &&
     /fetch-depth:\s*0/.test(upgradeSim) &&
     !/git describe --tags/.test(upgradeSim) &&
