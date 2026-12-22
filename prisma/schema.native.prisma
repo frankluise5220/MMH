@@ -54,7 +54,7 @@ model Account {
   // 多币种信用卡开关（2026-12-21 用户裁定）：默认开启，只有信用卡使用。开启时首次出现
   // 非本币消费/转入才懒升级为「父账户 + 默认币种子户 + 新币种子户」；关闭则禁止外币
   // 消费与转入。已有外币子户或外币流水时不允许取消。
-  allowForeignCurrency                                       Boolean                     @default(true)
+  allowForeignCurrency                                       Boolean                     @default(false)
   isConsumerLoan                                             Boolean                     @default(false)
   loanType                                                   LoanType?
   loanCategoryId                                             String?

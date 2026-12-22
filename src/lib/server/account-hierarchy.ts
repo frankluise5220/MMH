@@ -47,16 +47,13 @@ export type CreditCardCurrencyResolution =
       rootName: string;
       currency: string;
       upgraded: boolean;
+      created: boolean;
     }
   | {
       ok: false;
       code: "ACCOUNT_FOREIGN_CURRENCY_DISABLED" | "ACCOUNT_NOT_FOUND" | "ACCOUNT_KIND_NOT_ALLOWED";
       error: string;
     };
-
-function isCreditCardKind(kind: string | null | undefined) {
-  return String(kind ?? "") === "bank_credit";
-}
 
 /** 同一账户的懒升级串行化：并发两笔外币流水不能各自建出一个父账户。 */
 const lazyUpgradeChains = new Map<string, Promise<void>>();
@@ -165,18 +162,18 @@ export async function resolveCurrencyChildAccount(
 }
 
 /**
- * 信用卡的「懒升级」：记账/转账遇到非本币时，才把这张卡原地升级成多币种父账户
- * （原卡降级为默认币种子户），并按目标币种取/建币种子户。
+ * 多币种资金账户的「懒升级」：记账/转账遇到非本币时，才把账户原地升级成多币种父账户
+ * （原账户降级为默认币种子户），并按目标币种取/建币种子户。
  *
- * 口径（2026-12-21 用户裁定）：
- * - 信用卡默认就是多币种（`allowForeignCurrency = true`），平时保持单账户形态，
- *   不涉及非本币时与原有逻辑完全一致；
- * - 用户取消勾选「多币种信用卡」后（`allowForeignCurrency = false`），拒绝任何
- *   非本币消费/转入，返回 `ACCOUNT_FOREIGN_CURRENCY_DISABLED`；
- * - 已经是父/子户的卡直接按目标币种落到对应子户，不重复升级；
- * - 非信用卡账户原样返回，调用方沿用原有同币种校验。
+ * 口径（2026-12-22 用户裁定，统一信用卡与父账户两套逻辑）：
+ * - 现金账户与信用卡默认多币种（`allowForeignCurrency = true`），平时保持单账户形态，
+ *   不涉及非本币时与原有逻辑完全一致；借记卡/电子钱包默认本币，手动选「多币种」后才开启；
+ * - 用户把账户改为本币后（`allowForeignCurrency = false`），拒绝非默认币种的消费/转入，
+ *   返回 `ACCOUNT_FOREIGN_CURRENCY_DISABLED`；默认币种自身的记账/转入仍正常解析；
+ * - 已经是父/子户的账户直接按目标币种落到对应子户，不重复升级；
+ * - 非多币种账户（存款/投资/贷款/往来款等）原样返回，调用方沿用原有同币种校验。
  */
-export async function resolveCreditCardCurrencyAccount(params: {
+export async function resolveMultiCurrencyPostingAccount(params: {
   householdId: string;
   accountId: string;
   currency: string;
@@ -191,7 +188,7 @@ export async function resolveCreditCardCurrencyAccount(params: {
     if (!account) {
       return { ok: false, code: "ACCOUNT_NOT_FOUND", error: "Account not found" };
     }
-    if (!isCreditCardKind(account.kind)) {
+    if (!supportsMultiCurrencyHierarchy(account.kind)) {
       return {
         ok: true,
         account,
@@ -199,6 +196,7 @@ export async function resolveCreditCardCurrencyAccount(params: {
         rootName: account.name,
         currency: normalizeCurrency(account.currency),
         upgraded: false,
+        created: false,
       };
     }
 
@@ -212,11 +210,22 @@ export async function resolveCreditCardCurrencyAccount(params: {
     if (!root) {
       return { ok: false, code: "ACCOUNT_NOT_FOUND", error: "Parent account not found" };
     }
-    if (root.allowForeignCurrency === false || account.allowForeignCurrency === false) {
+
+    // 关闭多币种后只放行「默认币种」：单账户是自身币种，父子层级是最早创建的子户币种。
+    let defaultCurrency = normalizeCurrency(account.currency);
+    if (account.isAggregate || account.parentId) {
+      const firstChild = await prisma.account.findFirst({
+        where: { householdId: params.householdId, parentId: root.id },
+        select: { currency: true },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      });
+      defaultCurrency = normalizeCurrency(firstChild?.currency ?? root.currency);
+    }
+    if ((root.allowForeignCurrency === false || account.allowForeignCurrency === false) && targetCurrency !== defaultCurrency) {
       return {
         ok: false,
         code: "ACCOUNT_FOREIGN_CURRENCY_DISABLED",
-        error: "Foreign currency is disabled for this credit card",
+        error: "Foreign currency is disabled for this account",
       };
     }
 
@@ -228,6 +237,7 @@ export async function resolveCreditCardCurrencyAccount(params: {
         rootName: root.name,
         currency: targetCurrency,
         upgraded: false,
+        created: false,
       };
     }
 
@@ -264,13 +274,19 @@ export async function resolveCreditCardCurrencyAccount(params: {
       rootName: rootAccount.name,
       currency: targetCurrency,
       upgraded,
+      created: child.created,
     };
   });
 }
 
+/** @deprecated 使用 resolveMultiCurrencyPostingAccount；保留别名兼容既有调用。 */
+export const resolveCreditCardCurrencyAccount = resolveMultiCurrencyPostingAccount;
+
 export type TransferArrivalResolution =
   | {
       ok: true;
+      /** 转出账户实际落账 id：多币种非信用卡之间转账时，转出侧也按交易币种解析/懒升级到对应子户。 */
+      fromAccountId: string;
       toAccountId: string;
       arrivalCurrency: string;
       /** 跨币种转入时的入账金额（入账币种）；同币种为 null。 */
@@ -283,21 +299,32 @@ export type TransferArrivalResolution =
         | "ACCOUNT_FOREIGN_CURRENCY_DISABLED"
         | "ACCOUNT_HIERARCHY_KIND_NOT_ALLOWED"
         | "ACCOUNT_CROSS_CURRENCY_NOT_ALLOWED"
+        | "ACCOUNT_TRANSFER_CURRENCY_LOCKED"
+        | "ACCOUNT_TRANSFER_SAME_ACCOUNT"
         | "FX_RATE_UNAVAILABLE";
       error: string;
     };
 
 /**
- * 转账「入账侧」解析（2026-12-21 多币种信用卡）：
- * - 入账币种缺省 = 目标账户币种；转入多币种信用卡时按选定币种取/建子户并落账到子户；
- * - 只有「转入信用卡 + 未关闭多币种」才允许入账币种与转出币种不同；
- * - 跨币种时 `fundArrivalAmount` 记入账金额（用户手填优先，缺省按库内/外部汇率折算），
- *   主交易的 `amount` / `currency` 仍表示转出方实付与转出币种。
+ * 转账「入账侧」解析（2026-12-22 统一多币种资金账户）：
+ * - 入账币种缺省 = 目标账户币种；转入多币种账户时按选定币种取/建子户并落账到子户；
+ * - 目标账户支持多币种且未关闭多币种时，允许入账币种与转出币种不同（跨币种先放开）；
+ * - 多币种非信用卡资金账户之间转账（2026-12-22 用户裁定：只有一个交易币种、一个交易金额，
+ *   不要入账金额）：转出账户也按交易币种解析/懒升级到对应子户，两边同币种直接划转，
+ *   `fundArrivalAmount` 恒为 null；
+ * - 转入信用卡时保留「两边都选币种」：跨币种时 `fundArrivalAmount` 记入账金额（用户手填优先，
+ *   缺省按库内/外部汇率折算），主交易的 `amount` / `currency` 仍表示转出方实付与转出币种；
+ * - 关闭多币种的账户拒绝任何跨币种转入，但同币种转入仍按原逻辑放行。
  */
 export async function resolveTransferArrivalAccount(params: {
   householdId: string;
+  /** 转出账户 id：非信用卡多币种转账时按交易币种解析/懒升级到对应子户。 */
+  fromAccountId: string;
   toAccountId: string;
   fromCurrency: string | null | undefined;
+  /** 转出账户属性：单币种账户（不支持多币种或已关闭多币种）不能改交易币种（信用卡入账除外）。 */
+  fromAccountKind?: string | null;
+  fromAllowForeignCurrency?: boolean | null;
   /** 付款方实付金额（绝对值）：缺入账金额时按汇率折算。 */
   paidAmountAbs: number;
   arrivalCurrency?: string | null;
@@ -319,22 +346,42 @@ export async function resolveTransferArrivalAccount(params: {
 
   const requested = String(params.arrivalCurrency ?? "").trim().toUpperCase();
   const targetCurrency = normalizeCurrency(target.currency);
+  const fromIsMultiCurrency = supportsMultiCurrencyHierarchy(params.fromAccountKind)
+    && params.fromAllowForeignCurrency !== false;
 
-  if (!isCreditCardKind(target.kind)) {
+  // 2026-12-22 用户裁定：转账两边有一侧是单币种账户时不允许修改交易币种
+  // （只能按入账账户币种入账）；仅入账账户是信用卡时例外。
+  if (requested && requested !== targetCurrency && target.kind !== "bank_credit") {
+    if (!fromIsMultiCurrency) {
+      return {
+        ok: false,
+        code: "ACCOUNT_TRANSFER_CURRENCY_LOCKED",
+        error: "Transfer currency cannot be changed when either account is single-currency",
+      };
+    }
+  }
+
+  if (!supportsMultiCurrencyHierarchy(target.kind)) {
     if (requested && requested !== targetCurrency) {
       return {
         ok: false,
         code: "ACCOUNT_CROSS_CURRENCY_NOT_ALLOWED",
-        error: "Cross-currency transfer is only allowed into a multi-currency credit card",
+        error: "Cross-currency transfer is not allowed for this account type",
       };
     }
-    return { ok: true, toAccountId: target.id, arrivalCurrency: targetCurrency, fundArrivalAmount: null };
+    return {
+      ok: true,
+      fromAccountId: params.fromAccountId,
+      toAccountId: target.id,
+      arrivalCurrency: targetCurrency,
+      fundArrivalAmount: null,
+    };
   }
 
   const arrivalCurrency = requested || targetCurrency;
   let toAccountId = target.id;
   if (target.isAggregate || arrivalCurrency !== targetCurrency) {
-    const resolved = await resolveCreditCardCurrencyAccount({
+    const resolved = await resolveMultiCurrencyPostingAccount({
       householdId: params.householdId,
       accountId: target.id,
       currency: arrivalCurrency,
@@ -351,10 +398,49 @@ export async function resolveTransferArrivalAccount(params: {
     }
     toAccountId = resolved.account.id;
   }
-  if (arrivalCurrency === fromCurrency) {
-    return { ok: true, toAccountId, arrivalCurrency, fundArrivalAmount: null };
+  // 多币种非信用卡资金账户之间转账：交易币种即两边落账币种，转出账户也解析/懒升级到
+  // 该币种子户，两边同币种直接划转，不发生换汇，也不记入账金额（2026-12-22 用户裁定）。
+  if (target.kind !== "bank_credit" && fromIsMultiCurrency && arrivalCurrency !== fromCurrency) {
+    const resolvedFrom = await resolveMultiCurrencyPostingAccount({
+      householdId: params.householdId,
+      accountId: params.fromAccountId,
+      currency: arrivalCurrency,
+    });
+    if (!resolvedFrom.ok) {
+      return {
+        ok: false,
+        code:
+          resolvedFrom.code === "ACCOUNT_KIND_NOT_ALLOWED"
+            ? "ACCOUNT_HIERARCHY_KIND_NOT_ALLOWED"
+            : resolvedFrom.code,
+        error: resolvedFrom.error,
+      };
+    }
+    if (resolvedFrom.account.id === toAccountId) {
+      return {
+        ok: false,
+        code: "ACCOUNT_TRANSFER_SAME_ACCOUNT",
+        error: "Source and target resolve to the same currency account",
+      };
+    }
+    return {
+      ok: true,
+      fromAccountId: resolvedFrom.account.id,
+      toAccountId,
+      arrivalCurrency,
+      fundArrivalAmount: null,
+    };
   }
-  // 跨币种转入只放行开启多币种的信用卡（根账户或自身关闭都拒绝）。
+  if (arrivalCurrency === fromCurrency) {
+    return {
+      ok: true,
+      fromAccountId: params.fromAccountId,
+      toAccountId,
+      arrivalCurrency,
+      fundArrivalAmount: null,
+    };
+  }
+  // 跨币种转入要求目标账户（含父级）未关闭多币种。
   const root = target.isAggregate
     ? target
     : target.parentId
@@ -367,13 +453,14 @@ export async function resolveTransferArrivalAccount(params: {
     return {
       ok: false,
       code: "ACCOUNT_FOREIGN_CURRENCY_DISABLED",
-      error: "Foreign currency is disabled for this credit card",
+      error: "Foreign currency is disabled for this account",
     };
   }
   const provided = Math.abs(Number(params.fundArrivalAmount ?? NaN));
   if (Number.isFinite(provided) && provided > 0) {
     return {
       ok: true,
+      fromAccountId: params.fromAccountId,
       toAccountId,
       arrivalCurrency,
       fundArrivalAmount: Math.round(provided * 100) / 100,
@@ -391,7 +478,13 @@ export async function resolveTransferArrivalAccount(params: {
   if (!(converted > 0)) {
     return { ok: false, code: "FX_RATE_UNAVAILABLE", error: "FX rate unavailable" };
   }
-  return { ok: true, toAccountId, arrivalCurrency, fundArrivalAmount: converted };
+  return {
+    ok: true,
+    fromAccountId: params.fromAccountId,
+    toAccountId,
+    arrivalCurrency,
+    fundArrivalAmount: converted,
+  };
 }
 
 /**

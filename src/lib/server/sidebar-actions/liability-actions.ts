@@ -211,6 +211,7 @@ async function resolveOrCreateLiabilityAccount(
       counterpartyId: liabilityObject.kind === "counterparty" ? liabilityObject.id : null,
       householdId,
       isActive: true,
+      allowForeignCurrency: false,
     },
     include: { Institution: { select: { id: true, name: true, type: true } }, Counterparty: { select: { id: true, name: true, type: true } } },
   });

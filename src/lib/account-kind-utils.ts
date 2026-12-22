@@ -52,12 +52,25 @@ export function supportsMultiCurrencyHierarchy(kind: string | null | undefined):
 
 /**
  * 账户设置页面里手动设置「上级账户 / 多币种父账户」的候选范围。
- * 信用卡不在此列（2026-12-21 用户裁定：信用卡不在账户设置页面设置父账户，
- * 只在勾选「多币种信用卡」后由首次外币消费/转入自动懒升级）。
+ * 2026-12-22 用户裁定取消父账户这种手动设置，UI 不再提供入口；保留导出只为兼容旧调用点。
  */
 export function supportsManualMultiCurrencyHierarchy(kind: string | null | undefined): boolean {
   const normalized = String(kind ?? "");
   return normalized !== "bank_credit" && supportsMultiCurrencyHierarchy(normalized);
+}
+
+/**
+ * 默认开启多币种的账户类型（2026-12-22 用户裁定）：
+ * 只有现金账户（cash）和信用卡（bank_credit）默认全币种，其他账户默认本币。
+ */
+export function defaultsToMultiCurrency(kind: string | null | undefined): boolean {
+  const normalized = String(kind ?? "");
+  return normalized === "cash" || normalized === "bank_credit";
+}
+
+/** 新建账户时未显式传 allowForeignCurrency 的默认值。 */
+export function defaultAllowForeignCurrency(kind: string | null | undefined): boolean {
+  return supportsMultiCurrencyHierarchy(kind) && defaultsToMultiCurrency(kind);
 }
 
 export function canChangeAccountKindWithRecords(

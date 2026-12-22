@@ -161,6 +161,8 @@ type Props = {
   labelMode?: "name" | "code";
   /** Minimum dropdown panel width in px (the trigger itself may be narrower). */
   minDropdownWidth?: number;
+  /** Extra options shown before the currency list (e.g. the multi-currency pseudo option). */
+  extraOptions?: SmartSelectOption[];
 };
 
 export function CurrencySmartSelect({
@@ -174,6 +176,7 @@ export function CurrencySmartSelect({
   density = "regular",
   labelMode = "name",
   minDropdownWidth,
+  extraOptions,
 }: Props) {
   const { t, language } = useI18n();
   // Seed synchronously with the built-in system currencies (or the cached
@@ -216,7 +219,8 @@ export function CurrencySmartSelect({
 
   const options: SmartSelectOption[] = useMemo(() => {
     const excluded = new Set(excludeCodes.map((code) => code.toUpperCase()));
-    return currencies.filter((c) => !excluded.has(c.code.toUpperCase())).map((c) => {
+    const extras = (extraOptions ?? []).filter((option) => !excluded.has(String(option.id).toUpperCase()));
+    const currencyOptions = currencies.filter((c) => !excluded.has(c.code.toUpperCase())).map((c) => {
       const isSystem = c.source === "system";
       const userName = (language === "zh-CN" ? c.nameZh : c.nameEn) || c.nameZh || c.nameEn;
       // System currencies use i18n labels; user-added currencies use saved names.
@@ -249,7 +253,8 @@ export function CurrencySmartSelect({
         kind: c.source,
       };
     });
-  }, [currencies, excludeCodes, labelMode, labelSystem, language]);
+    return [...extras, ...currencyOptions];
+  }, [currencies, excludeCodes, extraOptions, labelMode, labelSystem, language]);
 
   return (
     <>

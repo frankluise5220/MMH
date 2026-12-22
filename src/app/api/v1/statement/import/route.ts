@@ -22,6 +22,7 @@ import {
 import { INCOME_EXPENSE_INSTITUTION_TYPES } from "@/lib/institution-rules";
 import { assertInstitutionDisplayNamesUnique } from "@/lib/server/institution-name-unique";
 import { assertAccountIdentityUnique } from "@/lib/server/account-identity-unique";
+import { defaultAllowForeignCurrency } from "@/lib/account-kind-utils";
 import { resolveSettlementAccountByCounterpartyName, resolveSettlementAccountByLoosePersonName } from "@/lib/server/import-settlement-account";
 import { importCounterKindFromCategory, type ImportCounterAccountKind } from "@/lib/account-import-match";
 import { BALANCE_RECONCILE_SOURCE, encodeBalanceReconcileTarget } from "@/lib/balance-reconcile";
@@ -872,6 +873,7 @@ async function createOwnedMoneyAccountFromImportName(
       investProductType: candidate.kind === "investment" ? candidate.investProductType ?? "fund" : undefined,
       householdId,
       isActive: true,
+      allowForeignCurrency: defaultAllowForeignCurrency(candidate.kind),
     },
     select: { id: true, name: true, kind: true, Institution: { select: { name: true } } },
   });
@@ -1283,6 +1285,7 @@ async function ensureAccountIdUncached(
     accountData.liabilityDirection = "payable";
     accountData.currency = "CNY";
   }
+  accountData.allowForeignCurrency = defaultAllowForeignCurrency(accountData.kind);
 
   try {
     const created = await tx.account.create({ data: accountData });

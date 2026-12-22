@@ -5,6 +5,7 @@ import { createDefaultCategoriesForHousehold } from "@/lib/default-categories";
 import { createDefaultInstitutionsForHousehold } from "@/lib/default-institutions";
 import { getDefaultTradingCalendarForAccount } from "@/lib/fund/trading-calendar";
 import { assertInstitutionDisplayNamesUnique } from "@/lib/server/institution-name-unique";
+import { defaultAllowForeignCurrency } from "@/lib/account-kind-utils";
 
 type LedgerWriter = typeof prisma | Prisma.TransactionClient;
 
@@ -108,6 +109,7 @@ export async function createLedgerWithDefaults(
         householdId: household.id,
         isActive: true,
         currency: "CNY",
+        allowForeignCurrency: defaultAllowForeignCurrency(account.kind),
       },
     });
   }

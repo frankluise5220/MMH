@@ -4,8 +4,6 @@ import { prisma } from "@/lib/db/prisma";
 import { getHouseholdScope } from "@/lib/server/household-scope";
 import {
   downgradeMultiCurrencyAccount,
-  recomputeAggregateAccountBalance,
-  upgradeAccountToMultiCurrency,
 } from "@/lib/server/account-hierarchy";
 import { revalidateAfterSettingsChange } from "@/lib/server/revalidate";
 
@@ -39,23 +37,16 @@ export async function POST(_req: NextRequest, context: RouteContext) {
     if (account.householdId !== householdId) {
       return NextResponse.json({ ok: false, code: "FORBIDDEN", error: "Account belongs to another household" }, { status: 403 });
     }
-    // 信用卡不在设置页手动升级为多币种父账户：它在首次非本币消费/转入时自动懒升级。
-    if (account.kind === "bank_credit") {
-      return NextResponse.json(
-        {
-          ok: false,
-          code: "ACCOUNT_MANUAL_MULTI_CURRENCY_NOT_ALLOWED",
-          error: "Credit card accounts switch to multi-currency automatically on the first foreign-currency transaction",
-        },
-        { status: 400 },
-      );
-    }
-
-    const result = await upgradeAccountToMultiCurrency({ householdId, accountId });
-    // 父账户余额 = 子户折合合计：升级后立刻算一次，避免统计口径停在 0。
-    await recomputeAggregateAccountBalance(prisma, result.parentId).catch(() => null);
-    revalidateAfterSettingsChange();
-    return NextResponse.json({ ok: true, ...result });
+    // 2026-12-22 用户裁定取消父账户手动设置：多币种由币种下拉表达，首次非本币
+    // 消费/转入时自动懒升级，不再提供手动升级入口。
+    return NextResponse.json(
+      {
+        ok: false,
+        code: "ACCOUNT_MANUAL_MULTI_CURRENCY_NOT_ALLOWED",
+        error: "Multi-currency accounts switch automatically on the first foreign-currency transaction",
+      },
+      { status: 400 },
+    );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return NextResponse.json({ ok: false, code: "UPGRADE_FAILED", error: message }, { status: 400 });

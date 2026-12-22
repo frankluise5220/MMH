@@ -5,6 +5,7 @@ import { createDefaultCategoriesForHousehold } from "@/lib/default-categories";
 import { createDefaultInstitutionsForHousehold } from "@/lib/default-institutions";
 import { getDefaultTradingCalendarForAccount } from "@/lib/fund/trading-calendar";
 import { getCurrentUser, isAdmin, type CurrentUser } from "@/lib/server/auth";
+import { defaultAllowForeignCurrency } from "@/lib/account-kind-utils";
 
 export type HouseholdContext = {
   householdId: string;
@@ -90,6 +91,7 @@ async function ensureHouseholdForUser(user: CurrentUser | null): Promise<Househo
         householdId: household.id,
         isActive: true,
         currency: "CNY",
+        allowForeignCurrency: defaultAllowForeignCurrency(a.kind),
       },
     });
   }
