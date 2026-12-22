@@ -24,6 +24,7 @@ import {
 import { invalidateCreditCardCycleCacheForAccountIds } from "@/lib/server/credit-card-cycle-cache";
 import {
   canChangeAccountKindWithRecords,
+  defaultAllowForeignCurrency,
   isDepositAccount,
   isPureInvestmentAccount,
   normalizeUserFacingAccountKind,
@@ -264,10 +265,20 @@ export async function POST(req: NextRequest) {
     const investProductType = isInvestment ? normalizeFundProductType(body.investProductType) : null;
     const fixedAssetType = isInvestment && investProductType === "property" ? normalizeFixedAssetType(body.fixedAssetType) : null;
     const tradingCalendar = resolveTradingCalendarForAccount(kind, investProductType, body.tradingCalendar);
-    // 多币种父级账户可以直接创建（2026-10-20 用户裁定）：允许暂时没有子账户。
-    // 父账户是统计单元——币种固定为账簿本位币、不能有上级、不能带期初余额；
-    // 余额由子账户按本位币折算汇总（初始为 0）。
+    // 多币种父级账户不再手动创建（2026-12-22 用户裁定：取消父账户设置）：
+    // 多币种由币种下拉表达，首次非本币记账/转入时自动懒升级并按币种建子户。
     const createAggregate = body.isAggregate === true || String(body.isAggregate ?? "").trim().toLowerCase() === "true";
+    const requestedParentIdEarly = String(body.parentId ?? "").trim() || null;
+    if (createAggregate || requestedParentIdEarly) {
+      return NextResponse.json(
+        {
+          ok: false,
+          code: "ACCOUNT_MANUAL_HIERARCHY_DISABLED",
+          error: "Multi-currency sub-accounts are created automatically; manual parent/sub-account setup is no longer supported",
+        },
+        { status: 400 },
+      );
+    }
     const initialBalanceRaw = String(body.initialBalance ?? "").trim();
     const initialBalance = initialBalanceRaw ? Number(initialBalanceRaw) : null;
     const initialBalanceDate = initialBalanceRaw ? parseDateOnly(body.initialBalanceDate) : null;
@@ -513,11 +524,16 @@ export async function POST(req: NextRequest) {
     const note = String(body.note ?? "").trim() || null;
     // 自定义分组标签（2026-11-13）：用户自己起的分类名，可空。
     const accountGroup = String(body.accountGroup ?? "").trim() || null;
-    // 多币种信用卡（2026-12-21 用户裁定）：默认开启，仅在信用卡上有意义。
+    // 多币种开关（2026-12-22 用户裁定）：现金与信用卡默认开启，借记卡/电子钱包等默认本币；
+    // 支持多币种的账户可按提交值开启/关闭，其他账户恒为关闭。
     const requestedAllowForeignCurrency = !(
       body.allowForeignCurrency === false ||
       String(body.allowForeignCurrency ?? "").trim().toLowerCase() === "false"
     );
+    const allowForeignCurrencySubmitted = body.allowForeignCurrency !== undefined;
+    const allowForeignCurrency = supportsMultiCurrencyHierarchy(kind)
+      ? (allowForeignCurrencySubmitted ? requestedAllowForeignCurrency : defaultAllowForeignCurrency(kind))
+      : false;
 
     await assertAccountIdentityUnique(prisma, {
       householdId,
@@ -578,7 +594,7 @@ export async function POST(req: NextRequest) {
           numberMasked,
           note,
           accountGroup,
-          allowForeignCurrency: isCreditLike ? requestedAllowForeignCurrency : true,
+          allowForeignCurrency,
           investProductType: investProductType as any,
           fixedAssetType: fixedAssetType as any,
           costBasisMethod: isInvestment && supportsCostBasisMethod(investProductType) ? normalizeCostBasisMethod(body.costBasisMethod) as any : null,
@@ -799,9 +815,9 @@ export async function PUT(req: NextRequest) {
         requestedInvestProductType,
       });
     const kindChanging = requestedKind != null && requestedUserFacingKind !== existingUserFacingKind;
-    // 父账户的类型必须与子户一致，因此多币种父账户不允许改类型。
+    // 父/子账户的类型必须一致，因此多币种父账户与币种子户都不允许改类型。
     const kindChangeAllowed = !kindChanging
-      || (!existing.isAggregate && canChangeAccountKindWithRecords(existingUserFacingKind, requestedUserFacingKind));
+      || (!existing.isAggregate && !existing.parentId && canChangeAccountKindWithRecords(existingUserFacingKind, requestedUserFacingKind));
     let currencyChanging = false;
     if (body.currency !== undefined) {
       const currencyInput = String(body.currency ?? "").trim();
@@ -1152,74 +1168,22 @@ export async function PUT(req: NextRequest) {
       excludeId: existing.id,
     });
 
-    // —— 多币种父子层级（归属）：账户编辑里可以调整上级账户 ——
-    // 口径（2026-10-18）：父账户（isAggregate）是统计单元、只能是根；子账户是记账单元。
-    // 层级只有一层，且同一个父下同币种只允许一个子户（DB 上同样有唯一约束）。
+    // —— 多币种父子层级（归属）：2026-12-22 用户裁定取消手动设置父账户 ——
+    // 层级只由首次非本币记账/转入时自动懒升级产生；编辑已有账户不再允许改挂上级。
     const previousParentId = existing.parentId ?? null;
     const nextParentId = body.parentId === undefined
       ? previousParentId
       : String(body.parentId ?? "").trim() || null;
     const parentChanging = nextParentId !== previousParentId;
     if (parentChanging) {
-      if (existing.isAggregate) {
-        return NextResponse.json(
-          { ok: false, code: "ACCOUNT_PARENT_IS_AGGREGATE", error: "A multi-currency parent account cannot be assigned to another account" },
-          { status: 400 },
-        );
-      }
-      if (nextParentId === id) {
-        return NextResponse.json(
-          { ok: false, code: "ACCOUNT_PARENT_SELF", error: "An account cannot be its own parent" },
-          { status: 400 },
-        );
-      }
-      if (nextParentId) {
-        const parentAccount = await prisma.account.findFirst({
-          where: { id: nextParentId, householdId },
-          select: { id: true, kind: true, isAggregate: true, parentId: true },
-        });
-        if (!parentAccount) {
-          return NextResponse.json(
-            { ok: false, code: "ACCOUNT_PARENT_NOT_FOUND", error: "Parent account not found in this household" },
-            { status: 404 },
-          );
-        }
-        if (!parentAccount.isAggregate || parentAccount.parentId) {
-          return NextResponse.json(
-            { ok: false, code: "ACCOUNT_PARENT_NOT_AGGREGATE", error: "The selected parent account is not a multi-currency parent" },
-            { status: 400 },
-          );
-        }
-        if (parentAccount.kind !== nextKind) {
-          return NextResponse.json(
-            { ok: false, code: "ACCOUNT_PARENT_KIND_MISMATCH", error: "A sub-account must have the same type as its parent account" },
-            { status: 400 },
-          );
-        }
-        // 只有资金账户（现金、借记卡、电子钱包）允许父子层级；信用卡不参与（2026-12-18 用户裁定）。
-        if (!supportsMultiCurrencyHierarchy(nextKind) || !supportsMultiCurrencyHierarchy(parentAccount.kind)) {
-          return NextResponse.json(
-            {
-              ok: false,
-              code: "ACCOUNT_HIERARCHY_KIND_NOT_ALLOWED",
-              error: "Only cash, debit card and e-wallet accounts can have a parent account",
-            },
-            { status: 400 },
-          );
-        }
-        const childCurrency = normalizeCurrency(String(data.currency ?? existing.currency));
-        const sibling = await prisma.account.findFirst({
-          where: { householdId, parentId: parentAccount.id, currency: childCurrency, NOT: { id } },
-          select: { id: true },
-        });
-        if (sibling) {
-          return NextResponse.json(
-            { ok: false, code: "ACCOUNT_PARENT_CURRENCY_CONFLICT", error: "The parent account already has a sub-account in this currency" },
-            { status: 409 },
-          );
-        }
-      }
-      data.parentId = nextParentId;
+      return NextResponse.json(
+        {
+          ok: false,
+          code: "ACCOUNT_MANUAL_HIERARCHY_DISABLED",
+          error: "Manual parent account changes are no longer supported",
+        },
+        { status: 400 },
+      );
     }
 
     const creditCycleRuleChanged =
@@ -1246,14 +1210,16 @@ export async function PUT(req: NextRequest) {
     const previousBillAccountIds = existing.kind === "bank_credit"
       ? await getCreditBillAccountIds(prisma, existing)
       : [];
-    // —— 多币种信用卡开关（2026-12-21 用户裁定）：默认开启；取消前必须没有外币子户/外币流水 ——
+    // —— 多币种开关（2026-12-22 用户裁定）：所有支持多币种的资金账户通用 ——
+    // 允许手动改成本币，但取消前必须没有外币子户/外币流水；关闭后该账户不能再做多币种操作。
     const allowForeignCurrencySubmitted = body.allowForeignCurrency !== undefined;
     const requestedAllowForeignCurrency = !(
       body.allowForeignCurrency === false ||
       String(body.allowForeignCurrency ?? "").trim().toLowerCase() === "false"
     );
-    let creditHierarchyRootId = existing.parentId ?? existing.id;
-    if (nextKind === "bank_credit" && allowForeignCurrencySubmitted) {
+    const nextSupportsMultiCurrency = supportsMultiCurrencyHierarchy(nextKind);
+    let hierarchyRootId = existing.parentId ?? existing.id;
+    if (nextSupportsMultiCurrency && allowForeignCurrencySubmitted) {
       if (!requestedAllowForeignCurrency) {
         const rootRow = existing.parentId
           ? await prisma.account.findUnique({
@@ -1264,14 +1230,14 @@ export async function PUT(req: NextRequest) {
         if (!rootRow) {
           return NextResponse.json({ ok: false, code: "ACCOUNT_NOT_FOUND", error: "Parent account not found" }, { status: 404 });
         }
-        creditHierarchyRootId = rootRow.id;
+        hierarchyRootId = rootRow.id;
         const children = await prisma.account.findMany({
           where: { householdId: existing.householdId, parentId: rootRow.id },
           select: { id: true, currency: true, createdAt: true },
           orderBy: [{ createdAt: "asc" }, { id: "asc" }],
         });
         const hierarchyIds = [rootRow.id, ...children.map((child) => child.id)];
-        // 卡片的默认币种 = 最早创建的账户（懒升级时原卡原地降级为默认币种子户）。
+        // 账户的默认币种 = 最早创建的账户（懒升级时原账户原地降级为默认币种子户）。
         const defaultCurrency = normalizeCurrency(
           rootRow.isAggregate ? children[0]?.currency ?? rootRow.currency : rootRow.currency,
         );
@@ -1289,25 +1255,27 @@ export async function PUT(req: NextRequest) {
             {
               ok: false,
               code: "ACCOUNT_FOREIGN_CURRENCY_IN_USE",
-              error: "This credit card already has foreign-currency sub-accounts or transactions; handle them before disabling multi-currency",
+              error: "This account already has foreign-currency sub-accounts or transactions; handle them before disabling multi-currency",
             },
             { status: 409 },
           );
         }
       }
       data.allowForeignCurrency = requestedAllowForeignCurrency;
-    } else if (nextKind !== "bank_credit") {
-      data.allowForeignCurrency = true;
+    } else if (!nextSupportsMultiCurrency) {
+      data.allowForeignCurrency = false;
+    } else if (kindChanging) {
+      data.allowForeignCurrency = defaultAllowForeignCurrency(nextKind);
     }
 
     const updated = await prisma.$transaction(async (tx) => {
       const next = await tx.account.update({ where: { id }, data });
-      // 多币种信用卡开关是卡片级属性：父卡与所有币种子户一起改，避免子户仍停在旧值。
-      if (nextKind === "bank_credit" && allowForeignCurrencySubmitted) {
+      // 多币种开关是账户级属性：父账户与所有币种子户一起改，避免子户仍停在旧值。
+      if (nextSupportsMultiCurrency && allowForeignCurrencySubmitted) {
         await tx.account.updateMany({
           where: {
             householdId: existing.householdId,
-            OR: [{ id: creditHierarchyRootId }, { parentId: creditHierarchyRootId }],
+            OR: [{ id: hierarchyRootId }, { parentId: hierarchyRootId }],
           },
           data: { allowForeignCurrency: requestedAllowForeignCurrency },
         });
@@ -1760,7 +1728,7 @@ export async function GET(req: Request) {
       cardRole: account.cardRole,
       cardHolderName: account.cardHolderName,
       primaryCardId: account.primaryCardId,
-      allowForeignCurrency: account.allowForeignCurrency !== false,
+      allowForeignCurrency: supportsMultiCurrencyHierarchy(account.kind) && account.allowForeignCurrency !== false,
       currency: account.currency,
       groupName: account.kind === AccountKind.loan || account.kind === AccountKind.settlement ? "" : account.AccountGroup?.name ?? "",
       institutionName: account.Institution?.name ?? "",

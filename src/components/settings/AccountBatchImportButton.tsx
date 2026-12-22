@@ -13,7 +13,6 @@ import { FIXED_ASSET_TYPES } from "@/lib/fixed-asset";
 import { TRADING_CALENDARS } from "@/lib/fund/trading-calendar";
 import { LOAN_TYPES } from "@/lib/loan-type";
 import { allowedInstitutionTypesForAccount } from "@/lib/account-institution-rules";
-import { supportsManualMultiCurrencyHierarchy } from "@/lib/account-kind-utils";
 import { COUNTERPARTY_TYPE_OPTIONS, institutionTypeLabel, institutionTypeOptions } from "@/lib/account-kinds";
 import { useI18n } from "@/lib/i18n";
 import { TAG_COLORS, TAG_COLOR_NAME_KEYS } from "@/lib/tag-colors";
@@ -56,8 +55,6 @@ type AccountBatchImportField =
   | "counterparty"
   | "owner"
   | "currency"
-  | "parent"
-  | "level"
   | "numberMasked"
   | "billingDay"
   | "repaymentDay"
@@ -123,11 +120,6 @@ type ImportAccountRow = {
   ownerName: string;
   ownerId: string;
   currency: string;
-  /** 账户级别：父账户自身不记账、余额由子户折算汇总，可以没有子户。 */
-  accountLevel: "normal" | "aggregate";
-  /** 多币种子户：父账户名称（只允许填已存在的多币种父账户）。 */
-  parentName: string;
-  parentAccountId: string;
   numberMasked: string;
   billingDay: string;
   repaymentDay: string;
@@ -242,8 +234,6 @@ const HEADER_ALIASES: Record<AccountBatchImportField, string[]> = {
   counterparty: ["counterparty", "counterpartyName"],
   owner: ["owner", "ownerName", "groupId", "group"],
   currency: ["currency"],
-  parent: ["parent", "parentAccount", "parentAccountName", "parentName", "aggregateParent"],
-  level: ["level", "accountLevel", "hierarchy", "accountHierarchy", "isAggregate"],
   numberMasked: ["numberMasked", "last4", "cardLast4"],
   billingDay: ["billingDay", "statementDay"],
   repaymentDay: ["repaymentDay", "dueDay"],
@@ -283,8 +273,6 @@ export const HEADER_LABELS: Record<AccountBatchImportField, (t: (key: string) =>
   counterparty: (t) => t("txForm.counterparty"),
   owner: (t) => t("settings.accounts.owner"),
   currency: (t) => t("settings.accounts.currency"),
-  parent: (t) => t("settings.accounts.parentAccount"),
-  level: (t) => t("settings.accounts.import.accountLevel"),
   numberMasked: (t) => t("settings.accounts.lastFourLabel"),
   billingDay: (t) => t("settings.accounts.billingDayLabel"),
   repaymentDay: (t) => t("settings.accounts.repaymentDayLabel"),
@@ -352,7 +340,7 @@ export const SHEETS: ImportSheetDefinition[] = [
     target: "account",
     // 资金账户 + 信用卡合表：信用卡行靠 kind=bank_credit 启用账单相关列。
     fields: [
-      "name", "kind", "institution", "owner", "currency", "parent", "level", "numberMasked",
+      "name", "kind", "institution", "owner", "currency", "numberMasked",
       "billingDay", "repaymentDay", "repaymentOffsetDays", "billingDayTxPeriod",
       "creditLimit", "creditBillMode", "initialBalance", "initialBalanceDate", "note", "sample",
     ],
@@ -877,20 +865,6 @@ function parseSheetRows(
     const initialBalanceDate = parseImportDate(valueAt("initialBalanceDate"));
     if (initialBalanceRaw && !initialBalanceDate) errors.push(t("settings.accounts.import.balanceDateInvalid"));
 
-    // 账户级别：只有资金账户（含信用卡）允许；父账户自身不记账，不能带期初余额、不能再有上级。
-    const rawAccountLevel = valueAt("level");
-    const parsedAccountLevel = definition.target === "account"
-      ? parseAccountLevel(rawAccountLevel, t)
-      : "";
-    const accountLevel: "normal" | "aggregate" = parsedAccountLevel === "aggregate" ? "aggregate" : "normal";
-    if (definition.target === "account" && rawAccountLevel && !parsedAccountLevel) {
-      errors.push(t("settings.accounts.import.invalidEnum"));
-    }
-    if (accountLevel === "aggregate") {
-      if (valueAt("parent")) errors.push(t("settings.accounts.import.aggregateNoParent"));
-      if (initialBalanceRaw) errors.push(t("settings.accounts.import.aggregateNoInitialBalance"));
-    }
-
     return [{
       key: `${definition.type}:${sheetName}:${sourceRow}`,
       sheetType: definition.type,
@@ -921,9 +895,6 @@ function parseSheetRows(
       ownerName: valueAt("owner"),
       ownerId: "",
       currency: definition.target === "account" ? normalizeCurrency(valueAt("currency") || baseCurrency) : "",
-      accountLevel,
-      parentName: definition.target === "account" ? valueAt("parent") : "",
-      parentAccountId: "",
       numberMasked: valueAt("numberMasked"),
       billingDay: parsedBillingDay ? String(parsedBillingDay) : "",
       repaymentDay: repaymentDayRaw ? String(Number(parseImportNumber(repaymentDayRaw))) : "",
@@ -993,7 +964,6 @@ function buildCategoryImportRow(params: {
     target: "category",
     name: params.name,
     color: "",
-    accountLevel: "normal",
     kind: "",
     institutionType: "",
     counterpartyType: "",
@@ -1016,8 +986,6 @@ function buildCategoryImportRow(params: {
     ownerName: "",
     ownerId: "",
     currency: "",
-    parentName: "",
-    parentAccountId: "",
     numberMasked: "",
     billingDay: "",
     repaymentDay: "",
@@ -1210,7 +1178,6 @@ function validateReferences(
     let counterpartyId = "";
     let ownerId = "";
     let parentCategoryId = "";
-    let parentAccountId = "";
 
     // 往来对象的「来源机构」必须命中机构表（或本批次同一张表的机构行），否则落库时挂不上。
     if (row.target === "counterparty" && row.sourceInstitutionName) {
@@ -1311,49 +1278,7 @@ function validateReferences(
         }
       }
 
-      // 多币种子户（2026-10-20）：父账户必须是「系统里已经存在」的多币种父账户，
-      // 不接受本批次新建账户当父级（顺序无关、避免歧义），并要求类型一致、同币种唯一。
-      // 只有资金账户（含信用卡）允许父子层级（2026-10-20 用户裁定）。
-      if (row.accountLevel === "aggregate" && !supportsManualMultiCurrencyHierarchy(row.kind)) {
-        errors.push(options.t("settings.accounts.import.accountLevelKindNotAllowed"));
-      }
-      if (row.parentName) {
-        const normalizedParentName = row.parentName.trim().toLowerCase();
-        const matchedParents = options.accounts.filter((item) => item.name.trim().toLowerCase() === normalizedParentName);
-        const parent = matchedParents[0];
-        if (matchedParents.length > 1) {
-          errors.push(options.t("settings.accounts.import.parentAccountAmbiguous"));
-        } else if (!parent) {
-          errors.push(options.t("settings.accounts.import.parentAccountNotFound", { name: row.parentName.trim() }));
-        } else if (parent.name.trim() === row.name.trim()) {
-          errors.push(options.t("settings.accounts.import.parentAccountSelf"));
-        } else if (!supportsManualMultiCurrencyHierarchy(row.kind)) {
-          errors.push(options.t("settings.accounts.import.parentAccountKindNotAllowed"));
-        } else if (!parent.isAggregate || parent.parentId) {
-          errors.push(options.t("settings.accounts.import.parentAccountNotAggregate"));
-        } else if (!supportsManualMultiCurrencyHierarchy(parent.kind)) {
-          // 历史遗留的非资金父账户不再接受新子户。
-          errors.push(options.t("settings.accounts.import.parentAccountKindNotAllowed"));
-        } else if (row.kind && parent.kind !== (row.kind === "fixed_asset" ? "investment" : row.kind)) {
-          errors.push(options.t("settings.accounts.import.parentAccountKindMismatch"));
-        } else {
-          const targetCurrency = normalizeCurrency(row.currency || options.baseCurrency);
-          const existingSibling = options.accounts.some((item) => (
-            item.parentId === parent.id && normalizeCurrency(item.currency || options.baseCurrency) === targetCurrency
-          ));
-          const pendingSibling = rows.some((other) => (
-            other.key !== row.key &&
-            other.target === "account" &&
-            other.parentName.trim().toLowerCase() === normalizedParentName &&
-            normalizeCurrency(other.currency || options.baseCurrency) === targetCurrency
-          ));
-          if (existingSibling || pendingSibling) {
-            errors.push(options.t("settings.accounts.import.parentAccountCurrencyConflict", { currency: targetCurrency }));
-          } else {
-            parentAccountId = parent.id;
-          }
-        }
-      }
+      // 多币种子账户由首次非本币记账/转入时自动创建，导入不再支持手动指定父账户。
     }
 
     if (row.target === "category" && row.parentCategoryName) {
@@ -1373,31 +1298,13 @@ function validateReferences(
       counterpartyId,
       ownerId,
       parentCategoryId,
-      parentAccountId,
       errors,
       selected: errors.length === 0,
     };
   });
 }
 
-const ACCOUNT_LEVEL_OPTIONS: AccountImportOption[] = [
-  { value: "normal", labelKey: "settings.accounts.import.accountLevelNormal" },
-  { value: "aggregate", labelKey: "settings.accounts.import.accountLevelAggregate" },
-];
-
-// 账户级别只有「子账户 / 父账户」两种；同时兼容旧模板写过的「普通账户」以及英文/日文关键字。
-function parseAccountLevel(value: string, t: (key: string) => string) {
-  const raw = normalizeImportHeader(value);
-  if (!raw) return "";
-  const parsed = parseImportEnum(value, ACCOUNT_LEVEL_OPTIONS, t);
-  if (parsed) return parsed;
-  if (/父|親|parent|aggregate/.test(raw)) return "aggregate";
-  if (/子|sub|child|normal|普通|通常/.test(raw)) return "normal";
-  return "";
-}
-
 const FIELD_SELECT_OPTIONS: Partial<Record<AccountBatchImportField, AccountImportOption[]>> = {
-  level: ACCOUNT_LEVEL_OPTIONS,
   color: TAG_COLOR_OPTIONS,
   kind: FUNDING_ACCOUNT_KIND_OPTIONS,
   institutionType: INSTITUTION_TYPE_OPTIONS,
@@ -1420,7 +1327,7 @@ const EDITABLE_CATEGORY_FIELDS = new Set<AccountBatchImportField>(["name", "cate
 const EDITABLE_TAG_FIELDS = new Set<AccountBatchImportField>(["name", "color"]);
 
 const EDITABLE_ACCOUNT_FIELDS_BY_SHEET: Partial<Record<ImportSheetType, AccountBatchImportField[]>> = {
-  funding: ["name", "kind", "institution", "owner", "currency", "parent", "numberMasked", "billingDay", "repaymentDay", "repaymentOffsetDays", "billingDayTxPeriod", "creditLimit", "creditBillMode", "initialBalance", "initialBalanceDate", "level", "note"],
+  funding: ["name", "kind", "institution", "owner", "currency", "numberMasked", "billingDay", "repaymentDay", "repaymentOffsetDays", "billingDayTxPeriod", "creditLimit", "creditBillMode", "initialBalance", "initialBalanceDate", "note"],
   investment: ["name", "investProductType", "fixedAssetType", "institution", "owner", "currency", "fundUnitsDecimals", "costBasisMethod", "tradingCalendar", "defaultConfirmDays", "defaultArrivalDays", "note"],
   liability: ["name", "kind", "institution", "counterparty", "loanCategory", "loanType", "isConsumerLoan", "liabilityDirection", "owner", "currency", "initialBalance", "initialBalanceDate", "note"],
 };
@@ -1438,8 +1345,6 @@ const FIELD_COLUMN_MIN_WIDTH: Partial<Record<AccountBatchImportField, number>> =
   fixedAssetType: 120,
   creditBillMode: 110,
   currency: 70,
-  parent: 130,
-  level: 110,
   numberMasked: 80,
   billingDay: 80,
   repaymentDay: 80,
@@ -1510,8 +1415,6 @@ function rowFieldValue(row: ImportAccountRow, field: AccountBatchImportField): s
     case "initialBalance": return row.initialBalance;
     case "initialBalanceDate": return row.initialBalanceDate;
     case "currency": return row.currency;
-    case "level": return row.accountLevel === "aggregate" ? "aggregate" : "normal";
-    case "parent": return row.parentName;
     case "color": return row.color;
     default: return "";
   }
@@ -1527,10 +1430,6 @@ function billingDayDisplayValue(day: string, t: Translate): string {
 
 function rowFieldDisplay(row: ImportAccountRow, field: AccountBatchImportField, t: Translate): string {
   switch (field) {
-    case "level":
-      return row.accountLevel === "aggregate"
-        ? t("settings.accounts.import.accountLevelAggregate")
-        : t("settings.accounts.import.accountLevelNormal");
     case "billingDay": return row.billingDay ? billingDayDisplayValue(row.billingDay, t) : "";
     case "color": {
       const colorLabelKey = TAG_COLOR_NAME_KEYS[row.color as keyof typeof TAG_COLOR_NAME_KEYS];
@@ -1576,8 +1475,6 @@ function applyRowEdit(row: ImportAccountRow, field: AccountBatchImportField, raw
     case "counterparty": next.counterpartyName = trimmed; next.counterpartyId = ""; break;
     case "owner": next.ownerName = trimmed; next.ownerId = ""; break;
     case "currency": next.currency = trimmed ? normalizeCurrency(trimmed) : ""; break;
-    case "level": next.accountLevel = trimmed === "aggregate" ? "aggregate" : "normal"; break;
-    case "parent": next.parentName = trimmed; next.parentAccountId = ""; break;
     case "numberMasked": next.numberMasked = trimmed; break;
     case "note": next.note = trimmed; break;
     case "parentCategory": next.parentCategoryName = trimmed; next.parentCategoryId = ""; break;
@@ -1744,7 +1641,6 @@ const CLEARABLE_BATCH_FIELDS = new Set<AccountBatchImportField>([
   "tradingCalendar",
   "initialBalance",
   "initialBalanceDate",
-  "level",
   "parentCategory",
   "note",
 ]);
@@ -2753,9 +2649,6 @@ export function AccountBatchImportButton({
         ["kind", optionList(FUNDING_ACCOUNT_KIND_OPTIONS, t), t("settings.accounts.import.guideFundingSheet")],
         ["institution", t("settings.accounts.import.guideInstitutionNameValue"), t("settings.accounts.import.guideFundingInstitution")],
         ...accountGuideRows.filter(([field]) => field !== "sample"),
-        // 只有资金账户（含信用卡）有父子层级：父账户 / 账户级别两列只出现在本表。
-        ["parent", t("settings.accounts.import.guideOptionalValue"), t("settings.accounts.import.guideParentAccount")],
-        ["level", t("settings.accounts.import.accountLevelValue"), `${t("settings.accounts.import.accountLevelGuide")} ${t("settings.accounts.import.accountLevelSampleNote")}`],
         ["billingDay", t("entityForm.billingDayPlaceholder"), t("settings.accounts.import.guideCreditFields")],
         ["repaymentDay", "1-31", t("settings.accounts.import.guideRepaymentDay")],
         ["repaymentOffsetDays", "0-31", t("settings.accounts.import.guideRepaymentOffsetDays")],
@@ -2884,17 +2777,6 @@ export function AccountBatchImportButton({
         repaymentDay: "25",
         creditLimit: "50000",
         creditBillMode: t("entityForm.creditBillMode.separate"),
-      },
-      // 多币种示例（2026-10-20）：父账户行币种留空（服务端锁本位币）、账户级别=父账户；
-      // 子账户行填上级账户名 + 子户币种。父账户必须先存在，所以两行要分两次导入。
-      { name: t("settings.accounts.importSampleMultiCurrencyParent"), kind: t("account.kind.cash"), owner, level: t("settings.accounts.import.accountLevelAggregate") },
-      {
-        name: t("settings.accounts.importSampleMultiCurrencyChild"),
-        kind: t("account.kind.cash"),
-        owner,
-        currency: "JPY",
-        parent: t("settings.accounts.importSampleMultiCurrencyParent"),
-        level: t("settings.accounts.import.accountLevelNormal"),
       },
     ], guideRowsForSheet("funding"), t);
     // 贷款与往来款同表：贷款靠「贷款类别 + 机构」，往来款靠「往来对象 + 方向」。
@@ -3081,22 +2963,8 @@ export function AccountBatchImportButton({
                 continue;
               }
             }
-            if (row.parentName && !row.parentAccountId) {
-              errors.push({
-                key: row.key,
-                sheet: row.sheet,
-                sourceRow: row.sourceRow,
-                name: row.name,
-                message: t("settings.accounts.import.parentAccountNotFound", { name: row.parentName }),
-              });
-              continue;
-            }
-            // 父账户是统计单元：不提交上级、币种（服务端锁本位币）、卡号/账单/额度/期初余额。
-            const aggregateRow = row.accountLevel === "aggregate";
             body = {
               name: row.name,
-              isAggregate: aggregateRow || undefined,
-              parentId: aggregateRow ? undefined : (row.parentAccountId || undefined),
               loanCategoryId: loanCategoryId || undefined,
               kind: row.kind === "fixed_asset" ? "investment" : row.kind,
               investProductType: row.kind === "fixed_asset" ? "property" : row.investProductType,
@@ -3107,22 +2975,22 @@ export function AccountBatchImportButton({
               institutionId,
               counterpartyId,
               groupId: ownerId,
-              currency: aggregateRow ? undefined : row.currency,
-              numberMasked: aggregateRow ? undefined : row.numberMasked,
-              billingDay: aggregateRow ? undefined : row.billingDay,
-              repaymentDay: aggregateRow ? undefined : row.repaymentDay,
+              currency: row.currency,
+              numberMasked: row.numberMasked,
+              billingDay: row.billingDay,
+              repaymentDay: row.repaymentDay,
               // 还款日优先：填了还款日就不提交偏移天数，否则服务端会按「账单日 + N 天」覆盖还款日。
-              repaymentOffsetDays: aggregateRow || row.repaymentDay ? undefined : row.repaymentOffsetDays || undefined,
-              billingDayTxPeriod: aggregateRow ? undefined : row.billingDayTxPeriod || undefined,
-              creditLimit: aggregateRow ? undefined : row.creditLimit,
-              creditBillMode: aggregateRow ? undefined : row.creditBillMode,
+              repaymentOffsetDays: row.repaymentDay ? undefined : row.repaymentOffsetDays || undefined,
+              billingDayTxPeriod: row.billingDayTxPeriod || undefined,
+              creditLimit: row.creditLimit,
+              creditBillMode: row.creditBillMode,
               fundUnitsDecimals: row.fundUnitsDecimals,
               costBasisMethod: row.costBasisMethod,
               tradingCalendar: row.tradingCalendar,
               defaultConfirmDays: row.defaultConfirmDays || undefined,
               defaultArrivalDays: row.defaultArrivalDays || undefined,
-              initialBalance: aggregateRow ? undefined : row.initialBalance,
-              initialBalanceDate: aggregateRow ? undefined : row.initialBalanceDate,
+              initialBalance: row.initialBalance,
+              initialBalanceDate: row.initialBalanceDate,
               note: row.note,
             };
           }

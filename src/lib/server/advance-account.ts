@@ -193,6 +193,7 @@ export async function resolveOrCreateAdvanceAccount(tx: Db, input: ResolveAdvanc
       institutionId: institution?.id ?? null,
       householdId: input.householdId,
       isActive: true,
+      allowForeignCurrency: false,
     },
     select: { id: true, name: true, isActive: true, kind: true },
   });

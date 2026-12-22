@@ -92,6 +92,7 @@ export async function getOrCreateInsuranceAccount(
       isActive: true,
       currency: "CNY",
       institutionId: institution.id,
+      allowForeignCurrency: false,
     },
     include: {
       AccountGroup: { select: { id: true, name: true } },

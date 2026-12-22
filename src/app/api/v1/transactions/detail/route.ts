@@ -68,7 +68,7 @@ import { fundArrivalDate as computeFundArrivalDate, resolveFundDates } from "@/l
 import { getFundFeeRateByDate } from "@/lib/fund/feeRate";
 import { toNumber, startOfDayUtc, formatDateUtc, parseDateTimeInputToUtc, preserveTimeOfDayUtc, resolvePostedAtUtc } from "@/lib/date-utils";
 import { logger } from "@/lib/logger";
-import { isAdvanceFundingAccount, isDepositAccount, isIncomeExpensePostingAllowed, isInsuranceAccount, isPureInvestmentAccount } from "@/lib/account-kind-utils";
+import { isAdvanceFundingAccount, isDepositAccount, isIncomeExpensePostingAllowed, isInsuranceAccount, isPureInvestmentAccount, supportsMultiCurrencyHierarchy } from "@/lib/account-kind-utils";
 import { ALL_CASH_DETAIL_SCOPE_ID, cashLedgerAccountIdsOf, isAllCashDetailScope } from "@/lib/all-cash-entries";
 import { getOrCreateInsuranceAccount } from "@/lib/insurance/autoAccount";
 import {
@@ -100,7 +100,7 @@ import { revalidateAfterInvestChange, revalidateAfterTxChange } from "@/lib/serv
 import { touchAccountUsage } from "@/lib/server/account-usage";
 import { executeNonFundScheduledTaskPlan } from "@/lib/server/scheduled-task-executor";
 import { attachEntryTags, replaceEntryTags } from "@/lib/server/entry-tags";
-import { resolveTransferArrivalAccount } from "@/lib/server/account-hierarchy";
+import { resolveMultiCurrencyPostingAccount, resolveTransferArrivalAccount } from "@/lib/server/account-hierarchy";
 import { softDeleteEntriesByIds } from "@/lib/server/entry-delete";
 import { calculateConfirmedBuyUnits } from "@/lib/fund/refund-link";
 import {
@@ -2968,21 +2968,29 @@ export async function POST(req: Request) {
       }
 
       await prisma.$transaction(async (tx) => {
-        const [fromAcc, initialToAcc] = await Promise.all([
+        const [initialFromAcc, initialToAcc] = await Promise.all([
           tx.account.findUnique({ where: { id: fromAccountId }, include: { Institution: true } }),
           tx.account.findUnique({ where: { id: toAccountId }, include: { Institution: true } }),
         ]);
-        if (!fromAcc || !initialToAcc) throw new Error("账户不存在");
-        // 入账币种：转入多币种信用卡时按选定币种解析/建立子户；跨币种时入账金额落 fundArrivalAmount。
+        if (!initialFromAcc || !initialToAcc) throw new Error("账户不存在");
+        // 入账币种：多币种资金账户按选定币种解析/建立子户；非信用卡多币种之间转账
+        // 转出账户也按交易币种落到对应子户，两边同币种直接划转（不记入账金额）。
         const arrival = await resolveTransferArrivalAccount({
           householdId,
+          fromAccountId,
           toAccountId,
-          fromCurrency: fromAcc.currency,
+          fromCurrency: initialFromAcc.currency,
+          fromAccountKind: initialFromAcc.kind,
+          fromAllowForeignCurrency: initialFromAcc.allowForeignCurrency,
           paidAmountAbs: amountAbs,
           arrivalCurrency: body.arrivalCurrency == null ? null : String(body.arrivalCurrency),
           fundArrivalAmount: parseMoney(body.fundArrivalAmount),
         });
         if (!arrival.ok) throw transferArrivalError(arrival);
+        const fromAcc = arrival.fromAccountId === initialFromAcc.id
+          ? initialFromAcc
+          : await tx.account.findUnique({ where: { id: arrival.fromAccountId }, include: { Institution: true } });
+        if (!fromAcc) throw new Error("账户不存在");
         const toAcc = arrival.toAccountId === initialToAcc.id
           ? initialToAcc
           : await tx.account.findUnique({ where: { id: arrival.toAccountId }, include: { Institution: true } });
@@ -2992,7 +3000,7 @@ export async function POST(req: Request) {
           toAcc,
           entryKind,
           existing: requestedSource || note ? { source: requestedSource, note } : null,
-          allowCrossCurrencyToCreditCard: true,
+          allowCrossCurrencyToMultiCurrency: true,
         });
         if (!transferValidation.ok) {
           throw new DetailValidationError("TRANSFER_ACCOUNTS_NOT_ALLOWED", transferValidation.error);
@@ -3124,6 +3132,7 @@ export async function POST(req: Request) {
       const categoryId = String(body.categoryId ?? "").trim();
       const categoryName = String(body.categoryName ?? "").trim();
       const depositLotId = String(body.depositSourceEntryId ?? "").trim();
+      const requestedIncomeCurrency = String(body.currency ?? "").trim().toUpperCase() || null;
       if (depositLotId && (!accountId || !(await depositLotBelongsToAccount({ householdId, accountId, lotId: depositLotId })))) {
         return NextResponse.json(
           { ok: false, code: "DEPOSIT_LOT_NOT_FOUND", error: "Deposit lot does not belong to the selected account" },
@@ -3131,13 +3140,32 @@ export async function POST(req: Request) {
         );
       }
       const postingAccount = accountId
-        ? await prisma.account.findFirst({ where: { id: accountId, householdId }, select: { kind: true, investProductType: true } })
+        ? await prisma.account.findFirst({ where: { id: accountId, householdId }, select: { kind: true, investProductType: true, currency: true } })
         : null;
       if (postingAccount && isDepositAccount(postingAccount) && !depositLotId) {
         return NextResponse.json(
           { ok: false, code: "DEPOSIT_LOT_REQUIRED", error: "Deposit account income must be linked to a deposit lot" },
           { status: 400 },
         );
+      }
+      // 多币种资金账户：外币收入自动懒升级并落到对应币种子户；改为本币后直接拒绝。
+      let resolvedIncomeAccountId = accountId;
+      if (postingAccount) {
+        const preIncomeLot = depositLotId
+          ? await prisma.txRecord.findUnique({ where: { id: depositLotId }, select: { currency: true } })
+          : null;
+        const desiredIncomeCurrency = preIncomeLot?.currency
+          ? normalizeCurrency(preIncomeLot.currency)
+          : (requestedIncomeCurrency ?? normalizeCurrency(postingAccount.currency ?? "CNY"));
+        const resolvedIncome = await resolveMultiCurrencyPostingAccount({
+          householdId,
+          accountId,
+          currency: desiredIncomeCurrency,
+        });
+        if (!resolvedIncome.ok) {
+          throw new DetailValidationError(resolvedIncome.code, resolvedIncome.error);
+        }
+        resolvedIncomeAccountId = resolvedIncome.account.id;
       }
       const counterpartyInstitution = counterpartyInstitutionId
         ? await prisma.institution.findFirst({
@@ -3150,19 +3178,24 @@ export async function POST(req: Request) {
 
       await prisma.$transaction(async (tx) => {
         const [acc, cat, incomeLot] = await Promise.all([
-          accountId ? tx.account.findUnique({ where: { id: accountId }, include: { Institution: true } }) : Promise.resolve(null),
+          resolvedIncomeAccountId
+            ? tx.account.findUnique({ where: { id: resolvedIncomeAccountId }, include: { Institution: true } })
+            : Promise.resolve(null),
           resolveCategorySnapshot(tx, householdId, { categoryId, categoryName, type: "income" }),
           depositLotId
             ? tx.txRecord.findUnique({ where: { id: depositLotId }, select: { currency: true } })
             : Promise.resolve(null),
         ]);
 
-        // Income currency follows the posting account; deposit interest inherits the
-        // certificate currency. Without this the row stored a null currency and the detail
-        // table showed every income as CNY (user report 2026-10-18).
+        // Income currency: deposit interest inherits the certificate currency; otherwise
+        // the explicitly selected transaction currency wins, falling back to the posting
+        // account. Without this the row stored a null currency and the detail table showed
+        // every income as CNY (user report 2026-10-18).
         const incomeCurrency = incomeLot?.currency
           ? normalizeCurrency(incomeLot.currency)
-          : acc ? normalizeCurrency(acc.currency) : undefined;
+          : (acc && supportsMultiCurrencyHierarchy(acc.kind) && requestedIncomeCurrency
+              ? requestedIncomeCurrency
+              : (acc ? normalizeCurrency(acc.currency) : undefined));
 
         const statementMonth = plainEntryStatementMonth(acc, type, date, postedAt);
         if (acc && !isIncomeExpensePostingAllowed(acc, cat?.name ?? null, "income")) {
@@ -4245,6 +4278,9 @@ export async function PUT(req: Request) {
 
     let oldAccountId: string | undefined;
     let oldToAccountId: string | undefined;
+    // 多币种转账按交易币种解析后的转出/转入账户 id（可能落到子户，缓存失效要用解析后的）。
+    let resolvedTransferFromAccountId: string | undefined;
+    let resolvedTransferToAccountId: string | undefined;
     let investmentAccId: string | undefined;
     let advanceAccountId: string | undefined;
     let oldDepositSourceEntryId: string | null = null;
@@ -4283,6 +4319,35 @@ export async function PUT(req: Request) {
       return NextResponse.json({ ok: true, data });
     }
 
+    // 多币种资金账户：收入编辑按所选交易币种解析/懒升级到对应币种子户；关闭多币种拒绝非默认币种。
+    let resolvedIncomeAccountId: string | null = null;
+    const requestedIncomeCurrency = String(body.currency ?? "").trim().toUpperCase() || null;
+    if (type === "income") {
+      const rawIncomeAccountId = String(body.accountId ?? "").trim();
+      const preIncomeAcc = rawIncomeAccountId
+        ? await prisma.account.findFirst({ where: { id: rawIncomeAccountId, householdId }, select: { kind: true, currency: true } })
+        : null;
+      if (preIncomeAcc) {
+        const bodyHasIncomeDepositLot = Object.prototype.hasOwnProperty.call(body, "depositSourceEntryId");
+        const bodyIncomeDepositLotId = String(body.depositSourceEntryId ?? "").trim();
+        const preIncomeLot = bodyHasIncomeDepositLot && bodyIncomeDepositLotId
+          ? await prisma.txRecord.findUnique({ where: { id: bodyIncomeDepositLotId }, select: { currency: true } })
+          : null;
+        const desiredIncomeCurrency = preIncomeLot?.currency
+          ? normalizeCurrency(preIncomeLot.currency)
+          : (requestedIncomeCurrency ?? normalizeCurrency(preIncomeAcc.currency));
+        const resolvedIncome = await resolveMultiCurrencyPostingAccount({
+          householdId,
+          accountId: rawIncomeAccountId,
+          currency: desiredIncomeCurrency,
+        });
+        if (!resolvedIncome.ok) {
+          throw new DetailValidationError(resolvedIncome.code, resolvedIncome.error);
+        }
+        resolvedIncomeAccountId = resolvedIncome.account.id;
+      }
+    }
+
     await prisma.$transaction(async (tx) => {
       const entry = await tx.txRecord.findUnique({ where: { id: entryId } });
       if (!entry) throw new Error("记录不存在");
@@ -4303,30 +4368,39 @@ export async function PUT(req: Request) {
         if (!fromAccountId || !toAccountId) throw new Error("转账需要选择转出/转入账户");
         if (fromAccountId === toAccountId) throw new Error("转出/转入账户不能相同");
 
-        const [fromAcc, initialToAcc] = await Promise.all([
+        const [initialFromAcc, initialToAcc] = await Promise.all([
           tx.account.findUnique({ where: { id: fromAccountId } }),
           tx.account.findUnique({ where: { id: toAccountId } }),
         ]);
-        if (!fromAcc || !initialToAcc) throw new Error("账户不存在");
+        if (!initialFromAcc || !initialToAcc) throw new Error("账户不存在");
         const arrival = await resolveTransferArrivalAccount({
           householdId,
+          fromAccountId,
           toAccountId,
-          fromCurrency: fromAcc.currency,
+          fromCurrency: initialFromAcc.currency,
+          fromAccountKind: initialFromAcc.kind,
+          fromAllowForeignCurrency: initialFromAcc.allowForeignCurrency,
           paidAmountAbs: amountAbs,
           arrivalCurrency: body.arrivalCurrency == null ? null : String(body.arrivalCurrency),
           fundArrivalAmount: parseMoney(body.fundArrivalAmount),
         });
         if (!arrival.ok) throw transferArrivalError(arrival);
+        const fromAcc = arrival.fromAccountId === initialFromAcc.id
+          ? initialFromAcc
+          : await tx.account.findUnique({ where: { id: arrival.fromAccountId } });
+        if (!fromAcc) throw new Error("账户不存在");
         const toAcc = arrival.toAccountId === initialToAcc.id
           ? initialToAcc
           : await tx.account.findUnique({ where: { id: arrival.toAccountId } });
         if (!toAcc) throw new Error("账户不存在");
+        resolvedTransferFromAccountId = fromAcc.id;
+        resolvedTransferToAccountId = toAcc.id;
         const bodyHasDepositLot = Object.prototype.hasOwnProperty.call(body, "depositSourceEntryId");
         const bodyDepositLotId = String(body.depositSourceEntryId ?? "").trim();
         // Allow in-place edits when the account pair is unchanged. Scheduled
         // deposit/bond interest transfers only adjust amount, date, or note;
         // changing the pair still uses the regular strict validation.
-        const transferAccountsUnchanged = entry.accountId === fromAccountId && entry.toAccountId === toAcc.id;
+        const transferAccountsUnchanged = entry.accountId === fromAcc.id && entry.toAccountId === toAcc.id;
         if (transferAccountsUnchanged && bodyHasDepositLot && bodyDepositLotId) {
           const linkedLot = await tx.txRecord.findFirst({
             where: {
@@ -4348,7 +4422,7 @@ export async function PUT(req: Request) {
           entryKind,
           existing: entry,
           transferAccountsUnchanged,
-          allowCrossCurrencyToCreditCard: true,
+          allowCrossCurrencyToMultiCurrency: true,
         });
         if (!transferValidation.ok) {
           throw new DetailValidationError("TRANSFER_ACCOUNTS_NOT_ALLOWED", transferValidation.error);
@@ -5069,7 +5143,9 @@ return;
 
       if (type !== "expense" && type !== "income") throw new Error("类型不正确");
 
-      const accountId = String(body.accountId ?? "").trim();
+      const accountId = type === "income" && resolvedIncomeAccountId
+        ? resolvedIncomeAccountId
+        : String(body.accountId ?? "").trim();
       const categoryId = String(body.categoryId ?? "").trim();
       const categoryName = String(body.categoryName ?? "").trim();
       const bodyHasDepositLot = Object.prototype.hasOwnProperty.call(body, "depositSourceEntryId");
@@ -5142,17 +5218,22 @@ return;
 
       const statementMonth = plainEntryStatementMonth(acc, type, date, postedAt);
 
-      // Income currency follows the posting account; deposit interest inherits the
-      // certificate currency. Legacy income rows stored no currency, so back-fill it on
-      // edit and follow the new account when the account changes (user report 2026-10-18).
+      // Income currency: deposit interest follows the certificate currency; otherwise the
+      // selected transaction currency wins, falling back to the posting account. Legacy
+      // income rows stored no currency, so back-fill it on edit and follow the new account
+      // when the account changes (user report 2026-10-18).
       let incomeCurrency: string | undefined;
       if (type === "income") {
         const incomeLotId = bodyHasDepositLot ? bodyDepositLotId : (entry.depositSourceEntryId ?? "");
         const incomeLotCurrency = incomeLotId
           ? (await tx.txRecord.findUnique({ where: { id: incomeLotId }, select: { currency: true } }))?.currency ?? null
           : null;
-        if (!entry.currency || entry.accountId !== acc.id) {
-          incomeCurrency = normalizeCurrency(incomeLotCurrency ?? acc.currency);
+        if (incomeLotCurrency) {
+          incomeCurrency = normalizeCurrency(incomeLotCurrency);
+        } else if (requestedIncomeCurrency && supportsMultiCurrencyHierarchy(acc.kind)) {
+          incomeCurrency = requestedIncomeCurrency;
+        } else if (!entry.currency || entry.accountId !== acc.id) {
+          incomeCurrency = normalizeCurrency(acc.currency);
         }
       }
 
@@ -5256,6 +5337,8 @@ return;
       const toAccountId = String(body.toAccountId ?? "").trim();
       if (fromAccountId) accountsToRecalc.add(fromAccountId);
       if (toAccountId) accountsToRecalc.add(toAccountId);
+      if (resolvedTransferFromAccountId) accountsToRecalc.add(resolvedTransferFromAccountId);
+      if (resolvedTransferToAccountId) accountsToRecalc.add(resolvedTransferToAccountId);
     } else if (type === "investment") {
       if (investmentAccId) accountsToRecalc.add(investmentAccId);
       const cashId = String(body.cashAccountId ?? "").trim();

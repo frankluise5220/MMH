@@ -35,7 +35,7 @@ import { getHouseholdScope } from "@/lib/server/household-scope";
 import { attachEntryTags, replaceEntryTags } from "@/lib/server/entry-tags";
 import { upsertEntryBusinessCashFlowLink } from "@/lib/server/entry-business-link";
 import { revalidateAfterFundShellChange, revalidateAfterInvestChange, revalidateAfterTxChange } from "@/lib/server/revalidate";
-import { isAdvanceFundingAccount, isDepositAccount, isIncomeExpensePostingAccount, isIncomeExpensePostingAllowed, isLoanOrSettlementAccountKind, isPureInvestmentAccount, isSpecialCashTargetAccount } from "@/lib/account-kind-utils";
+import { isAdvanceFundingAccount, isDepositAccount, isIncomeExpensePostingAccount, isIncomeExpensePostingAllowed, isLoanOrSettlementAccountKind, isPureInvestmentAccount, isSpecialCashTargetAccount, supportsMultiCurrencyHierarchy } from "@/lib/account-kind-utils";
 import { inferTransferLiabilityMode, liabilitySourceForMode, ORDINARY_TRANSFER_SOURCE } from "@/lib/liability";
 import { normalizeFundUnitsDecimals, resolveQuantityDecimals, roundFundUnits } from "@/lib/fund/unit-precision";
 import { resolveOrCreateDepositAccount } from "@/lib/server/deposit-account";
@@ -62,7 +62,7 @@ import {
 } from "@/lib/investment-cash-note";
 import { linkExpenseToFixedAsset, syncLinkedFixedAssetTransactionFromCashEntry } from "@/lib/property/transactions";
 import { normalizeCurrency, resolveSameCurrencyTransfer } from "@/lib/currency";
-import { resolveCreditCardCurrencyAccount, resolveTransferArrivalAccount } from "@/lib/server/account-hierarchy";
+import { resolveMultiCurrencyPostingAccount, resolveTransferArrivalAccount } from "@/lib/server/account-hierarchy";
 import { resolveTransferEntryCurrency } from "@/lib/server/entry-mutation-rules";
 import { alignRepayRowsToExistingLegs } from "@/lib/repay-group-edit";
 import { resolveAdvanceTransfer } from "@/lib/advance-transfer";
@@ -675,23 +675,23 @@ async function createSplitWealthTransaction(
   return createdCashEntryId;
 }
 /**
- * 信用卡非本币消费/转入的懒升级入口：同币种原样返回，非本币自动升级并按币种落到子户。
- * 关闭「多币种信用卡」的卡片直接拒绝（前端与服务端都拦）。
+ * 多币种资金账户非本币消费/转入的懒升级入口：同币种原样返回，非本币自动升级并按币种落到子户。
+ * 已改为本币的账户直接拒绝非默认币种（前端与服务端都拦）。
  */
-async function resolveCreditCardPostingAccountOrThrow(params: {
+async function resolveMultiCurrencyPostingAccountOrThrow(params: {
   householdId: string;
   accountId: string;
   currency: string;
   t: (key: string) => string;
 }): Promise<{ id: string; name: string; currency: string }> {
-  const resolved = await resolveCreditCardCurrencyAccount({
+  const resolved = await resolveMultiCurrencyPostingAccount({
     householdId: params.householdId,
     accountId: params.accountId,
     currency: params.currency,
   });
   if (!resolved.ok) {
     if (resolved.code === "ACCOUNT_FOREIGN_CURRENCY_DISABLED") {
-      throw new Error(params.t("sidebar.action.creditCardForeignCurrencyDisabled"));
+      throw new Error(params.t("sidebar.action.multiCurrencyDisabled"));
     }
     if (resolved.code === "ACCOUNT_NOT_FOUND") {
       throw new Error(params.t("sidebar.action.accountNotFound"));
@@ -702,13 +702,16 @@ async function resolveCreditCardPostingAccountOrThrow(params: {
 }
 
 /**
- * 转账入账币种 / 入账金额的统一解析（多币种信用卡）：取/建币种子户，跨币种时给出
- * 入账金额（手填优先，缺省按汇率折算）；关闭多币种、非信用卡跨币种、缺汇率直接拒绝。
+ * 转账入账币种 / 入账金额的统一解析（多币种资金账户）：取/建币种子户，跨币种时给出
+ * 入账金额（手填优先，缺省按汇率折算）；关闭多币种、非多币种账户跨币种、缺汇率直接拒绝。
  */
 async function resolveTransferArrivalOrThrow(params: {
   householdId: string;
+  fromAccountId: string;
   toAccountId: string;
   fromCurrency: string | null | undefined;
+  fromAccountKind?: string | null;
+  fromAllowForeignCurrency?: boolean | null;
   paidAmountAbs: number;
   arrivalCurrency?: string | null;
   fundArrivalAmount?: number | null;
@@ -717,7 +720,7 @@ async function resolveTransferArrivalOrThrow(params: {
   const resolved = await resolveTransferArrivalAccount(params);
   if (!resolved.ok) {
     if (resolved.code === "ACCOUNT_FOREIGN_CURRENCY_DISABLED") {
-      throw new Error(params.t("sidebar.action.creditCardForeignCurrencyDisabled"));
+      throw new Error(params.t("sidebar.action.multiCurrencyDisabled"));
     }
     if (resolved.code === "ACCOUNT_NOT_FOUND") {
       throw new Error(params.t("sidebar.action.accountNotFound"));
@@ -727,6 +730,12 @@ async function resolveTransferArrivalOrThrow(params: {
     }
     if (resolved.code === "ACCOUNT_CROSS_CURRENCY_NOT_ALLOWED") {
       throw new Error(params.t("txForm.alert.transferCurrencyMismatch"));
+    }
+    if (resolved.code === "ACCOUNT_TRANSFER_CURRENCY_LOCKED") {
+      throw new Error(params.t("txForm.alert.transferCurrencyLocked"));
+    }
+    if (resolved.code === "ACCOUNT_TRANSFER_SAME_ACCOUNT") {
+      throw new Error(params.t("sidebar.action.transferAccountsSame"));
     }
     throw new Error(resolved.error);
   }
@@ -848,7 +857,7 @@ export async function createTransaction(formData: FormData) {
             select: { id: true, currency: true },
           });
           if (!funding) continue;
-          const resolvedTarget = await resolveCreditCardPostingAccountOrThrow({
+          const resolvedTarget = await resolveMultiCurrencyPostingAccountOrThrow({
             householdId,
             accountId: targetAccountId,
             currency: normalizeCurrency(funding.currency),
@@ -1012,34 +1021,39 @@ export async function createTransaction(formData: FormData) {
       if (formFromAccountId === formToAccountId) return { ok: false as const, error: t("sidebar.action.transferAccountsSame") };
       const fromAccountId = formFromAccountId;
       const toAccountId = formToAccountId;
-      // 多币种信用卡 / 入账币种：按用户选择的入账币种解析/建立币种子户（缺省 = 目标账户币种）；
-      // 跨币种转入仅限开启多币种的信用卡，入账金额落 fundArrivalAmount。
+      // 多币种资金账户 / 入账币种：按用户选择的入账币种解析/建立币种子户（缺省 = 目标账户币种）；
+      // 已开启多币种的资金账户允许跨币种转入，入账金额落 fundArrivalAmount。
       const arrivalCurrencyField = formData.get("arrivalCurrency");
       const arrivalCurrencyRaw = typeof arrivalCurrencyField === "string" ? arrivalCurrencyField.trim() : null;
       const arrivalAmountRaw = parseMoneyInput(formData.get("fundArrivalAmount"));
+      let resolvedTransferFromAccountId = fromAccountId;
       let resolvedTransferToAccountId = toAccountId;
       let transferFundArrivalAmount: number | null = null;
       const preTransferFrom = await prisma.account.findUnique({
         where: { id: fromAccountId },
-        select: { id: true, currency: true },
+        select: { id: true, currency: true, kind: true, allowForeignCurrency: true },
       });
       if (preTransferFrom) {
         const arrival = await resolveTransferArrivalOrThrow({
           householdId,
+          fromAccountId,
           toAccountId,
           fromCurrency: preTransferFrom.currency,
+          fromAccountKind: preTransferFrom.kind,
+          fromAllowForeignCurrency: preTransferFrom.allowForeignCurrency,
           paidAmountAbs: amountAbs,
           arrivalCurrency: arrivalCurrencyRaw,
           fundArrivalAmount: arrivalAmountRaw,
           t,
         });
+        resolvedTransferFromAccountId = arrival.fromAccountId;
         resolvedTransferToAccountId = arrival.toAccountId;
         transferFundArrivalAmount = arrival.fundArrivalAmount;
       }
 
       await prisma.$transaction(async (tx) => {
         const [fromAcc, toAcc] = await Promise.all([
-          tx.account.findUnique({ where: { id: fromAccountId }, include: { Institution: true } }),
+          tx.account.findUnique({ where: { id: resolvedTransferFromAccountId }, include: { Institution: true } }),
           tx.account.findUnique({ where: { id: resolvedTransferToAccountId }, include: { Institution: true } }),
         ]);
         if (!fromAcc || !toAcc) throw new Error(t("sidebar.action.accountNotFound"));
@@ -1161,13 +1175,13 @@ export async function createTransaction(formData: FormData) {
       const originalCurrencyInput = String(formData.get("originalCurrency") ?? "").trim().toUpperCase() || null;
       const originalAmountInputRaw = Number(formData.get("originalAmount"));
       const originalAmountInput = Number.isFinite(originalAmountInputRaw) && originalAmountInputRaw !== 0 ? originalAmountInputRaw : null;
-      // 多币种信用卡：外币消费自动懒升级并落到对应币种子户；关闭多币种则直接拒绝。
+      // 多币种资金账户：外币消费自动懒升级并落到对应币种子户；改为本币后直接拒绝。
       let resolvedExpenseAccountId = accountId;
       const preExpenseAcc = accountId
         ? await prisma.account.findUnique({ where: { id: accountId }, select: { id: true, kind: true, currency: true } })
         : null;
-      if (preExpenseAcc?.kind === AccountKind.bank_credit) {
-        const resolvedExpense = await resolveCreditCardPostingAccountOrThrow({
+      if (preExpenseAcc) {
+        const resolvedExpense = await resolveMultiCurrencyPostingAccountOrThrow({
           householdId,
           accountId,
           currency: recordCurrency ?? normalizeCurrency(preExpenseAcc.currency),
@@ -1371,26 +1385,51 @@ export async function createTransaction(formData: FormData) {
       const accountId = String(formData.get("accountId") ?? "").trim();
       const categoryId = String(formData.get("categoryId") ?? "").trim();
       const depositLotId = String(formData.get("depositSourceEntryId") ?? "").trim();
+      const recordCurrency = String(formData.get("currency") ?? "").trim().toUpperCase() || null;
       if (depositLotId && (!accountId || !(await depositLotBelongsToAccount({ householdId, accountId, lotId: depositLotId })))) {
         throw new Error("DEPOSIT_LOT_NOT_FOUND");
       }
 
+      // 多币种资金账户：外币收入自动懒升级并落到对应币种子户；改为本币后直接拒绝。
+      let resolvedIncomeAccountId = accountId;
+      const preIncomeAcc = accountId
+        ? await prisma.account.findUnique({ where: { id: accountId }, select: { id: true, kind: true, currency: true } })
+        : null;
+      const preIncomeLot = depositLotId
+        ? await prisma.txRecord.findUnique({ where: { id: depositLotId }, select: { currency: true } })
+        : null;
+      if (preIncomeAcc) {
+        const desiredIncomeCurrency = preIncomeLot?.currency
+          ? normalizeCurrency(preIncomeLot.currency)
+          : (recordCurrency ?? normalizeCurrency(preIncomeAcc.currency));
+        const resolvedIncome = await resolveMultiCurrencyPostingAccountOrThrow({
+          householdId,
+          accountId,
+          currency: desiredIncomeCurrency,
+          t,
+        });
+        resolvedIncomeAccountId = resolvedIncome.id;
+      }
+
       await prisma.$transaction(async (tx) => {
         const [acc, cat, incomeLot] = await Promise.all([
-          accountId ? tx.account.findUnique({ where: { id: accountId }, include: { Institution: true } }) : Promise.resolve(null),
+          resolvedIncomeAccountId
+            ? tx.account.findUnique({ where: { id: resolvedIncomeAccountId }, include: { Institution: true } })
+            : Promise.resolve(null),
           categoryId ? tx.category.findUnique({ where: { id: categoryId } }) : Promise.resolve(null),
           depositLotId
             ? tx.txRecord.findUnique({ where: { id: depositLotId }, select: { currency: true } })
             : Promise.resolve(null),
         ]);
 
-        // Income currency follows the posting account; deposit interest inherits the
-        // certificate currency (a foreign-currency certificate may sit on a CNY deposit
-        // account). This used to be omitted, so income rows stored a null currency and the
-        // detail table showed every income as CNY (user report 2026-10-18).
+        // Income currency: deposit interest inherits the certificate currency; otherwise
+        // the explicitly selected transaction currency wins, falling back to the posting
+        // account (legacy rows stored a null currency and showed as CNY, 2026-10-18).
         const incomeCurrency = incomeLot?.currency
           ? normalizeCurrency(incomeLot.currency)
-          : acc ? normalizeCurrency(acc.currency) : undefined;
+          : (acc && supportsMultiCurrencyHierarchy(acc.kind) && recordCurrency
+              ? recordCurrency
+              : (acc ? normalizeCurrency(acc.currency) : undefined));
 
         const statementMonth =
           acc && (acc.kind === AccountKind.bank_credit || acc.kind === AccountKind.loan) && acc.billingDay
@@ -3877,8 +3916,9 @@ export async function updateTransactionFromDialog(formData: FormData) {
     let independentFundCategoryId: string | null = null;
     let independentFundCategoryName: string | null = null;
     const touchedAccountIds = new Set<string>();
-    // 多币种信用卡：编辑时同样按提交的入账币种解析目标子户（含懒升级）；关闭多币种则拒绝。
+    // 多币种资金账户：编辑时同样按提交的入账币种解析目标子户（含懒升级）；改为本币后拒绝非默认币种。
     let resolvedEditExpenseAccountId = String(formData.get("accountId") ?? "").trim();
+    let resolvedEditTransferFromAccountId = String(formData.get("fromAccountId") ?? "").trim();
     let resolvedEditTransferToAccountId = String(formData.get("toAccountId") ?? "").trim();
     let editTransferFundArrivalAmount: number | null = null;
     if (type === "transfer") {
@@ -3888,38 +3928,48 @@ export async function updateTransactionFromDialog(formData: FormData) {
       const editArrivalCurrencyRaw = typeof editArrivalCurrencyField === "string" ? editArrivalCurrencyField.trim() : null;
       const editArrivalAmountRaw = parseMoneyInput(formData.get("fundArrivalAmount"));
       const preFrom = editFromId
-        ? await prisma.account.findUnique({ where: { id: editFromId }, select: { id: true, currency: true } })
+        ? await prisma.account.findUnique({ where: { id: editFromId }, select: { id: true, currency: true, kind: true, allowForeignCurrency: true } })
         : null;
       if (preFrom) {
         const arrival = await resolveTransferArrivalOrThrow({
           householdId: ctx.householdId,
+          fromAccountId: editFromId,
           toAccountId: editToId,
           fromCurrency: preFrom.currency,
+          fromAccountKind: preFrom.kind,
+          fromAllowForeignCurrency: preFrom.allowForeignCurrency,
           paidAmountAbs: amountAbs,
           arrivalCurrency: editArrivalCurrencyRaw,
           fundArrivalAmount: editArrivalAmountRaw,
           t,
         });
+        resolvedEditTransferFromAccountId = arrival.fromAccountId;
         resolvedEditTransferToAccountId = arrival.toAccountId;
         editTransferFundArrivalAmount = arrival.fundArrivalAmount;
       }
-    } else if (type === "expense") {
+    } else if (type === "expense" || type === "income") {
       const editAccountId = resolvedEditExpenseAccountId;
       const preAcc = editAccountId
         ? await prisma.account.findUnique({ where: { id: editAccountId }, select: { id: true, kind: true, currency: true } })
         : null;
-      if (preAcc?.kind === AccountKind.bank_credit) {
+      if (preAcc) {
         const formCurrencyRaw = formData.get("currency");
-        const desiredCurrency = formCurrencyRaw != null
-          ? (String(formCurrencyRaw).trim().toUpperCase() || normalizeCurrency(preAcc.currency))
-          : normalizeCurrency(preAcc.currency);
-        const resolvedExpense = await resolveCreditCardPostingAccountOrThrow({
+        const formCurrency = formCurrencyRaw != null ? String(formCurrencyRaw).trim().toUpperCase() : "";
+        let desiredCurrency = formCurrency || normalizeCurrency(preAcc.currency);
+        if (type === "income") {
+          const editDepositLotId = String(formData.get("depositSourceEntryId") ?? "").trim();
+          if (editDepositLotId) {
+            const editLot = await prisma.txRecord.findUnique({ where: { id: editDepositLotId }, select: { currency: true } });
+            if (editLot?.currency) desiredCurrency = normalizeCurrency(editLot.currency);
+          }
+        }
+        const resolvedPosting = await resolveMultiCurrencyPostingAccountOrThrow({
           householdId: ctx.householdId,
           accountId: editAccountId,
           currency: desiredCurrency,
           t,
         });
-        resolvedEditExpenseAccountId = resolvedExpense.id;
+        resolvedEditExpenseAccountId = resolvedPosting.id;
       }
     }
     await prisma.$transaction(async (tx) => {
@@ -3940,7 +3990,7 @@ export async function updateTransactionFromDialog(formData: FormData) {
         const formToAccountId = String(formData.get("toAccountId") ?? "").trim();
         if (!formFromAccountId || !formToAccountId) throw new Error(t("sidebar.action.transferAccountsRequired"));
         if (formFromAccountId === formToAccountId) throw new Error(t("sidebar.action.transferAccountsSame"));
-        const fromAccountId = formFromAccountId;
+        const fromAccountId = resolvedEditTransferFromAccountId || formFromAccountId;
         const toAccountId = resolvedEditTransferToAccountId;
 
         const [fromAcc, toAcc] = await Promise.all([
@@ -4488,16 +4538,21 @@ export async function updateTransactionFromDialog(formData: FormData) {
         const formCurrency = String(formCurrencyRaw).trim().toUpperCase();
         expenseOrIncomeData.currency = formCurrency || normalizeCurrency(acc.currency);
       }
-      // Income currency follows the posting account (income on a foreign-currency
-      // account must stay foreign). Legacy income rows stored no currency, so back-fill
-      // it on edit; when the account changes, follow the new account instead of leaving
-      // a foreign-currency income written as CNY. Deposit interest prefers the lot currency.
+      // Income currency: deposit interest follows the certificate currency; otherwise the
+      // selected transaction currency wins, falling back to the posting account. Legacy
+      // income rows stored no currency, so back-fill it on edit and follow the new account
+      // when the account changes (user report 2026-10-18).
       if (type === "income") {
         const incomeLotCurrency = formHasDepositLot && formDepositLotId
           ? (await tx.txRecord.findUnique({ where: { id: formDepositLotId }, select: { currency: true } }))?.currency ?? null
           : null;
-        if (!entry.currency || entry.accountId !== acc.id) {
-          expenseOrIncomeData.currency = normalizeCurrency(incomeLotCurrency ?? acc.currency);
+        const formIncomeCurrency = formCurrencyRaw != null ? String(formCurrencyRaw).trim().toUpperCase() : "";
+        if (incomeLotCurrency) {
+          expenseOrIncomeData.currency = normalizeCurrency(incomeLotCurrency);
+        } else if (formIncomeCurrency && supportsMultiCurrencyHierarchy(acc.kind)) {
+          expenseOrIncomeData.currency = formIncomeCurrency;
+        } else if (!entry.currency || entry.accountId !== acc.id) {
+          expenseOrIncomeData.currency = normalizeCurrency(acc.currency);
         }
       }
       // Settlement facts (originalCurrency/originalAmount) and the tx location.
@@ -4771,7 +4826,7 @@ async function updateCombinedRepayGroupFromDialog(formData: FormData) {
           select: { id: true, currency: true },
         });
         if (!funding) continue;
-        const resolvedTarget = await resolveCreditCardPostingAccountOrThrow({
+        const resolvedTarget = await resolveMultiCurrencyPostingAccountOrThrow({
           householdId: ctx.householdId,
           accountId: targetAccountId,
           currency: normalizeCurrency(funding.currency),

@@ -3963,6 +3963,20 @@ const MIGRATIONS = [
       }
     },
   },
+  {
+    // 2026-12-22 多币种开关泛化：现金与信用卡默认多币种，其余默认本币。
+    // 存量非现金/非信用卡单账户回填为关闭，历史多币种父/子账户保留开启。
+    // 与 prisma/migrations/20261222_account_allow_foreign_currency_defaults 同义。
+    version: "20261222_account_allow_foreign_currency_defaults",
+    description: "Backfill Account.allowForeignCurrency for non-cash/non-credit accounts",
+    apply(db) {
+      if (tableExists(db, "Account")) {
+        db.exec(
+          "UPDATE \"Account\" SET \"allowForeignCurrency\" = 0 WHERE \"allowForeignCurrency\" = 1 AND \"kind\" NOT IN ('cash', 'bank_credit') AND \"isAggregate\" = 0 AND \"parentId\" IS NULL",
+        );
+      }
+    },
+  },
 ];
 
 // 到期日「周年 − 1 天」→ 周年；返回 null 表示不是旧口径。

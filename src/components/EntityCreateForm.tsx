@@ -28,7 +28,7 @@ import {
 import { useI18n } from "@/lib/i18n";
 import { FIXED_ASSET_TYPES, isFixedAssetAccountLike } from "@/lib/fixed-asset";
 import { LOAN_TYPES } from "@/lib/loan-type";
-import { isDepositAccount, supportsManualMultiCurrencyHierarchy } from "@/lib/account-kind-utils";
+import { defaultsToMultiCurrency, isDepositAccount, supportsMultiCurrencyHierarchy } from "@/lib/account-kind-utils";
 import { todayDateLocalYmd } from "@/lib/date-utils";
 import { formatAmountDraft } from "@/lib/format";
 
@@ -64,22 +64,8 @@ type EntityCreatedExtra = {
   } | null;
 };
 
-/**
- * 「多币种父账户」创建模式下不展示的字段：父账户是统计单元，币种固定为账簿本位币，
- * 也没有卡号/账单日/额度这些记账属性。
- */
-const AGGREGATE_HIDDEN_ACCOUNT_FIELDS = [
-  "currency",
-  "numberMasked",
-  "billingDay",
-  "billingDayTxPeriod",
-  "repaymentDayMode",
-  "repaymentDay",
-  "repaymentOffsetDays",
-  "creditLimit",
-  "cardRole",
-  "creditBillMode",
-] as const;
+/** 币种下拉里的「多币种」伪选项：选中表示开启 allowForeignCurrency，提交时换回真实币种。 */
+const MULTI_CURRENCY_VALUE = "__multi_currency__";
 
 type FieldDef = {
   key: string;
@@ -563,6 +549,12 @@ export function EntityCreateForm(props: EntityCreateFormProps) {
   const nestedCreatedRef = useRef(false);
   const hasAccountDefaultCurrency = entityType === "account" && String(props.defaultCurrency ?? "").trim() !== "";
   const accountDefaultCurrency = hasAccountDefaultCurrency ? normalizeCurrency(props.defaultCurrency) : "";
+  const currencyFieldExtraOptions = useMemo(() => {
+    if (entityType !== "account") return undefined;
+    const accountKind = form.kind || form.type || extraFields?.kind || defaultType || "";
+    if (!supportsMultiCurrencyHierarchy(accountKind)) return undefined;
+    return [{ id: MULTI_CURRENCY_VALUE, label: t("settings.accounts.hierarchyMultiCurrency") }];
+  }, [entityType, form.kind, form.type, extraFields, defaultType, t]);
   const defaultValueForField = useCallback((field: FieldDef) => {
     if (entityType === "account" && field.key === "currency") return accountDefaultCurrency;
     return field.defaultValue ?? "";
@@ -726,6 +718,15 @@ export function EntityCreateForm(props: EntityCreateFormProps) {
       }
     }
 
+    if (entityType === "account" && !(extraFields && "currency" in extraFields)) {
+      const initialKind = initial[typeKey ?? "kind"] || initial.kind || "";
+      if (supportsMultiCurrencyHierarchy(initialKind)) {
+        initial.currency = defaultsToMultiCurrency(initialKind)
+          ? MULTI_CURRENCY_VALUE
+          : (accountDefaultCurrency || normalizeCurrency(initial.currency || "CNY"));
+      }
+    }
+
     if (includeInitialBalanceFields && entityType === "account") {
       initial.initialBalanceDate = todayStr();
       initial.initialBalance = "";
@@ -735,7 +736,7 @@ export function EntityCreateForm(props: EntityCreateFormProps) {
     setSaving(false);
     setError("");
     setDupWarning("");
-  }, [mode, defaultName, defaultType, extraFields, defaultParentId, typeKey, config.fullFields, getDefaultTypeCompact, entityType, allowedInstitutionTypes, allowedAccountKinds, includeInitialBalanceFields, defaultValueForField, fallbackSelectValueForField]);
+  }, [mode, defaultName, defaultType, extraFields, defaultParentId, typeKey, config.fullFields, getDefaultTypeCompact, entityType, allowedInstitutionTypes, allowedAccountKinds, includeInitialBalanceFields, accountDefaultCurrency, defaultValueForField, fallbackSelectValueForField]);
 
   /**
    * 表单只在「语义值」变化时重新初始化，绝不因为 props 引用换了个新对象就重置。
@@ -967,46 +968,16 @@ export function EntityCreateForm(props: EntityCreateFormProps) {
     return allowedTypes.length > 0 ? allowedTypes : undefined;
   }
 
-  // 勾选「多币种父账户」后，币种/卡号/账单日/期初余额都无意义（父账户不记账）。
-  // 只有资金账户（现金、借记卡、电子钱包）允许父子层级；信用卡不参与（2026-12-18 用户裁定）。
-  const aggregateAccountKind = form.kind || form.type || extraFields?.kind || defaultType;
-  const isAggregateMode =
-    entityType === "account" &&
-    form.isAggregate === "true" &&
-    supportsManualMultiCurrencyHierarchy(aggregateAccountKind);
+  // 多币种默认值跟随账户类型：现金/信用卡默认全币种，其余默认本币。
   const shouldShowInitialBalanceFields =
     includeInitialBalanceFields &&
     entityType === "account" &&
-    !isAggregateMode &&
     (form.kind || form.type || defaultType) !== "investment" &&
     (form.kind || form.type || defaultType) !== "fixed_asset" &&
     !isDepositAccount({
       kind: form.kind || form.type || defaultType,
       investProductType: form.investProductType || extraFields?.investProductType,
     });
-  /**
-   * 直接建「多币种父账户」（2026-10-20 用户）：允许先建空父账户，之后再挂子账户。
-   * 勾选后币种锁定账簿本位币、隐藏卡号/账单/期初余额（父账户不记账）。
-   */
-  function renderAggregateToggle() {
-    if (entityType !== "account" || mode !== "full" || !supportsManualMultiCurrencyHierarchy(aggregateAccountKind)) return null;
-    return (
-      <div className="col-span-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 md:col-span-4">
-        <label className="flex cursor-pointer items-start gap-2">
-          <input
-            type="checkbox"
-            checked={isAggregateMode}
-            onChange={(event) => setForm((prev) => ({ ...prev, isAggregate: event.target.checked ? "true" : "" }))}
-            className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-sky-600"
-          />
-          <span className="min-w-0">
-            <span className="block text-xs font-medium text-slate-700">{t("settings.accounts.createAggregateLabel")}</span>
-            <span className="mt-0.5 block text-[11px] leading-4 text-slate-500">{t("settings.accounts.createAggregateHint")}</span>
-          </span>
-        </label>
-      </div>
-    );
-  }
 
   function renderInitialBalanceFields() {
     if (!shouldShowInitialBalanceFields) return null;
@@ -1134,6 +1105,15 @@ export function EntityCreateForm(props: EntityCreateFormProps) {
       patch.counterpartyId = "";
       patch.loanType = value === "loan" ? (current.loanType || "home") : "";
       patch.isConsumerLoan = value === "loan" && current.loanType === "consumer" ? "true" : "false";
+      if (entityType === "account") {
+        if (supportsMultiCurrencyHierarchy(value)) {
+          patch.currency = defaultsToMultiCurrency(value)
+            ? MULTI_CURRENCY_VALUE
+            : (accountDefaultCurrency || normalizeCurrency(current.currency || "CNY"));
+        } else if (current.currency === MULTI_CURRENCY_VALUE) {
+          patch.currency = accountDefaultCurrency || "CNY";
+        }
+      }
     }
     if (field.key === "institutionId") {
       // 主卡按机构筛选：换机构后原选择必然不在候选里，必须清空而不是留一个隐藏的旧值。
@@ -1239,20 +1219,13 @@ export function EntityCreateForm(props: EntityCreateFormProps) {
     setError("");
     try {
       const body: Record<string, string> = {};
-      const aggregateMode =
-        entityType === "account" &&
-        form.isAggregate === "true" &&
-        supportsManualMultiCurrencyHierarchy(aggregateAccountKind);
       for (const field of config.fullFields) {
         if (field.condition && !field.condition(form)) continue;
-        // 父账户不携带记账属性：币种由服务端锁为本位币，卡号/账单/额度一律不提交。
-        if (aggregateMode && (AGGREGATE_HIDDEN_ACCOUNT_FIELDS as readonly string[]).includes(field.key)) continue;
         const val = field.key === "name" ? name.trim() : form[field.key];
         if (val !== undefined && val !== "") {
           body[field.key] = val;
         }
       }
-      if (aggregateMode) body.isAggregate = "true";
       if (extraFields) {
         Object.entries(extraFields).forEach(([k, v]) => {
           if (v !== undefined && v !== "") body[k] = v;
@@ -1274,6 +1247,12 @@ export function EntityCreateForm(props: EntityCreateFormProps) {
         // 往来对象（贷款账户挂往来款对象）；其余入口不会为 loan 传 counterpartyId。
         body.loanType = body.loanType || "home";
         body.isConsumerLoan = body.loanType === "consumer" ? "true" : "false";
+      }
+      if (entityType === "account" && supportsMultiCurrencyHierarchy(body.kind)) {
+        const multiCurrency = form.currency === MULTI_CURRENCY_VALUE;
+        body.allowForeignCurrency = multiCurrency ? "true" : "false";
+        // 多币种根账户的底层币种仍是账簿本位币，由首次非本币交易懒建子户。
+        if (multiCurrency) body.currency = accountDefaultCurrency || "CNY";
       }
       if (shouldShowInitialBalanceFields && form.initialBalance?.trim()) {
         body.initialBalance = form.initialBalance.trim();
@@ -1506,7 +1485,9 @@ export function EntityCreateForm(props: EntityCreateFormProps) {
                       <div className="form-label">{t(field.labelKey)}</div>
                       {isReadOnlyField ? (
                         <div className="form-input flex h-9 items-center bg-slate-50 text-slate-500">
-                          {current ? t(`entityForm.currency.${String(current).toLowerCase()}`, { defaultValue: current }) : t("entityForm.ledgerDefaultCurrency")}
+                          {current === MULTI_CURRENCY_VALUE
+                            ? t("settings.accounts.hierarchyMultiCurrency")
+                            : current ? t(`entityForm.currency.${String(current).toLowerCase()}`, { defaultValue: current }) : t("entityForm.ledgerDefaultCurrency")}
                         </div>
                       ) : (
                         <CurrencySmartSelect
@@ -1516,6 +1497,7 @@ export function EntityCreateForm(props: EntityCreateFormProps) {
                             ...selectFieldPatch(field, id, prev),
                           }))}
                           labelSystem={(code) => t(`entityForm.currency.${code.toLowerCase()}`, { defaultValue: code })}
+                          extraOptions={currencyFieldExtraOptions}
                         />
                       )}
                     </div>
@@ -1611,7 +1593,6 @@ export function EntityCreateForm(props: EntityCreateFormProps) {
     if (field.condition && !field.condition(form)) return false;
     if (hiddenFields?.includes(field.key)) return false;
     if (extraFields && field.key in extraFields && field.key !== "name") return false;
-    if (isAggregateMode && (AGGREGATE_HIDDEN_ACCOUNT_FIELDS as readonly string[]).includes(field.key)) return false;
     return true;
   });
 
@@ -1642,6 +1623,7 @@ export function EntityCreateForm(props: EntityCreateFormProps) {
                       ...selectFieldPatch(field, id, prev),
                     }))}
                     labelSystem={(code) => t(`entityForm.currency.${code.toLowerCase()}`, { defaultValue: code })}
+                    extraOptions={currencyFieldExtraOptions}
                   />
                 </div>
               );
@@ -1790,6 +1772,7 @@ export function EntityCreateForm(props: EntityCreateFormProps) {
                             ...selectFieldPatch(field, id, prev),
                           }))}
                           labelSystem={(code) => t(`entityForm.currency.${code.toLowerCase()}`, { defaultValue: code })}
+                          extraOptions={currencyFieldExtraOptions}
                         />
                       </div>
                     );
@@ -1811,7 +1794,6 @@ export function EntityCreateForm(props: EntityCreateFormProps) {
                     </div>
                   );
                 })}
-                {renderAggregateToggle()}
                 {renderInitialBalanceFields()}
                 {visibleFields.slice(4).map(field => {
                   if (field.type === "text" || field.type === "date") {
@@ -1874,6 +1856,7 @@ export function EntityCreateForm(props: EntityCreateFormProps) {
                             ...selectFieldPatch(field, id, prev),
                           }))}
                           labelSystem={(code) => t(`entityForm.currency.${code.toLowerCase()}`, { defaultValue: code })}
+                          extraOptions={currencyFieldExtraOptions}
                         />
                       </div>
                     );
@@ -2015,6 +1998,7 @@ export function EntityCreateForm(props: EntityCreateFormProps) {
                           ...selectFieldPatch(field, id, prev),
                         }))}
                         labelSystem={(code) => t(`entityForm.currency.${code.toLowerCase()}`, { defaultValue: code })}
+                        extraOptions={currencyFieldExtraOptions}
                       />
                     </div>
                   );
@@ -2109,6 +2093,7 @@ export function EntityCreateForm(props: EntityCreateFormProps) {
                           ...selectFieldPatch(field, id, prev),
                         }))}
                         labelSystem={(code) => t(`entityForm.currency.${code.toLowerCase()}`, { defaultValue: code })}
+                        extraOptions={currencyFieldExtraOptions}
                       />
                     </div>
                   );

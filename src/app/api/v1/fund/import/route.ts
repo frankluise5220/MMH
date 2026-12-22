@@ -1341,6 +1341,7 @@ export async function POST(req: Request) {
                     groupId,
                     householdId,
                     isActive: true,
+                    allowForeignCurrency: false,
                   },
                   select: { id: true, name: true, kind: true },
                 });
@@ -1384,6 +1385,7 @@ export async function POST(req: Request) {
                     groupId: group.id,
                     householdId,
                     isActive: true,
+                    allowForeignCurrency: false,
                   },
                   select: { id: true, name: true, kind: true },
                 });

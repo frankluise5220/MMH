@@ -56,7 +56,7 @@ import { useI18n } from "@/lib/i18n";
 import { CredentialPasswordField } from "@/components/CredentialPasswordField";
 import { showConfirmDialog } from "@/lib/client/confirm-dialog";
 import { CURRENCY_OPTIONS, normalizeCurrency } from "@/lib/currency";
-import { isMultiCurrencyCreditCard } from "@/lib/account-hierarchy";
+import { isMultiCurrencyAccount } from "@/lib/account-hierarchy";
 import { formatCurrencyMoney } from "@/lib/format";
 import { getColorSchemeFromCookie, pnlColor, type ColorScheme } from "@/lib/client/colors";
 import { formatDateDisplay } from "@/lib/date-utils";
@@ -577,15 +577,15 @@ export default function SettingsAccountsPage() {
     getCreditCardLabelTemplatePreference(), readAccountDisplaySettings());
 
   const accountDisplayName = (account: Account) => accountDisplayOption(account).label;
-  // 多币种信用卡不显示「人民币」，统一显示「多币种」；币种子户仍按各自币种显示。
-  const accountIsMultiCurrencyCard = (account: Account) => isMultiCurrencyCreditCard({
+  // 多币种账户不显示「人民币」，统一显示「多币种」；币种子户仍按各自币种显示。
+  const accountIsMultiCurrency = (account: Account) => isMultiCurrencyAccount({
     kind: normalizedAccountKind(account),
     parentId: account.parentId,
     isAggregate: account.isAggregate,
     allowForeignCurrency: account.allowForeignCurrency,
   });
   const accountCurrencyLabel = (account: Account) =>
-    accountIsMultiCurrencyCard(account) ? t("settings.accounts.hierarchyMultiCurrency") : account.currency;
+    accountIsMultiCurrency(account) ? t("settings.accounts.hierarchyMultiCurrency") : account.currency;
 
   const normalizeSearchText = (value: string | null | undefined) => value?.trim().toLowerCase() ?? "";
   const accountMatchesNameQuery = (account: Account, query: string) => {
@@ -594,9 +594,9 @@ export default function SettingsAccountsPage() {
     const haystack = [
       account.name,
       accountDisplayName(account),
-      // 子账户也能用父账户名搜到；父账户与多币种信用卡能按「多币种」搜到。
+      // 子账户也能用父账户名搜到；多币种账户能按「多币种」搜到。
       account.parentId ? accountNameById.get(account.parentId) ?? "" : "",
-      account.isAggregate || accountIsMultiCurrencyCard(account) ? t("settings.accounts.hierarchyMultiCurrency") : "",
+      account.isAggregate || accountIsMultiCurrency(account) ? t("settings.accounts.hierarchyMultiCurrency") : "",
       account.note,
       account.numberMasked,
       account.AccountGroup?.name,

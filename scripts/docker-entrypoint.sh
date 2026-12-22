@@ -901,6 +901,33 @@ ensure_posted_at_backfill() {
   return 1
 }
 
+ensure_allow_foreign_currency_backfill() {
+  # 2026-12-22 多币种开关泛化：Docker 通道走 prisma db push（不跑 prisma/migrations），
+  # 而 0.2.06 的库没有 allowForeignCurrency 列。直接 db push 会按新 schema 以
+  # DEFAULT false 加列，把存量现金/信用卡以及历史多币种父/子账户一起关掉。
+  # 这里只在列缺失（本次升级）时补列并回填：现金/信用卡与父/子账户开启，其余关闭；
+  # 列已存在则直接返回，避免每次重启覆盖用户在设置页手动改过的开关。
+  # Fresh databases have no Account table yet (prisma db push runs below).
+  local state
+  state="$(psql_mmh -tAc "SELECT CASE WHEN to_regclass('public.\"Account\"') IS NULL THEN 'no_table' WHEN EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'Account' AND column_name = 'allowForeignCurrency') THEN 'has_column' ELSE 'missing_column' END" 2>/dev/null | tr -d '[:space:]')"
+  if [ "$state" != "missing_column" ]; then
+    return 0
+  fi
+  if psql_mmh -1 -v ON_ERROR_STOP=1 <<'SQL' >/dev/null 2>&1; then
+ALTER TABLE "Account" ADD COLUMN "allowForeignCurrency" BOOLEAN NOT NULL DEFAULT false;
+UPDATE "Account"
+   SET "allowForeignCurrency" = true
+ WHERE "kind"::text IN ('cash', 'bank_credit')
+    OR "isAggregate" = true
+    OR "parentId" IS NOT NULL;
+SQL
+    mmh_log "ensured Account.allowForeignCurrency column and backfilled defaults"
+    return 0
+  fi
+  mmh_log "WARNING: could not ensure Account.allowForeignCurrency backfill; continuing so MMH stays available."
+  return 1
+}
+
 ensure_unique_index() {
   # Idempotent pre-creation of an additive unique constraint, so `prisma db
   # push` never has to plan it. Shared by every ensure_*_unique function below
@@ -1144,6 +1171,7 @@ ensure_auth_version_column || true
 ensure_account_balance_recomputed_at_column || true
 ensure_voucher_account_outflow || true
 ensure_posted_at_backfill || true
+ensure_allow_foreign_currency_backfill || true
 # Additive-only @unique / @@unique constraints must be pre-created here:
 # prisma db push prints the same "There might be data loss" warning for
 # "add a unique constraint" as for a destructive drop, and the guard below

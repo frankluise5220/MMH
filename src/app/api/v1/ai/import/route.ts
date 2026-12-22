@@ -21,7 +21,7 @@ import { createImportAccountMatcher } from "@/lib/account-import-match";
 import { enrichAiParsedItems } from "@/lib/statement/ai-import-enrichment";
 import { isRuralBankName } from "@/lib/statement/credit-card-institution";
 import type { ParsedItem } from "@/lib/ai/parser";
-import { isSpendableAccount } from "@/lib/account-kind-utils";
+import { defaultAllowForeignCurrency, isSpendableAccount } from "@/lib/account-kind-utils";
 import { ENTRY_ORIGIN_AI_IMPORT } from "@/lib/transaction-semantics";
 
 export const runtime = "nodejs";
@@ -468,6 +468,7 @@ export async function POST(req: NextRequest) {
         householdId,
         institutionId: institutionId ?? undefined,
         userId: userId ?? undefined,
+        allowForeignCurrency: defaultAllowForeignCurrency(kind),
       },
       include: { Institution: true, AccountGroup: true, AccountAlias: true },
     });

@@ -111,6 +111,7 @@ async function resolveOrCreateSettlementForCounterparty(
       counterpartyId: counterparty.id,
       householdId,
       isActive: true,
+      allowForeignCurrency: false,
     },
   });
   liabilityResolveCacheSet(householdId, cacheKey, { accountId: created.id, created: true });

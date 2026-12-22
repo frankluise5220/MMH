@@ -19,7 +19,7 @@ import { UnifiedEntryLauncher } from "./UnifiedEntryLauncher";
 import { useAccountSSFilter } from "./accountSSFilter";
 import { isSettlementCounterpartyType, kindLabel } from "@/lib/account-kinds";
 import { restrictAccountsByType } from "@/lib/client/account-dropdown-filter";
-import { getCashTargetOperation, isAdvanceFundingAccount, isDepositAccount, isDepositPostingCategoryAllowed,  isIncomeExpensePostingOrDepositAccount, isLoanOrSettlementAccountKind, isTransferDropdownAccount } from "@/lib/account-kind-utils";
+import { getCashTargetOperation, isAdvanceFundingAccount, isDepositAccount, isDepositPostingCategoryAllowed,  isIncomeExpensePostingOrDepositAccount, isLoanOrSettlementAccountKind, isTransferDropdownAccount, supportsMultiCurrencyHierarchy } from "@/lib/account-kind-utils";
 import { buildAccountDisplayOption, buildGroupedAccountOptions, counterpartyQualifiedAccountName, formatAccountHoverTitle } from "@/lib/account-display";
 import { institutionFullName } from "@/lib/institution-display";
 import { recordRecentAccounts, sortByAccountUsage, useAccountUsage } from "@/lib/client/recentAccounts";
@@ -146,7 +146,7 @@ type OpenFromAiDetail = {
   defaultAccountId?: string;
   defaultFromAccountId?: string;
   defaultToAccountId?: string;
-  /** FX window direction: buy = CNY -> foreign (购入外汇), sell = foreign -> CNY (卖出外汇). */
+  /** FX window direction: buy = base currency -> foreign (购入外汇), sell = foreign -> base currency (卖出外汇). */
   fxDirection?: FxDirection;
   /** Locks the entry type: only this type is kept and the expense/income/advance tab switcher is hidden (e.g. stock-to-cash transfer only allows transfer). */
   lockedType?: TxType;
@@ -217,12 +217,11 @@ function formatFxQuoteAmount(value: number, locale: string) {
   });
 }
 
-const BASE_CASH_CURRENCY = "CNY";
 /** 券包是次要输入（默认不改写、不抢焦点），用弱化底色与实付金额区分。 */
 const VOUCHER_INPUT_CLASS = "!bg-slate-50 !text-slate-600";
 
-function isForeignCurrency(value: string | null | undefined) {
-  return normalizeCurrencyLabel(value) !== BASE_CASH_CURRENCY;
+function isForeignCurrency(value: string | null | undefined, baseCurrency: string) {
+  return normalizeCurrencyLabel(value) !== normalizeCurrencyLabel(baseCurrency);
 }
 
 function storedAmountToDialogAmount(type: TxType, value: number) {
@@ -465,6 +464,7 @@ export function TransactionFormModal({
   fixedAssetAccountSSOptions,
   nestedFieldData,
   hideTrigger = false,
+  baseCurrency,
 }: {
   accounts: AccountOption[];
   transferAccounts: AccountOption[];
@@ -490,8 +490,11 @@ export function TransactionFormModal({
   /** Groups & institutions data for NestedAddModal compact account creation */
   nestedFieldData?: NestedFieldData;
   hideTrigger?: boolean;
+  /** 账簿本位币；换汇页签用它区分本币/外币。 */
+  baseCurrency?: string;
 }) {
   const { t, language } = useI18n();
+  const baseCurrencyCode = normalizeCurrencyLabel(baseCurrency);
   const quickEntryConsumedRef = useRef<string | null>(null);
   const [open, setOpen] = useState(false);
   // 已「对账」的记录：编辑窗照常打开，但整张表单禁用（可查看、不可改）。由 `EntryModalShell` 统一处理。
@@ -738,7 +741,7 @@ export function TransactionFormModal({
   const [fxRate, setFxRate] = useState("");
   const [fxFeeAmount, setFxFeeAmount] = useState("");
   const [fxDirection, setFxDirection] = useState<FxDirection>("buy");
-  const [fxFromCurrencyDraft, setFxFromCurrencyDraft] = useState("CNY");
+  const [fxFromCurrencyDraft, setFxFromCurrencyDraft] = useState(baseCurrencyCode);
   const [fxToCurrencyDraft, setFxToCurrencyDraft] = useState("USD");
   const [fetchingFxRate, setFetchingFxRate] = useState(false);
   // Foreign-expense posting model: store the bank-posted local amount as `amount`
@@ -1537,33 +1540,63 @@ export function TransactionFormModal({
   }, [accountList, fixedAssetAccountList, localAccountSSOpts, localFixedAssetAccountSSOpts, localTransferAccountSSOpts, transferAccountList]);
   const selectedAccountIsCreditCard = accountMetaById.get(accountId)?.kind === "bank_credit"
     || (isCreditCardAccount && accountId === (defaultAccountId ?? accountId));
-  // 只有信用卡消费允许选择交易币种：现金、借记卡、电子钱包等账户一律跟随账户币种。
-  // 关闭「多币种信用卡」后不允许非本币消费，交易币种固定为账户币种。
-  const selectedAccountKind = accountMetaById.get(accountId)?.kind ?? null;
-  const selectedCreditCardAllowsForeignCurrency = accountMetaById.get(accountId)?.allowForeignCurrency !== false;
-  // 转入信用卡且开启多币种：转账界面提供入账币种选择，并在实付右侧显示入账币种与入账金额。
+  // 多币种资金账户（现金/借记卡/电子钱包/信用卡）开启多币种时允许选择交易币种；
+  // 关闭多币种后不允许非本币消费，交易币种固定为账户币种。
+  const selectedAccountMeta = accountMetaById.get(accountId);
+  const selectedAccountKind = selectedAccountMeta?.kind ?? (selectedAccountIsCreditCard ? "bank_credit" : null);
+  const selectedAccountSupportsMultiCurrency = supportsMultiCurrencyHierarchy(selectedAccountKind);
+  const selectedAccountAllowsForeignCurrency = selectedAccountSupportsMultiCurrency
+    && selectedAccountMeta?.allowForeignCurrency !== false;
+  // 转入多币种资金账户且开启多币种：转账界面提供交易币种（入账侧币种）与入账金额。
   const transferFromMeta = fromAccountId ? accountMetaById.get(fromAccountId) : undefined;
   const transferToMeta = toAccountId ? accountMetaById.get(toAccountId) : undefined;
-  // 编辑态若转出账户不在当前下拉里（兜底选项没有 currency），用原记录的币种兜底，
+  // 编辑态若转出/转入账户不在当前下拉里（兜底选项没有 currency），用原记录的币种兜底，
   // 否则会默认成 CNY，把外币同币种入账误判成跨币种而放开编辑。
   const transferFromCurrency = normalizeCurrencyLabel(
     transferFromMeta?.currency ?? (editEntryId ? editOriginalRef.current?.currency : undefined),
   );
-  const transferToAccountCurrency = normalizeCurrencyLabel(transferToMeta?.currency);
+  const transferToAccountCurrency = normalizeCurrencyLabel(
+    transferToMeta?.currency ?? (editEntryId ? editOriginalRef.current?.arrivalCurrency : undefined),
+  );
   const showTransferArrival = txType === "transfer"
-    && transferToMeta?.kind === "bank_credit"
+    && supportsMultiCurrencyHierarchy(transferToMeta?.kind)
     && transferToMeta?.allowForeignCurrency !== false;
-  const effectiveTransferArrivalCurrency = normalizeCurrencyLabel(transferArrivalCurrency || transferToAccountCurrency);
+  // 转账选定转入账户后始终显示交易币种；单币种转入账户（含关闭多币种的信用卡）只读显示其币种
+  // （2026-12-22 用户裁定：单币种账户也要显示币种但不可编辑）。
+  const showTransferCurrency = txType === "transfer" && Boolean(toAccountId);
+  // 转账两边有一侧是单币种账户（不支持多币种或已关闭多币种）时不允许修改交易币种，
+  // 固定为入账账户币种；仅入账账户是信用卡（且已开启多币种）例外（2026-12-22 用户裁定）。
+  const transferFromIsSingleCurrency = Boolean(transferFromMeta)
+    && (!supportsMultiCurrencyHierarchy(transferFromMeta?.kind) || transferFromMeta?.allowForeignCurrency === false);
+  const transferToIsSingleCurrency = Boolean(transferToMeta)
+    && (!supportsMultiCurrencyHierarchy(transferToMeta?.kind) || transferToMeta?.allowForeignCurrency === false);
+  const transferCurrencyEditable = showTransferArrival
+    && (transferToMeta?.kind === "bank_credit" || (!transferFromIsSingleCurrency && !transferToIsSingleCurrency));
+  const effectiveTransferArrivalCurrency = normalizeCurrencyLabel(
+    transferCurrencyEditable ? (transferArrivalCurrency || transferToAccountCurrency) : transferToAccountCurrency,
+  );
   const transferArrivalSameCurrency = effectiveTransferArrivalCurrency === transferFromCurrency;
+  // 多币种非信用卡资金账户之间转账（2026-12-22 用户裁定）：只有一个交易币种、一个交易金额，
+  // 不显示入账金额——交易币种即两边落账币种，转出账户也落到该币种子户，不发生换汇。
+  const transferFromIsMultiCurrency = Boolean(transferFromMeta)
+    && supportsMultiCurrencyHierarchy(transferFromMeta?.kind)
+    && transferFromMeta?.allowForeignCurrency !== false;
+  const transferPostsInTransactionCurrency = Boolean(transferToMeta)
+    && transferToMeta?.kind !== "bank_credit"
+    && transferFromIsMultiCurrency;
+  // 入账金额只属于信用卡（「本币入账」是信用卡特有的）：现金/借记卡/电子钱包之间转账不显示。
+  const showTransferArrivalAmount = showTransferArrival
+    && transferCurrencyEditable
+    && transferToMeta?.kind === "bank_credit";
   const handleTransferToAccountChange = (nextToAccountId: string) => {
     setToAccountId(nextToAccountId);
     const nextToMeta = nextToAccountId ? accountMetaById.get(nextToAccountId) : undefined;
     setTransferArrivalCurrency(nextToAccountId ? normalizeCurrencyLabel(nextToMeta?.currency) : "");
     setTransferArrivalAmount("");
   };
-  const canChooseTxCurrency = txType === "expense"
-    && (selectedAccountKind ? selectedAccountKind === "bank_credit" : selectedAccountIsCreditCard)
-    && selectedCreditCardAllowsForeignCurrency;
+  const canChooseTxCurrency = (txType === "expense" || txType === "income")
+    && selectedAccountSupportsMultiCurrency
+    && selectedAccountAllowsForeignCurrency;
   const fxFromCurrency = fromAccountId
     ? normalizeCurrencyLabel(accountMetaById.get(fromAccountId)?.currency)
     : fxFromCurrencyDraft;
@@ -1579,23 +1612,23 @@ export function TransactionFormModal({
     () => displayTransferOptions.filter((option) => {
       const account = option as AccountOption;
       if (account.kind !== "bank_debit") return false;
-      // 卖出外汇：换出侧必须是外币账户；购入时换出侧不限币种（默认人民币账户）。
-      return fxDirection === "sell" ? isForeignCurrency(account.currency) : true;
+      // 卖出外汇：换出侧必须是外币账户；购入时换出侧不限币种（默认本位币账户）。
+      return fxDirection === "sell" ? isForeignCurrency(account.currency, baseCurrencyCode) : true;
     }),
-    [displayTransferOptions, fxDirection],
+    [displayTransferOptions, fxDirection, baseCurrencyCode],
   );
   const fxToAccountOptions = useMemo(
     () => displayTransferOptions.filter((option) => {
       const account = option as AccountOption;
       const currencyOk = fxDirection === "sell"
-        ? !isForeignCurrency(account.currency)
-        : isForeignCurrency(account.currency);
+        ? !isForeignCurrency(account.currency, baseCurrencyCode)
+        : isForeignCurrency(account.currency, baseCurrencyCode);
       return account.id !== fromAccountId
         && account.kind !== "bank_credit"
         && account.kind !== "loan"
         && currencyOk;
     }),
-    [displayTransferOptions, fromAccountId, fxDirection],
+    [displayTransferOptions, fromAccountId, fxDirection, baseCurrencyCode],
   );
   function formatFxAmount(value: number) {
     if (!Number.isFinite(value) || value <= 0) return "";
@@ -1624,18 +1657,20 @@ export function TransactionFormModal({
   const txAccountCurrency = normalizeCurrencyLabel(accountMetaById.get(accountId)?.currency) || "CNY";
   const effectiveTxCurrency = txCurrency ? normalizeCurrencyLabel(txCurrency) : txAccountCurrency;
   const txPostingIsForeign = txType === "expense" && effectiveTxCurrency !== txAccountCurrency;
-  // Income has no editable "transaction currency": it always follows the posting account
-  // (deposit interest follows the selected certificate) and the server stores the same
-  // value. The dialog used to hide the currency and store null, so the detail table showed
-  // income on foreign-currency accounts as CNY (user report 2026-10-18).
+  const txIncomeIsForeign = txType === "income" && effectiveTxCurrency !== txAccountCurrency;
+  // Income follows the selected transaction currency on multi-currency accounts; deposit
+  // interest still follows the selected certificate currency. Legacy income rows stored a
+  // null currency and the detail table showed them as CNY (user report 2026-10-18).
   const incomeLotCurrency = depositLotId
     ? depositLotOptions.find((lot) => lot.id === depositLotId)?.currency ?? null
     : null;
   const incomeCurrency = txType === "income"
-    ? normalizeCurrencyLabel(incomeLotCurrency ?? accountMetaById.get(accountId)?.currency)
+    ? normalizeCurrencyLabel(incomeLotCurrency ?? effectiveTxCurrency)
     : effectiveTxCurrency;
-  // 外币支出都提供「本币入账金额」：留空保持原币入账，填写后才记成本币入账 + 原币事实。
-  const showPostedAmount = txPostingIsForeign && fxPostingV2;
+  // 外币支出仅信用卡提供「本币入账金额」（银行按本币入账、原币作为事实留存的信用卡
+  // 特有环节）：留空保持原币入账，填写后才记成本币入账 + 原币事实。
+  // 现金 / 借记卡 / 电子钱包没有本币入账环节，外币消费直接按原币落账。
+  const showPostedAmount = txPostingIsForeign && fxPostingV2 && selectedAccountIsCreditCard;
   // 信用卡消费的「分期」开关与「固定资产」开关一起放在合计行左侧。
   const showInstallmentToggle = txType === "expense" && selectedAccountIsCreditCard;
   // 金额行布局（支出）：交易货币 | 券包抵扣 | 实付金额。
@@ -1737,7 +1772,7 @@ export function TransactionFormModal({
   // 转账入账金额「换算」（双向）：填了实付 → 按转出币种 → 入账币种折算入账金额；
   // 只填了入账金额 → 反算实付金额。先取缓存汇率，取不到再强制刷新一次。
   async function convertTransferArrival() {
-    if (convertingTransferArrival || !showTransferArrival || transferArrivalSameCurrency) return;
+    if (convertingTransferArrival || !showTransferArrivalAmount || transferArrivalSameCurrency) return;
     const paidValue = Math.abs(parseMoneyDraft(amount));
     const arrivalValue = Math.abs(parseMoneyDraft(transferArrivalAmount));
     if (!(paidValue > 0) && !(arrivalValue > 0)) return;
@@ -2046,7 +2081,7 @@ export function TransactionFormModal({
     setFxRate("");
     setFxFeeAmount("");
     setFxDirection("buy");
-    setFxFromCurrencyDraft("CNY");
+    setFxFromCurrencyDraft(baseCurrencyCode);
     setFxToCurrencyDraft("USD");
     setCreateInstallment(false);
     setInstallmentLocked(false);
@@ -2215,9 +2250,11 @@ export function TransactionFormModal({
       setTransferArrivalCurrency("");
       setTransferArrivalAmount("");
     }
-    if (nextType !== "expense") {
-      // 交易币种只属于信用卡消费；切到其它类型时清空，避免残留外币语义。
+    if (nextType !== "expense" && nextType !== "income") {
+      // 交易币种属于多币种账户的收支；切到其它类型时清空，避免残留外币语义。
       setTxCurrency("");
+    }
+    if (nextType !== "expense") {
       setLocalAmount("");
       setFixedAssetLinked(false);
       setFixedAssetAccountId("");
@@ -2304,13 +2341,13 @@ export function TransactionFormModal({
         const rawNextToAccount = transferAccounts.find((account) => account.id === rawNextToAccountId);
         const fromAccountForFx = transferAccounts.find((account) => account.id === nextFromAccountId);
         // 预填账户必须符合当前换汇方向：卖出时换出侧须为外币账户，购入时换入侧须为外币账户。
-        if (effectiveType === "fx" && effectiveFxDirection === "sell" && fromAccountForFx && !isForeignCurrency(fromAccountForFx.currency)) {
+        if (effectiveType === "fx" && effectiveFxDirection === "sell" && fromAccountForFx && !isForeignCurrency(fromAccountForFx.currency, baseCurrencyCode)) {
           nextFromAccountId = "";
         }
         const nextToAccountId = effectiveType === "fx" && rawNextToAccount && (
           effectiveFxDirection === "sell"
-            ? isForeignCurrency(rawNextToAccount.currency)
-            : !isForeignCurrency(rawNextToAccount.currency)
+            ? isForeignCurrency(rawNextToAccount.currency, baseCurrencyCode)
+            : !isForeignCurrency(rawNextToAccount.currency, baseCurrencyCode)
         )
           ? ""
           : rawNextToAccountId;
@@ -2333,7 +2370,7 @@ export function TransactionFormModal({
           const toCurrency = transferAccounts.find((account) => account.id === effectiveToAccountId)?.currency;
           if (effectiveFxDirection === "sell") {
             setFxFromCurrencyDraft(effectiveFromAccountId ? normalizeCurrencyLabel(fromCurrency) : "USD");
-            setFxToCurrencyDraft(BASE_CASH_CURRENCY);
+            setFxToCurrencyDraft(baseCurrencyCode);
           } else {
             setFxFromCurrencyDraft(normalizeCurrencyLabel(fromCurrency));
             setFxToCurrencyDraft(toCurrency ? normalizeCurrencyLabel(toCurrency) : "USD");
@@ -2527,8 +2564,12 @@ export function TransactionFormModal({
         (Boolean(editOriginalCurrency) && editOriginalCurrency !== editAccountCurrency)
         || (Boolean(detail.currency) && editRecordCurrency !== editAccountCurrency)
       );
-      setTxCurrency(editForeignTxn ? (editOriginalCurrency || editRecordCurrency) : "");
-      setFxPostingV2(editForeignTxn);
+      const editIncomeForeign = detail.type === "income"
+        && Boolean(detail.currency)
+        && editRecordCurrency !== editAccountCurrency;
+      setTxCurrency(editForeignTxn ? (editOriginalCurrency || editRecordCurrency) : editIncomeForeign ? editRecordCurrency : "");
+      // 本币入账模型只属于信用卡；非信用卡外币行直接按原币落账。
+      setFxPostingV2(editForeignTxn && accountMetaById.get(editAccountId)?.kind === "bank_credit");
       setLocationId(detail.locationId?.trim() ?? "");
       setOpen(true);
       setTxType(detail.type);
@@ -2703,8 +2744,8 @@ export function TransactionFormModal({
         setToAccountId(conversion.toAccountId ?? "");
         const fromCurrencyLabel = normalizeCurrencyLabel(conversion.fromCurrency);
         const toCurrencyLabel = normalizeCurrencyLabel(conversion.toCurrency);
-        // 方向以换入侧币种为准：外币 -> CNY 视为卖出，其余（CNY->外币、外币->外币）沿用购入表单。
-        setFxDirection(toCurrencyLabel === BASE_CASH_CURRENCY ? "sell" : "buy");
+        // 方向以换入侧币种为准：外币 -> 本位币视为卖出，其余（本位币->外币、外币->外币）沿用购入表单。
+        setFxDirection(toCurrencyLabel === baseCurrencyCode ? "sell" : "buy");
         setFxFromCurrencyDraft(fromCurrencyLabel);
         setFxToCurrencyDraft(toCurrencyLabel);
         setAmount(formatFxAmount(Number(conversion.fromAmount ?? 0)));
@@ -2796,8 +2837,8 @@ export function TransactionFormModal({
     const original = editOriginalRef.current;
     // 入账币种/入账金额改了：目标子户或到账金额可能变化，不做乐观行补丁，交给服务端落库后重取。
     if (txType === "transfer") {
-      const nextArrivalAmountRaw = showTransferArrival ? parseMoneyDraft(transferArrivalAmount) : 0;
-      const nextArrivalStored = showTransferArrival
+      const nextArrivalAmountRaw = showTransferArrivalAmount ? parseMoneyDraft(transferArrivalAmount) : 0;
+      const nextArrivalStored = showTransferArrivalAmount
         && effectiveTransferArrivalCurrency !== transferFromCurrency
         && nextArrivalAmountRaw > 0
         ? Math.round(nextArrivalAmountRaw * 100) / 100
@@ -3068,11 +3109,11 @@ export function TransactionFormModal({
       return;
     }
 
-    // 关闭「多币种信用卡」的卡片不允许非本币消费（服务端同样会拒绝，这里先拦一道）。
-    if (txType === "expense" && accountId && txPostingIsForeign) {
-      const expenseMeta = accountMetaById.get(accountId);
-      if (expenseMeta?.kind === "bank_credit" && expenseMeta.allowForeignCurrency === false) {
-        window.alert(t("txForm.alert.creditCardForeignCurrencyDisabled"));
+    // 关闭多币种的资金账户不允许非本币收支（服务端同样会拒绝，这里先拦一道）。
+    if ((txPostingIsForeign || txIncomeIsForeign) && accountId) {
+      const postingMeta = accountMetaById.get(accountId);
+      if (supportsMultiCurrencyHierarchy(postingMeta?.kind) && postingMeta?.allowForeignCurrency === false) {
+        window.alert(t("txForm.alert.multiCurrencyDisabled"));
         return;
       }
     }
@@ -3104,25 +3145,23 @@ export function TransactionFormModal({
         window.alert(t("txForm.repayRowsMismatch"));
         return;
       }
-      // 关闭「多币种信用卡」的卡片不接受非本币资金账户还款（服务端同样会拒绝）。
+      // 关闭多币种的账户不接受非本币资金账户还款（服务端同样会拒绝）。
       const repayTargetMeta = accountMetaById.get(repayAccountId);
-      if (repayTargetMeta?.kind === "bank_credit" && repayTargetMeta.allowForeignCurrency === false) {
+      if (supportsMultiCurrencyHierarchy(repayTargetMeta?.kind) && repayTargetMeta?.allowForeignCurrency === false) {
         const targetCurrency = normalizeCurrencyLabel(repayTargetMeta.currency);
         const hasForeignRow = rows.some((row) => (
           normalizeCurrencyLabel(accountMetaById.get(row.accountId)?.currency) !== targetCurrency
         ));
         if (hasForeignRow) {
-          window.alert(t("txForm.alert.creditCardForeignCurrencyDisabled"));
+          window.alert(t("txForm.alert.multiCurrencyDisabled"));
           return;
         }
       }
     }
 
-    // 转入外币到本币资金账户（2026-10-18 用户裁定）：币种不一致且转入账户是资金类
-    // 账户时，先问一句「是否为它创建一个对应币种的子账户」。确认后建好子账户并把
-    // 这笔转账落到子账户上，标准转账就变成同币种转账。
-    // 转入账户本身已是多币种子账户时不能再往下分层（用户 2026-10-18 口径）：这里
-    // 不自动建兄弟子户，直接拦下让用户自己改选账户。
+    // 转账入账侧统一解析（2026-12-22 用户裁定，统一信用卡与父账户两套多币种逻辑）：
+    // 目标账户支持多币种且未关闭时，入账币种由转账界面的币种选择决定，服务端按它解析/
+    // 懒升级币种子户并落 fundArrivalAmount；关闭多币种或非多币种账户的跨币种转入直接拦下。
     let transferToAccountId = toAccountId;
     let transferArrivalCurrencyPayload = "";
     let transferArrivalAmountPayload = "";
@@ -3131,94 +3170,41 @@ export function TransactionFormModal({
       const toMeta = accountMetaById.get(toAccountId);
       const fromCurrency = normalizeCurrencyLabel(fromMeta?.currency);
       const toCurrency = normalizeCurrencyLabel(toMeta?.currency);
-      const toKind = String(toMeta?.kind ?? "");
-      const toIsCashLike = toKind === "cash" || toKind === "bank_debit" || toKind === "ewallet";
-      const toIsCreditCard = toKind === "bank_credit";
-      const isChildTarget = !!String(toMeta?.accountParentId ?? "");
-      if (toIsCreditCard && toMeta && toMeta.allowForeignCurrency !== false) {
-        // 多币种信用卡：入账币种由转账界面的币种选择决定，服务端按它解析/懒升级子户并落
-        // fundArrivalAmount；不再弹「创建子账户」确认，也不要求先改选同币种子户。
-        const arrivalCurrency = normalizeCurrencyLabel(transferArrivalCurrency || toCurrency);
-        transferArrivalCurrencyPayload = arrivalCurrency;
-        if (arrivalCurrency !== fromCurrency) {
-          // 入账币种 ≠ 转出币种时，实付与入账金额都必须是正数：缺任何一个无法
-          // 确定两边的账（2026-12-21 用户裁定），不能静默按汇率折算。
-          const arrivalValue = parseMoneyDraft(transferArrivalAmount);
-          const paidValue = parseMoneyDraft(amount);
-          if (!(paidValue > 0) || !(arrivalValue > 0)) {
-            window.alert(t("txForm.alert.crossCurrencyAmountsRequired", { fromCurrency, arrivalCurrency }));
+      const toSupportsMultiCurrency = supportsMultiCurrencyHierarchy(toMeta?.kind);
+      const toMultiCurrencyEnabled = toSupportsMultiCurrency && toMeta?.allowForeignCurrency !== false;
+      if (fromMeta && toMeta) {
+        if (toSupportsMultiCurrency && !toMultiCurrencyEnabled) {
+          // 关闭多币种的资金账户拒绝任何跨币种转入（服务端同样会拒绝）。
+          if (fromCurrency !== toCurrency) {
+            window.alert(t("txForm.alert.multiCurrencyDisabled"));
             return;
           }
-          transferArrivalAmountPayload = String(Math.round(arrivalValue * 100) / 100);
-        }
-      } else if (fromMeta && toMeta && fromCurrency !== toCurrency && (toIsCashLike || toIsCreditCard)) {
-        // 关闭「多币种信用卡」的卡片拒绝任何非本币转入（服务端同样会拒绝）。
-        if (toIsCreditCard) {
-          window.alert(t("txForm.alert.creditCardForeignCurrencyDisabled"));
-          return;
-        }
-        if (isChildTarget) {
-          // 子账户不能再分子账户：请用户改选同币种账户，或改选一个独立账户
-          // （非子账户），由系统为它创建同币种子账户。
-          window.alert(t(toIsCreditCard
-            ? "txForm.alert.creditCardPickSameCurrencyChild"
-            : "txForm.alert.currencyChildPickSameCurrencyAccount", {
-            fromCurrency,
-            toCurrency,
-            name: toMeta.label || "",
-          }));
-          return;
-        }
-        const confirmed = await showConfirmDialog({
-          title: t("txForm.currencyChildTitle"),
-          message: t("txForm.currencyChildMessage", {
-            fromCurrency,
-            toCurrency,
-            name: toMeta.label || "",
-          }),
-        });
-        if (!confirmed) return;
-        try {
-          const response = await fetch(`/api/v1/accounts/${encodeURIComponent(toAccountId)}/currency-child`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ currency: fromCurrency }),
-          });
-          const payload = await response.json().catch(() => null) as
-            | { ok?: boolean; upgraded?: boolean; accountId?: string; accountName?: string; parentId?: string; error?: string }
-            | null;
-          const childId = String(payload?.accountId ?? "");
-          if (!response.ok || !payload?.ok || !childId) {
-            window.alert(payload?.error || t("txForm.currencyChildFailed"));
-            return;
+        } else if (toMultiCurrencyEnabled) {
+          // 交易币种不可改（任一侧单币种且入账账户非信用卡）时 effectiveTransferArrivalCurrency
+          // 已锁定为入账账户币种，这里统一按它提交。
+          const arrivalCurrency = effectiveTransferArrivalCurrency;
+          transferArrivalCurrencyPayload = arrivalCurrency;
+          // 多币种非信用卡之间转账：金额按交易币种从两边对应币种子户直接划转，不涉及换汇。
+          if (arrivalCurrency !== fromCurrency && !transferPostsInTransactionCurrency) {
+            const paidValue = parseMoneyDraft(amount);
+            if (showTransferArrivalAmount) {
+              // 入账币种 ≠ 转出币种时，实付与入账金额都必须是正数：缺任何一个无法
+              // 确定两边的账（2026-12-21 用户裁定），不能静默按汇率折算。
+              const arrivalValue = parseMoneyDraft(transferArrivalAmount);
+              if (!(paidValue > 0) || !(arrivalValue > 0)) {
+                window.alert(t("txForm.alert.crossCurrencyAmountsRequired", { fromCurrency, arrivalCurrency }));
+                return;
+              }
+              transferArrivalAmountPayload = String(Math.round(arrivalValue * 100) / 100);
+            } else if (!(paidValue > 0)) {
+              // 交易币种锁定且不显示入账金额：跨币种入账金额交给服务端按汇率折算。
+              window.alert(t("txForm.alert.crossCurrencyAmountsRequired", { fromCurrency, arrivalCurrency }));
+              return;
+            }
           }
-          transferToAccountId = childId;
-          setToAccountId(childId);
-          const childName = String(payload?.accountName ?? "");
-          // 子户始终挂在某个多币种父账户下：把父 id 带回候选列表，下次转入才能
-          // 认出「这是子账户」而不是再问一遍「是否创建子账户」。
-          const childParentId = String(payload?.parentId ?? "") || String(toMeta.accountParentId ?? "");
-          if (payload?.upgraded && childParentId) {
-            // 刚才那个账户已被原地升级成默认币种子户（id 不变），本地候选也要记住
-            // 它的父账户，否则下一次转入还会按「独立账户」提问。
-            setTransferAccountList((prev) => prev.map((item) => (
-              item.id === toAccountId ? { ...item, accountParentId: childParentId } : item
-            )));
-          }
-          setTransferAccountList((prev) => (
-            prev.some((item) => item.id === childId)
-              ? prev
-              : [...prev, {
-                  ...toMeta,
-                  id: childId,
-                  label: childName || toMeta.label,
-                  currency: fromCurrency,
-                  accountParentId: childParentId || null,
-                  isAggregate: false,
-                }]
-          ));
-        } catch (error) {
-          window.alert(String(error));
+        } else if (fromCurrency !== toCurrency) {
+          // 非多币种账户（存款/投资/往来款等）不支持跨币种普通转账；服务端同样会拒绝。
+          window.alert(t("txForm.alert.transferCurrencyMismatch"));
           return;
         }
       }
@@ -3252,7 +3238,7 @@ export function TransactionFormModal({
         window.alert(t("txForm.alert.fromAccountDebitOnly"));
         return;
       }
-      if (fxDirection === "sell" && !isForeignCurrency(accountMetaById.get(fromAccountId)?.currency)) {
+      if (fxDirection === "sell" && !isForeignCurrency(accountMetaById.get(fromAccountId)?.currency, baseCurrencyCode)) {
         window.alert(t("txForm.alert.sellFromAccountForeignOnly"));
         return;
       }
@@ -3261,16 +3247,16 @@ export function TransactionFormModal({
         return;
       }
       if (fxDirection === "buy") {
-        if (toAccountId && !isForeignCurrency(accountMetaById.get(toAccountId)?.currency)) {
+        if (toAccountId && !isForeignCurrency(accountMetaById.get(toAccountId)?.currency, baseCurrencyCode)) {
           window.alert(t("txForm.alert.toAccountForeignOnly"));
           return;
         }
-        if (!toAccountId && !isForeignCurrency(fxToCurrencyDraft)) {
+        if (!toAccountId && !isForeignCurrency(fxToCurrencyDraft, baseCurrencyCode)) {
           window.alert(t("txForm.alert.toCurrencyForeignOnly"));
           return;
         }
       } else {
-        if (toAccountId && isForeignCurrency(accountMetaById.get(toAccountId)?.currency)) {
+        if (toAccountId && isForeignCurrency(accountMetaById.get(toAccountId)?.currency, baseCurrencyCode)) {
           window.alert(t("txForm.alert.sellToAccountBaseOnly"));
           return;
         }
@@ -3420,6 +3406,9 @@ export function TransactionFormModal({
           formData.set("categoryId", categoryId);
           formData.set("depositSourceEntryId", depositLotId);
           if (toAccountId) formData.set("toAccountId", toAccountId);
+          // 多币种账户收入可选交易货币；未显式选择时由服务端跟随账户/存单币种。
+          const normalizedIncomeCurrency = normalizeOptionalCurrency(txCurrency ? effectiveTxCurrency : "");
+          if (normalizedIncomeCurrency) formData.set("currency", normalizedIncomeCurrency);
         } else if (txType === "advance") {
           formData.set("accountId", accountId);
           formData.set("categoryId", categoryId);
@@ -3442,10 +3431,10 @@ export function TransactionFormModal({
           formData.set("categoryId", categoryId);
           const normalizedTxCurrency = normalizeOptionalCurrency(effectiveTxCurrency);
           if (txPostingIsForeign && normalizedTxCurrency) {
-            if (fxPostingV2) {
-              // 本币入账金额留空 = 没有用本币入账，仍按原币落账（currency=USD, amount=-30）；
-              // 填了才切换成「本币入账 + 原币事实」：amount = 入账金额，原币/原金额进
-              // originalCurrency/originalAmount（2026-12-21 用户口径）。
+            if (fxPostingV2 && selectedAccountIsCreditCard) {
+              // 信用卡本币入账：本币入账金额留空 = 没有用本币入账，仍按原币落账
+              // （currency=USD, amount=-30）；填了才切换成「本币入账 + 原币事实」：
+              // amount = 入账金额，原币/原金额进 originalCurrency/originalAmount（2026-12-21 用户口径）。
               const localValue = parseMoneyDraft(localAmount);
               const originalValue = parseMoneyDraft(amount);
               if (!(originalValue > 0)) {
@@ -3464,7 +3453,7 @@ export function TransactionFormModal({
                 formData.set("originalAmount", "");
               }
             } else {
-              // Legacy model (unmigrated rows): amount stays in the chosen currency.
+              // 非信用卡外币支出（以及未迁移的旧行）：没有本币入账环节，直接按所选原币落账。
               formData.set("currency", normalizedTxCurrency);
             }
           } else {
@@ -3958,9 +3947,22 @@ export function TransactionFormModal({
                     {txType === "income" ? (
                       <div className="min-w-0 space-y-1">
                         <div className="form-label">{t("txForm.txnCurrency")}</div>
-                        <div className="flex h-9 items-center rounded-[10px] border border-slate-200 bg-slate-50 px-3 text-sm font-medium text-slate-600">
-                          {incomeCurrency}
-                        </div>
+                        {canChooseTxCurrency ? (
+                          <CurrencySmartSelect
+                            value={effectiveTxCurrency}
+                            onChange={(code) => setTxCurrency(code)}
+                            onSubmitted={(code) => setTxCurrency(code)}
+                            labelSystem={(code) => t(`entityForm.currency.${code.toLowerCase()}`, { defaultValue: code })}
+                            placeholder={t("txForm.txnCurrency")}
+                            labelMode="code"
+                            minDropdownWidth={168}
+                            density="regular"
+                          />
+                        ) : (
+                          <div className="flex h-9 items-center rounded-[10px] border border-slate-200 bg-slate-50 px-3 text-sm font-medium text-slate-600">
+                            {incomeCurrency}
+                          </div>
+                        )}
                       </div>
                     ) : null}
                     {txType === "advance" ? (
@@ -4340,7 +4342,7 @@ export function TransactionFormModal({
                           value={fxFromCurrencyDraft}
                           onChange={setFxFromCurrencyDraft}
                           labelSystem={(code) => t(`entityForm.currency.${code.toLowerCase()}`, { defaultValue: code })}
-                          excludeCodes={[BASE_CASH_CURRENCY]}
+                          excludeCodes={[baseCurrencyCode]}
                           showRequestButton={false}
                           density="regular"
                         />
@@ -4357,7 +4359,7 @@ export function TransactionFormModal({
                           value={fxToCurrencyDraft}
                           onChange={setFxToCurrencyDraft}
                           labelSystem={(code) => t(`entityForm.currency.${code.toLowerCase()}`, { defaultValue: code })}
-                          excludeCodes={[BASE_CASH_CURRENCY]}
+                          excludeCodes={[baseCurrencyCode]}
                           showRequestButton={false}
                           density="regular"
                         />
@@ -4768,10 +4770,42 @@ export function TransactionFormModal({
                     </div>
                   </div>
 
-                  {/* Row 4: 券包（窄列、弱化）+ 实付金额；转入多币种信用卡时在实付右侧显示入账币种与入账金额（2026-12-21 用户定）。合计金额（实付 + 券包）是汇总值，单独一行（2026-12-05 用户定） */}
-                  <div className={showTransferArrival
-                    ? "grid grid-cols-2 items-end gap-3 sm:grid-cols-[6.5rem_minmax(0,1fr)_5.5rem_minmax(0,1fr)]"
-                    : "grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-end gap-3 sm:grid-cols-[6.5rem_minmax(0,1fr)]"}>
+                  {/* Row 4: 交易币种（选定转入账户后显示，位于券包左侧）+ 券包（窄列、弱化）+ 实付金额 + 入账金额（仅转入信用卡时）。
+                      2026-12-22 用户裁定：多币种现金（借记卡、电子钱包）之间转账只有一个交易币种、一个交易金额，不要入账金额；
+                      转账任一侧是单币种账户时交易币种不可改（入账账户为信用卡除外），也不显示入账金额。
+                      合计金额（实付 + 券包）是汇总值，单独一行（2026-12-05 用户定） */}
+                  <div className={showTransferArrivalAmount
+                    ? "grid grid-cols-2 items-end gap-3 sm:grid-cols-[5.33rem_6.5rem_minmax(0,1fr)_minmax(0,1fr)]"
+                    : showTransferCurrency
+                      ? "grid grid-cols-2 items-end gap-3 sm:grid-cols-[5.33rem_6.5rem_minmax(0,1fr)]"
+                      : "grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-end gap-3 sm:grid-cols-[6.5rem_minmax(0,1fr)]"}>
+                    {showTransferCurrency ? (
+                      <div className="min-w-0 space-y-1">
+                        <div className="form-label">{t("txForm.txnCurrency")}</div>
+                        {transferCurrencyEditable ? (
+                          <CurrencySmartSelect
+                            value={effectiveTransferArrivalCurrency}
+                            onChange={(code) => {
+                              setTransferArrivalCurrency(code);
+                              setTransferArrivalAmount("");
+                            }}
+                            onSubmitted={(code) => {
+                              setTransferArrivalCurrency(code);
+                              setTransferArrivalAmount("");
+                            }}
+                            labelSystem={(code) => t(`entityForm.currency.${code.toLowerCase()}`, { defaultValue: code })}
+                            placeholder={t("txForm.txnCurrency")}
+                            labelMode="code"
+                            minDropdownWidth={168}
+                            density="regular"
+                          />
+                        ) : (
+                          <div className="flex h-9 items-center rounded-[10px] border border-slate-200 bg-slate-50 px-3 text-sm font-medium text-slate-600">
+                            {effectiveTransferArrivalCurrency}
+                          </div>
+                        )}
+                      </div>
+                    ) : null}
                     <div className="space-y-1">
                       <div className="form-label">{t("txForm.voucherAmount")}</div>
                       <CalcInput
@@ -4787,52 +4821,31 @@ export function TransactionFormModal({
                       <div className="form-label">{t("txForm.paidAmount")}</div>
                       <CalcInput ref={amountInputRef} value={amount} onChange={setAmount} placeholder={t("txForm.amountExample")} label={t("txForm.paidAmount")} precision={2} />
                     </div>
-                    {showTransferArrival ? (
-                      <>
-                        <div className="min-w-0 space-y-1">
-                          <div className="form-label">{t("txForm.arrivalCurrency")}</div>
-                          <CurrencySmartSelect
-                            value={effectiveTransferArrivalCurrency}
-                            onChange={(code) => {
-                              setTransferArrivalCurrency(code);
-                              setTransferArrivalAmount("");
-                            }}
-                            onSubmitted={(code) => {
-                              setTransferArrivalCurrency(code);
-                              setTransferArrivalAmount("");
-                            }}
-                            labelSystem={(code) => t(`entityForm.currency.${code.toLowerCase()}`, { defaultValue: code })}
-                            placeholder={t("txForm.arrivalCurrency")}
-                            labelMode="code"
-                            minDropdownWidth={168}
-                            density="regular"
+                    {showTransferArrivalAmount ? (
+                      <div className="min-w-0 space-y-1">
+                        <div className="form-label">{t("txForm.arrivalAmount")}</div>
+                        <div className="flex items-end gap-2">
+                          <CalcInput
+                            value={transferArrivalSameCurrency ? amount : transferArrivalAmount}
+                            onChange={setTransferArrivalAmount}
+                            placeholder={transferArrivalSameCurrency ? t("txForm.amountExample") : t("txForm.arrivalAmountPlaceholder")}
+                            label={t("txForm.arrivalAmount")}
+                            precision={2}
+                            readOnly={transferArrivalSameCurrency}
+                            className="min-w-0 flex-1"
                           />
+                          <button
+                            type="button"
+                            onClick={() => { void convertTransferArrival(); }}
+                            disabled={convertingTransferArrival || transferArrivalSameCurrency}
+                            title={t("txForm.convertAmount")}
+                            aria-label={t("txForm.convertAmount")}
+                            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-slate-200 bg-white text-slate-500 transition-colors hover:bg-slate-50 hover:text-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            <RefreshCw className={`h-3.5 w-3.5 ${convertingTransferArrival ? "animate-spin" : ""}`} />
+                          </button>
                         </div>
-                        <div className="min-w-0 space-y-1">
-                          <div className="form-label">{t("txForm.arrivalAmount")}</div>
-                          <div className="flex items-end gap-2">
-                            <CalcInput
-                              value={transferArrivalSameCurrency ? amount : transferArrivalAmount}
-                              onChange={setTransferArrivalAmount}
-                              placeholder={transferArrivalSameCurrency ? t("txForm.amountExample") : t("txForm.arrivalAmountPlaceholder")}
-                              label={t("txForm.arrivalAmount")}
-                              precision={2}
-                              readOnly={transferArrivalSameCurrency}
-                              className="min-w-0 flex-1"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => { void convertTransferArrival(); }}
-                              disabled={convertingTransferArrival || transferArrivalSameCurrency}
-                              title={t("txForm.convertAmount")}
-                              aria-label={t("txForm.convertAmount")}
-                              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-slate-200 bg-white text-slate-500 transition-colors hover:bg-slate-50 hover:text-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
-                            >
-                              <RefreshCw className={`h-3.5 w-3.5 ${convertingTransferArrival ? "animate-spin" : ""}`} />
-                            </button>
-                          </div>
-                        </div>
-                      </>
+                      </div>
                     ) : null}
                   </div>
 
