@@ -712,6 +712,7 @@ async function resolveTransferArrivalOrThrow(params: {
   fromCurrency: string | null | undefined;
   fromAccountKind?: string | null;
   fromAllowForeignCurrency?: boolean | null;
+  fromIsAggregate?: boolean | null;
   paidAmountAbs: number;
   arrivalCurrency?: string | null;
   fundArrivalAmount?: number | null;
@@ -1031,7 +1032,7 @@ export async function createTransaction(formData: FormData) {
       let transferFundArrivalAmount: number | null = null;
       const preTransferFrom = await prisma.account.findUnique({
         where: { id: fromAccountId },
-        select: { id: true, currency: true, kind: true, allowForeignCurrency: true },
+        select: { id: true, currency: true, kind: true, allowForeignCurrency: true, isAggregate: true },
       });
       if (preTransferFrom) {
         const arrival = await resolveTransferArrivalOrThrow({
@@ -1041,6 +1042,7 @@ export async function createTransaction(formData: FormData) {
           fromCurrency: preTransferFrom.currency,
           fromAccountKind: preTransferFrom.kind,
           fromAllowForeignCurrency: preTransferFrom.allowForeignCurrency,
+          fromIsAggregate: preTransferFrom.isAggregate,
           paidAmountAbs: amountAbs,
           arrivalCurrency: arrivalCurrencyRaw,
           fundArrivalAmount: arrivalAmountRaw,
@@ -3928,7 +3930,7 @@ export async function updateTransactionFromDialog(formData: FormData) {
       const editArrivalCurrencyRaw = typeof editArrivalCurrencyField === "string" ? editArrivalCurrencyField.trim() : null;
       const editArrivalAmountRaw = parseMoneyInput(formData.get("fundArrivalAmount"));
       const preFrom = editFromId
-        ? await prisma.account.findUnique({ where: { id: editFromId }, select: { id: true, currency: true, kind: true, allowForeignCurrency: true } })
+        ? await prisma.account.findUnique({ where: { id: editFromId }, select: { id: true, currency: true, kind: true, allowForeignCurrency: true, isAggregate: true } })
         : null;
       if (preFrom) {
         const arrival = await resolveTransferArrivalOrThrow({
@@ -3938,6 +3940,7 @@ export async function updateTransactionFromDialog(formData: FormData) {
           fromCurrency: preFrom.currency,
           fromAccountKind: preFrom.kind,
           fromAllowForeignCurrency: preFrom.allowForeignCurrency,
+          fromIsAggregate: preFrom.isAggregate,
           paidAmountAbs: amountAbs,
           arrivalCurrency: editArrivalCurrencyRaw,
           fundArrivalAmount: editArrivalAmountRaw,

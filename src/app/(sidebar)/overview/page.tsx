@@ -34,6 +34,8 @@ export default async function OverviewPage() {
         id: true,
         name: true,
         kind: true,
+        isAggregate: true,
+        parentId: true,
         numberMasked: true,
         groupId: true,
         investProductType: true,

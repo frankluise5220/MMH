@@ -6,7 +6,7 @@ import { ModalLayer } from "@/components/ModalLayer";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeftRight, X } from "lucide-react";
 import { buildGroupedAccountOptions, buildAccountDisplayOption, type AccountDisplaySource } from "@/lib/account-display";
-import { isCashLedgerAccount, isDepositAccount, isDepositPostingCategoryAllowed, isIncomeExpensePostingOrDepositAccount, isTransferDropdownAccount } from "@/lib/account-kind-utils";
+import { isCashLedgerAccount, isCreditCardAggregateAccount, isDepositAccount, isDepositPostingCategoryAllowed, isIncomeExpensePostingOrDepositAccount, isTransferOptionSourceAccount } from "@/lib/account-kind-utils";
 import { SmartSelect } from "@/components/SmartSelect";
 import { ClearableNoteField } from "@/components/ClearableNoteField";
 import { CalcInput } from "@/components/CalcInput";
@@ -28,7 +28,10 @@ import { getAccountDropdownGroupByPreference } from "@/lib/client/appPreferences
 import { todayDateLocalYmd } from "@/lib/date-utils";
 import { formatAmountDraft } from "@/lib/format";
 
-type AccountOption = AccountDisplaySource;
+type AccountOption = AccountDisplaySource & {
+  isAggregate?: boolean | null;
+  parentId?: string | null;
+};
 type CategoryOption = { id: string; name: string; type: string; sortOrder?: number; isSystem?: boolean };
 type TransactionDraft = {
   id?: string;
@@ -85,16 +88,29 @@ export function MobileTransactionForm({ accounts, categories, defaultAccountId =
     ),
     [accounts],
   );
+  // 转账候选：多币种信用卡按「一张卡」呈现（聚合父卡），币种子户不进下拉；
+  // 当前已选中的旧子户保留，避免编辑旧记录时下拉显示空白。
+  const transferAccountSourceOptions = useMemo(() => {
+    const creditCardParentIds = new Set(
+      accounts.filter((account) => isCreditCardAggregateAccount(account)).map((account) => account.id),
+    );
+    const selectedIds = new Set([draft.accountId, draft.toAccountId].filter(Boolean));
+    return accounts.filter((account) => {
+      if (!isTransferOptionSourceAccount(account)) return false;
+      if (account.kind === "bank_credit" && account.parentId && creditCardParentIds.has(account.parentId)) {
+        return selectedIds.has(account.id);
+      }
+      return true;
+    });
+  }, [accounts, draft.accountId, draft.toAccountId]);
   const accountOptions = useMemo(
     () => (draft.type === "transfer"
       ? buildGroupedAccountOptions(
-          accounts
-            .filter((account) => isTransferDropdownAccount(account))
-            .map((account) => buildAccountDisplayOption(account, undefined, readAccountDisplaySettings())),
+          transferAccountSourceOptions.map((account) => buildAccountDisplayOption(account, undefined, readAccountDisplaySettings())),
           getAccountDropdownGroupByPreference(),
         )
       : postingAccountOptions),
-    [accounts, draft.type, postingAccountOptions],
+    [draft.type, postingAccountOptions, transferAccountSourceOptions],
   );
   /**
    * 快捷记账的预填账户：优先当前账户（列表页 / 明细页）；没有上下文时落到
