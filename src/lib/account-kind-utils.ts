@@ -306,11 +306,26 @@ export function isAdvanceFundingAccount(account: AccountKindLike | null | undefi
  */
 export function isTransferDropdownAccount(account: AccountKindLike | null | undefined) {
   if (!account) return false;
-  // 转账的转出/转入都必须是可记账账户，父账户只能通过它的币种子账户参与。
+  // 落账账户不能是聚合父账户；多币种信用卡的父卡只在转账/还款下拉里作「一张卡」的代表
+  // （见 isCreditCardAggregateAccount），由服务端按交易货币解析到币种子户落账。
   if (account.isAggregate === true) return false;
   // 保险账户只走保险专用记账窗口，不参与普通转账。
   if (account.kind === "insurance") return false;
   return !isPureInvestmentAccount(account);
+}
+
+/** 多币种信用卡的聚合父卡：侧边栏/账单视图都按「一张卡」呈现。 */
+export function isCreditCardAggregateAccount(account: AccountKindLike | null | undefined): boolean {
+  return Boolean(account && account.kind === "bank_credit" && account.isAggregate === true);
+}
+
+/**
+ * 转账/还款下拉的账户来源（2026-12-23 用户裁定：多币种信用卡维持「一卡一行」）：
+ * 在 isTransferDropdownAccount 的基础上放行多币种信用卡父卡；它的币种子户仍在来源里，
+ * 由表单按「转入/还款目标」隐藏子户、只显示父卡（交易货币再选币种）。
+ */
+export function isTransferOptionSourceAccount(account: AccountKindLike | null | undefined) {
+  return isTransferDropdownAccount(account) || isCreditCardAggregateAccount(account);
 }
 
 

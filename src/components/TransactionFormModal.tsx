@@ -19,7 +19,7 @@ import { UnifiedEntryLauncher } from "./UnifiedEntryLauncher";
 import { useAccountSSFilter } from "./accountSSFilter";
 import { isSettlementCounterpartyType, kindLabel } from "@/lib/account-kinds";
 import { restrictAccountsByType } from "@/lib/client/account-dropdown-filter";
-import { getCashTargetOperation, isAdvanceFundingAccount, isDepositAccount, isDepositPostingCategoryAllowed,  isIncomeExpensePostingOrDepositAccount, isLoanOrSettlementAccountKind, isTransferDropdownAccount, supportsMultiCurrencyHierarchy } from "@/lib/account-kind-utils";
+import { getCashTargetOperation, isAdvanceFundingAccount, isDepositAccount, isDepositPostingCategoryAllowed,  isIncomeExpensePostingOrDepositAccount, isLoanOrSettlementAccountKind, isTransferOptionSourceAccount, supportsMultiCurrencyHierarchy } from "@/lib/account-kind-utils";
 import { buildAccountDisplayOption, buildGroupedAccountOptions, counterpartyQualifiedAccountName, formatAccountHoverTitle } from "@/lib/account-display";
 import { institutionFullName } from "@/lib/institution-display";
 import { recordRecentAccounts, sortByAccountUsage, useAccountUsage } from "@/lib/client/recentAccounts";
@@ -953,7 +953,7 @@ export function TransactionFormModal({
         const selectedOnly = prev.filter((option) => selectedIds.has(option.id) && !nextAccountOptions.some((next) => next.id === option.id));
         return mergeSmartSelectOptions(nextAccountOptions, selectedOnly);
       });
-      const transferOptions = allOptions.filter((option) => isTransferDropdownAccount(option));
+      const transferOptions = allOptions.filter((option) => isTransferOptionSourceAccount(option));
       setTransferAccountList((prev) => {
         const selectedOnly = prev.filter((option) => selectedIds.has(option.id) && !transferOptions.some((next) => next.id === option.id));
         return mergeSmartSelectOptions(transferOptions, selectedOnly);
@@ -962,7 +962,7 @@ export function TransactionFormModal({
         const selectedOnly = prev.filter((option) => fixedAssetAccountId === option.id && !nextFixedAssetAccountOptions.some((next) => next.id === option.id));
         return mergeSmartSelectOptions(nextFixedAssetAccountOptions, selectedOnly);
       });
-      const groupedAll = buildGroupedOptionsFromSettingsAccounts(rawAccounts.filter((account) => isTransferDropdownAccount(account)));
+      const groupedAll = buildGroupedOptionsFromSettingsAccounts(rawAccounts.filter((account) => isTransferOptionSourceAccount(account)));
       const groupedAccount = buildGroupedOptionsFromSettingsAccounts(
         rawAccounts.filter((account) =>
           isIncomeExpensePostingOrDepositAccount(account) && (!allowedKinds.size || allowedKinds.has(account.kind ?? "")),
@@ -1040,6 +1040,62 @@ export function TransactionFormModal({
     visibleOptionIds: fixedAssetVisibleOptionIds,
   } = useAccountSSFilter(localFixedAssetAccountSSOpts, ownerFilter);
 
+  const accountMetaById = useMemo(() => {
+    const map = new Map<string, AccountOption>();
+    const add = (option: AccountOption | SmartSelectOption | undefined) => {
+      if (!option?.id || option.isHeader || option.isGroup) return;
+      const current = map.get(option.id);
+      const next = option as AccountOption;
+      if (!current || (!current.kind && next.kind)) {
+        map.set(option.id, next);
+      }
+    };
+    [...transferAccountList, ...accountList, ...fixedAssetAccountList].forEach(add);
+    (localTransferAccountSSOpts ?? []).forEach(add);
+    (localAccountSSOpts ?? []).forEach(add);
+    (localFixedAssetAccountSSOpts ?? []).forEach(add);
+    return map;
+  }, [accountList, fixedAssetAccountList, localAccountSSOpts, localFixedAssetAccountSSOpts, localTransferAccountSSOpts, transferAccountList]);
+  // 多币种信用卡的聚合父卡（侧边栏/账单视图按「一张卡」呈现）：转账与还款下拉同样只给父卡一项。
+  const creditCardParentIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const option of accountMetaById.values()) {
+      if (option.kind === "bank_credit" && option.isAggregate === true) ids.add(option.id);
+    }
+    return ids;
+  }, [accountMetaById]);
+  const isCreditCardCurrencyChild = useCallback(
+    (option: { kind?: string | null; accountParentId?: string | null } | null | undefined) => {
+      if (!option || option.kind !== "bank_credit") return false;
+      const parentId = (option.accountParentId ?? "").trim();
+      return !!parentId && creditCardParentIds.has(parentId);
+    },
+    [creditCardParentIds],
+  );
+  /** 旧记录指向多币种信用卡的币种子户时，界面统一按父卡「一张卡」回填与提交。 */
+  const normalizeCreditCardTargetId = useCallback(
+    (id: string | null | undefined) => {
+      const raw = (id ?? "").trim();
+      if (!raw) return "";
+      const meta = accountMetaById.get(raw);
+      return isCreditCardCurrencyChild(meta) && meta?.accountParentId ? meta.accountParentId : raw;
+    },
+    [accountMetaById, isCreditCardCurrencyChild],
+  );
+  /** 聚合父账户不能落账：需要具体落账账户时取它的一个币种子户（优先本位币）。 */
+  const resolvePostingAccountId = useCallback(
+    (id: string | null | undefined) => {
+      const raw = (id ?? "").trim();
+      if (!raw) return "";
+      const meta = accountMetaById.get(raw);
+      if (!meta || meta.isAggregate !== true) return raw;
+      const children = Array.from(accountMetaById.values()).filter((option) => option.accountParentId === raw);
+      const targetCurrency = normalizeCurrencyLabel(meta.currency);
+      return (children.find((option) => normalizeCurrencyLabel(option.currency) === targetCurrency) ?? children[0])?.id ?? raw;
+    },
+    [accountMetaById],
+  );
+
   const accountUsage = useAccountUsage();
   // 往来款/贷款账户在下拉里要带往来对象名（与表格 listLabel 同口径）：SmartSelect
   // 只按 label/subLabel/title 搜索，账户名不含对象名时搜「钱手」搜不到该账户。
@@ -1065,6 +1121,9 @@ export function TransactionFormModal({
     if (transferVisibleOptionIds) {
       merged = merged.filter((option) => transferVisibleOptionIds.has(option.id));
     }
+    // 多币种信用卡按「一张卡」呈现：币种子户不进下拉，由聚合父卡代表（交易货币再选币种）；
+    // 当前已选中的旧子户仍由下面的 selectedOptions 兜底保留。
+    merged = merged.filter((option) => !isCreditCardCurrencyChild(option as AccountOption));
     // Stock-to-cash transfer: the source account cannot be the securities cash account itself; keep only cash accounts of the same owner.
     if (stockTransferMode && stockCashAccountId) {
       merged = merged.filter((option) => option.id !== stockCashAccountId);
@@ -1075,7 +1134,7 @@ export function TransactionFormModal({
     // 转账下拉同样按「对象名·账户名」显示往来款账户：否则搜「钱手」搜不到它的往来款。
     const qualified = merged.map((option) => qualifyCounterpartyAccountLabel(option as AccountOption));
     return sortByAccountUsage(qualified, accountUsage);
-  }, [accountUsage, fromAccountId, localTransferAccountSSOpts, stockCashAccountId, stockTransferMode, toAccountId, transferAccountList, transferFiltered, transferVisibleOptionIds, qualifyCounterpartyAccountLabel]);
+  }, [accountUsage, fromAccountId, isCreditCardCurrencyChild, localTransferAccountSSOpts, stockCashAccountId, stockTransferMode, toAccountId, transferAccountList, transferFiltered, transferVisibleOptionIds, qualifyCounterpartyAccountLabel]);
 
   // 「合并还款」可还款账户：信用卡 / 贷款 / 往来款。往来款/贷款按「往来对象」分组，
   // 同一对象下的多笔款项靠「被还款项目」再选一次；信用卡一张卡就是一个对象，没有项目。
@@ -1294,7 +1353,8 @@ export function TransactionFormModal({
     if (!repayObjectKey) {
       // 编辑整组时必须认「被还款账户」（detail.toAccountId）：从资金账户的某条腿打开时，
       // 当前账户是出资方而不是还款目标，按 defaultAccountId 反查会落空、下拉显示「请选择」。
-      const preferredTargetId = repayGroupId ? toAccountId : (defaultAccountId || toAccountId);
+      // 多币种信用卡的旧记录指向币种子户时，按父卡反查（下拉里只有父卡一项）。
+      const preferredTargetId = normalizeCreditCardTargetId(repayGroupId ? toAccountId : (defaultAccountId || toAccountId));
       const preferred = repayTargetGroups.find((group) =>
         group.accounts.some((account) => account.id === preferredTargetId));
       if (preferred) {
@@ -1312,7 +1372,7 @@ export function TransactionFormModal({
       if (!preferred) return prev;
       return prev.map((row, index) => (index === 0 ? { ...row, accountId: preferred.id } : row));
     });
-  }, [defaultAccountId, open, repayFundingOptions, repayGroupId, repayObjectKey, repayTargetGroups, toAccountId, txType]);
+  }, [defaultAccountId, normalizeCreditCardTargetId, open, repayFundingOptions, repayGroupId, repayObjectKey, repayTargetGroups, toAccountId, txType]);
 
   // 合并还款：进入页签时取一次可还款账户的余额，用来显示「剩余应还」并自动填入金额。
   useEffect(() => {
@@ -1522,22 +1582,6 @@ export function TransactionFormModal({
     setFixedAssetAccountAutoOpen(false);
   }, [fixedAssetAccountId, fixedAssetLinked, fixedAssetSelectableOptions, open, txType]);
 
-  const accountMetaById = useMemo(() => {
-    const map = new Map<string, AccountOption>();
-    const add = (option: AccountOption | SmartSelectOption | undefined) => {
-      if (!option?.id || option.isHeader || option.isGroup) return;
-      const current = map.get(option.id);
-      const next = option as AccountOption;
-      if (!current || (!current.kind && next.kind)) {
-        map.set(option.id, next);
-      }
-    };
-    [...transferAccountList, ...accountList, ...fixedAssetAccountList].forEach(add);
-    (localTransferAccountSSOpts ?? []).forEach(add);
-    (localAccountSSOpts ?? []).forEach(add);
-    (localFixedAssetAccountSSOpts ?? []).forEach(add);
-    return map;
-  }, [accountList, fixedAssetAccountList, localAccountSSOpts, localFixedAssetAccountSSOpts, localTransferAccountSSOpts, transferAccountList]);
   const selectedAccountIsCreditCard = accountMetaById.get(accountId)?.kind === "bank_credit"
     || (isCreditCardAccount && accountId === (defaultAccountId ?? accountId));
   // 多币种资金账户（现金/借记卡/电子钱包/信用卡）开启多币种时允许选择交易币种；
@@ -2209,7 +2253,8 @@ export function TransactionFormModal({
   function swapTransferAccounts() {
     const prevFrom = fromAccountId;
     const prevTo = toAccountId;
-    setFromAccountId(prevTo);
+    // 聚合父卡（多币种信用卡）不能落账：换到转出侧时落到它的本位币子户。
+    setFromAccountId(resolvePostingAccountId(prevTo));
     setToAccountId(prevFrom);
     const nextToMeta = prevFrom ? accountMetaById.get(prevFrom) : undefined;
     setTransferArrivalCurrency(prevFrom ? normalizeCurrencyLabel(nextToMeta?.currency) : "");
@@ -2226,12 +2271,14 @@ export function TransactionFormModal({
       });
       const currentAccountId = accountId || defaultAccountId || "";
       if (currentType === "income") {
-        setToAccountId(currentAccountId);
-        if (fromAccountId === currentAccountId) setFromAccountId("");
+        const nextToAccountId = normalizeCreditCardTargetId(currentAccountId);
+        setToAccountId(nextToAccountId);
+        if (fromAccountId === nextToAccountId) setFromAccountId("");
         setFromAccountIdEdited(false);
       } else {
-        setFromAccountId(currentAccountId);
-        if (toAccountId === currentAccountId) setToAccountId("");
+        const nextFromAccountId = resolvePostingAccountId(currentAccountId);
+        setFromAccountId(nextFromAccountId);
+        if (toAccountId === nextFromAccountId) setToAccountId("");
         setFromAccountIdEdited(true);
       }
       setCategoryId("");
@@ -2239,9 +2286,9 @@ export function TransactionFormModal({
     } else if ((currentType === "transfer" || currentType === "fx") && nextType !== "transfer" && nextType !== "fx") {
       const transferFromAccountId = fromAccountId || editOriginalTransferAccounts?.fromAccountId || "";
       const transferToAccountId = toAccountId || editOriginalTransferAccounts?.toAccountId || "";
-      const nextAccountId = nextType === "income"
+      const nextAccountId = resolvePostingAccountId(nextType === "income"
         ? transferToAccountId || transferFromAccountId || defaultAccountId || ""
-        : transferFromAccountId || transferToAccountId || defaultAccountId || "";
+        : transferFromAccountId || transferToAccountId || defaultAccountId || "");
       setAccountId(nextAccountId);
       setFromAccountIdEdited(false);
     }
@@ -2337,7 +2384,9 @@ export function TransactionFormModal({
 
       if (effectiveType === "transfer" || effectiveType === "fx") {
         let nextFromAccountId = findAccountIdByLabel(item.fromAccount, transferAccounts) || detail.defaultFromAccountId || detail.defaultAccountId || (defaultAccountId ?? "");
-        const rawNextToAccountId = findAccountIdByLabel(item.toAccount ?? item.account, transferAccounts) || detail.defaultToAccountId || "";
+        const rawNextToAccountId = normalizeCreditCardTargetId(
+          findAccountIdByLabel(item.toAccount ?? item.account, transferAccounts) || detail.defaultToAccountId || "",
+        );
         const rawNextToAccount = transferAccounts.find((account) => account.id === rawNextToAccountId);
         const fromAccountForFx = transferAccounts.find((account) => account.id === nextFromAccountId);
         // 预填账户必须符合当前换汇方向：卖出时换出侧须为外币账户，购入时换入侧须为外币账户。
@@ -2361,7 +2410,8 @@ export function TransactionFormModal({
         setFromAccountId(effectiveFromAccountId);
         setToAccountId(effectiveToAccountId);
         if (effectiveType === "transfer") {
-          const effectiveToOption = transferAccounts.find((account) => account.id === effectiveToAccountId);
+          const effectiveToOption = transferAccounts.find((account) => account.id === effectiveToAccountId)
+            ?? (effectiveToAccountId ? accountMetaById.get(effectiveToAccountId) : undefined);
           setTransferArrivalCurrency(effectiveToAccountId ? normalizeCurrencyLabel(effectiveToOption?.currency) : "");
           setTransferArrivalAmount("");
         }
@@ -2398,7 +2448,7 @@ export function TransactionFormModal({
 
     window.addEventListener("mmh:create-transaction:open", onOpenFromAi as EventListener);
     return () => window.removeEventListener("mmh:create-transaction:open", onOpenFromAi as EventListener);
-  }, [accounts, defaultAccountId, expenseCategories, incomeCategories, lastRepayFromAccountId, lastRepayToAccountId, today, transferAccounts]);
+  }, [accountMetaById, accounts, defaultAccountId, expenseCategories, incomeCategories, lastRepayFromAccountId, lastRepayToAccountId, normalizeCreditCardTargetId, today, transferAccounts]);
 
   useEffect(() => {
     const url = new URL(window.location.href);
@@ -2633,20 +2683,22 @@ export function TransactionFormModal({
         }
         setRepayGroupId(String(detail.repayGroupId ?? ""));
         // 对象键留空由下方 effect 按 toAccountId 反查，避免依赖机构/往来对象的拼键规则。
+        // 多币种信用卡的旧记录指向币种子户时，按父卡「一张卡」回填。
+        const nextRepayTargetId = normalizeCreditCardTargetId(detail.toAccountId ?? "");
         setRepayObjectKey("");
-        setRepayAccountId(detail.toAccountId ?? "");
+        setRepayAccountId(nextRepayTargetId);
         setCombinedRepayRows(nextRepayRows.length > 0 ? nextRepayRows : [{ accountId: "", amount: "", voucher: "" }]);
         setAccountId("");
         setCategoryId("");
         setFromAccountId("");
-        setToAccountId(detail.toAccountId ?? "");
+        setToAccountId(nextRepayTargetId);
         setEditOriginalTransferAccounts(null);
         setFromAccountIdEdited(false);
         // 还款金额是既有事实：不让「剩余应还」自动填覆盖，也不因分行改动回写。
         repayTotalManualRef.current = true;
-        repayAutoFilledTargetRef.current = detail.toAccountId ?? "";
+        repayAutoFilledTargetRef.current = nextRepayTargetId;
       } else if (detail.type === "transfer") {
-        const nextToAccountId = detail.toAccountId ?? "";
+        const nextToAccountId = normalizeCreditCardTargetId(detail.toAccountId ?? "");
         const nextFromAccountId = detail.fromAccountId && detail.fromAccountId !== nextToAccountId
           ? detail.fromAccountId
           : detail.accountId ?? "";
@@ -2709,6 +2761,7 @@ export function TransactionFormModal({
     accountMetaById,
     accountSSOptions,
     defaultAccountId,
+    normalizeCreditCardTargetId,
     today,
     transferAccountList,
     transferAccountSSOptions,

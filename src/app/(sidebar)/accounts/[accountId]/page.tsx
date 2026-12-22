@@ -46,6 +46,8 @@ export default async function MobileAccountDetailPage({ params }: { params: Prom
         id: true,
         name: true,
         kind: true,
+        isAggregate: true,
+        parentId: true,
         currency: true,
         numberMasked: true,
         groupId: true,

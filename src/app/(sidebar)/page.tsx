@@ -115,7 +115,7 @@ import { SIDEBAR_CREDIT_CARD_LABEL_TEMPLATE,
   normalizeCreditCardLabelTemplate,
   resolveAccountTableLabel,
   stripVisibleHoverParts, accountRenderSettings } from "@/lib/account-display";
-import { getInvestmentAccountView, isCashLedgerAccount, isDepositAccount, isIncomeExpensePostingAccount, isIncomeExpensePostingOrDepositAccount, isInsuranceCashAccount, isLoanOrSettlementAccountKind, isPureInvestmentAccount,  isTransferDropdownAccount } from "@/lib/account-kind-utils";
+import { getInvestmentAccountView, isCashLedgerAccount, isDepositAccount, isIncomeExpensePostingAccount, isIncomeExpensePostingOrDepositAccount, isInsuranceCashAccount, isLoanOrSettlementAccountKind, isPureInvestmentAccount, isTransferOptionSourceAccount } from "@/lib/account-kind-utils";
 import { ALL_CASH_DETAIL_SCOPE_ID, cashLedgerAccountIdsOf, cashLedgerFlowAccountId } from "@/lib/all-cash-entries";
 import { normalizeLoanType, resolveLoanTypeValue } from "@/lib/loan-type";
 import { resolveQuantityDecimals } from "@/lib/fund/unit-precision";
@@ -1383,7 +1383,7 @@ export default async function Home({
 
   // Build hierarchical SmartSelect options: grouped by AccountGroup (isHeader),
   // ungrouped accounts shown flat with institution as subLabel
-  type SSOpt = { id: string; label: string; subLabel?: string; title?: string; isHeader?: boolean; isGroup?: boolean; parentId?: string; kind?: string | null; investProductType?: string | null; liabilityDirection?: string | null; institutionId?: string | null; institutionName?: string | null; institutionType?: string | null; counterpartyId?: string | null; counterpartyName?: string | null; isSettlementAccount?: boolean | null; isConsumerLoan?: boolean | null; billingDay?: number | null; currency?: string | null; isAggregate?: boolean | null; linkedFundCode?: string | null; allowForeignCurrency?: boolean | null; searchAliases?: string[] };
+  type SSOpt = { id: string; label: string; subLabel?: string; title?: string; isHeader?: boolean; isGroup?: boolean; parentId?: string; accountParentId?: string | null; kind?: string | null; investProductType?: string | null; liabilityDirection?: string | null; institutionId?: string | null; institutionName?: string | null; institutionType?: string | null; counterpartyId?: string | null; counterpartyName?: string | null; isSettlementAccount?: boolean | null; isConsumerLoan?: boolean | null; billingDay?: number | null; currency?: string | null; isAggregate?: boolean | null; linkedFundCode?: string | null; allowForeignCurrency?: boolean | null; searchAliases?: string[] };
   /** 只进搜索、不显示的别名：机构全称（标签里只有简称，见 SmartSelectOption.searchAliases）。 */
   const accountSSSearchAliases = (a: { institutionFullName?: string | null; institutionName?: string | null }) =>
     Array.from(new Set([a.institutionFullName?.trim(), a.institutionName?.trim()].filter((value): value is string => !!value)));
@@ -1398,8 +1398,9 @@ export default async function Home({
     }
     return result.join(" · ");
   };
-  function buildAccountSSOptions(filter?: (a: typeof accountOptions[number]) => boolean): SSOpt[] {
-    const filtered = filter && restrictAccountTypes ? accountOptions.filter(filter) : accountOptions;
+  function buildAccountSSOptions(filter?: (a: typeof accountOptions[number]) => boolean, sourceAccounts?: typeof accountOptions): SSOpt[] {
+    const baseAccounts = sourceAccounts ?? accountOptions;
+    const filtered = filter && restrictAccountTypes ? baseAccounts.filter(filter) : baseAccounts;
 
     // 2026-11-13：分组维度可切换（设置 → 显示 → 账户下拉分组）。owner 保持历史行为，
     // 另外两档按自定义分组标签 / 机构切节，未设置该维度的账户排到列表尾部（无表头）。
@@ -1434,6 +1435,7 @@ export default async function Home({
           billingDay: a.billingDay ?? null,
           currency: a.currency ?? null,
           isAggregate: a.isAggregate === true,
+          accountParentId: a.accountParentId ?? null,
           linkedFundCode: a.linkedFundCode ?? null,
           allowForeignCurrency: a.allowForeignCurrency !== false,
           searchAliases: accountSSSearchAliases(a),
@@ -1482,6 +1484,7 @@ export default async function Home({
         billingDay: a.billingDay ?? null,
         currency: a.currency ?? null,
         isAggregate: a.isAggregate === true,
+        accountParentId: a.accountParentId ?? null,
         linkedFundCode: a.linkedFundCode ?? null,
         allowForeignCurrency: a.allowForeignCurrency !== false,
         searchAliases: accountSSSearchAliases(a),
@@ -1508,6 +1511,7 @@ export default async function Home({
       billingDay: a.billingDay ?? null,
       currency: a.currency ?? null,
       isAggregate: a.isAggregate === true,
+      accountParentId: a.accountParentId ?? null,
       linkedFundCode: a.linkedFundCode ?? null,
       allowForeignCurrency: a.allowForeignCurrency !== false,
       searchAliases: accountSSSearchAliases(a),
@@ -1650,12 +1654,17 @@ export default async function Home({
   const isStockTransferEligibleAccount = (a: (typeof accountOptions)[number]) =>
     (!restrictAccountTypes || a.kind === "bank_debit" || a.kind === "ewallet")
     && (!transferOwnerGroupId || a.groupId === transferOwnerGroupId);
+  // 多币种信用卡的聚合父卡也要进转账来源：表单按「一张卡」呈现（币种子户仍在来源里，
+  // 用于隐藏子户、以及编辑旧转账腿时反查币种），由服务端按交易货币解析到币种子户落账。
+  const transferSourceAccounts = view === "investstock"
+    ? accountOptions
+    : accountOptions.filter((a) => isTransferOptionSourceAccount(a));
   const transferAccountSSOptions = view === "investstock"
     ? buildAccountSSOptions(isStockTransferEligibleAccount)
-    : buildAccountSSOptions((a) => isTransferDropdownAccount(a));
+    : buildAccountSSOptions((a) => isTransferOptionSourceAccount(a), transferSourceAccounts);
   const transferAccountOptions = view === "investstock"
     ? accountOptions.filter(isStockTransferEligibleAccount)
-    : accountOptions.filter((a) => isTransferDropdownAccount(a));
+    : transferSourceAccounts;
   const stockAccountSSOptions = buildAccountSSOptions(a => a.kind === "investment" && a.investProductType === "stock");
   const exchangeFundAccountSSOptions = buildAccountSSOptions(a => a.kind === "investment" && a.investProductType === "exchange_fund");
   const propertyAccountSSOptions = buildAccountSSOptions(a => a.kind === "investment" && a.investProductType === "property");
@@ -3563,6 +3572,8 @@ export default async function Home({
                   id: item.id,
                   name: item.name,
                   kind: String(item.kind),
+                  isAggregate: item.isAggregate === true,
+                  parentId: item.parentId ?? null,
                   currency: item.currency,
                   numberMasked: item.numberMasked,
                   groupId: item.groupId,
