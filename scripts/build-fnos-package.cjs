@@ -3972,7 +3972,7 @@ const MIGRATIONS = [
     apply(db) {
       if (tableExists(db, "Account")) {
         db.exec(
-          "UPDATE \"Account\" SET \"allowForeignCurrency\" = 0 WHERE \"allowForeignCurrency\" = 1 AND \"kind\" NOT IN ('cash', 'bank_credit') AND \"isAggregate\" = 0 AND \"parentId\" IS NULL",
+          "UPDATE \\\"Account\\\" SET \\\"allowForeignCurrency\\\" = 0 WHERE \\\"allowForeignCurrency\\\" = 1 AND \\\"kind\\\" NOT IN ('cash', 'bank_credit') AND \\\"isAggregate\\\" = 0 AND \\\"parentId\\\" IS NULL",
         );
       }
     },
