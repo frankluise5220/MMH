@@ -195,6 +195,10 @@ export const CalcInput = forwardRef<HTMLInputElement, CalcInputProps>(function C
   }, [allowAmountFieldReferences, formatValue, numVal, onChange]);
 
   useEffect(() => {
+    if (readOnly) setOpen(false);
+  }, [readOnly]);
+
+  useEffect(() => {
     if (!open) return;
     setExpr("");
     if (!triggerRef.current) return;
@@ -370,7 +374,7 @@ export const CalcInput = forwardRef<HTMLInputElement, CalcInputProps>(function C
               // 紧凑模式：视觉完全由调用方（表格单元格样式）决定，这里只留
               // 计算器按钮的右侧留白（`style.paddingRight`）与禁用态。
               ? `placeholder:text-slate-300 caret-slate-800 disabled:cursor-not-allowed disabled:text-slate-400 ${inputClassName ?? ""}`
-              : `form-input font-mono placeholder:text-slate-300 caret-slate-800 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-500 ${readOnly ? "bg-slate-50 text-slate-900" : ""} ${inputClassName ?? ""}`
+              : `form-input font-mono placeholder:text-slate-300 caret-slate-800 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-500 ${readOnly ? "!bg-slate-50 text-slate-900 cursor-default" : ""} ${inputClassName ?? ""}`
         }
       />
 
