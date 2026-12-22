@@ -11,7 +11,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Banknote, Building2, CreditCard, Landmark, Layers, PiggyBank, Wallet, X } from "lucide-react";
+import { Banknote, Building2, CreditCard, Landmark, Layers, PiggyBank, Plus, Wallet, X } from "lucide-react";
 import type { AccountKind } from "@prisma/client";
 import { ModalLayer } from "@/components/ModalLayer";
 import { SmartSelect } from "@/components/SmartSelect";
@@ -24,6 +24,8 @@ import { SettingsInfoHint, useHideSettingDescriptions } from "@/components/setti
 import { institutionTypeLabel, isSettlementCounterpartyType, kindColor, kindIconName, kindOrder } from "@/lib/account-kinds";
 import { PRODUCT_TYPES, supportsCostBasisMethod } from "@/lib/investment-config";
 import { CURRENCY_OPTIONS, normalizeCurrency } from "@/lib/currency";
+import { isMultiCurrencyCreditCard, multiCurrencyChildName } from "@/lib/account-hierarchy";
+import { todayDateLocalYmd } from "@/lib/date-utils";
 import { FIXED_ASSET_TYPES, isFixedAssetAccountLike } from "@/lib/fixed-asset";
 import { TRADING_CALENDARS, supportsTradingCalendarForAccount } from "@/lib/fund/trading-calendar";
 import {
@@ -131,6 +133,7 @@ type Account = {
   primaryCardId?: string | null;
   billingDayTxPeriod?: string | null;
   creditLimit: string | null; numberMasked: string | null;
+  allowForeignCurrency?: boolean | null;
   investProductType: string | null; costBasisMethod: string | null;
   fundUnitsDecimals?: number | null;
   tradingCalendar?: string | null;
@@ -170,6 +173,7 @@ function accountParentErrorKey(code: string | undefined) {
     case "ACCOUNT_PARENT_KIND_MISMATCH": return "settings.accounts.parentError.kindMismatch";
     case "ACCOUNT_HIERARCHY_KIND_NOT_ALLOWED": return "settings.accounts.parentError.kindNotAllowed";
     case "ACCOUNT_PARENT_KIND_NOT_ALLOWED": return "settings.accounts.parentError.kindNotAllowed";
+    case "ACCOUNT_FOREIGN_CURRENCY_IN_USE": return "settings.accounts.parentError.foreignCurrencyInUse";
     default: return "";
   }
 }
@@ -275,6 +279,15 @@ export function AccountEditDialog({
   const creditLimitRulesRequestRef = useRef(0);
   const [editError, setEditError] = useState("");
   const [upgradingMultiCurrency, setUpgradingMultiCurrency] = useState(false);
+  // 父账户「子账户」下拉里的新建子账户弹窗。
+  const [subAccountCreateOpen, setSubAccountCreateOpen] = useState(false);
+  const [subAccountCurrency, setSubAccountCurrency] = useState("");
+  const [subAccountName, setSubAccountName] = useState("");
+  const [subAccountNameTouched, setSubAccountNameTouched] = useState(false);
+  const [subAccountInitialBalance, setSubAccountInitialBalance] = useState("");
+  const [subAccountInitialDate, setSubAccountInitialDate] = useState("");
+  const [subAccountError, setSubAccountError] = useState("");
+  const [subAccountCreating, setSubAccountCreating] = useState(false);
   const parentAccountOptions = useMemo<Array<{ id: string; label: string; kind: string; subLabel: string }>>(
     () => accounts
       // 只有资金账户（现金、借记卡、电子钱包）能当父账户；信用卡不参与多币种层级，历史遗留的非资金父账户也不再作为新挂接候选。
@@ -500,6 +513,7 @@ export function AccountEditDialog({
       fundUnitsDecimals: String(a.fundUnitsDecimals ?? 2),
       tradingCalendar: a.tradingCalendar || "cn_fund",
       isConsumerLoan: a.isConsumerLoan === true ? "true" : "false",
+      allowForeignCurrency: a.allowForeignCurrency === false ? "false" : "true",
       loanCategoryId: editKind === "loan" ? a.loanCategoryId || "" : "",
       // 多币种归属：空串 = 根账户（独立账户），否则为父账户 id。
       parentId: a.parentId || "",
@@ -635,6 +649,11 @@ export function AccountEditDialog({
       delete payload.repaymentDayMode;
       // 额度由「额度变更记录」按生效日期管理，表单不再提交，避免覆盖刚加的记录。
       delete payload.creditLimit;
+    }
+    if (nextKind === "bank_credit") {
+      payload.allowForeignCurrency = editForm.allowForeignCurrency === "false" ? "false" : "true";
+    } else {
+      delete payload.allowForeignCurrency;
     }
     const res = await fetch("/api/v1/accounts", {
       method: "PUT",
@@ -840,6 +859,15 @@ export function AccountEditDialog({
         const loanLockedWrapperCls = loanEditLocked ? "pointer-events-none opacity-60" : "";
         const editKind = (editForm.kind || normalizedKind) as AccountKind | "fixed_asset";
         const isFixedAssetKind = editKind === "fixed_asset";
+        // 多币种信用卡：根卡（含聚合父卡）且「多币种信用卡」开关未关，币种显示「多币种」而不是本位币。
+        // 币种子户各自按币种显示，不参与该判定。
+        const isRootCreditCard = editKind === "bank_credit" && !editingAccount.parentId;
+        const editIsMultiCurrencyCard = isMultiCurrencyCreditCard({
+          kind: editKind,
+          parentId: editingAccount.parentId,
+          isAggregate: editingAccount.isAggregate,
+          allowForeignCurrency: editForm.allowForeignCurrency !== "false",
+        });
         const isInvestmentKind = editKind === "investment" || isFixedAssetKind;
         const editInvestProductType = editForm.investProductType || (isFixedAssetKind ? "property" : "fund");
         const showCostBasisMethod = isInvestmentKind && supportsCostBasisMethod(editInvestProductType);
@@ -872,6 +900,28 @@ export function AccountEditDialog({
         // 只有资金账户（现金/借记卡/电子钱包）允许父子层级；信用卡不参与（2026-12-18 用户裁定）。
         // 历史数据里若已有归属，仍显示下拉以便解除，但不允许新挂接/升级。
         const supportsHierarchy = supportsMultiCurrencyHierarchy(editKind);
+        // 多币种父账户：列出已有子账户，并可从下拉底部新建其他币种子账户。
+        const subAccounts = editingAccount.isAggregate
+          ? accounts
+              .filter((account) => account.parentId === editingAccount.id)
+              .sort((a, b) => {
+                const indexOf = (currency: string | null | undefined) => {
+                  const index = CURRENCY_OPTIONS.findIndex((option) => option.value === normalizeCurrency(currency));
+                  return index < 0 ? Number.MAX_SAFE_INTEGER : index;
+                };
+                return indexOf(a.currency) - indexOf(b.currency) || a.name.localeCompare(b.name, "zh-Hans-CN");
+              })
+          : [];
+        const usedSubAccountCurrencies = new Set(subAccounts.map((account) => normalizeCurrency(account.currency)));
+        const availableSubAccountCurrencies = CURRENCY_OPTIONS
+          .map((option): string => option.value)
+          .filter((currency) => !usedSubAccountCurrencies.has(currency));
+        const canCreateSubAccountKind = editingAccount.isAggregate === true && supportsMultiCurrencyHierarchy(editingAccount.kind);
+        const subAccountsHint = !canCreateSubAccountKind
+          ? t("settings.accounts.subAccountsKindNotAllowed")
+          : availableSubAccountCurrencies.length === 0
+            ? t("settings.accounts.subAccountsAllCurrenciesUsed")
+            : t("settings.accounts.subAccountsHint");
         const settlementCounterparties = counterparties.filter((counterparty) => isSettlementCounterpartyType(counterparty.type));
         // Resolve the current account's object even when it is outside the
         // settlement-counterparty filter, such as a merchant fallback.
@@ -889,6 +939,96 @@ export function AccountEditDialog({
           setEditError("");
           setEditFormBaseline({});
           clearEditQuery();
+        };
+
+        const openSubAccountCreate = () => {
+          if (!canCreateSubAccountKind || availableSubAccountCurrencies.length === 0) return;
+          const currency = availableSubAccountCurrencies[0] ?? "";
+          setSubAccountCurrency(currency);
+          setSubAccountName(multiCurrencyChildName(editingAccount.name, currency));
+          setSubAccountNameTouched(false);
+          setSubAccountInitialBalance("");
+          setSubAccountInitialDate(todayDateLocalYmd());
+          setSubAccountError("");
+          setSubAccountCreateOpen(true);
+        };
+
+        const changeSubAccountCurrency = (nextCurrency: string) => {
+          setSubAccountCurrency(nextCurrency);
+          setSubAccountError("");
+          if (!subAccountNameTouched) {
+            setSubAccountName(multiCurrencyChildName(editingAccount.name, nextCurrency));
+          }
+        };
+
+        const closeSubAccountCreate = () => {
+          if (subAccountCreating) return;
+          setSubAccountCreateOpen(false);
+          setSubAccountError("");
+        };
+
+        const createSubAccount = async () => {
+          if (subAccountCreating) return;
+          const currency = normalizeCurrency(subAccountCurrency);
+          const name = subAccountName.trim();
+          if (!availableSubAccountCurrencies.includes(currency)) {
+            setSubAccountError(tf("settings.accounts.subAccountCurrencyConflict", { currency }));
+            return;
+          }
+          if (!name) {
+            setSubAccountError(t("settings.accounts.subAccountNameRequired"));
+            return;
+          }
+          const initialBalanceRaw = subAccountInitialBalance.trim();
+          if (initialBalanceRaw && !Number.isFinite(Number(initialBalanceRaw))) {
+            setSubAccountError(t("settings.accounts.subAccountBalanceInvalid"));
+            return;
+          }
+          setSubAccountCreating(true);
+          setSubAccountError("");
+          try {
+            const payload: Record<string, string> = {
+              name,
+              kind: editingAccount.kind,
+              currency,
+              parentId: editingAccount.id,
+              // 子账户沿用父账户的类型、所有人与机构（与服务端自动分户口径一致）。
+              groupId: editingAccount.groupId ?? "",
+              institutionId: supportsInstitution ? (editingAccount.institutionId ?? "") : "",
+              accountGroup: editingAccount.accountGroup ?? "",
+            };
+            if (initialBalanceRaw) {
+              payload.initialBalance = initialBalanceRaw;
+              payload.initialBalanceDate = subAccountInitialDate || todayDateLocalYmd();
+            }
+            const res = await fetch("/api/v1/accounts", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(payload),
+            });
+            const data = await res.json().catch(() => null) as {
+              ok?: boolean;
+              code?: string;
+              error?: string;
+            } | null;
+            if (!res.ok || data?.ok !== true) {
+              if (data?.code === "ACCOUNT_PARENT_CURRENCY_CONFLICT") {
+                setSubAccountError(tf("settings.accounts.subAccountCurrencyConflict", { currency }));
+                return;
+              }
+              const parentKey = accountParentErrorKey(data?.code);
+              setSubAccountError(
+                parentKey ? t(parentKey) : (data?.error ?? t("settings.accounts.subAccountCreateFailed")),
+              );
+              return;
+            }
+            setSubAccountCreateOpen(false);
+            await refreshSettingsAccounts("account:sub-account:create");
+          } catch {
+            setSubAccountError(t("settings.accounts.subAccountCreateFailed"));
+          } finally {
+            setSubAccountCreating(false);
+          }
         };
 
   return (
@@ -909,10 +1049,14 @@ export function AccountEditDialog({
                       {kindIcon(normalizedKind)}
                       {accountKindLabel(normalizedKind)}
                     </span>
-                    <span className="shrink-0 tabular-nums text-slate-400">{normalizeCurrency(editForm.currency || editingAccount.currency || baseCurrency)}</span>
-                    {editingAccount.isAggregate ? (
+                    <span className="shrink-0 tabular-nums text-slate-400">
+                      {editIsMultiCurrencyCard
+                        ? t("settings.accounts.hierarchyMultiCurrency")
+                        : normalizeCurrency(editForm.currency || editingAccount.currency || baseCurrency)}
+                    </span>
+                    {editingAccount.isAggregate && !editIsMultiCurrencyCard ? (
                       <span className="shrink-0 rounded bg-sky-50 px-1 py-px text-sky-700">{t("settings.accounts.hierarchyMultiCurrency")}</span>
-                    ) : editingAccount.parentId ? (
+                    ) : editingAccount.parentId && normalizedKind !== "bank_credit" ? (
                       <span className="shrink-0 rounded bg-slate-100 px-1 py-px text-slate-500">
                         {t("settings.accounts.hierarchyChildBadge")}
                       </span>
@@ -938,8 +1082,10 @@ export function AccountEditDialog({
               ) : null}
               <div className="min-h-0 flex-1 overflow-y-auto p-4">
               {/* 多币种归属：父账户/子账户的关系只读展示（关系由转账时自动创建或升级产生）。
-                  「父账户只统计、不能记账」这类解释只在新手期显示，老用户只看归属事实。 */}
-              {editingAccount.parentId ? (
+                  「父账户只统计、不能记账」这类解释只在新手期显示，老用户只看归属事实。
+                  信用卡不显示：多币种信用卡的父壳只是统计壳，原卡（默认币种子户）就是
+                  记账单元，给它标「归属父账户」是误导（2026-12-22 用户裁定）。 */}
+              {editingAccount.parentId && normalizedKind !== "bank_credit" ? (
                 <div className="mb-3 rounded-md border border-slate-200/70 border-l-[3px] border-l-slate-300 bg-slate-50/80 px-2.5 py-1.5 text-[11px] leading-4 text-slate-600">
                   {hideSettingDescriptions
                     ? tf("settings.accounts.hierarchyParentOwner", {
@@ -1089,6 +1235,48 @@ export function AccountEditDialog({
                     />
                   </div>
                 )}
+                {/* 父账户：子账户下拉。列出已有子账户（选中可切去编辑），底部动作新建其他币种子账户。 */}
+                {editingAccount.isAggregate ? (
+                  <div>
+                    <label className="mb-1 flex items-center gap-1 text-xs text-slate-500">
+                      <span>{t("settings.accounts.subAccounts")}</span>
+                      <SettingsInfoHint text={subAccountsHint} />
+                    </label>
+                    <SmartSelect
+                      mode="single"
+                      value=""
+                      onChange={(childId) => {
+                        const child = subAccounts.find((account) => account.id === childId);
+                        if (child) navigateEditAccount(child);
+                      }}
+                      options={subAccounts.map((child) => ({
+                        id: child.id,
+                        label: child.name,
+                        subLabel: `${child.currency}${child.isActive ? "" : ` · ${t("common.disabled")}`}`,
+                      }))}
+                      placeholder={subAccounts.length > 0
+                        ? tf("settings.accounts.hierarchyChildCount", { count: subAccounts.length })
+                        : t("settings.accounts.subAccountsEmpty")}
+                      behavior={{
+                        density: "compact",
+                        minDropdownWidth: 264,
+                        footerAction: canCreateSubAccountKind
+                          ? {
+                              label: t("settings.accounts.subAccountCreate"),
+                              hint: availableSubAccountCurrencies.length === 0
+                                ? t("settings.accounts.subAccountsAllCurrenciesUsed")
+                                : t("settings.accounts.subAccountCreateHint"),
+                              title: t("settings.accounts.subAccountsHint"),
+                              icon: <Plus className="h-3.5 w-3.5" />,
+                              tone: "accent",
+                              disabled: availableSubAccountCurrencies.length === 0,
+                              onClick: openSubAccountCreate,
+                            }
+                          : undefined,
+                      }}
+                    />
+                  </div>
+                ) : null}
                 {supportsInstitution && (
                   <div>
                     <label className={FIELD_LABEL_CLS}>{t("settings.accounts.institution")}</label>
@@ -1147,17 +1335,39 @@ export function AccountEditDialog({
                   </div>
                 )}
                 <div>
-                  <label className={FIELD_LABEL_CLS}>{t("settings.accounts.currency")}</label>
+                  {/* 多币种信用卡（2026-12-22 用户裁定）：币种下拉即多币种开关，不再单设勾选框；
+                      选「多币种」开启，选具体币种为单币种卡；有流水后只能在本位币与「多币种」之间切换。 */}
+                  <label className={`${FIELD_LABEL_CLS} flex items-center gap-1`}>
+                    <span>{t("settings.accounts.currency")}</span>
+                    {editKind === "bank_credit" ? <SettingsInfoHint text={t("settings.accounts.allowForeignCurrencyHint")} /> : null}
+                  </label>
                   <select
-                    value={normalizeCurrency(editForm.currency || baseCurrency)}
-                    onChange={e => setEditForm(f => ({ ...f, currency: e.target.value }))}
+                    value={editIsMultiCurrencyCard ? "__multi_currency__" : normalizeCurrency(editForm.currency || baseCurrency)}
+                    onChange={e => {
+                      const value = e.target.value;
+                      // 选「多币种」= 打开多币种信用卡开关；选具体币种 = 单币种卡（底层 currency 仍存真实币种）。
+                      if (value === "__multi_currency__") {
+                        setEditForm(f => ({ ...f, allowForeignCurrency: "true" }));
+                        return;
+                      }
+                      setEditForm(f => ({
+                        ...f,
+                        currency: value,
+                        ...(isRootCreditCard ? { allowForeignCurrency: "false" } : {}),
+                      }));
+                    }}
                     // 父账户是统计单元：币种固定为账簿本位币（服务端同样强制）。
-                    disabled={loanEditLocked || hasRecords || editingAccount.isAggregate === true}
+                    disabled={loanEditLocked || editingAccount.isAggregate === true || (hasRecords && !isRootCreditCard)}
                     className={FIELD_INPUT_CLS}
                   >
-                    {CURRENCY_OPTIONS.map((option) => (
-                      <option key={option.value} value={option.value}>{t(`entityForm.currency.${option.value.toLowerCase()}`)}</option>
-                    ))}
+                    {isRootCreditCard ? (
+                      <option value="__multi_currency__">{t("settings.accounts.hierarchyMultiCurrency")}</option>
+                    ) : null}
+                    {CURRENCY_OPTIONS
+                      .filter((option) => !(hasRecords && isRootCreditCard) || option.value === normalizeCurrency(editForm.currency || baseCurrency))
+                      .map((option) => (
+                        <option key={option.value} value={option.value}>{t(`entityForm.currency.${option.value.toLowerCase()}`)}</option>
+                      ))}
                   </select>
                 </div>
                 {isInvestmentKind && (
@@ -1408,6 +1618,132 @@ export function AccountEditDialog({
               </div>
             </div>
           </ModalLayer>
+
+      {/* 新建子账户：从父账户的子账户下拉底部打开，直接挂到当前父账户下。 */}
+      {subAccountCreateOpen && editingAccount.isAggregate ? (
+        <ModalLayer
+          className="fixed inset-0 flex items-center justify-center bg-black/30 p-4 backdrop-blur-[1px]"
+          onMouseDown={closeSubAccountCreate}
+        >
+          <div
+            className="app-modal-panel w-[420px] max-w-[calc(100vw-2rem)]"
+            role="dialog"
+            aria-modal="true"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <div className="modal-header shrink-0">
+              <div className="min-w-0">
+                <div className="truncate text-sm font-semibold text-slate-800">
+                  {t("settings.accounts.subAccountCreateTitle")}
+                </div>
+                <div className="mt-0.5 truncate text-[11px] text-slate-500">
+                  {tf("settings.accounts.subAccountParent", {
+                    name: editingAccount.name,
+                    kind: accountKindLabel(normalizedKind),
+                  })}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={closeSubAccountCreate}
+                disabled={subAccountCreating}
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 transition-colors hover:border-slate-300 hover:text-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+                aria-label={t("table.close")}
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
+              <div>
+                <label className={FIELD_LABEL_CLS}>{t("settings.accounts.currency")}</label>
+                <select
+                  value={subAccountCurrency}
+                  onChange={(event) => changeSubAccountCurrency(event.target.value)}
+                  disabled={subAccountCreating || availableSubAccountCurrencies.length === 0}
+                  className={FIELD_INPUT_CLS}
+                >
+                  {availableSubAccountCurrencies.map((currency) => (
+                    <option key={currency} value={currency}>
+                      {t(`entityForm.currency.${currency.toLowerCase()}`)}
+                    </option>
+                  ))}
+                </select>
+                <div className="mt-1 text-[11px] leading-4 text-slate-400">
+                  {t("settings.accounts.subAccountCurrencyHint")}
+                </div>
+              </div>
+              <div>
+                <label className={FIELD_LABEL_CLS}>{t("settings.accounts.name")}</label>
+                <input
+                  value={subAccountName}
+                  onChange={(event) => {
+                    setSubAccountName(event.target.value);
+                    setSubAccountNameTouched(true);
+                    setSubAccountError("");
+                  }}
+                  disabled={subAccountCreating}
+                  className={FIELD_INPUT_CLS}
+                />
+                <div className="mt-1 text-[11px] leading-4 text-slate-400">
+                  {t("settings.accounts.subAccountNameHint")}
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className={FIELD_LABEL_CLS}>{t("entityForm.initialBalanceDateLabel")}</label>
+                  <input
+                    type="date"
+                    value={subAccountInitialDate}
+                    onChange={(event) => setSubAccountInitialDate(event.target.value)}
+                    disabled={subAccountCreating}
+                    className={FIELD_INPUT_CLS}
+                  />
+                </div>
+                <div>
+                  <label className={FIELD_LABEL_CLS}>{t("settings.accounts.subAccountInitialBalance")}</label>
+                  <input
+                    value={subAccountInitialBalance}
+                    onChange={(event) => {
+                      setSubAccountInitialBalance(event.target.value);
+                      setSubAccountError("");
+                    }}
+                    disabled={subAccountCreating}
+                    inputMode="decimal"
+                    placeholder={t("settings.accounts.subAccountInitialBalancePlaceholder")}
+                    className={FIELD_INPUT_CLS}
+                  />
+                </div>
+              </div>
+              <div className="rounded-md border border-slate-200/70 bg-slate-50/80 px-2.5 py-1.5 text-[11px] leading-4 text-slate-500">
+                {t("settings.accounts.subAccountInheritHint")}
+              </div>
+              {subAccountError ? <div className="text-xs text-rose-600">{subAccountError}</div> : null}
+            </div>
+            <div className="shrink-0 border-t border-slate-100 bg-white px-4 pt-3 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] md:pb-3">
+              <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+                <button
+                  type="button"
+                  onClick={closeSubAccountCreate}
+                  disabled={subAccountCreating}
+                  className="inline-flex h-11 flex-1 items-center justify-center rounded-xl border border-slate-200 bg-white text-sm font-medium text-slate-700 transition-colors active:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50 sm:h-8 sm:flex-none sm:rounded-md sm:px-3 sm:text-xs sm:hover:bg-slate-50"
+                >
+                  {t("common.cancel")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void createSubAccount()}
+                  disabled={subAccountCreating || !subAccountCurrency}
+                  className="inline-flex h-11 flex-[1.4] items-center justify-center rounded-xl bg-blue-600 text-sm font-medium text-white transition-colors active:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60 sm:h-8 sm:flex-none sm:rounded-md sm:px-4 sm:text-xs sm:hover:bg-blue-700"
+                >
+                  {subAccountCreating
+                    ? t("settings.accounts.subAccountCreating")
+                    : t("settings.accounts.subAccountCreateAction")}
+                </button>
+              </div>
+            </div>
+          </div>
+        </ModalLayer>
+      ) : null}
 
       {/* Nested creation modals from SmartSelect in inline edit */}
       {nestedEntityType && (

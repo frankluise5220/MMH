@@ -8,6 +8,7 @@ import { accrueMoneyFundIncome } from "@/lib/server/money-fund-income-accrual";
 import { accrueWalletMoneyFundIncome } from "@/lib/server/wallet-money-fund-income";
 import { runDueDepositPlansForHousehold } from "@/lib/server/deposit-plan-tasks";
 import { syncCreditCardCreditLimitsFromRules } from "@/lib/server/credit-card-credit-limit-rules";
+import { syncSponsorTipsFromTipServer } from "@/lib/server/sponsor-tip-server";
 import { logger } from "@/lib/logger";
 
 /**
@@ -29,6 +30,7 @@ export async function runDueSystemTasks(): Promise<{
   propertyDepreciations: number;
   moneyFundIncomeAccruals: number;
   depositPlanInterestRows: number;
+  sponsorTipsConfirmed: number;
 }> {
   const households = await prisma.household.findMany({ select: { id: true } });
   let materializedInstallments = 0;
@@ -124,6 +126,15 @@ export async function runDueSystemTasks(): Promise<{
   if (depositPlanInterestRows > 0) {
     logger.info(`system task generated ${depositPlanInterestRows} deposit interest rows`, "system-task");
   }
+  // 赞赏到账回写：tip-server 对账确认意图后，把确认状态同步回本地 SponsorTipIntent，
+  // 从而认出是哪位 MMH 用户打赏。服务未配置或不可达时静默跳过。
+  const sponsorSync = await syncSponsorTipsFromTipServer().catch((error) => {
+    logger.error("sponsor tip sync failed", "system-task", { error });
+    return { checked: 0, confirmed: 0 };
+  });
+  if (sponsorSync.confirmed > 0) {
+    logger.info(`system task confirmed ${sponsorSync.confirmed} sponsor tips`, "system-task");
+  }
   return {
     materializedInstallments,
     bootstrappedAccountBalances,
@@ -131,5 +142,6 @@ export async function runDueSystemTasks(): Promise<{
     propertyDepreciations,
     moneyFundIncomeAccruals,
     depositPlanInterestRows,
+    sponsorTipsConfirmed: sponsorSync.confirmed,
   };
 }

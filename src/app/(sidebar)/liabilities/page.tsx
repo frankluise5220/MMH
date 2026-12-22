@@ -122,7 +122,11 @@ export default async function LiabilitiesPage({
       orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
     }),
   ]);
-  const accounts = allAccounts.filter((account) => LIABILITY_KINDS.includes(account.kind));
+  // 多币种信用卡的币种子户只是记账明细户，父卡已经汇总了它们的账单余额：
+  // 负债列表只列父卡一行，避免父子同时出现、合计双计。
+  const accounts = allAccounts.filter(
+    (account) => LIABILITY_KINDS.includes(account.kind) && !(account.kind === AccountKind.bank_credit && account.parentId),
+  );
   const accountOptions = allAccounts.map((account) => {
     const display = buildAccountDisplayOption({
       id: account.id,

@@ -23,6 +23,7 @@ import { prisma } from "@/lib/db/prisma";
 import { getHouseholdScope } from "@/lib/server/household-scope";
 import { getHouseholdTimeZone } from "@/lib/server/household-preferences";
 import { addDaysUtc, formatDateUtc, startOfDayUtc, toNumber, businessTodayUtcStart } from "@/lib/date-utils";
+import { normalizeCurrency } from "@/lib/currency";
 import { revalidateAfterSettingsChange, revalidateAfterTxChange } from "@/lib/server/revalidate";
 import {
   getCreditBillAccountIds,
@@ -46,6 +47,7 @@ import {
   creditCardStatementDateForMonth,
   mergeCreditCardCycleLockSources,
   summarizeCreditBillSignedFlows,
+  creditBillFlowRowCurrency,
   creditBillDateRangeWhere,
   isCreditCyclePeriodInStatementMonth,
   type CreditBillSummary,
@@ -136,6 +138,7 @@ export async function PATCH(req: Request) {
         institutionId: true,
         groupId: true,
         kind: true,
+        currency: true,
         creditBillMode: true,
         cardRole: true,
         primaryCardId: true,
@@ -324,7 +327,14 @@ export async function PATCH(req: Request) {
       }
     });
 
-    const overrides = await prisma.billOverride.findMany({ where: { accountId: storageAccountId } });
+    // 账单周期（CreditCardCycle）只承载账单币种；其它币种账单单独存 BillOverride(currency=USD)。
+    // 多币种信用卡的父卡解析到默认币种子户账单，币种必须取子户（父卡币种恒为本位币）。
+    const storageAccount = await prisma.account.findUnique({
+      where: { id: storageAccountId },
+      select: { currency: true },
+    });
+    const billFlowCurrency = normalizeCurrency(storageAccount?.currency ?? account.currency);
+    const overrides = await prisma.billOverride.findMany({ where: { accountId: storageAccountId, currency: billFlowCurrency } });
     const recalculatedSummaries: CreditBillSummary[] = [];
     for (const cycle of adjustedCycles) {
       const cycleWindow = {
@@ -338,10 +348,15 @@ export async function PATCH(req: Request) {
             { OR: [{ accountId: { in: billAccountIds } }, { toAccountId: { in: billAccountIds } }] },
           ],
         },
-        select: { accountId: true, toAccountId: true, amount: true, type: true, categoryName: true, source: true, voucherAmount: true },
+        select: { accountId: true, toAccountId: true, amount: true, currency: true, type: true, categoryName: true, source: true, voucherAmount: true, fundArrivalAmount: true },
       });
 
-      const flows = summarizeCreditBillSignedFlows(cycleFlowRows, billAccountIdSet);
+      // 与 loadCreditBillPageData 同口径：账单周期只汇总属于该账单币种的流水
+      // （转入多币种信用卡按目标子户币种归属，跨币种按 fundArrivalAmount 计）。
+      const flows = summarizeCreditBillSignedFlows(
+        cycleFlowRows.filter((row) => creditBillFlowRowCurrency(row, billAccountIdSet, billFlowCurrency) === billFlowCurrency),
+        billAccountIdSet,
+      );
       const expenseAbs = flows.expenseAbs;
       const income = flows.income;
       const rawBill = flows.bill;

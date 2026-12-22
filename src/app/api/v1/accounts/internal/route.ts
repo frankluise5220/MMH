@@ -151,8 +151,9 @@ export async function GET(request: Request) {
     const liabilityDisplaySummary = await computeLiabilityDisplaySummary(ctx);
     const enrichedAccounts = accounts.map((a) => {
       // 聚合账户（父账户）没有明细，按明细折叠会被算成 0；它的 `balance`
-      // 已经是子户折本位币之和，直接用列值。
-      if (a.isAggregate) return a;
+      // 已经是子户折本位币之和，直接用列值。多币种信用卡父卡例外：余额由
+      // loadCreditCardBillGroupBalances 按各币种子户账单折算汇总，需走下面的分支。
+      if (a.isAggregate && a.kind !== AccountKind.bank_credit) return a;
       if (isPureInvestmentAccount(a)) {
         const detail = investBalByAccountId.get(a.id);
         if (detail) return { ...a, balance: detail.marketValue };
@@ -174,6 +175,8 @@ export async function GET(request: Request) {
           creditBillStorageId: creditBillStorageIdByAccountId.get(a.id) ?? a.id,
           // 侧边栏折叠「机构·信用卡」以这个键分组：余额刷新重建列表时必须
           // 原样带回，否则折叠立刻退化成逐张卡（RSC 首屏有、刷新后没了）。
+          // 多币种父卡（聚合账户）也是合并账单成员：余额已汇总各币种子户，
+          // 折叠口径与普通卡一致（2026-12-22 用户裁定）。
           creditBillGroupKey: a.creditBillMode === "consolidated" ? buildCreditBillGroupKey(a) : null,
         };
       }

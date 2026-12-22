@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS intents (
   status TEXT NOT NULL CHECK (status IN ('pending', 'claimed', 'confirmed', 'rejected', 'expired')),
   source TEXT,
   note TEXT,
+  mmh_user_id TEXT,
   channel TEXT NOT NULL DEFAULT 'alipay',
   afdian_order_id TEXT,
   afdian_remark TEXT,
@@ -32,9 +33,11 @@ CREATE TABLE IF NOT EXISTS intents (
   ledger_entry_id TEXT
 );
 
+-- MMH-linked intents pay a fixed QR amount and are told apart by memo email,
+-- so many live intents may share one amount; they are excluded from this index.
 CREATE UNIQUE INDEX IF NOT EXISTS intents_active_amount
   ON intents(payable_cents)
-  WHERE status IN ('pending', 'claimed') AND channel = 'alipay';
+  WHERE status IN ('pending', 'claimed') AND channel = 'alipay' AND mmh_user_id IS NULL;
 
 CREATE UNIQUE INDEX IF NOT EXISTS intents_afdian_order
   ON intents(afdian_order_id)
@@ -92,11 +95,15 @@ export function migrateIntentsSchema(db) {
   if (!columns.has("afdian_remark")) {
     db.exec("ALTER TABLE intents ADD COLUMN afdian_remark TEXT");
   }
+  if (!columns.has("mmh_user_id")) {
+    db.exec("ALTER TABLE intents ADD COLUMN mmh_user_id TEXT");
+  }
 
   const index = db
     .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'intents_active_amount'")
     .get();
-  if (index && !String(index.sql ?? "").includes("channel")) {
+  const indexSql = String(index?.sql ?? "");
+  if (index && (!indexSql.includes("channel") || !indexSql.includes("mmh_user_id"))) {
     db.exec("DROP INDEX intents_active_amount");
     db.exec(SCHEMA);
   }

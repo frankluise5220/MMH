@@ -246,6 +246,15 @@ type ParsedItemMeta = {
   billingDay?: number;
   repaymentDay?: number;
   statementAmount?: number;
+  statementSummaries?: Array<{
+    currency: string;
+    statementAmount: number;
+    previousBalance: number;
+    paidAmount: number;
+    newCharges: number;
+    adjustments: number;
+    interest: number;
+  }>;
   statementOutflowTotal?: number;
   statementInflowTotal?: number;
   statementPeriodStart?: string;
@@ -1547,6 +1556,7 @@ export function EmailSettingsPanel({
       counterparty: treatAsTransfer ? cleanOptionalText(item.counterparty) : cleanOptionalText(item.counterparty) || merchant.counterparty,
       institution: treatAsTransfer ? cleanOptionalText(item.institution) : cleanOptionalText(item.institution) || merchant.institution,
       postedDate,
+      currency: item.currency,
       originalCurrency: item.originalCurrency,
       originalAmount: item.originalAmount,
       _meta: item._meta ? {
@@ -1558,6 +1568,7 @@ export function EmailSettingsPanel({
         billingDay: item._meta.billingDay,
         repaymentDay: item._meta.repaymentDay,
         statementAmount: item._meta.statementAmount,
+        statementSummaries: item._meta.statementSummaries,
         statementOutflowTotal: item._meta.statementOutflowTotal,
         statementInflowTotal: item._meta.statementInflowTotal,
         statementPeriodStart: item._meta.statementPeriodStart,

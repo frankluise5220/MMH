@@ -112,6 +112,8 @@ export type EditPayload = {
   repayGroupId?: string | null;
   repayGroupRows?: Array<{ accountId: string; amount: number; voucher: number }>;
   currency?: string | null;
+  /** 转入卡侧的入账币种（目标子户币种）：跨币种还款行编辑回填用。 */
+  arrivalCurrency?: string | null;
   originalCurrency?: string | null;
   originalAmount?: number | null;
   voucherAmount?: number | null;

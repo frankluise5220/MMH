@@ -13,7 +13,7 @@ import { FIXED_ASSET_TYPES } from "@/lib/fixed-asset";
 import { TRADING_CALENDARS } from "@/lib/fund/trading-calendar";
 import { LOAN_TYPES } from "@/lib/loan-type";
 import { allowedInstitutionTypesForAccount } from "@/lib/account-institution-rules";
-import { supportsMultiCurrencyHierarchy } from "@/lib/account-kind-utils";
+import { supportsManualMultiCurrencyHierarchy } from "@/lib/account-kind-utils";
 import { COUNTERPARTY_TYPE_OPTIONS, institutionTypeLabel, institutionTypeOptions } from "@/lib/account-kinds";
 import { useI18n } from "@/lib/i18n";
 import { TAG_COLORS, TAG_COLOR_NAME_KEYS } from "@/lib/tag-colors";
@@ -1314,7 +1314,7 @@ function validateReferences(
       // 多币种子户（2026-10-20）：父账户必须是「系统里已经存在」的多币种父账户，
       // 不接受本批次新建账户当父级（顺序无关、避免歧义），并要求类型一致、同币种唯一。
       // 只有资金账户（含信用卡）允许父子层级（2026-10-20 用户裁定）。
-      if (row.accountLevel === "aggregate" && !supportsMultiCurrencyHierarchy(row.kind)) {
+      if (row.accountLevel === "aggregate" && !supportsManualMultiCurrencyHierarchy(row.kind)) {
         errors.push(options.t("settings.accounts.import.accountLevelKindNotAllowed"));
       }
       if (row.parentName) {
@@ -1327,11 +1327,11 @@ function validateReferences(
           errors.push(options.t("settings.accounts.import.parentAccountNotFound", { name: row.parentName.trim() }));
         } else if (parent.name.trim() === row.name.trim()) {
           errors.push(options.t("settings.accounts.import.parentAccountSelf"));
-        } else if (!supportsMultiCurrencyHierarchy(row.kind)) {
+        } else if (!supportsManualMultiCurrencyHierarchy(row.kind)) {
           errors.push(options.t("settings.accounts.import.parentAccountKindNotAllowed"));
         } else if (!parent.isAggregate || parent.parentId) {
           errors.push(options.t("settings.accounts.import.parentAccountNotAggregate"));
-        } else if (!supportsMultiCurrencyHierarchy(parent.kind)) {
+        } else if (!supportsManualMultiCurrencyHierarchy(parent.kind)) {
           // 历史遗留的非资金父账户不再接受新子户。
           errors.push(options.t("settings.accounts.import.parentAccountKindNotAllowed"));
         } else if (row.kind && parent.kind !== (row.kind === "fixed_asset" ? "investment" : row.kind)) {

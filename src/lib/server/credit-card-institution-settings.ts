@@ -1,5 +1,6 @@
 import { AccountKind, type AccountCardRole, type CreditBillMode, type CreditBillingDayTxPeriod, type Prisma } from "@prisma/client";
 
+import { normalizeCurrency } from "@/lib/currency";
 import { prisma } from "@/lib/db/prisma";
 
 type AccountWriter = typeof prisma | Prisma.TransactionClient;
@@ -144,9 +145,11 @@ export function creditBillGroupKey(account: {
   householdId: string;
   institutionId?: string | null;
   groupId?: string | null;
+  currency?: string | null;
 }): string | null {
   if (!account.institutionId || !account.groupId) return null;
-  return `${account.householdId}|${account.institutionId}|${account.groupId}`;
+  // 多币种信用卡的币种子户各记各的币种账单：合并账单只在同币种内合并。
+  return `${account.householdId}|${account.institutionId}|${account.groupId}|${normalizeCurrency(account.currency)}`;
 }
 
 export type CreditBillAccountInput = {
@@ -159,6 +162,11 @@ export type CreditBillAccountInput = {
   cardRole?: string | null;
   groupId?: string | null;
   primaryCardId?: string | null;
+  /** 多币种信用卡：父账户（统计单元）不存账单，币种子户是各币种的账单主账户。 */
+  currency?: string | null;
+  isAggregate?: boolean | null;
+  parentId?: string | null;
+  createdAt?: Date | string | null;
 };
 
 /** 附属卡判定：卡别优先，兼容尚未回填卡别的历史账单模式=附属卡数据。 */
@@ -166,16 +174,87 @@ function isSupplementaryBillAccount(account: Pick<CreditBillAccountInput, "cardR
   return account.cardRole === "supplementary" || account.creditBillMode === CREDIT_BILL_MODE_SUPPLEMENTARY;
 }
 
+function isAggregateBillAccount(account: Pick<CreditBillAccountInput, "isAggregate">) {
+  return account.isAggregate === true;
+}
+
+function billAccountCreatedAtMs(account: Pick<CreditBillAccountInput, "createdAt">) {
+  if (!account.createdAt) return Number.MAX_SAFE_INTEGER;
+  const value = account.createdAt instanceof Date ? account.createdAt.getTime() : new Date(account.createdAt).getTime();
+  return Number.isFinite(value) ? value : Number.MAX_SAFE_INTEGER;
+}
+
 /** Build indexes once when several bill groups share the same account snapshot. */
 export function createCreditBillAccountResolver(accounts: readonly CreditBillAccountInput[]) {
   const byId = new Map(accounts.map((row) => [row.id, row]));
   const consolidatedByGroup = new Map<string, CreditBillAccountInput[]>();
+  const childrenByParent = new Map<string, CreditBillAccountInput[]>();
   const supplementaryByPrimary = new Map<string, CreditBillAccountInput[]>();
 
   for (const row of accounts) {
     if (row.kind !== AccountKind.bank_credit) continue;
+    if (!isAggregateBillAccount(row) && row.parentId) {
+      const parent = byId.get(row.parentId);
+      if (parent && parent.kind === AccountKind.bank_credit && isAggregateBillAccount(parent)) {
+        const children = childrenByParent.get(parent.id) ?? [];
+        children.push(row);
+        childrenByParent.set(parent.id, children);
+      }
+    }
+  }
+  for (const children of childrenByParent.values()) {
+    children.sort((a, b) => billAccountCreatedAtMs(a) - billAccountCreatedAtMs(b) || a.id.localeCompare(b.id));
+  }
 
-    if (row.creditBillMode === CREDIT_BILL_MODE_CONSOLIDATED) {
+  /** 多币种卡的「默认币种子户」= 最初那张原卡（升级时保留 id，创建时间早于父行）。 */
+  const defaultChildOf = (parent: CreditBillAccountInput): CreditBillAccountInput | null =>
+    childrenByParent.get(parent.id)?.[0] ?? null;
+
+  /** 在父卡名下找同币种的子户；找不到时退回默认子户。 */
+  const currencyLedgerOf = (
+    parent: CreditBillAccountInput,
+    currency: string,
+  ): CreditBillAccountInput | null => {
+    const children = childrenByParent.get(parent.id) ?? [];
+    return (
+      children.find((child) => normalizeCurrency(child.currency) === currency) ??
+      defaultChildOf(parent)
+    );
+  };
+
+  /**
+   * 附属卡要并入哪一张「主卡币种账单」：
+   * - 主卡是普通卡：就是它自己；
+   * - 主卡是多币种卡（父户或已是子户）：找同一父户下同币种的子户，避免 USD 附属卡
+   *   挂到 CNY 账单上。
+   */
+  const resolveSupplementaryOwner = (supplementary: CreditBillAccountInput): CreditBillAccountInput | null => {
+    if (!supplementary.primaryCardId || supplementary.primaryCardId === supplementary.id) return null;
+    const primary = byId.get(supplementary.primaryCardId);
+    if (
+      !primary ||
+      primary.householdId !== supplementary.householdId ||
+      primary.kind !== AccountKind.bank_credit ||
+      isSupplementaryBillAccount(primary)
+    ) {
+      return null;
+    }
+    const currency = normalizeCurrency(supplementary.currency);
+    if (isAggregateBillAccount(primary)) {
+      return currencyLedgerOf(primary, currency);
+    }
+    if (primary.parentId) {
+      const parent = byId.get(primary.parentId);
+      if (parent && parent.kind === AccountKind.bank_credit && isAggregateBillAccount(parent)) {
+        return currencyLedgerOf(parent, currency) ?? primary;
+      }
+    }
+    return primary;
+  };
+
+  for (const row of accounts) {
+    if (row.kind !== AccountKind.bank_credit) continue;
+    if (!isAggregateBillAccount(row) && row.creditBillMode === CREDIT_BILL_MODE_CONSOLIDATED) {
       const groupKey = creditBillGroupKey(row);
       if (groupKey) {
         const peers = consolidatedByGroup.get(groupKey) ?? [];
@@ -183,10 +262,13 @@ export function createCreditBillAccountResolver(accounts: readonly CreditBillAcc
         consolidatedByGroup.set(groupKey, peers);
       }
     }
-    if (isSupplementaryBillAccount(row) && row.primaryCardId) {
-      const supplements = supplementaryByPrimary.get(row.primaryCardId) ?? [];
-      supplements.push(row);
-      supplementaryByPrimary.set(row.primaryCardId, supplements);
+    if (!isAggregateBillAccount(row) && isSupplementaryBillAccount(row)) {
+      const owner = resolveSupplementaryOwner(row);
+      if (owner) {
+        const supplements = supplementaryByPrimary.get(owner.id) ?? [];
+        supplements.push(row);
+        supplementaryByPrimary.set(owner.id, supplements);
+      }
     }
   }
 
@@ -197,34 +279,14 @@ export function createCreditBillAccountResolver(accounts: readonly CreditBillAcc
     supplements.sort((a, b) => a.id.localeCompare(b.id));
   }
 
-  return (account: CreditBillAccountInput): string[] => {
-    if (!account || account.kind !== AccountKind.bank_credit) return [account.id];
-    const effectiveAccount = byId.get(account.id) ?? account;
-    let billOwner = effectiveAccount;
-
-    if (isSupplementaryBillAccount(effectiveAccount)) {
-      if (!effectiveAccount.primaryCardId || effectiveAccount.primaryCardId === effectiveAccount.id) {
-        return [effectiveAccount.id];
-      }
-      const primary = byId.get(effectiveAccount.primaryCardId);
-      if (
-        !primary ||
-        primary.householdId !== effectiveAccount.householdId ||
-        primary.kind !== AccountKind.bank_credit ||
-        isSupplementaryBillAccount(primary)
-      ) {
-        return [effectiveAccount.id];
-      }
-      billOwner = primary;
-    }
-
-    let baseAccounts = [billOwner];
+  const groupForLedger = (ledger: CreditBillAccountInput, householdId: string): string[] => {
+    let baseAccounts = [ledger];
     if (
-      billOwner.creditBillMode === CREDIT_BILL_MODE_CONSOLIDATED &&
-      billOwner.institutionId &&
-      billOwner.groupId
+      ledger.creditBillMode === CREDIT_BILL_MODE_CONSOLIDATED &&
+      ledger.institutionId &&
+      ledger.groupId
     ) {
-      const peers = consolidatedByGroup.get(creditBillGroupKey(billOwner) ?? "");
+      const peers = consolidatedByGroup.get(creditBillGroupKey(ledger) ?? "");
       if (peers?.length) baseAccounts = peers;
     }
 
@@ -233,13 +295,33 @@ export function createCreditBillAccountResolver(accounts: readonly CreditBillAcc
     const supplementIds = new Set<string>();
     for (const baseId of baseIds) {
       for (const row of supplementaryByPrimary.get(baseId) ?? []) {
-        if (row.householdId === effectiveAccount.householdId && !baseIdSet.has(row.id)) {
+        if (row.householdId === householdId && !baseIdSet.has(row.id)) {
           supplementIds.add(row.id);
         }
       }
     }
-
     return [...baseIds, ...Array.from(supplementIds).sort((a, b) => a.localeCompare(b))];
+  };
+
+  return (account: CreditBillAccountInput): string[] => {
+    if (!account || account.kind !== AccountKind.bank_credit) return [account.id];
+    const effectiveAccount = byId.get(account.id) ?? account;
+
+    // 父卡（聚合账户）自己不存账单：解析到默认币种子户的账单，旧链接/概览点父卡
+    // 仍能打开账单页。
+    if (isAggregateBillAccount(effectiveAccount)) {
+      const defaultChild = defaultChildOf(effectiveAccount);
+      if (!defaultChild) return [effectiveAccount.id];
+      return groupForLedger(defaultChild, effectiveAccount.householdId);
+    }
+
+    if (isSupplementaryBillAccount(effectiveAccount)) {
+      const owner = resolveSupplementaryOwner(effectiveAccount);
+      if (!owner) return [effectiveAccount.id];
+      return groupForLedger(owner, effectiveAccount.householdId);
+    }
+
+    return groupForLedger(effectiveAccount, effectiveAccount.householdId);
   };
 }
 
@@ -247,10 +329,13 @@ export function createCreditBillAccountResolver(accounts: readonly CreditBillAcc
  * 一份账单涉及的**全部**账户 id，[0] 恒为账单存储账户（主卡）。
  *
  * - 独立账单：只有自己；
- * - 合并账单：同机构 + 同所有人的卡；
+ * - 合并账单：同机构 + 同所有人 + **同币种**的卡；
  * - 附属卡（2026-11-22 裁定）：卡别=附属卡时无条件并入指定主卡账单，没有例外，
  *   账单模式对附属卡不再可选。主卡独立账单时 = 主卡 + 挂它的附属卡；主卡合并账单时
  *   = 整个合并组 + 挂组内任意卡的附属卡。
+ * - 多币种信用卡（2026-12-21）：父卡（isAggregate）是统计单元、不存账单，传入父卡时
+ *   解析到默认币种子户的账单；币种子户各自作为独立账单主账户，合并账单只在同币种
+ *   子户之间合并。
  *
  * 主卡 id 缺失 / 跨 household / 非信用卡 / 又是附属卡时，附属卡退化成单卡，
  * 绝不退化成「同机构全量合并」。
@@ -272,7 +357,85 @@ export async function getCreditBillAccountIds(
       creditBillMode: true,
       cardRole: true,
       primaryCardId: true,
+      currency: true,
+      isAggregate: true,
+      parentId: true,
+      createdAt: true,
     },
   });
   return createCreditBillAccountResolver(accounts)(account);
+}
+
+/**
+ * 多币种信用卡的「卡族」账户 id：父壳（聚合账户）+ 全部币种子户。
+ *
+ * 账单组（`getCreditBillAccountIds`）只覆盖账单币种那一册（默认币种子户 + 同币种
+ * 合并/附属卡），但父壳账单视图还要把**其它币种子户**的流水收进来——外币消费/
+ * 跨币种还款的行两侧都不落在默认账本里，只按账单组读通道会整行丢失（外币结转
+ * 链看不到还款、明细也看不到）。
+ *
+ * 只在「视图 = 父壳或默认币种子户」时返回卡族：默认子户的账单本来就承载整卡视图
+ * （外币块挂它上面）；其它币种子户的视图是独立账本，不能混入别的币种流水。
+ */
+export async function getCreditBillFamilyAccountIds(
+  writer: AccountWriter,
+  account: Pick<CreditBillAccountInput, "id" | "kind"> & { householdId?: string },
+): Promise<string[]> {
+  if (!account || account.kind !== AccountKind.bank_credit) return [];
+  const accounts = await writer.account.findMany({
+    where: { householdId: account.householdId, kind: AccountKind.bank_credit },
+    select: {
+      id: true,
+      householdId: true,
+      institutionId: true,
+      groupId: true,
+      kind: true,
+      creditBillMode: true,
+      cardRole: true,
+      primaryCardId: true,
+      isAggregate: true,
+      parentId: true,
+      currency: true,
+      createdAt: true,
+    },
+  });
+  const byId = new Map(accounts.map((row) => [row.id, row]));
+  const current = byId.get(account.id);
+  if (!current) return [];
+  // 从传入账户找到所属父壳：它自己是父壳，或它的 parentId 指向父壳。
+  const parentOf = (row: CreditBillAccountInput): CreditBillAccountInput | null => {
+    if (row.isAggregate === true) return row;
+    return row.parentId ? byId.get(row.parentId) ?? null : null;
+  };
+  const childrenOf = (parentId: string) =>
+    accounts
+      .filter((row) => row.parentId === parentId)
+      .sort((a, b) => billAccountCreatedAtMs(a) - billAccountCreatedAtMs(b) || a.id.localeCompare(b.id));
+
+  // 非默认子户（后来新建的币种子户）的账单视图不扩展：它只看自己币种的账本。
+  // 普通单币种卡（没有父壳）同样属于合并账单组：组内多币种卡的币种子户流水
+  // （跨币种还款）也要并入同一份合并账单，否则从 6718/7900 这类普通卡打开的
+  // 合并账单会漏掉美元还款（2026-12-22 用户报障）。
+  const ownParent = parentOf(current);
+  if (!current.isAggregate && ownParent && ownParent.isAggregate === true) {
+    const ownChildren = childrenOf(ownParent.id);
+    if (ownChildren.length > 1 && ownChildren[0]?.id !== current.id) return [];
+  }
+
+  // 合并账单组里每张卡都可能是多币种卡（如华夏的万事达金 + 优享白金卡，各带 CNY/USD
+  // 子户）：卡族必须按整组展开，否则转入「另一张卡的币种子户」的跨币种还款行
+  // 两侧都不在账单通道里，账单汇总与明细都会整行消失。
+  const billGroupIds = createCreditBillAccountResolver(accounts)(current);
+  const familyIds = new Set<string>();
+  for (const billAccountId of billGroupIds) {
+    const row = byId.get(billAccountId);
+    if (!row) continue;
+    const parent = parentOf(row);
+    if (!parent || parent.isAggregate !== true) continue;
+    const children = childrenOf(parent.id);
+    if (children.length <= 1) continue;
+    familyIds.add(parent.id);
+    for (const child of children) familyIds.add(child.id);
+  }
+  return Array.from(familyIds);
 }

@@ -98,10 +98,12 @@ export function MobileOverviewDashboard({
   const netLiabilities = totals.liabilities - totals.loanReceivable;
   const netLiabilityLabel = netLiabilities >= 0 ? t("overview.netLiability") : t("overview.netCredit");
   const netLiabilityAmount = Math.abs(netLiabilities);
-  const creditUsed = creditAccountList.reduce((sum, account) => sum + Math.max(0, account.convertedBalance ?? account.balance), 0);
-  const creditAvailable = creditAccountList.reduce((sum, account) => sum + Math.max(0, account.availableLimit), 0);
-  const creditBill = creditAccountList.reduce((sum, account) => sum + Math.max(0, account.convertedCurrentBill ?? account.currentBill), 0);
-  const creditCardsWithBills = creditAccountList
+  // 多币种子户已由父卡行汇总代表，合计与列表都只统计根账户，避免双计。
+  const creditRootAccounts = creditAccountList.filter((account) => !account.parentId);
+  const creditUsed = creditRootAccounts.reduce((sum, account) => sum + Math.max(0, account.convertedBalance ?? account.balance), 0);
+  const creditAvailable = creditRootAccounts.reduce((sum, account) => sum + Math.max(0, account.availableLimit), 0);
+  const creditBill = creditRootAccounts.reduce((sum, account) => sum + Math.max(0, account.convertedCurrentBill ?? account.currentBill), 0);
+  const creditCardsWithBills = creditRootAccounts
     .filter((account) => account.currentBill > 0 && daysUntil(account.dueDate) != null && daysUntil(account.dueDate)! >= 0 && daysUntil(account.dueDate)! <= 10)
     .sort((a, b) => (daysUntil(a.dueDate) ?? 999) - (daysUntil(b.dueDate) ?? 999))
     .slice(0, 3);

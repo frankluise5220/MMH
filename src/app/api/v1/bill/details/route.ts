@@ -12,9 +12,10 @@ import { AccountKind, TransactionType } from "@prisma/client";
 import type { DetailEntry } from "@/components/DetailViewClient";
 import { prisma } from "@/lib/db/prisma";
 import { addDaysUtc, toNumber, formatDateUtc } from "@/lib/date-utils";
-import { cycleForStatementMonthWithBillingDayRules } from "@/lib/credit/billing";
+import { cycleForStatementMonthWithBillingDayRules, creditBillFlowRowCurrency } from "@/lib/credit/billing";
+import { normalizeCurrency } from "@/lib/currency";
 import { loadConsistentCreditCycles } from "@/lib/server/credit-cycles";
-import { getCreditBillAccountIds } from "@/lib/server/credit-card-institution-settings";
+import { getCreditBillAccountIds, getCreditBillFamilyAccountIds } from "@/lib/server/credit-card-institution-settings";
 import { reconcileCreditCardBillingDayRulesFromAccounts } from "@/lib/server/credit-card-billing-day-rules";
 import { buildEntryBusinessLinkSummary } from "@/lib/server/entry-business-link";
 import {
@@ -67,7 +68,15 @@ function mapDetailEntry(
   // 行的形状由唯一读取通道决定（`credit-bill-entry-channel`），这里只做映射。
   entry: CreditBillDetailRow,
   billAccountIdSet: Set<string>,
+  /** 卡族扩展账户集（父壳 + 全部币种子户）：转入这些账户也按卡侧入账显示。 */
+  familyAccountIdSet?: ReadonlySet<string>,
 ): DetailEntry {
+  const transferToBillAccount =
+    entry.type === TransactionType.transfer
+    && (billAccountIdSet.has(entry.toAccountId ?? "")
+      || (familyAccountIdSet?.has(entry.toAccountId ?? "") ?? false));
+  const arrivalAmountAbs = entry.fundArrivalAmount != null ? Math.abs(toNumber(entry.fundArrivalAmount)) : 0;
+  const useArrivalAmount = transferToBillAccount && arrivalAmountAbs > 0;
   return {
     id: entry.id,
     date: toYmdOrNull(entry.date),
@@ -78,13 +87,15 @@ function mapDetailEntry(
     transferGroupId: entry.transferGroupId ?? null,
     dayOrder: entry.dayOrder ?? 0,
     amount: toNumber(
-      entry.type === TransactionType.transfer && billAccountIdSet.has(entry.toAccountId ?? "")
-        // 行金额保持原值：卡侧含券包的口径由 signedCreditBillAmountFromCardSide
-        // 统一加（账单统计 / 明细表共用），这里再加一次会重复计入。
-        ? Math.abs(toNumber(entry.amount))
+      transferToBillAccount
+        // 跨币种转入多币种信用卡按入账金额显示；同币种保持原值：卡侧含券包的口径
+        // 由 signedCreditBillAmountFromCardSide 统一加（账单统计 / 明细表共用）。
+        ? (useArrivalAmount ? arrivalAmountAbs : Math.abs(toNumber(entry.amount)))
         : entry.amount,
     ),
-    currency: entry.currency ?? "CNY",
+    currency: useArrivalAmount
+      ? (entry.toAccount?.currency ?? entry.currency ?? "CNY")
+      : (entry.currency ?? "CNY"),
     runningBalance: null,
     type: entry.type,
     categoryId: entry.categoryId,
@@ -99,6 +110,7 @@ function mapDetailEntry(
     toAccountId: entry.toAccountId,
     toAccountName: entry.toAccountName,
     toAccountKind: entry.toAccount?.kind ?? null,
+    toAccountCurrency: entry.toAccount?.currency ?? null,
     toAccountLiabilityDirection: entry.toAccount?.liabilityDirection ?? null,
     toAccountIsSettlementAccount: isSettlementLiabilityAccount(entry.toAccount),
     toNote: entry.toNote,
@@ -150,6 +162,9 @@ export async function GET(req: Request) {
   const accountId = (url.searchParams.get("accountId") ?? "").trim();
   const billMonth = (url.searchParams.get("billMonth") ?? "all").trim() || "all";
   const showAllDetails = billMonth === "all";
+  // 明细范围币种：空 = 整期全部；"CNY" = 只看人民币流水；其它 = 只看该币种流水
+  // （账单月列表行点击的联动口径，与账单结转链的行币种归属同源）。
+  const scopeCurrency = (url.searchParams.get("currency") ?? "").trim().toUpperCase();
 
   if (!accountId) {
     return NextResponse.json({ ok: false, code: "MISSING_ACCOUNT_ID", error: "Missing accountId." }, { status: 400 });
@@ -171,6 +186,7 @@ export async function GET(req: Request) {
         cardRole: true,
         primaryCardId: true,
         billingDayTxPeriod: true,
+        currency: true,
       },
     });
     if (!account) {
@@ -180,6 +196,16 @@ export async function GET(req: Request) {
     const billAccountIds = await getCreditBillAccountIds(prisma, account);
     const billAccountIdSet = new Set(billAccountIds);
     const storageAccountId = billAccountIds[0] ?? account.id;
+    // 父壳/默认子户视图的通道要覆盖整张卡族（父壳 + 全部币种子户），跨币种还款行
+    // 才能出现在明细里（与账单页 RSC 同口径）。卡族是账单组的扩展而不是替换：
+    // 合并账单组里其它卡的明细必须保留（2026-12-22 用户报障）。
+    const billFamilyAccountIds = await getCreditBillFamilyAccountIds(prisma, account);
+    const billChannelAccountIds = [...new Set([...billAccountIds, ...billFamilyAccountIds])];
+    // 行币种归属要用账单币种：多币种卡的父卡解析到默认币种子户账单，币种必须取子户。
+    const storageAccount = storageAccountId === account.id
+      ? { currency: account.currency }
+      : await prisma.account.findUnique({ where: { id: storageAccountId }, select: { currency: true } });
+    const billFlowCurrency = normalizeCurrency(storageAccount?.currency ?? account.currency);
     await prisma.$transaction((tx) =>
       reconcileCreditCardBillingDayRulesFromAccounts(tx, {
         householdId,
@@ -246,21 +272,51 @@ export async function GET(req: Request) {
 
     // Share the RSC entry channel and hydrate only the selected period's rows.
     // A period is complete even when it contains more than 500 records.
-    const channel = await loadCreditBillEntryChannel(householdId, creditBillScopeKey(billAccountIds));
+    const channel = await loadCreditBillEntryChannel(householdId, creditBillScopeKey(billChannelAccountIds));
     const cycleQuery = {
       start: cycle?.start ?? null,
       end: cycle ? addDaysUtc(cycle.end, 1) : null,
       sortAccountId: accountId,
       types: CREDIT_BILL_DETAIL_TYPES,
     };
-    // 计数用筛选结果的长度，不必为此把整期行都精装出来。
-    const totalCount = filterCreditBillCycleRows(channel.activeRows, cycleQuery).length;
-    const rows = await channel.loadCycleDetailRows({
-      ...cycleQuery,
-      take: Math.max(1, totalCount),
+    // 币种范围过滤必须发生在计数与精装之前：行币种归属与账单结转链同源
+    // （跨币种转入卡侧按目标子户币种），CNY 视图不收外币折算口径之外的行。
+    const familyAccountIdSet = new Set(billFamilyAccountIds);
+    const familyCurrencyByAccountId = new Map<string, string>();
+    // 账单组自身的账户也要带币种（USD 子户视图里 billFamilyAccountIds 为空，转入
+    // 这些子户的跨币种还款行靠它判定为 USD，否则被当成 CNY 外币块）。
+    const currencyAccountIds = [...new Set([...billAccountIds, ...billFamilyAccountIds])];
+    if (currencyAccountIds.length > 0) {
+      for (const row of await prisma.account.findMany({
+        where: { id: { in: currencyAccountIds }, householdId },
+        select: { id: true, currency: true },
+      })) {
+        familyCurrencyByAccountId.set(row.id, normalizeCurrency(row.currency));
+      }
+    }
+    const withFamilyToCurrency = (row: { toAccountId?: string | null }) => ({
+      ...row,
+      toAccountCurrency: row.toAccountId ? familyCurrencyByAccountId.get(row.toAccountId) ?? null : null,
     });
+    const currencyFilter = (row: { accountId?: string | null; toAccountId?: string | null; currency?: string | null }) =>
+      creditBillFlowRowCurrency(
+        withFamilyToCurrency(row),
+        billAccountIdSet,
+        billFlowCurrency,
+        familyAccountIdSet,
+      ) === scopeCurrency;
+    // 计数与精装都用「先周期、再币种」两段过滤：take 不能按过滤后的数量给——
+    // 通道里同期的其它币种行会被 take 截掉，剩下的目标币种行可能一条都不剩。
+    const cycleRows = filterCreditBillCycleRows(channel.activeRows, cycleQuery);
+    const filteredRows = scopeCurrency ? cycleRows.filter(currencyFilter) : cycleRows;
+    const totalCount = filteredRows.length;
+    const pickedIds = new Set(filteredRows.map((row) => row.id));
+    const hydrated = await channel.loadDetailRows(filteredRows.map((row) => row.id));
+    const rows = hydrated
+      .filter((row) => pickedIds.has(row.id))
+      .sort((a, b) => filteredRows.findIndex((row) => row.id === a.id) - filteredRows.findIndex((row) => row.id === b.id));
 
-    const details = rows.map((row) => mapDetailEntry(row, billAccountIdSet));
+    const details = rows.map((row) => mapDetailEntry(row, billAccountIdSet, familyAccountIdSet));
 
     return NextResponse.json({
       ok: true,

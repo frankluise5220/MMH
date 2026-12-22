@@ -25,10 +25,41 @@ export function setEntryState(db, entryId, status, intentId = null, candidates =
  * than one plausible owner is parked as ambiguous instead of being guessed.
  */
 export function matchEntry(db, entry, now = Date.now()) {
+  const DAY_MS = 24 * 60 * 60 * 1000;
+
+  // MMH-linked tips carry the donor's userId and are matched by the email the
+  // payer wrote into the Alipay memo. MMH pays a fixed-QR amount and the author
+  // may import the statement long after the self-report, so generated amount
+  // tails and the short quote TTL cannot be used for these. The memo email is
+  // the identity anchor the sponsor page already asks the payer to fill in.
+  const mmhCandidates = db
+    .prepare(
+      `SELECT * FROM intents
+        WHERE mmh_user_id IS NOT NULL
+          AND channel = 'alipay'
+          AND status IN ('pending', 'claimed', 'expired')
+          AND created_at BETWEEN ? AND ?`,
+    )
+    .all(entry.paid_at - DAY_MS, entry.paid_at + DAY_MS);
+  const mmhStrong = mmhCandidates.filter((intent) => memoConfirmsIntent(intent, entry.memo));
+  if (mmhStrong.length > 0) {
+    const byAmount = mmhStrong.filter((intent) => Number(intent.payable_cents) === entry.amount_cents);
+    const chosen = byAmount.length === 1 ? byAmount[0] : mmhStrong.length === 1 ? mmhStrong[0] : null;
+    if (chosen) {
+      confirmIntent(db, { id: chosen.id, entryId: entry.id, now, kind: "matched" });
+      setEntryState(db, entry.id, "matched", chosen.id);
+      return { state: "matched", intentId: chosen.id };
+    }
+    setEntryState(db, entry.id, "ambiguous", null, mmhStrong.map((intent) => intent.id));
+    logEvent(db, { entryId: entry.id, kind: "ambiguous", detail: String(mmhStrong.length), now });
+    return { state: "ambiguous", intentIds: mmhStrong.map((intent) => intent.id) };
+  }
+
   const candidates = db
     .prepare(
       `SELECT * FROM intents
         WHERE payable_cents = ?
+          AND mmh_user_id IS NULL
           AND channel = 'alipay'
           AND (
             status IN ('pending', 'claimed')

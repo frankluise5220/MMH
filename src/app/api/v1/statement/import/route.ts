@@ -119,6 +119,16 @@ const ParsedItemSchema = z.object({
     billingDay: z.number().int().min(1).max(31).optional(),
     repaymentDay: z.number().int().min(1).max(31).optional(),
     statementAmount: z.number().finite().optional(),
+    /** 按币种拆分的账单摘要（人民币 / 外币各一份），用于分别写 BillOverride。 */
+    statementSummaries: z.array(z.object({
+      currency: z.string(),
+      statementAmount: z.number().finite(),
+      previousBalance: z.number().finite().optional(),
+      paidAmount: z.number().finite().optional(),
+      newCharges: z.number().finite().optional(),
+      adjustments: z.number().finite().optional(),
+      interest: z.number().finite().optional(),
+    })).optional(),
     statementOutflowTotal: z.number().finite().optional(),
     statementInflowTotal: z.number().finite().optional(),
     statementPeriodStart: z.string().optional(),
@@ -331,7 +341,14 @@ type StatementBillLock = {
   storageAccountId: string;
   billAccountIds: string[];
   statementMonth: string;
+  /** 账单币种：CNY 走 CreditCardCycle + BillOverride；外币只写 BillOverride。 */
+  currency: string;
   amount?: number;
+  previousBalance?: number;
+  paidAmount?: number;
+  newCharges?: number;
+  adjustments?: number;
+  interest?: number;
   periodStart?: Date | null;
   periodEnd?: Date | null;
   dueDate?: Date | null;
@@ -358,14 +375,35 @@ async function loadStatementBillCandidateAccounts(tx: Db, householdId: string, c
   });
 }
 
-async function statementBillLockForImportedRecord(tx: Db, householdId: string, item: ParsedItem, record: { accountId: string | null; toAccountId: string | null }, cache?: StatementImportLookupCache): Promise<StatementBillLock | null> {
-  const amount = Number.isFinite(item._meta?.statementAmount) ? item._meta?.statementAmount : undefined;
+async function statementBillLockForImportedRecord(tx: Db, householdId: string, item: ParsedItem, record: { accountId: string | null; toAccountId: string | null }, cache?: StatementImportLookupCache): Promise<StatementBillLock[]> {
   const periodStart = parseDateOnlyUtc(item._meta?.statementPeriodStart);
   const periodEnd = parseDateOnlyUtc(item._meta?.statementPeriodEnd);
   const dueDate = parseDateOnlyUtc(item._meta?.statementDueDate);
-  if (amount === undefined && !periodStart && !periodEnd && !dueDate) return null;
+  const summaries: Array<{
+    currency: string;
+    statementAmount?: number;
+    previousBalance?: number;
+    paidAmount?: number;
+    newCharges?: number;
+    adjustments?: number;
+    interest?: number;
+  }> = (item._meta?.statementSummaries ?? [])
+    .filter((summary) => summary && Number.isFinite(summary.statementAmount))
+    .map((summary) => ({
+      currency: normalizeCurrency(summary.currency || "CNY"),
+      statementAmount: summary.statementAmount,
+      previousBalance: Number.isFinite(summary.previousBalance) ? summary.previousBalance : undefined,
+      paidAmount: Number.isFinite(summary.paidAmount) ? summary.paidAmount : undefined,
+      newCharges: Number.isFinite(summary.newCharges) ? summary.newCharges : undefined,
+      adjustments: Number.isFinite(summary.adjustments) ? summary.adjustments : undefined,
+      interest: Number.isFinite(summary.interest) ? summary.interest : undefined,
+    }));
+  if (summaries.length === 0 && Number.isFinite(item._meta?.statementAmount)) {
+    summaries.push({ currency: "CNY", statementAmount: item._meta?.statementAmount });
+  }
+  if (summaries.length === 0 && !periodStart && !periodEnd && !dueDate) return [];
   const candidateIds = [record.toAccountId, record.accountId].filter((id): id is string => Boolean(id));
-  if (candidateIds.length === 0) return null;
+  if (candidateIds.length === 0) return [];
   const candidateKey = candidateIds.join("|");
   let account: Awaited<ReturnType<typeof loadStatementBillCandidateAccounts>>[number] | null = null;
   if (cache) {
@@ -383,7 +421,7 @@ async function statementBillLockForImportedRecord(tx: Db, householdId: string, i
     const accountById = new Map(accounts.map((row) => [row.id, row]));
     account = candidateIds.map((id) => accountById.get(id)).find(Boolean) ?? null;
   }
-  if (!account?.billingDay) return null;
+  if (!account?.billingDay) return [];
 
   let billAccountIds: string[] | undefined = cache?.billAccountIdsByAccountId.get(account.id);
   if (!billAccountIds) {
@@ -396,27 +434,38 @@ async function statementBillLockForImportedRecord(tx: Db, householdId: string, i
   const statementMonth = periodEnd
     ? `${periodEnd.getUTCFullYear()}-${String(periodEnd.getUTCMonth() + 1).padStart(2, "0")}`
     : toStatementMonth(postedDateForStatement(item, parseDate(item.date)), account.billingDay);
-  return {
-    storageAccountId: billAccountIds[0] ?? account.id,
-    billAccountIds,
-    statementMonth,
-    amount,
-    periodStart,
-    periodEnd,
-    dueDate,
-  };
+  const storageAccountId = billAccountIds[0] ?? account.id;
+  const base = { storageAccountId, billAccountIds, statementMonth, periodStart, periodEnd, dueDate };
+  if (summaries.length === 0) {
+    return [{ ...base, currency: "CNY" }];
+  }
+  return summaries.map((summary) => ({
+    ...base,
+    currency: summary.currency,
+    amount: summary.statementAmount,
+    previousBalance: summary.previousBalance,
+    paidAmount: summary.paidAmount,
+    newCharges: summary.newCharges,
+    adjustments: summary.adjustments,
+    interest: summary.interest,
+  }));
 }
 
 async function lockImportedStatementBills(tx: Db, locks: StatementBillLock[]) {
   const latestByKey = new Map<string, StatementBillLock>();
   for (const lock of locks) {
-    const key = `${lock.storageAccountId}:${lock.statementMonth}`;
+    const key = `${lock.storageAccountId}:${lock.statementMonth}:${lock.currency}`;
     const existing = latestByKey.get(key);
     latestByKey.set(key, {
       ...existing,
       ...lock,
       billAccountIds: Array.from(new Set([...(existing?.billAccountIds ?? []), ...lock.billAccountIds])),
       amount: lock.amount ?? existing?.amount,
+      previousBalance: lock.previousBalance ?? existing?.previousBalance,
+      paidAmount: lock.paidAmount ?? existing?.paidAmount,
+      newCharges: lock.newCharges ?? existing?.newCharges,
+      adjustments: lock.adjustments ?? existing?.adjustments,
+      interest: lock.interest ?? existing?.interest,
       periodStart: lock.periodStart ?? existing?.periodStart,
       periodEnd: lock.periodEnd ?? existing?.periodEnd,
       dueDate: lock.dueDate ?? existing?.dueDate,
@@ -424,7 +473,8 @@ async function lockImportedStatementBills(tx: Db, locks: StatementBillLock[]) {
   }
   const uniqueLocks = Array.from(latestByKey.values());
   for (const lock of uniqueLocks) {
-    if (lock.periodStart && lock.periodEnd) {
+    // 账单周期（CreditCardCycle）只承载人民币账单，外币账单不建周期。
+    if (lock.currency === "CNY" && lock.periodStart && lock.periodEnd) {
       const existingCycle = await tx.creditCardCycle.findUnique({
         where: {
           accountId_statementMonth: {
@@ -476,21 +526,32 @@ async function lockImportedStatementBills(tx: Db, locks: StatementBillLock[]) {
     }
 
     if (lock.amount !== undefined && Number.isFinite(lock.amount)) {
+      const summaryFields = {
+        ...(lock.previousBalance !== undefined ? { previousBalance: String(lock.previousBalance) } : {}),
+        ...(lock.paidAmount !== undefined ? { paidAmount: String(lock.paidAmount) } : {}),
+        ...(lock.newCharges !== undefined ? { newCharges: String(lock.newCharges) } : {}),
+        ...(lock.adjustments !== undefined ? { adjustments: String(lock.adjustments) } : {}),
+        ...(lock.interest !== undefined ? { interest: String(lock.interest) } : {}),
+      };
       await tx.billOverride.upsert({
         where: {
-          accountId_statementMonth: {
+          accountId_statementMonth_currency: {
             accountId: lock.storageAccountId,
             statementMonth: lock.statementMonth,
+            currency: lock.currency,
           },
         },
         create: {
           accountId: lock.storageAccountId,
           statementMonth: lock.statementMonth,
+          currency: lock.currency,
           amount: String(lock.amount),
+          ...summaryFields,
           note: "statement_import",
         },
         update: {
           amount: String(lock.amount),
+          ...summaryFields,
           note: "statement_import",
         },
       });
@@ -1348,19 +1409,26 @@ async function buildPlainExpenseIncomeData(
   }
   const statementMonth = await statementMonthForAccountId(tx, accountId, confirmDate, lookupCache);
   const currencyMeta = await accountCurrencyMeta(tx, accountId, lookupCache);
-  const itemOriginalCurrency = normalizeCurrency(item.originalCurrency ?? "");
-  const itemOriginalAmount = Number.isFinite(item.originalAmount) && item.originalAmount ? Math.abs(item.originalAmount) : null;
   const effectiveRecordCurrency = normalizeCurrency(currencyMeta?.currency) || "CNY";
+  const rowCurrency = normalizeCurrency(item.currency ?? "");
+  const rowCurrencyIsForeign = Boolean(rowCurrency && rowCurrency !== effectiveRecordCurrency);
+  const itemOriginalCurrency = normalizeCurrency(item.originalCurrency ?? "") || (rowCurrencyIsForeign ? rowCurrency : "");
+  const itemOriginalAmount = Number.isFinite(item.originalAmount) && item.originalAmount
+    ? Math.abs(item.originalAmount)
+    : (rowCurrencyIsForeign && Number.isFinite(item.amount) && item.amount ? Math.abs(item.amount) : null);
   const settlementCurrency = itemOriginalCurrency && itemOriginalCurrency !== effectiveRecordCurrency ? itemOriginalCurrency : null;
   const amountAbs = Number.isFinite(item.amount) ? Math.abs(item.amount) : 0;
-  const settlementAmount = settlementCurrency && itemOriginalAmount && Math.abs(itemOriginalAmount - amountAbs) > 0.005
-    ? -itemOriginalAmount
-    : null;
   const inflowAbs = Number.isFinite(item.inflow) ? Math.abs(item.inflow ?? 0) : 0;
   const outflowAbs = Number.isFinite(item.outflow) ? Math.abs(item.outflow ?? 0) : 0;
   const isExpenseRefund = item.type === "expense" && inflowAbs > 0 && outflowAbs <= 0;
   const sign = item.type === "income" || isExpenseRefund ? 1 : -1;
-  const amount = sign * (amountAbs || inflowAbs || outflowAbs);
+  // 外币行（对账单直接以美元记账、账户是人民币卡）：按 fxPostingV2 口径落库——
+  // 人民币金额记 0，原币金额留在 originalCurrency/originalAmount，等人民币入账再补。
+  const useRowCurrencyAsOriginal = rowCurrencyIsForeign && !item.originalCurrency && (item.type === "expense" || item.type === "income");
+  const settlementAmount = settlementCurrency && itemOriginalAmount && (useRowCurrencyAsOriginal || Math.abs(itemOriginalAmount - amountAbs) > 0.005)
+    ? (useRowCurrencyAsOriginal ? sign : -1) * itemOriginalAmount
+    : null;
+  const amount = sign * (useRowCurrencyAsOriginal ? 0 : (amountAbs || inflowAbs || outflowAbs));
   return {
     type: item.type,
     date,
@@ -1611,19 +1679,24 @@ async function createTransactionFromItem(tx: Db, householdId: string, item: Pars
   const currencyMeta = await accountCurrencyMeta(tx, accountId, lookupCache);
   // Settlement facts from the bank statement row: keep the original foreign
   // spend when it differs from the posted (local) amount.
-  const itemOriginalCurrency = normalizeCurrency(item.originalCurrency ?? "");
-  const itemOriginalAmount = Number.isFinite(item.originalAmount) && item.originalAmount ? Math.abs(item.originalAmount) : null;
   const effectiveRecordCurrency = normalizeCurrency(currencyMeta?.currency) || "CNY";
+  const rowCurrency = normalizeCurrency(item.currency ?? "");
+  const rowCurrencyIsForeign = Boolean(rowCurrency && rowCurrency !== effectiveRecordCurrency);
+  const itemOriginalCurrency = normalizeCurrency(item.originalCurrency ?? "") || (rowCurrencyIsForeign ? rowCurrency : "");
+  const itemOriginalAmount = Number.isFinite(item.originalAmount) && item.originalAmount
+    ? Math.abs(item.originalAmount)
+    : (rowCurrencyIsForeign && Number.isFinite(item.amount) && item.amount ? Math.abs(item.amount) : null);
   const settlementCurrency = itemOriginalCurrency && itemOriginalCurrency !== effectiveRecordCurrency ? itemOriginalCurrency : null;
-  const settlementAmount = settlementCurrency && itemOriginalAmount && Math.abs(itemOriginalAmount - amountAbs) > 0.005
-    ? -itemOriginalAmount
-    : null;
 
   const inflowAbs = Number.isFinite(item.inflow) ? Math.abs(item.inflow ?? 0) : 0;
   const outflowAbs = Number.isFinite(item.outflow) ? Math.abs(item.outflow ?? 0) : 0;
   const isExpenseRefund = item.type === "expense" && inflowAbs > 0 && outflowAbs <= 0;
   const sign = item.type === "income" || isExpenseRefund ? 1 : -1;
-  const amount = sign * (amountAbs || inflowAbs || outflowAbs);
+  const useRowCurrencyAsOriginal = rowCurrencyIsForeign && !item.originalCurrency && (item.type === "expense" || item.type === "income");
+  const settlementAmount = settlementCurrency && itemOriginalAmount && (useRowCurrencyAsOriginal || Math.abs(itemOriginalAmount - amountAbs) > 0.005)
+    ? (useRowCurrencyAsOriginal ? sign : -1) * itemOriginalAmount
+    : null;
+  const amount = sign * (useRowCurrencyAsOriginal ? 0 : (amountAbs || inflowAbs || outflowAbs));
 
   // For investment type, query account kind to determine fund fields
   let fundCode: string | null = null;
@@ -1875,7 +1948,8 @@ export async function POST(req: Request) {
   // 本期应还金额（summary 完整解析才拿得到）。Excel / 手工上传文件（含 PDF/CSV）没有
   // 完整账单摘要，无法确定本期应还金额，不能写入 BillOverride / 锁账期。
   const canLockStatementBill = (item: ParsedItem) =>
-    Boolean(mailSource) && Number.isFinite(item._meta?.statementAmount);
+    Boolean(mailSource)
+    && (Number.isFinite(item._meta?.statementAmount) || (item._meta?.statementSummaries?.length ?? 0) > 0);
   const statementFingerprint = mailSource ? buildStatementFingerprint(items, defaultAccountName) : "";
   let importBatchId: string | null = null;
 
@@ -1991,7 +2065,7 @@ export async function POST(req: Request) {
                 accountId: (datas[k].accountId as string) ?? null,
                 toAccountId: (datas[k].toAccountId as string) ?? null,
               }, options.lookupCache);
-              if (statementBillLock) statementBillLocks.push(statementBillLock);
+              if (statementBillLock.length > 0) statementBillLocks.push(...statementBillLock);
             }
             await applyUserEditLearningRules(prisma, householdId, item, datas[k]);
           } catch (error) {
@@ -2012,7 +2086,7 @@ export async function POST(req: Request) {
           accountId: createdRecord.accountId,
           toAccountId: createdRecord.toAccountId,
         }, options.lookupCache);
-        if (statementBillLock) statementBillLocks.push(statementBillLock);
+        if (statementBillLock.length > 0) statementBillLocks.push(...statementBillLock);
       }
     } catch (e) {
       const msg = e instanceof Error ? e.message : "导入失败";

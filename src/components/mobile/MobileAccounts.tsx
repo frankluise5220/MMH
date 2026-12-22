@@ -46,6 +46,8 @@ type CreditRow = AccountRow & {
   creditBillStorageId?: string | null;
   /** 合并账单组键（同账簿 + 同机构 + 同所有人）；仅合并账单信用卡有值。 */
   creditBillGroupKey?: string | null;
+  /** 多币种信用卡父子关系：子户已由父卡汇总，合计只计父卡。 */
+  parentId?: string | null;
   /** 折叠后的「机构·信用卡」行：承载组内全部卡 id。 */
   creditBillGroupAccountIds?: string[];
   /** 「机构·信用卡」行标题里的机构名。 */
@@ -102,7 +104,7 @@ export function MobileAccounts({
     if (!mergeConsolidatedCreditCards) return creditAccounts;
     const membersByGroup = new Map<string, CreditRow[]>();
     for (const account of creditAccounts) {
-      if (!account.creditBillGroupKey) continue;
+      if (!account.creditBillGroupKey || account.parentId) continue;
       const members = membersByGroup.get(account.creditBillGroupKey) ?? [];
       members.push(account);
       membersByGroup.set(account.creditBillGroupKey, members);
@@ -111,7 +113,7 @@ export function MobileAccounts({
     const emitted = new Set<string>();
     return creditAccounts.flatMap((account): CreditRow[] => {
       const key = account.creditBillGroupKey;
-      if (!key) return [account];
+      if (!key || account.parentId) return [account];
       if (emitted.has(key)) return [];
       emitted.add(key);
       const members = membersByGroup.get(key) ?? [account];
@@ -157,6 +159,7 @@ export function MobileAccounts({
     const seen = new Set<string>();
     let total = 0;
     for (const account of creditAccounts) {
+      if (account.parentId) continue;
       const key = account.creditBillStorageId || account.id;
       if (seen.has(key)) continue;
       seen.add(key);

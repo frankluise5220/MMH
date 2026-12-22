@@ -133,9 +133,17 @@ Node 22.5–23.3 的 `node:sqlite` 还需要加 `--experimental-sqlite`；Node 2
 MMH_TIP_SERVER_URL=https://tips.example.com
 ```
 
-作者这台生产实例填的是 `https://mmh-tip.floatingice.win`。这是服务端变量，浏览器永远看不到它；改完要重启 MMH 容器/进程才生效。爱发电渠道没配时该值只会让赞赏页出现支付宝一条通道。
+作者这台生产实例填的是 `https://mmh-tip.floatingice.win`。这是服务端变量，浏览器永远看不到它；改完要重启 MMH 容器/进程才生效。
 
-重启后赞赏页（设置 → 赞助支持）会自动切换成「生成应付金额 → 扫码 → 自动确认」；没有配置或服务不可达时完全回退到原来的定额收款码 + 打赏补登流程，不会报错。
+### 认出打赏者身份（数据链路）
+
+赞赏页 UI 保持不变（固定金额收款码 + 付款后登记邮箱）。`MMH_TIP_SERVER_URL` 只驱动后台数据链路，与页面外观无关：
+
+1. **透传身份**：用户登记打赏时，`POST /api/v1/sponsor/tips` 在服务端用 `getCurrentUser()` 拿到登录用户 id，调用 tip-server `POST /api/intents` 时带上 `mmhUserId`（浏览器无法伪造），本地 `SponsorTipIntent` 存下返回的 `tipIntentId`。
+2. **认出身份**：作者导入支付宝流水后，tip-server 对带 `mmhUserId` 的意图**按备注邮箱匹配**（用户付款时被要求把登记邮箱写进支付宝备注），不依赖金额尾数，也不受 30 分钟意图有效期限制——作者隔几天再导账单也能对上。后台意图列表新增「MMH用户」列，可直接看到是哪位用户打赏。同一固定金额有多笔时靠备注邮箱区分，邮箱重复或缺失的进「待人工」。
+3. **回写状态**：MMH 的系统任务（`runDueSystemTasks`）每隔一轮查询这些意图，把已确认的按 `tipIntentId` 回写到本地 `SponsorTipIntent.status = 'confirmed'` 与 `confirmedAt`。服务未配置或不可达时静默跳过，静态码 + 人工对账流程照常工作。
+
+因此仍是**半自动**：支付宝个人号拿不到流水接口，导入 CSV 这一步要作者手动做；导入之后的用户识别与状态回写是自动的。爱发电渠道若配了，则通过 webhook 全自动确认。
 
 ## 环境变量
 

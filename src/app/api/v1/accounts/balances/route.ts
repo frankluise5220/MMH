@@ -98,7 +98,8 @@ export async function GET(req: Request) {
     const creditBillStorageIdByAccountId = creditBillGroup.billStorageIdByAccountId;
     const enriched = accounts.map((a) => {
       // 聚合父户没有明细，折叠会得 0；它的 `balance` 已是子户折本位币之和，直接用列值。
-      if (a.isAggregate) return { ...a, balance: toNumber(a.balance) };
+      // 多币种信用卡父卡余额来自各币种子户账单折算，走下面的 bank_credit 分支。
+      if (a.isAggregate && a.kind !== AccountKind.bank_credit) return { ...a, balance: toNumber(a.balance) };
       const balance = isPureInvestmentAccount(a)
         ? investBalByAccountId.get(a.id)?.marketValue ?? 0
         : a.kind === AccountKind.insurance

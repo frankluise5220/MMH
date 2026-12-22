@@ -113,6 +113,7 @@ const releaseCriticalColumns = [
   ["Account", "cardHolderName", "20261122_add_supplementary_card", "20261122_add_supplementary_card"],
   ["Account", "primaryCardId", "20261122_add_supplementary_card", "20261122_add_supplementary_card"],
   ["Account", "cardRole", "20261122_add_card_role", "20261122_add_card_role"],
+  ["Account", "allowForeignCurrency", "20261221_add_account_allow_foreign_currency", "20261221_account_allow_foreign_currency"],
 ];
 for (const [table, column, migrationDir, migrationVersion] of releaseCriticalColumns) {
   const schemaHasIt = schema.includes(` ${column} `) || schema.includes(`${column} `);

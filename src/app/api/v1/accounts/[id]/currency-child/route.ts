@@ -40,7 +40,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
 
     const account = await prisma.account.findUnique({
       where: { id: accountId },
-      select: { id: true, householdId: true, parentId: true, isAggregate: true, kind: true },
+      select: { id: true, householdId: true, parentId: true, isAggregate: true, kind: true, currency: true, allowForeignCurrency: true },
     });
     if (!account) {
       return NextResponse.json({ ok: false, code: "ACCOUNT_NOT_FOUND", error: "Account not found" }, { status: 404 });
@@ -48,13 +48,29 @@ export async function POST(req: NextRequest, context: RouteContext) {
     if (account.householdId !== householdId) {
       return NextResponse.json({ ok: false, code: "FORBIDDEN", error: "Account belongs to another household" }, { status: 403 });
     }
-    // 只有资金账户（现金、借记卡、电子钱包）允许父子层级；信用卡不参与（2026-12-18 用户裁定）。
+    // 信用卡由「多币种信用卡」开关控制（默认开启）；关闭后拒绝任何非本币转入。
+    if (account.kind === "bank_credit") {
+      const root = account.isAggregate || !account.parentId
+        ? account
+        : await prisma.account.findFirst({
+            where: { id: account.parentId, householdId },
+            select: { allowForeignCurrency: true },
+          });
+      const disabled = account.allowForeignCurrency === false || root?.allowForeignCurrency === false;
+      if (disabled && normalizeCurrency(account.currency) !== currency) {
+        return NextResponse.json(
+          { ok: false, code: "ACCOUNT_FOREIGN_CURRENCY_DISABLED", error: "Foreign currency is disabled for this credit card" },
+          { status: 400 },
+        );
+      }
+    }
+    // 只有资金账户（现金、借记卡、电子钱包、信用卡）允许父子层级。
     if (!supportsMultiCurrencyHierarchy(account.kind)) {
       return NextResponse.json(
         {
           ok: false,
           code: "ACCOUNT_HIERARCHY_KIND_NOT_ALLOWED",
-          error: "Only cash, debit card and e-wallet accounts can have sub-accounts",
+          error: "Only cash, debit card, e-wallet and credit card accounts can have sub-accounts",
         },
         { status: 400 },
       );

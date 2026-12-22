@@ -6,7 +6,7 @@ import {
   isLoanOrSettlementAccountKind,
   isSpecialCashTargetAccount,
 } from "@/lib/account-kind-utils";
-import { resolveSameCurrencyTransfer } from "@/lib/currency";
+import { normalizeCurrency, resolveSameCurrencyTransfer } from "@/lib/currency";
 import {
   inferTransferLiabilityMode,
   liabilitySourceForMode,
@@ -21,7 +21,26 @@ export type EntryAccountFact = PlainEntryAccount & {
   currency?: string | null;
   liabilityDirection?: string | null;
   isSettlementAccount?: boolean | null;
+  isAggregate?: boolean | null;
+  allowForeignCurrency?: boolean | null;
+  parentId?: string | null;
 };
+
+/**
+ * 转账落库的「转出币种」（= TxRecord.currency，amount 按转出币种）。
+ * 普通转账必须同币种；转入多币种信用卡（allowForeignCurrency 未关闭）允许跨币种，
+ * 到达卡侧的币种与金额由目标子户 + fundArrivalAmount 承载。
+ */
+export function resolveTransferEntryCurrency(
+  fromAcc: { currency?: string | null; name?: string | null },
+  toAcc: { currency?: string | null; name?: string | null; kind?: string | null; allowForeignCurrency?: boolean | null },
+) {
+  const fromCurrency = normalizeCurrency(fromAcc.currency);
+  const toCurrency = normalizeCurrency(toAcc.currency);
+  if (fromCurrency === toCurrency) return fromCurrency;
+  if (toAcc.kind === "bank_credit" && toAcc.allowForeignCurrency !== false) return fromCurrency;
+  return resolveSameCurrencyTransfer(fromAcc, toAcc);
+}
 
 /** 收支/转账记录的账单月：信用卡与贷款按生效日期归档，其余为空。 */
 export function plainEntryStatementMonth(
@@ -73,6 +92,8 @@ export function validateTransferAccounts(params: {
   entryKind?: "liability" | "transfer" | null;
   existing?: TransferExistingFact | null;
   transferAccountsUnchanged?: boolean;
+  /** 仅转账主入口（详情 API / 弹窗）放行「转入多币种信用卡」的跨币种转账。 */
+  allowCrossCurrencyToCreditCard?: boolean;
 }): TransferValidationResult {
   const { fromAcc, toAcc } = params;
   const existing = params.existing ?? null;
@@ -121,16 +142,13 @@ export function validateTransferAccounts(params: {
   }
   let transferCurrency: string;
   try {
-    transferCurrency = resolveSameCurrencyTransfer(fromAcc, toAcc);
+    transferCurrency = params.allowCrossCurrencyToCreditCard
+      ? resolveTransferEntryCurrency(fromAcc, toAcc)
+      : resolveSameCurrencyTransfer(fromAcc, toAcc);
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : "跨币种转账请使用对应的换汇流程" };
   }
-  return {
-    ok: true,
-    liabilityMode,
-    transferCurrency,
-    canPreserveUnchangedSource,
-  };
+  return { ok: true, liabilityMode, transferCurrency, canPreserveUnchangedSource };
 }
 
 /** 转账落库来源：往来模式按模式；普通转账保留未改账户的非 manual 来源，否则用显式普通转账来源。 */
