@@ -893,6 +893,7 @@ export function RegularInvestClient({
   filterAccounts,
   transactionCreateAction,
   transactionEditAction,
+  baseCurrency,
 }: {
   initialPlans: RegularInvestPlanView[];
   /** 正在执行的信用卡分期（服务端已算好进度与下一期），独立页签只读展示。 */
@@ -920,6 +921,7 @@ export function RegularInvestClient({
   nestedFieldData?: Record<string, Array<{ id: string; name: string; type?: string }>>;
   transactionCreateAction: (formData: FormData) => Promise<{ ok: true } | { ok: false; error: string }>;
   transactionEditAction: (formData: FormData) => Promise<{ ok: true } | { ok: false; error: string }>;
+  baseCurrency?: string;
 }) {
   const { t } = useI18n();
   const [plans, setPlans] = useState(initialPlans);
@@ -2680,6 +2682,7 @@ export function RegularInvestClient({
           defaultAccountId={cashAccounts[0]?.id}
           action={transactionCreateAction}
           editAction={transactionEditAction}
+          baseCurrency={baseCurrency}
         />
       </div>
 

@@ -3,15 +3,16 @@ import { AccountKind, Prisma, TransactionType } from "@prisma/client";
 import { prisma } from "@/lib/db/prisma";
 import { normalizeCurrency } from "@/lib/currency";
 import { getHouseholdScope } from "@/lib/server/household-scope";
+import { getHouseholdBaseCurrency } from "@/lib/server/fx-rates";
 import { recalcAndSaveAccountBalance } from "@/lib/server/account-balance";
 import { revalidateAfterTxChange } from "@/lib/server/revalidate";
+import { defaultAllowForeignCurrency } from "@/lib/account-kind-utils";
 
 export const runtime = "nodejs";
 
 const FX_CONVERSION_SOURCE = "fx_conversion";
 const FX_CONVERSION_CATEGORY = "购汇";
 const FX_SELL_CATEGORY = "结汇";
-const BASE_CASH_CURRENCY = "CNY";
 
 function parseDateOnlyUtc(value: unknown) {
   const text = String(value ?? "").trim();
@@ -151,6 +152,7 @@ async function resolveFxAccounts(tx: FxWriter, {
           institutionId: fromAccount.institutionId,
           userId: fromAccount.userId,
           isActive: true,
+          allowForeignCurrency: defaultAllowForeignCurrency(fromAccount.kind),
         },
         select: { id: true, name: true, kind: true, currency: true, householdId: true },
       });
@@ -206,6 +208,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: false, code: "INVALID_FEE_AMOUNT", error: "手续费必须大于 0，或留空" }, { status: 400 });
     }
 
+    const baseCurrency = await getHouseholdBaseCurrency(householdId);
+
     const result = await prisma.$transaction(async (tx) => {
       const { fromAccount, toAccount, fromCurrency, toCurrency } = await resolveFxAccounts(tx, {
         householdId,
@@ -216,7 +220,7 @@ export async function POST(req: NextRequest) {
       const exchangeRate = explicitRate ?? toAmount / fromAmount;
       if (!Number.isFinite(exchangeRate) || exchangeRate <= 0) throw new Error("汇率不正确");
       const noteText = note ?? `换汇：${fromCurrency} -> ${toCurrency}`;
-      const fxCategoryName = toCurrency === BASE_CASH_CURRENCY ? FX_SELL_CATEGORY : FX_CONVERSION_CATEGORY;
+      const fxCategoryName = toCurrency === baseCurrency ? FX_SELL_CATEGORY : FX_CONVERSION_CATEGORY;
 
       const fromEntry = await tx.txRecord.create({
         data: {
@@ -337,6 +341,8 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ ok: false, code: "INVALID_FEE_AMOUNT", error: "手续费必须大于 0，或留空" }, { status: 400 });
     }
 
+    const baseCurrency = await getHouseholdBaseCurrency(householdId);
+
     const result = await prisma.$transaction(async (tx) => {
       const current = await tx.fxConversion.findFirst({
         where: {
@@ -355,7 +361,7 @@ export async function PATCH(req: NextRequest) {
       const exchangeRate = explicitRate ?? toAmount / fromAmount;
       if (!Number.isFinite(exchangeRate) || exchangeRate <= 0) throw new Error("汇率不正确");
       const noteText = note ?? `换汇：${fromCurrency} -> ${toCurrency}`;
-      const fxCategoryName = toCurrency === BASE_CASH_CURRENCY ? FX_SELL_CATEGORY : FX_CONVERSION_CATEGORY;
+      const fxCategoryName = toCurrency === baseCurrency ? FX_SELL_CATEGORY : FX_CONVERSION_CATEGORY;
 
       const fromEntry = await tx.txRecord.update({
         where: { id: current.fromEntryId },

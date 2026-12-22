@@ -3,6 +3,7 @@ import { createDefaultCategoriesForHousehold } from "@/lib/default-categories";
 import { createDefaultInstitutionsForHousehold } from "@/lib/default-institutions";
 import { getDefaultTradingCalendarForAccount } from "@/lib/fund/trading-calendar";
 import { optionalPrismaDeleteMany } from "@/lib/server/optional-prisma-delegate";
+import { defaultAllowForeignCurrency } from "@/lib/account-kind-utils";
 
 type TransactionClient = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
 
@@ -134,6 +135,7 @@ async function createDefaultAccountData(tx: TransactionClient, householdId: stri
         householdId,
         isActive: true,
         currency: "CNY",
+        allowForeignCurrency: defaultAllowForeignCurrency(account.kind),
       },
     });
   }

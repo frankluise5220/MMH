@@ -59,6 +59,7 @@ export function ReportTransactionEditHost({
   incomeCategories,
   tags,
   nestedFieldData,
+  baseCurrency,
 }: {
   accounts: AccountOption[];
   accountSSOptions: SmartSelectOption[];
@@ -76,6 +77,7 @@ export function ReportTransactionEditHost({
   incomeCategories: CategoryOption[];
   tags: TagOption[];
   nestedFieldData: NestedFieldData;
+  baseCurrency?: string;
 }) {
   const { t } = useI18n();
 
@@ -177,6 +179,7 @@ export function ReportTransactionEditHost({
         allTags={tags}
         nestedFieldData={nestedFieldData}
         hideTrigger
+        baseCurrency={baseCurrency}
       />
       <InvestmentFormModal
         mode="edit"

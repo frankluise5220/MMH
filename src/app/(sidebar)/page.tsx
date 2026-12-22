@@ -3553,6 +3553,7 @@ export default async function Home({
                 isCreditCardAccount={isBillAccount} showInvestment={isInvestAccount} action={createTransaction} editAction={updateTransactionFromDialog}
                 allTags={tags.map(t => ({ id: t.id, name: t.name, color: t.color, isActive: t.isActive }))}
                 hideTrigger
+                baseCurrency={baseCurrency}
               />
               {/* 手机端底部「记一笔」：根路由 /（全部收支记录、账户明细）没有移动端表单时，
                   事件无人接收，点了等于没反应。桌面弹窗与它是两套 UI，靠事件名区分（见 MobileNavigation）。

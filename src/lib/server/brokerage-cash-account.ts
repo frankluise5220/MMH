@@ -139,6 +139,7 @@ export async function ensureBrokerageCashAccountForStockAccount(
       costBasisMethod: null,
       tradingCalendar: null,
       fundUnitsDecimals: 2,
+      allowForeignCurrency: false,
     },
     include: {
       AccountGroup: { select: { id: true, name: true } },

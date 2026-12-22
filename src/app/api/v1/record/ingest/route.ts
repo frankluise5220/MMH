@@ -340,6 +340,7 @@ async function ensureAccountId(ctx: ImportContext, tx: Db, accountName?: string)
         currency: "CNY",
         kind: AccountKind.other,
         isActive: true,
+        allowForeignCurrency: false,
       },
     });
     ctx.accountMetaById.set(created.id, { name: created.name, kind: created.kind, billingDay: created.billingDay, billingDayTxPeriod: created.billingDayTxPeriod, currency: created.currency });
@@ -889,7 +890,7 @@ export async function POST(req: Request) {
         let loanId = loanByCpId.get(cpId);
         if (!loanId && defaultGroup) {
           try {
-            const nl = await prisma.account.create({ data: { name, kind: "settlement", liabilityDirection: "receivable", currency: "CNY", groupId: defaultGroup, counterpartyId: cpId, householdId: ctx.householdId, isActive: true } });
+            const nl = await prisma.account.create({ data: { name, kind: "settlement", liabilityDirection: "receivable", currency: "CNY", groupId: defaultGroup, counterpartyId: cpId, householdId: ctx.householdId, isActive: true, allowForeignCurrency: false } });
             loanId = nl.id; loanByCpId.set(cpId, loanId);
           } catch {}
         }

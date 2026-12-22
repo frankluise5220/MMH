@@ -712,11 +712,16 @@ function applyRuntimeMigrations(db) {
       db.exec("CREATE UNIQUE INDEX IF NOT EXISTS \\\"SponsorTipIntent_tipIntentId_key\\\" ON \\\"SponsorTipIntent\\\"(\\\"tipIntentId\\\")");
     }
   }
-  // 2026-12-21 多币种信用卡开关：Account.allowForeignCurrency 默认开启，存量卡与升级前
-  // 行为一致。与 prisma/migrations/20261221_add_account_allow_foreign_currency 及
-  // build-fnos-package.cjs 的同名迁移同义。
-  if (tableExists(db, "Account")) {
+  // 2026-12-21 多币种信用卡开关 + 2026-12-22 多币种开关泛化：
+  // 现金/信用卡默认多币种，其余默认本币；存量非现金/非信用卡单账户回填关闭，
+  // 历史多币种父/子账户保留开启。与 prisma/migrations 的 20261221/20261222 两条同义。
+  // 只在 allowForeignCurrency 列刚补上时回填一次：本函数每次启动都会执行，
+  // 无条件 UPDATE 会把用户在设置页手动开启的多币种（尚未懒升级的单账户）重置回关闭。
+  if (tableExists(db, "Account") && !columnExists(db, "Account", "allowForeignCurrency")) {
     addColumnIfMissing(db, "Account", "allowForeignCurrency", "BOOLEAN NOT NULL DEFAULT 1");
+    db.exec(
+      "UPDATE \\\"Account\\\" SET \\\"allowForeignCurrency\\\" = 0 WHERE \\\"allowForeignCurrency\\\" = 1 AND \\\"kind\\\" NOT IN ('cash', 'bank_credit') AND \\\"isAggregate\\\" = 0 AND \\\"parentId\\\" IS NULL",
+    );
   }
 }
 

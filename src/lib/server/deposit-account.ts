@@ -106,6 +106,7 @@ export async function resolveOrCreateDepositAccount(
       groupId,
       institutionId,
       isActive: true,
+      allowForeignCurrency: false,
     },
     select: {
       id: true,

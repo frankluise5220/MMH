@@ -5,6 +5,7 @@
 import {
   isLoanOrSettlementAccountKind,
   isSpecialCashTargetAccount,
+  supportsMultiCurrencyHierarchy,
 } from "@/lib/account-kind-utils";
 import { normalizeCurrency, resolveSameCurrencyTransfer } from "@/lib/currency";
 import {
@@ -28,8 +29,8 @@ export type EntryAccountFact = PlainEntryAccount & {
 
 /**
  * 转账落库的「转出币种」（= TxRecord.currency，amount 按转出币种）。
- * 普通转账必须同币种；转入多币种信用卡（allowForeignCurrency 未关闭）允许跨币种，
- * 到达卡侧的币种与金额由目标子户 + fundArrivalAmount 承载。
+ * 普通转账必须同币种；转入已开启多币种的资金账户（allowForeignCurrency 未关闭）允许跨币种，
+ * 到达侧的币种与金额由目标子户 + fundArrivalAmount 承载。
  */
 export function resolveTransferEntryCurrency(
   fromAcc: { currency?: string | null; name?: string | null },
@@ -38,7 +39,7 @@ export function resolveTransferEntryCurrency(
   const fromCurrency = normalizeCurrency(fromAcc.currency);
   const toCurrency = normalizeCurrency(toAcc.currency);
   if (fromCurrency === toCurrency) return fromCurrency;
-  if (toAcc.kind === "bank_credit" && toAcc.allowForeignCurrency !== false) return fromCurrency;
+  if (supportsMultiCurrencyHierarchy(toAcc.kind) && toAcc.allowForeignCurrency !== false) return fromCurrency;
   return resolveSameCurrencyTransfer(fromAcc, toAcc);
 }
 
@@ -92,7 +93,9 @@ export function validateTransferAccounts(params: {
   entryKind?: "liability" | "transfer" | null;
   existing?: TransferExistingFact | null;
   transferAccountsUnchanged?: boolean;
-  /** 仅转账主入口（详情 API / 弹窗）放行「转入多币种信用卡」的跨币种转账。 */
+  /** 转账主入口（详情 API / 弹窗）放行「转入多币种资金账户」的跨币种转账；批量改挂不传。 */
+  allowCrossCurrencyToMultiCurrency?: boolean;
+  /** @deprecated 使用 allowCrossCurrencyToMultiCurrency；保留别名兼容旧调用。 */
   allowCrossCurrencyToCreditCard?: boolean;
 }): TransferValidationResult {
   const { fromAcc, toAcc } = params;
@@ -142,7 +145,9 @@ export function validateTransferAccounts(params: {
   }
   let transferCurrency: string;
   try {
-    transferCurrency = params.allowCrossCurrencyToCreditCard
+    const allowCrossCurrency =
+      params.allowCrossCurrencyToMultiCurrency ?? params.allowCrossCurrencyToCreditCard ?? false;
+    transferCurrency = allowCrossCurrency
       ? resolveTransferEntryCurrency(fromAcc, toAcc)
       : resolveSameCurrencyTransfer(fromAcc, toAcc);
   } catch (err) {

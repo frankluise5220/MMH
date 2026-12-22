@@ -12,6 +12,7 @@ import { createDefaultCategoriesForHousehold } from "@/lib/default-categories";
 import { createDefaultInstitutionsForHousehold } from "@/lib/default-institutions";
 import { getDefaultTradingCalendarForAccount } from "@/lib/fund/trading-calendar";
 import { deleteSystemSetting, getSystemSetting } from "@/lib/server/system-setting";
+import { defaultAllowForeignCurrency } from "@/lib/account-kind-utils";
 
 const LEGACY_PASSWORD_KEY = "access_password";
 const STATUS_LOOKUP_TIMEOUT_MS = 5000;
@@ -167,6 +168,7 @@ async function ensureInitialHousehold(adminName: string) {
           householdId: household.id,
           isActive: true,
           currency: "CNY",
+          allowForeignCurrency: defaultAllowForeignCurrency(account.kind),
         },
       });
     }

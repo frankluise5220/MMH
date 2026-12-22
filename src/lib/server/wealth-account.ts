@@ -122,6 +122,7 @@ export async function resolveOrCreateWealthAccount(tx: Db, input: ResolveWealthA
       userId: cashAccount.userId,
       isActive: true,
       tradingCalendar: resolveTradingCalendarForAccount("investment", accountProductType, null),
+      allowForeignCurrency: false,
     },
     include: wealthAccountInclude,
   });

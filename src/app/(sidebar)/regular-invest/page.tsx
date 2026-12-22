@@ -750,6 +750,7 @@ export default async function RegularInvestPage() {
       }}
       transactionCreateAction={createTransaction}
           transactionEditAction={updateScheduledTransferRecord}
+          baseCurrency={baseCurrency}
         />
       </div>
     </>
