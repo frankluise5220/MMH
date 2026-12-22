@@ -327,6 +327,25 @@ expect(
 );
 
 expect(
+  /ensure_bill_override_currency_unique/.test(entrypoint) &&
+    /ADD COLUMN IF NOT EXISTS \\"currency\\" TEXT NOT NULL DEFAULT 'CNY'/.test(entrypoint) &&
+    /DROP INDEX IF EXISTS "BillOverride_accountId_statementMonth_key"/.test(entrypoint) &&
+    /CREATE UNIQUE INDEX IF NOT EXISTS "BillOverride_accountId_statementMonth_currency_key"/.test(entrypoint) &&
+    /ON "BillOverride"\("accountId","statementMonth","currency"\)/.test(entrypoint) &&
+    /ensure_bill_override_currency_unique \|\| true/.test(entrypoint) &&
+    entrypoint.indexOf("ensure_bill_override_currency_unique || true") > entrypoint.indexOf("run_compat_migrations") &&
+    entrypoint.indexOf("ensure_bill_override_currency_unique || true") < entrypoint.indexOf("prisma db push >"),
+  "Docker entrypoint must pre-create BillOverride.currency and swap the (accountId,statementMonth) unique index for (accountId,statementMonth,currency) before schema sync: 0.2.06 / 0.1.52 databases already carry the old index, so without this prisma db push prints the data-loss bullet and exits 78 (2026-12-22 preflight-docker-upgrade measured both bases failing).",
+);
+
+expect(
+  entrypoint.indexOf("ensure_account_parent_unique || true") > 0 &&
+    entrypoint.indexOf("ensure_account_parent_unique || true") <
+      entrypoint.indexOf("ensure_allow_foreign_currency_backfill || true"),
+  "Docker entrypoint must run ensure_account_parent_unique before ensure_allow_foreign_currency_backfill: the backfill UPDATE references Account.parentId / isAggregate, which 0.1.52 lacks until the parent-unique step adds them, otherwise the backfill is skipped and push adds allowForeignCurrency with DEFAULT false, stripping multi-currency from every legacy account.",
+);
+
+expect(
   /fetch-tags:\s*true/.test(upgradeSim) &&
     /fetch-depth:\s*0/.test(upgradeSim) &&
     !/git describe --tags/.test(upgradeSim) &&

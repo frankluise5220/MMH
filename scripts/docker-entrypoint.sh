@@ -907,6 +907,9 @@ ensure_allow_foreign_currency_backfill() {
   # DEFAULT false 加列，把存量现金/信用卡以及历史多币种父/子账户一起关掉。
   # 这里只在列缺失（本次升级）时补列并回填：现金/信用卡与父/子账户开启，其余关闭；
   # 列已存在则直接返回，避免每次重启覆盖用户在设置页手动改过的开关。
+  # 注意调用顺序：UPDATE 用到 Account.parentId / isAggregate，0.1.52 的库还没有这两列
+  # （0.1.75 才加），所以必须排在 ensure_account_parent_unique 之后，否则 UPDATE 报
+  # 列不存在、回填被跳过，随后 push 按 DEFAULT false 加列，存量账户全部失去多币种。
   # Fresh databases have no Account table yet (prisma db push runs below).
   local state
   state="$(psql_mmh -tAc "SELECT CASE WHEN to_regclass('public.\"Account\"') IS NULL THEN 'no_table' WHEN EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'Account' AND column_name = 'allowForeignCurrency') THEN 'has_column' ELSE 'missing_column' END" 2>/dev/null | tr -d '[:space:]')"
@@ -1027,6 +1030,27 @@ ensure_category_type_name_unique() {
     return 0
   fi
   mmh_log "WARNING: could not ensure Category.householdId/type/name unique index; schema sync may refuse to start on an upgraded database."
+  return 1
+}
+
+ensure_bill_override_currency_unique() {
+  # 0.2.07 信用卡账单按币种分开：BillOverride 新增 currency 列，唯一键从
+  # (accountId, statementMonth) 扩成 (accountId, statementMonth, currency)。
+  # 0.2.06 与 0.1.52 的库都已有 BillOverride 与旧唯一索引
+  # BillOverride_accountId_statementMonth_key。不预处理时，升级库上的 push 只打印
+  #   "A unique constraint covering the columns [accountId,statementMonth,currency]
+  #    on the table BillOverride will be added"
+  # 然后以 "Use the --accept-data-loss flag" 退出 1，重试 4 次后 exit 78
+  # （2026-12-22 preflight-docker-upgrade 实测 0.2.06 / 0.1.52 -> 0.2.07 均红）。
+  # 新索引比旧索引宽松，旧约束已保证 (accountId, statementMonth) 唯一，不会冲突；
+  # 旧索引必须同时删掉，否则同一约束留两套索引，push 仍会规划删除。
+  if ensure_unique_index "BillOverride" \
+    "ALTER TABLE \"BillOverride\" ADD COLUMN IF NOT EXISTS \"currency\" TEXT NOT NULL DEFAULT 'CNY'; ALTER TABLE \"BillOverride\" ADD COLUMN IF NOT EXISTS \"previousBalance\" DECIMAL(18, 2); ALTER TABLE \"BillOverride\" ADD COLUMN IF NOT EXISTS \"paidAmount\" DECIMAL(18, 2); ALTER TABLE \"BillOverride\" ADD COLUMN IF NOT EXISTS \"newCharges\" DECIMAL(18, 2); ALTER TABLE \"BillOverride\" ADD COLUMN IF NOT EXISTS \"adjustments\" DECIMAL(18, 2); ALTER TABLE \"BillOverride\" ADD COLUMN IF NOT EXISTS \"interest\" DECIMAL(18, 2);" \
+    'DROP INDEX IF EXISTS "BillOverride_accountId_statementMonth_key"; CREATE UNIQUE INDEX IF NOT EXISTS "BillOverride_accountId_statementMonth_currency_key" ON "BillOverride"("accountId","statementMonth","currency");'; then
+    mmh_log "ensured BillOverride.currency column and unique index"
+    return 0
+  fi
+  mmh_log "WARNING: could not ensure BillOverride accountId/statementMonth/currency unique index; schema sync may refuse to start on an upgraded database."
   return 1
 }
 
@@ -1171,7 +1195,6 @@ ensure_auth_version_column || true
 ensure_account_balance_recomputed_at_column || true
 ensure_voucher_account_outflow || true
 ensure_posted_at_backfill || true
-ensure_allow_foreign_currency_backfill || true
 # Additive-only @unique / @@unique constraints must be pre-created here:
 # prisma db push prints the same "There might be data loss" warning for
 # "add a unique constraint" as for a destructive drop, and the guard below
@@ -1180,9 +1203,15 @@ ensure_allow_foreign_currency_backfill || true
 ensure_reimbursement_payment_tx_unique || true
 ensure_user_household_fn_uid_unique || true
 ensure_account_parent_unique || true
+# allowForeignCurrency 回填的 UPDATE 引用 Account.parentId / isAggregate，
+# 必须先等 ensure_account_parent_unique 把 0.1.52 缺失的两列补上。
+ensure_allow_foreign_currency_backfill || true
 # 0.1.82 放宽了 Category 的唯一约束（新增 type 列），必须先替换索引，
 # 否则 db push 会要求 --accept-data-loss，升级库上直接拒绝启动。
 ensure_category_type_name_unique || true
+# 0.2.07 把 BillOverride 的唯一键从 (accountId, statementMonth) 扩成
+# (accountId, statementMonth, currency)，同样必须先替换索引。
+ensure_bill_override_currency_unique || true
 
 PUSH_OUTPUT="$(mktemp)"
 PUSH_OK=0
