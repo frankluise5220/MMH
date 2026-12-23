@@ -224,7 +224,7 @@ export default async function AccountsPage({ searchParams }: { searchParams: Sea
     creditMetricByStorageId.set(storageId, {
       balance,
       creditLimit: toNumber(account.creditLimit),
-      currentAmount: toNumber(cycle?.expenseAbs) - toNumber(cycle?.income),
+      currentAmount: toNumber(cycle?.income) - toNumber(cycle?.expenseAbs),
       currentBill: toNumber(cycle?.effectiveBill) + foreignConverted,
       paid: toNumber(cycle?.paid),
       remain: toNumber(cycle?.cumulativeRemain) + foreignConverted,

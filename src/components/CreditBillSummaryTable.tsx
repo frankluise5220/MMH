@@ -728,7 +728,7 @@ export function CreditBillSummaryTable({
         row.dueDate || "",
         row.expenseAbs,
         row.income,
-        row.expenseAbs - row.income,
+        row.income - row.expenseAbs,
         row.effectiveBill,
         row.cnyEffectiveBill ?? row.effectiveBill,
         row.foreignBill?.totalConverted ?? 0,
@@ -976,10 +976,10 @@ export function CreditBillSummaryTable({
       render: (row) => {
         let net: number | null;
         if (isCreditBillBreakdownRow(row)) {
-          net = row.outflow != null && row.inflow != null ? row.outflow - row.inflow : null;
+          net = row.outflow != null && row.inflow != null ? row.inflow - row.outflow : null;
         } else {
           const totals = convertedTotalsForRow(row);
-          net = totals ? totals.outflow - totals.inflow : row.expenseAbs - row.income;
+          net = totals ? totals.inflow - totals.outflow : row.income - row.expenseAbs;
         }
         if (net == null) return <span className="tabular-nums text-slate-400">-</span>;
         const tone = net > 0 ? "text-emerald-700" : net < 0 ? "text-red-600" : "text-slate-500";

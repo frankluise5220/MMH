@@ -652,7 +652,7 @@ export async function computeOverviewSummary(
       cycle,
       balance,
       currentBill: toNumber(cycle?.effectiveBill) + foreignConverted,
-      currentAmount: toNumber(cycle?.expenseAbs) - toNumber(cycle?.income),
+      currentAmount: toNumber(cycle?.income) - toNumber(cycle?.expenseAbs),
       paid: toNumber(cycle?.paid),
       dueDate: dateToIso(cycle?.dueDate),
     });
