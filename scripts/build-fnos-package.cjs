@@ -1713,18 +1713,19 @@ resolve_node_bin () {
         ;;
     esac
   fi
-  # 应用中心「Node.js 22」依赖优先于 /usr/local/bin/node：后者是用户自己装的
-  # Node（可能就是 24），把它排在前面会让 external-node 变体挑到一个非 22 的
-  # 运行时；依赖装上了就先用依赖，用户想覆盖就显式写 MMH_NODE_BIN。
+  # 设备上已有的 Node（用户自装，如 Node 24）优先于应用中心「Node.js 22」依赖：
+  # 两者都满足 ≥22 时没必要为 MMH 多养一个运行时。select_node_bin 会对这里的
+  # 返回值做主版本校验（≥ MMH_MIN_NODE_MAJOR），不达标自动回落到 nodejs_v22
+  # 依赖；用户想指定就用显式 MMH_NODE_BIN。
   for candidate in \
+    /usr/local/bin/node \
     /var/apps/nodejs_v22/bin/node \
     /var/apps/nodejs_v22/app/bin/node \
     /vol*/@appcenter/nodejs_v22/bin/node \
     /vol*/@appcenter/nodejs_v22/app/bin/node \
     /vol*/@appcenter/nodejs_v22/*/bin/node \
     /vol*/@appcenter/nodejs_v22/*/app/bin/node \
-    /vol*/@appcenter/nodejs_v22/*/node \
-    /usr/local/bin/node; do
+    /vol*/@appcenter/nodejs_v22/*/node; do
     [ -x "$candidate" ] && { printf '%s' "$candidate"; return 0; }
   done
   candidate="$(command -v node 2>/dev/null || true)"
@@ -1745,8 +1746,9 @@ node_major_version () {
 }
 
 # Prefer the Node.js the user installed (major >= MMH_MIN_NODE_MAJOR, default 22);
-# fall back to the bundled runtime when there is none, or when the installed one is
-# too old for the better-sqlite3 prebuild. An explicit MMH_NODE_BIN still wins, and
+# fall back to the App Center nodejs_v22 dependency, then to the bundled runtime
+# when there is none, or when everything discovered is too old for the
+# better-sqlite3 prebuild. An explicit MMH_NODE_BIN still wins, and
 # external-node payloads (no bundled runtime) keep using discovery alone.
 select_node_bin () {
   local preferred major minimum="\${MMH_MIN_NODE_MAJOR:-22}"
@@ -1758,6 +1760,24 @@ select_node_bin () {
       return 0
     fi
   fi
+  # 首选候选太旧（< MMH_MIN_NODE_MAJOR，例如用户装了 Node 18）：再试应用中心
+  # nodejs_v22 依赖的固定路径，依赖在而 resolve_node_bin 首选中它之前被旧 Node
+  # 挡住时从这里救回。外部变体没有 bundled runtime 兜底，必须走完这条。
+  for candidate in \
+    /var/apps/nodejs_v22/bin/node \
+    /var/apps/nodejs_v22/app/bin/node \
+    /vol*/@appcenter/nodejs_v22/bin/node \
+    /vol*/@appcenter/nodejs_v22/app/bin/node \
+    /vol*/@appcenter/nodejs_v22/*/bin/node \
+    /vol*/@appcenter/nodejs_v22/*/app/bin/node \
+    /vol*/@appcenter/nodejs_v22/*/node; do
+    [ -x "$candidate" ] || continue
+    major="$(node_major_version "$candidate" || true)"
+    if [ -n "$major" ] && [ "$major" -ge "$minimum" ] 2>/dev/null; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done
   if [ -n "\${BUNDLED_NODE_BIN:-}" ] && [ -x "$BUNDLED_NODE_BIN" ]; then
     printf '%s' "$BUNDLED_NODE_BIN"
     return 0
