@@ -327,12 +327,25 @@ export async function resolveTransferArrivalAccount(params: {
   fromAllowForeignCurrency?: boolean | null;
   /** 转出账户是不是聚合父账户（多币种信用卡父卡）：父卡不能落账，按转出币种解析到币种子户。 */
   fromIsAggregate?: boolean | null;
+  /**
+   * 交易货币（转出侧）显式选择：转出账户开启多币种时允许覆盖 fromCurrency，
+   * 服务端按它解析/懒升级转出币种子户（2026-12-23 用户裁定恢复交易币种下拉）。
+   */
+  fromCurrencyOverride?: string | null;
   /** 付款方实付金额（绝对值）：缺入账金额时按汇率折算。 */
   paidAmountAbs: number;
   arrivalCurrency?: string | null;
   fundArrivalAmount?: number | null;
 }): Promise<TransferArrivalResolution> {
-  const fromCurrency = normalizeCurrency(params.fromCurrency);
+  const rawFromCurrency = normalizeCurrency(params.fromCurrency);
+  const fromCurrencyOverride = String(params.fromCurrencyOverride ?? "").trim().toUpperCase() || null;
+  const fromIsMultiCurrency = supportsMultiCurrencyHierarchy(params.fromAccountKind)
+    && params.fromAllowForeignCurrency !== false;
+  // 交易货币覆盖只在转出账户支持多币种且未关闭时生效；否则跟随账户币种（服务端兜底）。
+  const fromCurrency = fromCurrencyOverride && fromIsMultiCurrency
+    ? normalizeCurrency(fromCurrencyOverride)
+    : rawFromCurrency;
+
   const target = await prisma.account.findFirst({
     where: { id: params.toAccountId, householdId: params.householdId },
     select: {
@@ -348,8 +361,6 @@ export async function resolveTransferArrivalAccount(params: {
 
   const requested = String(params.arrivalCurrency ?? "").trim().toUpperCase();
   const targetCurrency = normalizeCurrency(target.currency);
-  const fromIsMultiCurrency = supportsMultiCurrencyHierarchy(params.fromAccountKind)
-    && params.fromAllowForeignCurrency !== false;
 
   // 多币种信用卡父卡（聚合账户）不能落账：转出侧传的是父卡时，按转出币种解析/懒升级到对应子户。
   let resolvedFromAccountId = params.fromAccountId;
