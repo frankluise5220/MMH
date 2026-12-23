@@ -207,6 +207,9 @@ type BasicDetailPanelProps = {
     kind?: string | null;
     liabilityDirection?: string | null;
     isSettlementAccount?: boolean | null;
+    /** 多币种信用卡父卡判定：子户明细显示要归并到父卡。 */
+    isAggregate?: boolean | null;
+    accountParentId?: string | null;
   }>;
   /** 批量替换账户下拉用的选项；默认与 `accountOptions` 相同。 */
   batchReplaceAccountOptions?: Array<{ id: string; label: string; subLabel?: string | null; listLabel?: string | null; title?: string | null }>;
