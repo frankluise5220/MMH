@@ -26,6 +26,8 @@ const PRODUCT_INTRO_HIGHLIGHT_KEYS = [
   "productIntro.highlight.insurance",
   "productIntro.highlight.mortgage",
   "productIntro.highlight.emailAi",
+  "productIntro.highlight.multiCurrency",
+  "productIntro.highlight.mcp",
 ] as const;
 
 export function getProductIntro(t: Translate): ProductIntro {

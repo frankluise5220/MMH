@@ -27,6 +27,13 @@ import { recalcAndSaveAccountBalance } from "@/lib/server/account-balance";
  * 组内笔数一致，改为按「同日期 + 同身份 + 同金额」命中——库里同日期同金额的旧记录
  * 全部纳入覆盖（软删），旧记录里其它金额的流水保持不动；非邮件导入仍走上面的整组口径。
  *
+ * 转账的补充兜底（2026-12-23 用户裁定：转账金额、方向、对手账户一致也应覆盖）：
+ * 邮件账单的转账行对手方常是「尾号1234」这类文本，解析不出账户，`T:A>B` 身份就
+ * 建不起来。这类行退而按「方向 + 本方账户 + 金额」兜底——库里转账记录按转出
+ * （DIR-OUT，挂 accountId）与转入（DIR-IN，挂 toAccountId）两个方向各索引一条，
+ * 导入行只要在正确的方向上、同日期同金额即命中并覆盖，备注合并口径不变。
+ * 方向不一致（本方账户该是转出却是转入）永不命中，防止把还款误判成扣款。
+ *
  * 这里只做**检测**，不写流水；覆盖（软删除旧记录）由调用方显式传 action=delete 触发：
  * 非邮件导入必须等用户点过「覆盖」，邮件导入按优先级口径命中即覆盖。
  */
@@ -193,6 +200,13 @@ type ResolvedRow = {
   toId: string | null;
   accountName: string | null;
   counterAccountName: string | null;
+  /**
+   * 转账的方向兜底键（仅当对手方解析不出账户时才有值）：
+   * `DIR-OUT:<date>|<转出方id>` / `DIR-IN:<date>|<转入方id>`。
+   * 库里转账按两个方向各索引一条，导入行只要本方账户在正确的方向上、金额一致即可命中，
+   * 不要求对手方也能解析成账户（邮件账单里对手方常是「尾号1234」这类文本）。
+   */
+  dirKey?: string;
 };
 
 type Bucket = {
@@ -280,6 +294,26 @@ export async function detectStatementImportDuplicates(
     bucket.amounts.push(row.amountKey);
     bucket.items.push({ index: row.index, amountKey: row.amountKey });
     buckets.set(key, bucket);
+    // 转账双方只有一边解析成账户时（邮件账单对手方常是文本），用「方向 + 本方账户」
+    // 兜底：仍按日期归组，金额一致即命中，方向（转出 vs 转入）不能颠倒。
+    if (row.type === "transfer" && !identity.startsWith("T:")) {
+      const side = row.accountId ? row.accountId : row.toId;
+      if (side) {
+        const dirKey = row.accountId ? `${row.dateKey}|DIR-OUT|${side}` : `${row.dateKey}|DIR-IN|${side}`;
+        const dirBucket = buckets.get(dirKey) ?? {
+          key: dirKey,
+          type: row.type,
+          dateKey: row.dateKey,
+          accountId: side,
+          accountName: row.accountName ?? "",
+          amounts: [],
+          items: [],
+        };
+        dirBucket.amounts.push(row.amountKey);
+        dirBucket.items.push({ index: row.index, amountKey: row.amountKey });
+        buckets.set(dirKey, dirBucket);
+      }
+    }
   }
   if (buckets.size === 0 || scopeAccountIds.size === 0) return { total: 0, groups: [], nextNotes: [] };
 
@@ -323,6 +357,21 @@ export async function detectStatementImportDuplicates(
       entry.amounts.push(amount);
       entry.notes.push(record.note ?? "");
       existing.set(key, entry);
+    }
+    // 转账记录额外按「方向 + 本方账户」索引，供对手方解析不出账户的导入行兜底命中：
+    // 转出侧挂 DIR-OUT（accountId），转入侧挂 DIR-IN（toAccountId）。
+    if (record.type === "transfer") {
+      for (const dirKey of [
+        record.accountId ? `${dateKey}|DIR-OUT|${record.accountId}` : null,
+        record.toAccountId ? `${dateKey}|DIR-IN|${record.toAccountId}` : null,
+      ]) {
+        if (!dirKey) continue;
+        const entry = existing.get(dirKey) ?? { ids: [], amounts: [], notes: [] };
+        entry.ids.push(record.id);
+        entry.amounts.push(amount);
+        entry.notes.push(record.note ?? "");
+        existing.set(dirKey, entry);
+      }
     }
   }
 

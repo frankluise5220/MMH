@@ -11,7 +11,7 @@ const root = path.resolve(__dirname, "..");
 const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 const rawVersion = process.env.FNOS_PACKAGE_VERSION || pkg.version || "0.1.0";
 const version = normalizeFnosVersion(rawVersion);
-const osMinVersion = process.env.FNOS_OS_MIN_VERSION || "0.9.0";
+const osMinVersion = process.env.FNOS_OS_MIN_VERSION || "1.1.3100";
 const packageReleaseNotes = typeof pkg.mmhReleaseNotes === "string" ? pkg.mmhReleaseNotes.trim() : "";
 const packageManifestNotes = String(process.env.FNOS_PACKAGE_MANIFEST_CHANGELOG || pkg.mmhFnosManifestChangelog || "").trim();
 const runtimeReleaseNotes = process.env.FNOS_PACKAGE_CHANGELOG || packageReleaseNotes || "更新 MMH 飞牛 SQLite 原生包，优化本地安装、启动和更新验证流程。";

@@ -236,7 +236,7 @@ async function main() {
     if (!existing) {
       app.releases[targetVersion] = {
         changelog: releaseChangelog,
-        os_min_version: "0.9.0",
+        os_min_version: "1.1.3100",
         packages: fnosPackages(repo, targetVersion),
       };
       console.log(`[info] 新建 release 条目 v${targetVersion}（由发布流程创建）`);

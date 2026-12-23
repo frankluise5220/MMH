@@ -318,3 +318,124 @@ export async function loadDepositLotBalance(params: {
     settled: remainingPrincipal <= 0.0001,
   };
 }
+
+/**
+ * 存款账户通过**普通转账**可提取的金额上限（2026-12-23 honker 裁定）：
+ *
+ *   可提取 = 未结清本金（存单现金价值，与账户余额同口径）
+ *          + 未转走的利息（source=deposit 的利息收入合计 − 已配对转出的部分）
+ *
+ * 有利息先提利息；本金到期也允许在本金 + 利息范围内提取到资金账户。
+ * 超出上限的普通转账必须走「存单取回」（redeem 行参与存单现金价值折叠，
+ * 普通转账行不参与，放行会让存款余额与存单列表挂空）。
+ *
+ * 「已转走的利息」口径与 autoWithdrawAccruedInterestForLot 一致：按
+ * 「本地日 + 带符号金额」配对（转账 amount 为负，与收入的 −amount 对齐）。
+ * 自动取息生成的转账腿（source=deposit）与手工转账腿都算「已转走」，
+ * 避免同一笔利息被重复提取。
+ */
+export async function loadDepositWithdrawableAmount(params: {
+  householdId: string;
+  accountId: string;
+  excludeEntryId?: string | null;
+  client?: any;
+}): Promise<{ principal: number; interest: number; total: number }> {
+  const client = params.client ?? prisma;
+
+  // 本金：复用账户现金价值口径（computeDepositCashValueByAccount 的单账户版）。
+  const buys = await client.txRecord.findMany({
+    where: {
+      householdId: params.householdId,
+      deletedAt: null,
+      type: "investment",
+      fundProductType: "deposit",
+      fundSubtype: "buy",
+      toAccountId: params.accountId,
+    },
+    select: {
+      id: true,
+      date: true,
+      amount: true,
+      fundArrivalAmount: true,
+      fundSubtype: true,
+      depositProductId: true,
+      fundName: true,
+      fundCode: true,
+      fundArrivalDate: true,
+      accountId: true,
+      toAccountId: true,
+      deletedAt: true,
+    },
+  });
+  const redemptionRows = await client.txRecord.findMany({
+    where: {
+      householdId: params.householdId,
+      deletedAt: null,
+      fundSubtype: { in: ["redeem", "switch_out"] },
+      accountId: params.accountId,
+      OR: [
+        { depositSourceEntryId: { in: buys.map((buy) => buy.id) } },
+        // 无显式关联的旧取回行：按账户兜底（与现金价值折叠的账户内分桶同域）。
+        { depositSourceEntryId: null },
+      ],
+    },
+    select: {
+      id: true,
+      date: true,
+      amount: true,
+      fundArrivalAmount: true,
+      depositInterest: true,
+      depositSourceEntryId: true,
+      accountId: true,
+      toAccountId: true,
+      fundProductId: true,
+      fundName: true,
+      fundCode: true,
+      fundArrivalDate: true,
+    },
+  });
+  const cashValue = computeDepositCashValueByAccount({
+    entries: [...buys, ...redemptionRows],
+    asOfKey: depositCalendarDate(new Date()) ?? "",
+    accountIds: [params.accountId],
+  });
+  const principal = cashValue.byAccountId.get(params.accountId) ?? 0;
+
+  // 利息：source=deposit 的收入行合计 − 已转走部分（按「日 + 带符号金额」配对，
+  // 与 autoWithdrawAccruedInterestForLot 的 covered 判定同口径）。
+  const incomes = await client.txRecord.findMany({
+    where: {
+      householdId: params.householdId,
+      deletedAt: null,
+      source: "deposit",
+      accountId: params.accountId,
+      type: "income",
+    },
+    select: { date: true, amount: true },
+  });
+  const transfers = await client.txRecord.findMany({
+    where: {
+      householdId: params.householdId,
+      deletedAt: null,
+      source: { in: ["deposit", "ordinary_transfer_explicit", "scheduled_task"] },
+      accountId: params.accountId,
+      type: "transfer",
+      ...(params.excludeEntryId ? { id: { not: params.excludeEntryId } } : {}),
+    },
+    select: { date: true, amount: true },
+  });
+  const covered = new Set(
+    transfers.map((row) => `${depositCalendarDate(row.date)}|${Number(row.amount)}`),
+  );
+  const interest = Math.max(
+    0,
+    Number(
+      incomes
+        .map((row) => ({ amount: Number(row.amount), day: depositCalendarDate(row.date) }))
+        .filter(({ amount, day }) => amount > 0 && day != null && !covered.has(`${day}|${-amount}`))
+        .reduce((total, { amount }) => total + amount, 0)
+        .toFixed(2),
+    ),
+  );
+  return { principal, interest, total: Number((principal + interest).toFixed(2)) };
+}
