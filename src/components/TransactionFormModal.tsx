@@ -873,6 +873,8 @@ export function TransactionFormModal({
   const [convertingPostedAmount, setConvertingPostedAmount] = useState(false);
   // 转账转入多币种信用卡：选定入账币种与入账金额（跨币种时落 fundArrivalAmount）。
   const [transferArrivalCurrency, setTransferArrivalCurrency] = useState("");
+  // 转账「交易货币」：转出侧落账币种（转出账户是多币种且开启时可改，决定从哪个币种子户扣款）。
+  const [transferTxCurrency, setTransferTxCurrency] = useState("");
   const [transferArrivalAmount, setTransferArrivalAmount] = useState("");
   const [convertingTransferArrival, setConvertingTransferArrival] = useState(false);
   const [counterpartyInstitutionId, setCounterpartyInstitutionId] = useState("");
@@ -1591,24 +1593,33 @@ export function TransactionFormModal({
   const selectedAccountSupportsMultiCurrency = supportsMultiCurrencyHierarchy(selectedAccountKind);
   const selectedAccountAllowsForeignCurrency = selectedAccountSupportsMultiCurrency
     && selectedAccountMeta?.allowForeignCurrency !== false;
-  // 转入多币种资金账户且开启多币种：转账界面提供交易币种（入账侧币种）与入账金额。
+  // 转入多币种资金账户且开启多币种：转账界面提供交易币种（转出侧）与入账币种（转入侧）两个下拉，
+  // 以及跨币种时的入账金额（2026-12-23 用户裁定恢复双下拉）。
   const transferFromMeta = fromAccountId ? accountMetaById.get(fromAccountId) : undefined;
   const transferToMeta = toAccountId ? accountMetaById.get(toAccountId) : undefined;
   // 编辑态若转出/转入账户不在当前下拉里（兜底选项没有 currency），用原记录的币种兜底，
   // 否则会默认成 CNY，把外币同币种入账误判成跨币种而放开编辑。
-  const transferFromCurrency = normalizeCurrencyLabel(
+  const transferFromAccountCurrency = normalizeCurrencyLabel(
     transferFromMeta?.currency ?? (editEntryId ? editOriginalRef.current?.currency : undefined),
   );
+  const transferFromCurrency = transferTxCurrency
+    ? normalizeCurrencyLabel(transferTxCurrency)
+    : transferFromAccountCurrency;
   const transferToAccountCurrency = normalizeCurrencyLabel(
     transferToMeta?.currency ?? (editEntryId ? editOriginalRef.current?.arrivalCurrency : undefined),
   );
   const showTransferArrival = txType === "transfer"
     && supportsMultiCurrencyHierarchy(transferToMeta?.kind)
     && transferToMeta?.allowForeignCurrency !== false;
-  // 转账选定转入账户后始终显示交易币种；单币种转入账户（含关闭多币种的信用卡）只读显示其币种
-  // （2026-12-22 用户裁定：单币种账户也要显示币种但不可编辑）。
-  const showTransferCurrency = txType === "transfer" && Boolean(toAccountId);
-  // 转账两边有一侧是单币种账户（不支持多币种或已关闭多币种）时不允许修改交易币种，
+  // 转出账户选定后始终显示「交易货币」（2026-12-23 用户裁定：两侧相同单币种时也显示但不可编辑）；
+  // 可编辑条件见 transferTxCurrencyEditable（转出侧多币种且未关闭）。
+  const showTransferTxCurrency = txType === "transfer" && Boolean(fromAccountId);
+  // 入账币种只在转入账户支持多币种且开启时显示；转入单币种资金账户（含关闭多币种的
+  // 信用卡）不显示（2026-12-23 用户裁定：多币种信用卡向单币种资金账户转账不需要入账币种）。
+  const showTransferCurrency = txType === "transfer"
+    && Boolean(toAccountId)
+    && showTransferArrival;
+  // 转账两边有一侧是单币种账户（不支持多币种或已关闭多币种）时不允许修改入账币种，
   // 固定为入账账户币种；仅入账账户是信用卡（且已开启多币种）例外（2026-12-22 用户裁定）。
   const transferFromIsSingleCurrency = Boolean(transferFromMeta)
     && (!supportsMultiCurrencyHierarchy(transferFromMeta?.kind) || transferFromMeta?.allowForeignCurrency === false);
@@ -1619,12 +1630,14 @@ export function TransactionFormModal({
   const effectiveTransferArrivalCurrency = normalizeCurrencyLabel(
     transferCurrencyEditable ? (transferArrivalCurrency || transferToAccountCurrency) : transferToAccountCurrency,
   );
-  const transferArrivalSameCurrency = effectiveTransferArrivalCurrency === transferFromCurrency;
-  // 多币种非信用卡资金账户之间转账（2026-12-22 用户裁定）：只有一个交易币种、一个交易金额，
-  // 不显示入账金额——交易币种即两边落账币种，转出账户也落到该币种子户，不发生换汇。
+  // 交易货币可编辑 = 转出账户支持多币种且未关闭（单币种与聚合父卡只读，跟随账户币种）。
   const transferFromIsMultiCurrency = Boolean(transferFromMeta)
     && supportsMultiCurrencyHierarchy(transferFromMeta?.kind)
     && transferFromMeta?.allowForeignCurrency !== false;
+  const transferTxCurrencyEditable = showTransferTxCurrency && transferFromIsMultiCurrency;
+  const transferArrivalSameCurrency = effectiveTransferArrivalCurrency === transferFromCurrency;
+  // 多币种非信用卡资金账户之间转账（2026-12-22 用户裁定）：只有一个交易币种、一个交易金额，
+  // 不显示入账金额——交易币种即两边落账币种，转出账户也落到该币种子户，不发生换汇。
   const transferPostsInTransactionCurrency = Boolean(transferToMeta)
     && transferToMeta?.kind !== "bank_credit"
     && transferFromIsMultiCurrency;
@@ -2151,6 +2164,7 @@ export function TransactionFormModal({
     setFixedAssetAccountNestedOpen(false);
     setFixedAssetAccountAutoOpen(false);
     setTxCurrency("");
+    setTransferTxCurrency("");
     setTransferArrivalCurrency("");
     setTransferArrivalAmount("");
     setConvertingTransferArrival(false);
@@ -2294,6 +2308,7 @@ export function TransactionFormModal({
     }
     setTxType(nextType);
     if (nextType !== "transfer") {
+      setTransferTxCurrency("");
       setTransferArrivalCurrency("");
       setTransferArrivalAmount("");
     }
@@ -2362,6 +2377,7 @@ export function TransactionFormModal({
       setFixedAssetAccountNestedOpen(false);
       setFixedAssetAccountAutoOpen(fixedAssetRequired && !forcedFixedAssetAccountId);
       setTxCurrency("");
+      setTransferTxCurrency("");
       setTransferArrivalCurrency("");
       setTransferArrivalAmount("");
       setTxType(effectiveType);
@@ -2562,6 +2578,7 @@ export function TransactionFormModal({
           )
         : null;
       if (detail.type !== "transfer") {
+        setTransferTxCurrency("");
         setTransferArrivalCurrency("");
         setTransferArrivalAmount("");
       }
@@ -2722,6 +2739,18 @@ export function TransactionFormModal({
         setCategoryId("");
         setFromAccountId(nextFromAccountId);
         setToAccountId(nextToAccountId);
+        // 交易货币回填：原记录转出币种 ≠ 转出账户币种（转出侧落到别的币种子户）时选中它；
+        // 一致时留空跟随账户币种。
+        const editFromMeta = nextFromAccountId ? accountMetaById.get(nextFromAccountId) : undefined;
+        const editFromAccountCurrency = normalizeCurrencyLabel(
+          editFromMeta?.currency ?? (detail.currency ?? null),
+        );
+        const editRecordCurrency = normalizeCurrencyLabel(detail.currency ?? null);
+        setTransferTxCurrency(
+          editRecordCurrency && editFromAccountCurrency && editRecordCurrency !== editFromAccountCurrency
+            ? editRecordCurrency
+            : "",
+        );
         setTransferArrivalCurrency(nextToAccountId ? editTransferArrivalCurrency ?? "" : "");
         const editArrivalAmount = Number(detail.fundArrivalAmount);
         setTransferArrivalAmount(Number.isFinite(editArrivalAmount) && editArrivalAmount > 0 ? formatAmountDraft(editArrivalAmount) : "");
@@ -3215,17 +3244,27 @@ export function TransactionFormModal({
     // 转账入账侧统一解析（2026-12-22 用户裁定，统一信用卡与父账户两套多币种逻辑）：
     // 目标账户支持多币种且未关闭时，入账币种由转账界面的币种选择决定，服务端按它解析/
     // 懒升级币种子户并落 fundArrivalAmount；关闭多币种或非多币种账户的跨币种转入直接拦下。
+    // 交易货币（转出侧）：转出账户多币种且开启时可改，随 fromCurrency 一并提交，
+    // 服务端按它把转出侧（含信用卡父卡）解析/懒升级到对应币种子户。
     let transferToAccountId = toAccountId;
     let transferArrivalCurrencyPayload = "";
     let transferArrivalAmountPayload = "";
+    let transferFromCurrencyPayload = "";
     if (txType === "transfer" && fromAccountId && toAccountId) {
       const fromMeta = accountMetaById.get(fromAccountId);
       const toMeta = accountMetaById.get(toAccountId);
       const fromCurrency = normalizeCurrencyLabel(fromMeta?.currency);
       const toCurrency = normalizeCurrencyLabel(toMeta?.currency);
+      const fromSupportsMultiCurrency = supportsMultiCurrencyHierarchy(fromMeta?.kind);
+      const fromMultiCurrencyEnabled = fromSupportsMultiCurrency && fromMeta?.allowForeignCurrency !== false;
       const toSupportsMultiCurrency = supportsMultiCurrencyHierarchy(toMeta?.kind);
       const toMultiCurrencyEnabled = toSupportsMultiCurrency && toMeta?.allowForeignCurrency !== false;
       if (fromMeta && toMeta) {
+        // 交易货币（转出侧）显式选择时提交；空值 = 跟随转出账户币种。
+        const selectedTxCurrency = normalizeOptionalCurrency(transferTxCurrency);
+        if (selectedTxCurrency && selectedTxCurrency !== fromCurrency && fromMultiCurrencyEnabled) {
+          transferFromCurrencyPayload = selectedTxCurrency;
+        }
         if (toSupportsMultiCurrency && !toMultiCurrencyEnabled) {
           // 关闭多币种的资金账户拒绝任何跨币种转入（服务端同样会拒绝）。
           if (fromCurrency !== toCurrency) {
@@ -3233,25 +3272,27 @@ export function TransactionFormModal({
             return;
           }
         } else if (toMultiCurrencyEnabled) {
-          // 交易币种不可改（任一侧单币种且入账账户非信用卡）时 effectiveTransferArrivalCurrency
+          // 交易货币（转出侧）显式选择后，跨币种判断按它算（不是转出账户默认币种）。
+          const effectiveFromCurrency = transferFromCurrencyPayload || fromCurrency;
+          // 入账币种不可改（任一侧单币种且入账账户非信用卡）时 effectiveTransferArrivalCurrency
           // 已锁定为入账账户币种，这里统一按它提交。
           const arrivalCurrency = effectiveTransferArrivalCurrency;
           transferArrivalCurrencyPayload = arrivalCurrency;
           // 多币种非信用卡之间转账：金额按交易币种从两边对应币种子户直接划转，不涉及换汇。
-          if (arrivalCurrency !== fromCurrency && !transferPostsInTransactionCurrency) {
+          if (arrivalCurrency !== effectiveFromCurrency && !transferPostsInTransactionCurrency) {
             const paidValue = parseMoneyDraft(amount);
             if (showTransferArrivalAmount) {
               // 入账币种 ≠ 转出币种时，实付与入账金额都必须是正数：缺任何一个无法
               // 确定两边的账（2026-12-21 用户裁定），不能静默按汇率折算。
               const arrivalValue = parseMoneyDraft(transferArrivalAmount);
               if (!(paidValue > 0) || !(arrivalValue > 0)) {
-                window.alert(t("txForm.alert.crossCurrencyAmountsRequired", { fromCurrency, arrivalCurrency }));
+                window.alert(t("txForm.alert.crossCurrencyAmountsRequired", { fromCurrency: effectiveFromCurrency, arrivalCurrency }));
                 return;
               }
               transferArrivalAmountPayload = String(Math.round(arrivalValue * 100) / 100);
             } else if (!(paidValue > 0)) {
-              // 交易币种锁定且不显示入账金额：跨币种入账金额交给服务端按汇率折算。
-              window.alert(t("txForm.alert.crossCurrencyAmountsRequired", { fromCurrency, arrivalCurrency }));
+              // 入账币种锁定且不显示入账金额：跨币种入账金额交给服务端按汇率折算。
+              window.alert(t("txForm.alert.crossCurrencyAmountsRequired", { fromCurrency: effectiveFromCurrency, arrivalCurrency }));
               return;
             }
           }
@@ -3449,6 +3490,8 @@ export function TransactionFormModal({
       if (editEntryId) formData.set("entryId", editEntryId);
       if (txType === "transfer") {
         formData.set("fromAccountId", fromAccountId);
+        // 交易货币（转出侧）：显式选择时提交，服务端按它解析/懒升级转出币种子户。
+        if (transferFromCurrencyPayload) formData.set("fromCurrency", transferFromCurrencyPayload);
         // 外币转账可能刚自动建了币种子账户，落账要用子账户 id。
         formData.set("toAccountId", transferToAccountId);
         if (transferArrivalCurrencyPayload) formData.set("arrivalCurrency", transferArrivalCurrencyPayload);
@@ -4699,7 +4742,7 @@ export function TransactionFormModal({
                       <div className="space-y-1">
                         <div className="form-label">{t("txForm.transferFrom")}</div>
                         <div className={REQUIRED_FIELD_CLASS}>
-                          <SmartSelect mode="single" value={fromAccountId} onChange={v => { setFromAccountId(v); setFromAccountIdEdited(true); setTransferArrivalAmount(""); }}
+                          <SmartSelect mode="single" value={fromAccountId} onChange={v => { setFromAccountId(v); setFromAccountIdEdited(true); setTransferTxCurrency(""); setTransferArrivalAmount(""); }}
                             options={displayTransferOptions} placeholder={t("txForm.selectPlaceholder")}
                             onCreateClick={() => { void openAccountCreate("from"); }} createLabel={t("settings.accounts.add")}
                             onCycleOwnerFilter={cycleOwnerFilter} ownerFilterLabel={ownerFilterLabel}
@@ -4726,7 +4769,7 @@ export function TransactionFormModal({
                       <div className="space-y-1">
                         <div className="form-label">{t("txForm.transferFrom")}</div>
                         <div className={REQUIRED_FIELD_CLASS}>
-                          <SmartSelect mode="single" value={fromAccountId} onChange={v => { setFromAccountId(v); setFromAccountIdEdited(true); setTransferArrivalAmount(""); }}
+                          <SmartSelect mode="single" value={fromAccountId} onChange={v => { setFromAccountId(v); setFromAccountIdEdited(true); setTransferTxCurrency(""); setTransferArrivalAmount(""); }}
                             options={displayTransferOptions} placeholder={t("txForm.selectPlaceholder")}
                             onCreateClick={() => { void openAccountCreate("from"); }} createLabel={t("settings.accounts.add")}
                             onCycleOwnerFilter={cycleOwnerFilter} ownerFilterLabel={ownerFilterLabel}
@@ -4754,7 +4797,7 @@ export function TransactionFormModal({
                       <div className="space-y-1">
                         <div className="form-label">{t("txForm.transferFrom")}</div>
                         <div className={REQUIRED_FIELD_CLASS}>
-                          <SmartSelect mode="single" value={fromAccountId} onChange={(v) => { setFromAccountId(v); setTransferArrivalAmount(""); }}
+                          <SmartSelect mode="single" value={fromAccountId} onChange={(v) => { setFromAccountId(v); setTransferTxCurrency(""); setTransferArrivalAmount(""); }}
                             options={displayTransferOptions} placeholder={t("txForm.selectPlaceholder")}
                             onCreateClick={() => { void openAccountCreate("from"); }} createLabel={t("settings.accounts.add")}
                             onCycleOwnerFilter={cycleOwnerFilter} ownerFilterLabel={ownerFilterLabel}
@@ -4823,15 +4866,45 @@ export function TransactionFormModal({
                     </div>
                   </div>
 
-                  {/* Row 4: 券包（窄列、弱化）+ 实付金额 + 入账币种 + 入账金额（仅转入信用卡时，2026-12-23 用户裁定恢复旧版布局与文案）。
-                      多币种现金（借记卡、电子钱包）之间转账仍只有一个入账币种、一个交易金额，不要入账金额；
+                  {/* Row 4: 交易货币（转出侧多币种时可选，决定从哪个币种子户扣款）+ 券包 + 实付金额 + 入账币种 + 入账金额（仅转入信用卡时）。
+                      2026-12-23 用户裁定恢复「交易币种 + 入账币种」双下拉：转出侧/转入侧各一个下拉。
+                      多币种现金（借记卡、电子钱包）之间转账只有一个入账币种、一个交易金额，不要入账金额；
                       任一侧是单币种账户时入账币种不可改（入账账户为信用卡除外），也不显示入账金额。
                       合计金额（实付 + 券包）是汇总值，单独一行（2026-12-05 用户定） */}
-                  <div className={showTransferArrivalAmount
-                    ? "grid grid-cols-2 items-end gap-3 sm:grid-cols-[6.5rem_minmax(0,1fr)_5.33rem_minmax(0,1fr)]"
-                    : showTransferCurrency
-                      ? "grid grid-cols-2 items-end gap-3 sm:grid-cols-[6.5rem_minmax(0,1fr)_5.33rem]"
-                      : "grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-end gap-3 sm:grid-cols-[6.5rem_minmax(0,1fr)]"}>
+                  {/* Row 4: 交易货币（转出侧，单币种时只读）+ 券包 + 实付金额。
+                      入账币种 + 入账金额 + 换算按钮放到合计金额左边（2026-12-23 用户裁定）。
+                      多币种现金（借记卡、电子钱包）之间转账只有一个入账币种、一个交易金额，不要入账金额；
+                      任一侧是单币种账户时入账币种不可改（入账账户为信用卡除外），也不显示入账金额。 */}
+                  <div className={showTransferTxCurrency
+                    ? "grid grid-cols-2 items-end gap-3 sm:grid-cols-[5.33rem_6.5rem_minmax(0,1fr)]"
+                    : "grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-end gap-3 sm:grid-cols-[6.5rem_minmax(0,1fr)]"}>
+                    {showTransferTxCurrency ? (
+                      <div className="min-w-0 space-y-1">
+                        <div className="form-label">{t("txForm.txnCurrency")}</div>
+                        {transferTxCurrencyEditable ? (
+                          <CurrencySmartSelect
+                            value={transferTxCurrency || transferFromAccountCurrency}
+                            onChange={(code) => {
+                              setTransferTxCurrency(code === transferFromAccountCurrency ? "" : code);
+                              setTransferArrivalAmount("");
+                            }}
+                            onSubmitted={(code) => {
+                              setTransferTxCurrency(code === transferFromAccountCurrency ? "" : code);
+                              setTransferArrivalAmount("");
+                            }}
+                            labelSystem={(code) => t(`entityForm.currency.${code.toLowerCase()}`, { defaultValue: code })}
+                            placeholder={t("txForm.txnCurrency")}
+                            labelMode="code"
+                            minDropdownWidth={168}
+                            density="regular"
+                          />
+                        ) : (
+                          <div className="flex h-9 items-center rounded-[10px] border border-slate-200 bg-slate-50 px-3 text-sm font-medium text-slate-600">
+                            {transferFromAccountCurrency}
+                          </div>
+                        )}
+                      </div>
+                    ) : null}
                     <div className="space-y-1">
                       <div className="form-label">{t("txForm.voucherAmount")}</div>
                       <CalcInput
@@ -4847,67 +4920,79 @@ export function TransactionFormModal({
                       <div className="form-label">{t("txForm.paidAmount")}</div>
                       <CalcInput ref={amountInputRef} value={amount} onChange={setAmount} placeholder={t("txForm.amountExample")} label={t("txForm.paidAmount")} precision={2} />
                     </div>
-                    {showTransferCurrency ? (
-                      <div className="min-w-0 space-y-1">
-                        <div className="form-label">{t("txForm.arrivalCurrency")}</div>
-                        {transferCurrencyEditable ? (
-                          <CurrencySmartSelect
-                            value={effectiveTransferArrivalCurrency}
-                            onChange={(code) => {
-                              setTransferArrivalCurrency(code);
-                              setTransferArrivalAmount("");
-                            }}
-                            onSubmitted={(code) => {
-                              setTransferArrivalCurrency(code);
-                              setTransferArrivalAmount("");
-                            }}
-                            labelSystem={(code) => t(`entityForm.currency.${code.toLowerCase()}`, { defaultValue: code })}
-                            placeholder={t("txForm.arrivalCurrency")}
-                            labelMode="code"
-                            minDropdownWidth={168}
-                            density="regular"
-                          />
-                        ) : (
-                          <div className="flex h-9 items-center rounded-[10px] border border-slate-200 bg-slate-50 px-3 text-sm font-medium text-slate-600">
-                            {effectiveTransferArrivalCurrency}
-                          </div>
-                        )}
-                      </div>
-                    ) : null}
-                    {showTransferArrivalAmount ? (
-                      <div className="min-w-0 space-y-1">
-                        <div className="form-label">{t("txForm.arrivalAmount")}</div>
-                        <div className="flex items-end gap-2">
-                          <CalcInput
-                            value={transferArrivalSameCurrency ? amount : transferArrivalAmount}
-                            onChange={setTransferArrivalAmount}
-                            placeholder={transferArrivalSameCurrency ? t("txForm.amountExample") : t("txForm.arrivalAmountPlaceholder")}
-                            label={t("txForm.arrivalAmount")}
-                            precision={2}
-                            readOnly={transferArrivalSameCurrency}
-                            className="min-w-0 flex-1"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => { void convertTransferArrival(); }}
-                            disabled={convertingTransferArrival || transferArrivalSameCurrency}
-                            title={t("txForm.convertAmount")}
-                            aria-label={t("txForm.convertAmount")}
-                            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-slate-200 bg-white text-slate-500 transition-colors hover:bg-slate-50 hover:text-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
-                          >
-                            <RefreshCw className={`h-3.5 w-3.5 ${convertingTransferArrival ? "animate-spin" : ""}`} />
-                          </button>
-                        </div>
-                      </div>
-                    ) : null}
                   </div>
 
-                  <div className="flex items-baseline justify-between gap-3 border-t border-slate-200 pt-2">
-                    <span className="text-sm text-slate-500">{t("txForm.totalAmount")}</span>
-                    <span className="text-lg font-semibold tabular-nums text-slate-900">
-                      {formatAmountDraft(totalAmountWithVoucher(amount, voucherAmount))}
-                    </span>
-                  </div>
+                  {showTransferCurrency ? (
+                    <div className="flex flex-wrap items-end justify-between gap-3 border-t border-slate-200 pt-2">
+                      <div className="flex min-w-0 flex-wrap items-end gap-3">
+                        <div className="min-w-0 space-y-1">
+                          <div className="form-label">{t("txForm.arrivalCurrency")}</div>
+                          {transferCurrencyEditable ? (
+                            <CurrencySmartSelect
+                              value={effectiveTransferArrivalCurrency}
+                              onChange={(code) => {
+                                setTransferArrivalCurrency(code);
+                                setTransferArrivalAmount("");
+                              }}
+                              onSubmitted={(code) => {
+                                setTransferArrivalCurrency(code);
+                                setTransferArrivalAmount("");
+                              }}
+                              labelSystem={(code) => t(`entityForm.currency.${code.toLowerCase()}`, { defaultValue: code })}
+                              placeholder={t("txForm.arrivalCurrency")}
+                              labelMode="code"
+                              minDropdownWidth={168}
+                              density="regular"
+                            />
+                          ) : (
+                            <div className="flex h-9 items-center rounded-[10px] border border-slate-200 bg-slate-50 px-3 text-sm font-medium text-slate-600">
+                              {effectiveTransferArrivalCurrency}
+                            </div>
+                          )}
+                        </div>
+                        {showTransferArrivalAmount ? (
+                          <>
+                            <div className="w-36 min-w-0 space-y-1">
+                              <div className="form-label">{t("txForm.arrivalAmount")}</div>
+                              <CalcInput
+                                value={transferArrivalSameCurrency ? amount : transferArrivalAmount}
+                                onChange={setTransferArrivalAmount}
+                                placeholder={transferArrivalSameCurrency ? t("txForm.amountExample") : t("txForm.arrivalAmountPlaceholder")}
+                                label={t("txForm.arrivalAmount")}
+                                precision={2}
+                                readOnly={transferArrivalSameCurrency}
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <button
+                                type="button"
+                                onClick={() => { void convertTransferArrival(); }}
+                                disabled={convertingTransferArrival || transferArrivalSameCurrency}
+                                title={t("txForm.convertAmount")}
+                                aria-label={t("txForm.convertAmount")}
+                                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-slate-200 bg-white text-slate-500 transition-colors hover:bg-slate-50 hover:text-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+                              >
+                                <RefreshCw className={`h-3.5 w-3.5 ${convertingTransferArrival ? "animate-spin" : ""}`} />
+                              </button>
+                            </div>
+                          </>
+                        ) : null}
+                      </div>
+                      <div className="ml-auto flex shrink-0 items-baseline gap-2">
+                        <span className="text-sm text-slate-500">{t("txForm.totalAmount")}</span>
+                        <span className="text-lg font-semibold tabular-nums text-slate-900">
+                          {formatAmountDraft(totalAmountWithVoucher(amount, voucherAmount))}
+                        </span>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex items-baseline justify-between gap-3 border-t border-slate-200 pt-2">
+                      <span className="text-sm text-slate-500">{t("txForm.totalAmount")}</span>
+                      <span className="text-lg font-semibold tabular-nums text-slate-900">
+                        {formatAmountDraft(totalAmountWithVoucher(amount, voucherAmount))}
+                      </span>
+                    </div>
+                  )}
 
                   {/* Row 5: note + attachment */}
                   <div className="space-y-1">

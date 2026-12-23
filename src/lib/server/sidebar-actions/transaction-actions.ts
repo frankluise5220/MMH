@@ -713,6 +713,8 @@ async function resolveTransferArrivalOrThrow(params: {
   fromAccountKind?: string | null;
   fromAllowForeignCurrency?: boolean | null;
   fromIsAggregate?: boolean | null;
+  /** 交易货币（转出侧）显式选择：转出账户多币种时覆盖 fromCurrency 解析币种子户。 */
+  fromCurrencyOverride?: string | null;
   paidAmountAbs: number;
   arrivalCurrency?: string | null;
   fundArrivalAmount?: number | null;
@@ -1027,6 +1029,9 @@ export async function createTransaction(formData: FormData) {
       const arrivalCurrencyField = formData.get("arrivalCurrency");
       const arrivalCurrencyRaw = typeof arrivalCurrencyField === "string" ? arrivalCurrencyField.trim() : null;
       const arrivalAmountRaw = parseMoneyInput(formData.get("fundArrivalAmount"));
+      // 交易货币（转出侧）：表单显式选择时覆盖转出币种，服务端按它解析/懒升级转出币种子户。
+      const fromCurrencyField = formData.get("fromCurrency");
+      const fromCurrencyOverride = typeof fromCurrencyField === "string" ? fromCurrencyField.trim().toUpperCase() || null : null;
       let resolvedTransferFromAccountId = fromAccountId;
       let resolvedTransferToAccountId = toAccountId;
       let transferFundArrivalAmount: number | null = null;
@@ -1043,6 +1048,7 @@ export async function createTransaction(formData: FormData) {
           fromAccountKind: preTransferFrom.kind,
           fromAllowForeignCurrency: preTransferFrom.allowForeignCurrency,
           fromIsAggregate: preTransferFrom.isAggregate,
+          fromCurrencyOverride,
           paidAmountAbs: amountAbs,
           arrivalCurrency: arrivalCurrencyRaw,
           fundArrivalAmount: arrivalAmountRaw,
@@ -3929,6 +3935,8 @@ export async function updateTransactionFromDialog(formData: FormData) {
       const editArrivalCurrencyField = formData.get("arrivalCurrency");
       const editArrivalCurrencyRaw = typeof editArrivalCurrencyField === "string" ? editArrivalCurrencyField.trim() : null;
       const editArrivalAmountRaw = parseMoneyInput(formData.get("fundArrivalAmount"));
+      const editFromCurrencyField = formData.get("fromCurrency");
+      const editFromCurrencyOverride = typeof editFromCurrencyField === "string" ? editFromCurrencyField.trim().toUpperCase() || null : null;
       const preFrom = editFromId
         ? await prisma.account.findUnique({ where: { id: editFromId }, select: { id: true, currency: true, kind: true, allowForeignCurrency: true, isAggregate: true } })
         : null;
@@ -3941,6 +3949,7 @@ export async function updateTransactionFromDialog(formData: FormData) {
           fromAccountKind: preFrom.kind,
           fromAllowForeignCurrency: preFrom.allowForeignCurrency,
           fromIsAggregate: preFrom.isAggregate,
+          fromCurrencyOverride: editFromCurrencyOverride,
           paidAmountAbs: amountAbs,
           arrivalCurrency: editArrivalCurrencyRaw,
           fundArrivalAmount: editArrivalAmountRaw,
