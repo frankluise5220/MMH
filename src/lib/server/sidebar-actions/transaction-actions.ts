@@ -1084,8 +1084,30 @@ export async function createTransaction(formData: FormData) {
           liabilitySideCount === 1
             ? isSpecialCashTargetAccount(fromIsLiability ? toAcc : fromAcc)
             : isSpecialCashTargetAccount(fromAcc) || isSpecialCashTargetAccount(toAcc);
-        if (specialCounterparty) {
+        // 存款账户作为**转出方**的普通转账放行（2026-12-23 honker 裁定）：利息转回
+        // 银行卡允许手工记（与自动取息生成的「利息收入+转账」对齐）；存款作转入仍
+        // 走存款专用窗口（普通转账造不出存单 buy 行）。金额上限 = 本金余额 + 未转走
+        // 的利息（2026-12-23 澄清：本金到期也允许在本金+利息范围内提取）；超出上限
+        // 必须走「存单取回」，否则普通转账行不参与存单现金价值折叠，账会挂空。
+        const depositOutflowAllowed = isDepositAccount(fromAcc) && !isDepositAccount(toAcc);
+        if (specialCounterparty && !depositOutflowAllowed) {
           throw new Error(t("sidebar.action.specialTargetTransferNotAllowed"));
+        }
+        if (depositOutflowAllowed) {
+          const { loadDepositWithdrawableAmount } = await import("@/lib/server/deposit-lot-balance");
+          const withdrawable = await loadDepositWithdrawableAmount({
+            householdId,
+            accountId: fromAcc.id,
+          });
+          if (amountAbs > withdrawable.total + 0.005) {
+            throw new Error(
+              t("sidebar.action.depositTransferExceedsWithdrawable", {
+                total: withdrawable.total.toFixed(2),
+                principal: withdrawable.principal.toFixed(2),
+                interest: withdrawable.interest.toFixed(2),
+              }),
+            );
+          }
         }
 
         const transferCurrency = resolveTransferEntryCurrency(fromAcc, toAcc);
@@ -3702,19 +3724,23 @@ export async function payDepositInterest(formData: FormData) {
     if (!buy) return { ok: false as const, error: t("deposit.renew.notFound") };
     const lotBalance = await loadDepositLotBalance({ householdId, lotId: buy.id });
     if (!lotBalance || lotBalance.settled) return { ok: false as const, error: t("deposit.renew.lotClosed") };
+    // 旧版本产生的存单可能缺取息频率（到期取息口径）甚至缺利率：手工取息不能被
+    // 这两个缺失字段挡死（2026-12-23 用户裁定：手工取回利息的操作必须保留）。
+    // 利息段计算（起息日 → 付息日）不依赖频率；频率缺失只影响「按月均分」分支。
     const payoutFrequency = buy.depositInterestPayoutFrequency;
-    if (!isPeriodicDepositInterestPayout(payoutFrequency)) {
-      return { ok: false as const, error: t("deposit.payInterest.notPeriodic") };
-    }
 
     const principal = lotBalance.remainingPrincipal;
     const annualRate = toNumber(buy.depositAnnualRate);
     if (!(principal > 0)) return { ok: false as const, error: t("deposit.renew.missingPrincipal") };
-    if (!(annualRate > 0)) return { ok: false as const, error: t("deposit.renew.missingRate") };
+    // 利率缺失时允许用户手工填利息金额（amountOverride）；没填金额才拦。
+    if (!(annualRate > 0) && amountOverride == null) {
+      return { ok: false as const, error: t("deposit.payInterest.missingRateManual") };
+    }
     const maturityDate = buy.fundArrivalDate;
-    if (!maturityDate) return { ok: false as const, error: t("deposit.renew.missingMaturity") };
-
-    const effectivePayoutDate = payoutDate.getTime() > maturityDate.getTime() ? maturityDate : payoutDate;
+    // 缺到期日的旧存单：不设付息日上限，允许手工记到任意日期。
+    const effectivePayoutDate = maturityDate && payoutDate.getTime() > maturityDate.getTime()
+      ? maturityDate
+      : payoutDate;
     const segmentStart = buy.fundConfirmDate ?? buy.date;
     if (effectivePayoutDate.getTime() < segmentStart.getTime()) {
       return { ok: false as const, error: t("deposit.payInterest.dateBeforeSegment") };
@@ -3723,7 +3749,7 @@ export async function payDepositInterest(formData: FormData) {
     if (segmentDays <= 0) return { ok: false as const, error: t("deposit.payInterest.noAccrual") };
     // 按月均分（monthly 基准 + 月频率）：每满一个取息周期固定 本金×年利率÷12×期数；
     // 其余走统一分段计息（整月跨度按 月数/12，否则 天数/365）。
-    const frequency = parseDepositInterestPayout(buy.depositInterestPayoutFrequency);
+    const frequency = parseDepositInterestPayout(payoutFrequency);
     const accruedInterest = amountOverride != null
       ? amountOverride
       : buy.depositInterestCalcBasis === "monthly" && frequency.kind === "periodic" && frequency.unit === "month"
@@ -4067,8 +4093,31 @@ export async function updateTransactionFromDialog(formData: FormData) {
           liabilitySideCount === 1
             ? isSpecialCashTargetAccount(fromIsLiability ? toAcc : fromAcc)
             : isSpecialCashTargetAccount(fromAcc) || isSpecialCashTargetAccount(toAcc);
-        if (specialCounterparty && !canPreserveUnchangedSource) {
+        // 与创建路径同口径（2026-12-23 honker 裁定）：存款作为转出方的普通转账放行
+        // （利息转回银行卡），存款作转入仍拒绝。
+        const depositOutflowAllowed =
+          isDepositAccount(fromAcc) && !isDepositAccount(toAcc);
+        if (specialCounterparty && !canPreserveUnchangedSource && !depositOutflowAllowed) {
           throw new Error(t("sidebar.action.specialTargetTransferNotAllowed"));
+        }
+        // 与创建路径同口径：存款转出的金额上限 = 本金余额 + 未转走利息。
+        // 编辑时排除本行自身，否则原金额会被当成「已转走」重复扣减。
+        if (depositOutflowAllowed) {
+          const { loadDepositWithdrawableAmount } = await import("@/lib/server/deposit-lot-balance");
+          const withdrawable = await loadDepositWithdrawableAmount({
+            householdId: ctx.householdId,
+            accountId: fromAcc.id,
+            excludeEntryId: entry.id,
+          });
+          if (amountAbs > withdrawable.total + 0.005) {
+            throw new Error(
+              t("sidebar.action.depositTransferExceedsWithdrawable", {
+                total: withdrawable.total.toFixed(2),
+                principal: withdrawable.principal.toFixed(2),
+                interest: withdrawable.interest.toFixed(2),
+              }),
+            );
+          }
         }
 
         const transferCurrency = resolveTransferEntryCurrency(fromAcc, toAcc);

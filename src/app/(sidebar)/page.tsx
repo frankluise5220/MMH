@@ -3763,6 +3763,7 @@ export default async function Home({
                 createAction={createTransaction}
                 editAction={editInvestment}
                 renewAction={renewDeposit}
+                payInterestAction={payDepositInterest}
               />
               <DepositFormModal
                 mode="edit"
@@ -3776,6 +3777,8 @@ export default async function Home({
                 nestedFieldData={nestedFieldData}
                 createAction={createTransaction}
                 editAction={editInvestment}
+                renewAction={renewDeposit}
+                payInterestAction={payDepositInterest}
               />
               <InsuranceFormModal
                 mode="create"

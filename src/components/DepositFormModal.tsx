@@ -194,6 +194,7 @@ export function DepositFormModal({
   createAction,
   editAction,
   renewAction,
+  payInterestAction,
 }: {
   mode?: "create" | "edit";
   accountId: string;
@@ -213,6 +214,11 @@ export function DepositFormModal({
    * （旧存单在取出日结清，同时建出一张新存单）。不传则续存入口不可用。
    */
   renewAction?: (formData: FormData) => Promise<{ ok: true } | { ok: false; error: string }>;
+  /**
+   * 「记利息」页签（2026-12-23 用户裁定：存款操作收进存款窗口，一个入口全包含）。
+   * 走 payDepositInterest 服务端动作；不传则该页签隐藏。
+   */
+  payInterestAction?: (formData: FormData) => Promise<{ ok: true } | { ok: false; error: string }>;
 }) {
   const today = todayDateLocalYmd();
   const { t } = useI18n();
@@ -246,7 +252,7 @@ export function DepositFormModal({
       : defaultAccountId;
 
   const [open, setOpen] = useState(false);
-  const [subtype, setSubtype] = useState<"buy" | "redeem">(initIsRedeem ? "redeem" : "buy");
+  const [subtype, setSubtype] = useState<"buy" | "redeem" | "payInterest">(initIsRedeem ? "redeem" : "buy");
   const [date, setDate] = useState(initDate);
   const [arrivalDate, setArrivalDate] = useState(initIsRedeem && entry?.fundArrivalDate ? entry.fundArrivalDate.slice(0, 10) : initDate);
   const arrivalDateTouchedRef = useRef(mode === "edit");
@@ -460,6 +466,8 @@ export function DepositFormModal({
     [depositAccountList],
   );
   const isRedeem = subtype === "redeem";
+  const isPayInterest = subtype === "payInterest";
+  const isPayInterestEnabled = !!payInterestAction && mode === "create";
   const isRenew = !!renewSource;
   // 本息续存：本息原地滚入新存单，不经过外部资金账户，资金账户选择无意义。
   const isRenewRollIn = isRenew && renewMode === "renew_principal_interest";
@@ -516,8 +524,9 @@ export function DepositFormModal({
     [fetchedRedeemLotOptions, redeemLotOptions],
   );
   useEffect(() => {
-    if (!open || !isRedeem || depositAccountList.length === 0) {
-      if (!open || !isRedeem) setFetchedRedeemLotOptions([]);
+    // 记利息与取出同一份存单候选（仍持有余额的存单）。
+    if (!open || !(isRedeem || isPayInterest) || depositAccountList.length === 0) {
+      if (!open || !(isRedeem || isPayInterest)) setFetchedRedeemLotOptions([]);
       return;
     }
     let cancelled = false;
@@ -542,7 +551,7 @@ export function DepositFormModal({
     return () => {
       cancelled = true;
     };
-  }, [depositAccountList, editEntryId, isRedeem, open]);
+  }, [depositAccountList, editEntryId, isPayInterest, isRedeem, open]);
   const effectiveRedeemLotOptions = useMemo(() => {
     if (!editingRedeemSource || !isRedeem) return availableRedeemLotOptions;
     const restored: RedeemLotOption = {
@@ -644,7 +653,7 @@ export function DepositFormModal({
     ?? null;
   const cashCurrency = (selectedCashAccount?.currency || "CNY").toUpperCase();
   const depositCurrency = (selectedDepositAccount?.currency || "CNY").toUpperCase();
-  const showCurrencyConversion = !isRedeem && !!cashAccountId && !!depositAccountId && cashCurrency !== depositCurrency;
+  const showCurrencyConversion = !isRedeem && !isPayInterest && !!cashAccountId && !!depositAccountId && cashCurrency !== depositCurrency;
 
   useEffect(() => {
     if (!open) return;
@@ -1010,7 +1019,7 @@ export function DepositFormModal({
     if (clamped !== current) setInterestPayoutInterval(String(clamped));
   }, [interestPayoutInterval, interestPayoutUnit, isPeriodicInterestPayout, termDaysNumber]);
   const interestPreview = useMemo(() => {
-    if (!isRedeem) {
+    if (!(isRedeem || isPayInterest)) {
       if (amountNumber <= 0 || annualRateNumber <= 0 || termDaysNumber <= 0) return 0;
       // 与到期日同一口径：整月跨度按 月数/12（6 个月 1.3% → 本金×1.3%×6/12），
       // 其余按 天数/365。日期走 depositTermMaturityUtc，避免预览与落库不一致。
@@ -1028,6 +1037,9 @@ export function DepositFormModal({
         endDate: endUtc,
       });
     }
+    const previewPrincipal = isPayInterest ? (selectedRedeemLot?.remainingAmount ?? 0) : amountNumber;
+    const previewRate = isPayInterest ? (selectedRedeemLot?.annualRate ?? 0) : annualRateNumber;
+    if (!(previewPrincipal > 0) || !(previewRate > 0)) return 0;
     const start = selectedRedeemLot?.startDate
       ? new Date(`${selectedRedeemLot.startDate.slice(0, 10)}T00:00:00.000Z`)
       : null;
@@ -1037,12 +1049,12 @@ export function DepositFormModal({
       : null;
     const end = requestedEnd && maturity && requestedEnd > maturity ? maturity : requestedEnd;
     return calculateDepositAccruedInterest({
-      principal: amountNumber,
-      annualRatePercent: annualRateNumber,
+      principal: previewPrincipal,
+      annualRatePercent: previewRate,
       startDate: start,
       endDate: end,
     });
-  }, [amountNumber, annualRateNumber, date, isRedeem, selectedRedeemLot, termCount, termDaysNumber, termUnit]);
+  }, [amountNumber, annualRateNumber, date, isPayInterest, isRedeem, selectedRedeemLot, termCount, termDaysNumber, termUnit]);
   const arrivalPreview = useMemo(() => {
     if (!isRedeem) return amountNumber;
     const effectiveInterest = parseNumber(interestAmount) > 0 ? parseNumber(interestAmount) : interestPreview;
@@ -1082,6 +1094,37 @@ export function DepositFormModal({
     // 新建默认「月均计息」：取息周期为月时按 本金×年利率÷12×期数 固定金额。
     setInterestCalcBasis("monthly");
   }
+
+  /**
+   * 「记利息」页签默认值：存单下拉沿用取出的同一份候选（仍持有余额），按
+   * 显式指定 → 该账户下最近到期 → 全局最近到期 挑一张默认；资金账户照取回
+   * 的同币种默认规则预选。
+   */
+  const applyPayInterestDefaults = useCallback((detail?: {
+    defaultCashAccountId?: string;
+    defaultDepositAccountId?: string;
+    defaultRedeemLotId?: string;
+  }) => {
+    const nextDepositAccountId = resolveDefaultRedeemDepositAccount(detail?.defaultDepositAccountId);
+    const explicitLotId = detail?.defaultRedeemLotId;
+    const requestedLot = explicitLotId ? availableRedeemLotOptions.find((lot) => lot.id === explicitLotId) : undefined;
+    const nextRedeemLotId = requestedLot
+      ? requestedLot.id
+      : resolveDefaultRedeemLot(nextDepositAccountId);
+    const effectiveDepositAccountId = requestedLot?.depositAccountId || nextDepositAccountId;
+    setSubtype("payInterest");
+    setDepositAccountId(effectiveDepositAccountId);
+    setCashAccountId(
+      resolveDefaultRedeemCashAccount(
+        effectiveDepositAccountId,
+        detail?.defaultCashAccountId,
+        nextRedeemLotId || null,
+      ),
+    );
+    setSelectedRedeemLotId(nextRedeemLotId);
+    setInterestEdited(false);
+    setArrivalEdited(false);
+  }, [availableRedeemLotOptions, resolveDefaultRedeemCashAccount, resolveDefaultRedeemDepositAccount, resolveDefaultRedeemLot]);
 
   function applyRedeemComputedAmounts(forceInterest = false) {
     if (!isRedeem) return;
@@ -1306,7 +1349,7 @@ export function DepositFormModal({
         requestId: string;
         defaultCashAccountId?: string;
         defaultDepositAccountId?: string;
-        defaultSubtype?: "buy" | "redeem";
+        defaultSubtype?: "buy" | "redeem" | "payInterest";
         defaultRedeemLotId?: string;
         defaultDate?: string;
         defaultAmount?: number;
@@ -1323,7 +1366,13 @@ export function DepositFormModal({
       }>).detail;
       // 存单「续存」入口：同一张存款存入表单，但提交走续存动作。
       const isRenew = !!detail?.defaultRenewLotId;
-      const nextSubtype = isRenew ? "buy" : detail?.defaultSubtype === "redeem" ? "redeem" : "buy";
+      const nextSubtype = isRenew
+        ? "buy"
+        : detail?.defaultSubtype === "redeem"
+          ? "redeem"
+          : detail?.defaultSubtype === "payInterest"
+            ? "payInterest"
+            : "buy";
       setRequestId(detail?.requestId ?? null);
       reset();
       setConversionEntry(isEntryConversionRequest(detail?.requestId));
@@ -1339,6 +1388,8 @@ export function DepositFormModal({
         applyRenewDefaults(detail);
       } else if (nextSubtype === "redeem") {
         applyRedeemDefaults(detail);
+      } else if (nextSubtype === "payInterest") {
+        applyPayInterestDefaults(detail);
       } else {
         applyBuyDefaults(detail);
       }
@@ -1351,11 +1402,11 @@ export function DepositFormModal({
     }
     window.addEventListener("mmh:deposit:create", onCreate as EventListener);
     return () => window.removeEventListener("mmh:deposit:create", onCreate as EventListener);
-  }, [applyBuyDefaults, applyRedeemDefaults, applyRenewDefaults, mode, today]);
+  }, [applyBuyDefaults, applyPayInterestDefaults, applyRedeemDefaults, applyRenewDefaults, mode, today]);
 
   function changeDate(nextDate: string) {
     setDate(nextDate);
-    if (isRedeem) {
+    if (isRedeem || isPayInterest) {
       setInterestEdited(false);
       setArrivalEdited(false);
     }
@@ -1435,12 +1486,12 @@ export function DepositFormModal({
     //   2. 日期必须已输入完整 —— 原生 date 输入在分段键入途中 value 为 ""，
     //      若此时判定 `"" < minimumDate` 就会把中间态顶成 minimumDate，
     //      表现为「数字键打不进去 / 一输入就变成另一个日期」。
-    if (!isRedeem || editEntryId) return;
+    if (!(isRedeem || isPayInterest) || editEntryId) return;
     const minimumDate = selectedRedeemLot?.latestInterestDate ?? null;
     if (!minimumDate || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return;
     if (date >= minimumDate) return;
     setDate(minimumDate);
-  }, [date, editEntryId, isRedeem, selectedRedeemLot]);
+  }, [date, editEntryId, isPayInterest, isRedeem, selectedRedeemLot]);
 
   useEffect(() => {
     if (!isRedeem || editEntryId) return;
@@ -1450,26 +1501,26 @@ export function DepositFormModal({
   }, [defaultDepositAccountForContext, depositAccountId, depositAccountList, editEntryId, isRedeem]);
 
   useEffect(() => {
-    if (isRedeem || editEntryId) return;
+    if (isRedeem || isPayInterest || editEntryId) return;
     if (depositAccountId) return;
     const nextDepositAccountId = resolveDefaultBuyDepositAccount();
     if (nextDepositAccountId) setDepositAccountId(nextDepositAccountId);
-  }, [depositAccountId, editEntryId, isRedeem, resolveDefaultBuyDepositAccount]);
+  }, [depositAccountId, editEntryId, isPayInterest, isRedeem, resolveDefaultBuyDepositAccount]);
 
   useEffect(() => {
-    if (!isRedeem || editEntryId) return;
+    if (!(isRedeem || isPayInterest) || editEntryId) return;
     if (!cashAccountId || !cashAccountList.some((option) => option.id === cashAccountId)) {
       if (redeemCashDefaultId) setCashAccountId(redeemCashDefaultId);
       else if (defaultCashAccountForContext) setCashAccountId(defaultCashAccountForContext);
     }
-  }, [cashAccountId, cashAccountList, defaultCashAccountForContext, editEntryId, isRedeem, redeemCashDefaultId]);
+  }, [cashAccountId, cashAccountList, defaultCashAccountForContext, editEntryId, isPayInterest, isRedeem, redeemCashDefaultId]);
 
   useEffect(() => {
-    if (!isRedeem) return;
+    if (!(isRedeem || isPayInterest)) return;
     if (cashAccountId && !redeemCashOptions.some((option) => option.id === cashAccountId)) {
       setCashAccountId(redeemCashDefaultId);
     }
-  }, [cashAccountId, isRedeem, redeemCashDefaultId, redeemCashOptions]);
+  }, [cashAccountId, isPayInterest, isRedeem, redeemCashDefaultId, redeemCashOptions]);
 
   useEffect(() => {
     if (!isRedeem || editEntryId) return;
@@ -1493,10 +1544,10 @@ export function DepositFormModal({
   }, [amount, exchangeRate, showCurrencyConversion]);
 
   useEffect(() => {
-    if (!isRedeem) return;
+    if (!(isRedeem || isPayInterest)) return;
     if (interestEdited) return;
     setInterestAmount(interestPreview > 0 ? interestPreview.toFixed(2) : "");
-  }, [interestEdited, interestPreview, isRedeem]);
+  }, [interestEdited, interestPreview, isPayInterest, isRedeem]);
 
   useEffect(() => {
     if (!isRedeem) return;
@@ -1517,13 +1568,59 @@ export function DepositFormModal({
     setArrivalEdited(false);
     setAmountEdited(false);
     setMemo("");
-    if (isRedeem) setSelectedRedeemLotId("");
+    if (isRedeem || isPayInterest) setSelectedRedeemLotId("");
     setRequestId(null);
+  }
+
+  /**
+   * 「记利息」页签提交：走 payDepositInterest 服务端动作（金额留空按存单条款
+   * 自动计算，填了则覆盖）。成功后只广播数据刷新，不做「保存并再记一笔」。
+   */
+  async function savePayInterest() {
+    if (!payInterestAction) return;
+    if (!selectedRedeemLotId) {
+      window.alert(t("depositForm.alert.selectRedeemLot"));
+      return;
+    }
+    if (!cashAccountId) {
+      window.alert(t("deposit.payInterest.selectCashAccount"));
+      return;
+    }
+    const interestRaw = interestAmount.trim();
+    const interestValue = parseNumber(interestRaw);
+    if (interestRaw && !(interestValue > 0)) {
+      window.alert(t("deposit.payInterest.noAccrual"));
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const fd = new FormData();
+      fd.set("entryId", selectedRedeemLotId);
+      fd.set("amount", interestRaw ? String(interestValue) : "");
+      fd.set("date", date);
+      fd.set("cashAccountId", cashAccountId);
+      const res = await payInterestAction(fd);
+      if (!res.ok) throw new Error(res.error);
+      setOpen(false);
+      setSubmitting(false);
+      reset();
+      requestAnimationFrame(() => {
+        recordRecentAccounts([cashAccountId, depositAccountId]);
+        dispatchFinanceDataChanged({ reason: "deposit-pay-interest" });
+      });
+    } catch (err) {
+      setSubmitting(false);
+      window.alert(err instanceof Error ? err.message : t("txForm.alert.saveFailed"));
+    }
   }
 
   async function saveDepositTransaction(keepAdding: boolean) {
     if (submitting) return;
     const amt = parseNumber(amount);
+    if (isPayInterest) {
+      await savePayInterest();
+      return;
+    }
     if (amt <= 0) {
       window.alert(t("wealthForm.alert.enterAmount"));
       return;
@@ -1761,7 +1858,9 @@ export function DepositFormModal({
           ? t("depositForm.title.edit")
           : isRenew
             ? t("deposit.renew.title")
-            : t("depositForm.title.create")}
+            : isPayInterest
+              ? t("deposit.payInterest.title")
+              : t("depositForm.title.create")}
         subtitle={t("investment.product.deposit")}
         onClose={() => {
           setOpen(false);
@@ -1791,11 +1890,13 @@ export function DepositFormModal({
         tabs={[
           { id: "buy", label: t("deposit.subtype.buy"), disabled: !!lockedSubtype },
           { id: "redeem", label: t("deposit.subtype.redeem"), disabled: !!lockedSubtype },
+          ...(isPayInterestEnabled ? [{ id: "payInterest", label: t("deposit.payInterest.title"), disabled: !!lockedSubtype }] : []),
         ]}
         activeTabId={subtype}
         onTabChange={(id) => {
           if (lockedSubtype) return;
           if (id === "buy") applyBuyDefaults();
+          else if (id === "payInterest") applyPayInterestDefaults();
           else applyRedeemDefaults();
         }}
         footer={(
@@ -1814,18 +1915,20 @@ export function DepositFormModal({
               type="submit"
               disabled={submitting}
               className={`h-9 rounded-[10px] px-4 text-sm text-white disabled:opacity-50 ${
-                isRedeem ? "bg-orange-600 hover:bg-orange-700" : "primary-button"
+                isRedeem ? "bg-orange-600 hover:bg-orange-700" : isPayInterest ? "bg-amber-600 hover:bg-amber-700" : "primary-button"
               }`}
             >
               {submitting
                 ? t("txForm.saving")
                 : isRenew
                   ? t("deposit.renew.submit")
-                  : mode === "edit"
-                    ? t("txForm.saveChanges")
-                    : isRedeem
-                      ? t("depositForm.recordRedeem")
-                      : t("depositForm.recordBuy")}
+                  : isPayInterest
+                    ? t("deposit.payInterest.submit")
+                    : mode === "edit"
+                      ? t("txForm.saveChanges")
+                      : isRedeem
+                        ? t("depositForm.recordRedeem")
+                        : t("depositForm.recordBuy")}
             </button>
           </>
         )}
@@ -2025,16 +2128,16 @@ export function DepositFormModal({
                   <DateStepper
                     value={date}
                     onChange={changeDate}
-                    min={isRedeem ? selectedRedeemLot?.latestInterestDate ?? "1900-01-01" : "1900-01-01"}
+                    min={(isRedeem || isPayInterest) ? selectedRedeemLot?.latestInterestDate ?? "1900-01-01" : "1900-01-01"}
                   />
                   {isRenew ? (
                     <div className="text-[11px] text-slate-400">{t("deposit.renew.redeemDateHint")}</div>
                   ) : null}
                 </div>
-                {isRedeem ? (
+                {isRedeem || isPayInterest ? (
                   <div className="grid grid-cols-2 gap-3">
                     <div className="space-y-1">
-                      <div className="form-label">{t("depositForm.redeemAccount")}</div>
+                      <div className="form-label">{isPayInterest ? t("depositForm.lotDepositAccount") : t("depositForm.redeemAccount")}</div>
                       <SmartSelect
                         mode="single"
                         value={depositAccountId}
@@ -2045,7 +2148,7 @@ export function DepositFormModal({
                       />
                     </div>
                     <div className="space-y-1">
-                      <div className="form-label">{t("wealthForm.arrivalAccount")}</div>
+                      <div className="form-label">{isPayInterest ? t("deposit.renew.cashAccount") : t("wealthForm.arrivalAccount")}</div>
                       <SmartSelect
                         mode="single"
                         value={cashAccountId}
@@ -2104,21 +2207,29 @@ export function DepositFormModal({
                 )}
               </div>
 
-              {isRedeem ? (
+              {isRedeem || isPayInterest ? (
                 <>
                   <div className="space-y-1">
-                    <div className="form-label">{t("depositForm.redeemLot")}</div>
+                    <div className="form-label">{isPayInterest ? t("deposit.payInterest.lotLabel") : t("depositForm.redeemLot")}</div>
                     <SmartSelect
                       mode="single"
                       value={selectedRedeemLotId}
-                      onChange={setSelectedRedeemLotId}
+                      onChange={(id) => {
+                        setSelectedRedeemLotId(id);
+                        if (isPayInterest) {
+                          setInterestEdited(false);
+                          setArrivalEdited(false);
+                        }
+                      }}
                       options={redeemLotSelectOptions}
                       placeholder={redeemLotSelectOptions.length > 0 ? t("depositForm.selectRedeemLot") : t("depositForm.noRedeemLot")}
                       behavior={{ hierarchy: false, search: "auto", clearable: false }}
                     />
                     <div className="text-[11px] text-slate-400">
                       {selectedRedeemLot
-                        ? `${t("depositForm.redeemWholeLotHint", { amount: selectedRedeemLot.remainingAmount.toFixed(2) })}${selectedRedeemLot.maturityDate ? t("depositForm.redeemMaturitySuffix", { date: selectedRedeemLot.maturityDate }) : ""}`
+                        ? isPayInterest
+                          ? `${t("deposit.payInterest.lotHint", { amount: selectedRedeemLot.remainingAmount.toFixed(2) })}${selectedRedeemLot.annualRate != null ? ` · ${t("depositShell.colAnnualRate")} ${selectedRedeemLot.annualRate}%` : ""}${selectedRedeemLot.maturityDate ? t("depositForm.redeemMaturitySuffix", { date: selectedRedeemLot.maturityDate }) : ""}`
+                          : `${t("depositForm.redeemWholeLotHint", { amount: selectedRedeemLot.remainingAmount.toFixed(2) })}${selectedRedeemLot.maturityDate ? t("depositForm.redeemMaturitySuffix", { date: selectedRedeemLot.maturityDate }) : ""}`
                         : t("depositForm.selectRedeemLotWithBalance")}
                     </div>
                   </div>
@@ -2149,7 +2260,27 @@ export function DepositFormModal({
                 </div>
               )}
 
-              {isRedeem ? (
+              {isPayInterest ? (
+                <>
+                  <div className="space-y-1">
+                    <div className="form-label">{t("txForm.interest")}</div>
+                    <CalcInput
+                      value={interestAmount}
+                      onChange={(value) => {
+                        setInterestEdited(true);
+                        setInterestAmount(value);
+                      }}
+                      placeholder={t("deposit.payInterest.amountPlaceholder")}
+                      label={t("txForm.interest")}
+                      precision={2}
+                    />
+                    <div className="text-[11px] text-slate-400">{t("deposit.payInterest.hint")}</div>
+                    {selectedRedeemLot?.annualRate == null ? (
+                      <div className="text-[11px] text-amber-700">{t("deposit.payInterest.missingRateManual")}</div>
+                    ) : null}
+                  </div>
+                </>
+              ) : isRedeem ? (
                 <>
                   <div className="grid grid-cols-2 gap-3">
                     <div className="space-y-1">
@@ -2258,7 +2389,7 @@ export function DepositFormModal({
                 </div>
               )}
 
-              {!isRedeem ? (
+              {!(isRedeem || isPayInterest) ? (
                 // 到期行为 + 取息相关控件统一铺满整宽、共用同一列宽，
                 // 每一行都填满、不留空白格：
                 //   到期一次付 → [到期行为][取息周期]
@@ -2399,7 +2530,7 @@ export function DepositFormModal({
                 </div>
               ) : null}
 
-              {!isRedeem ? (
+              {!(isRedeem || isPayInterest) ? (
                 <div className="grid grid-cols-1 gap-3">
                   <div className="space-y-1">
                     <div className="form-label">{depositCurrency ? t("depositForm.depositAmountWithCurrency", { currency: depositCurrency }) : t("depositForm.depositAmount")}</div>
