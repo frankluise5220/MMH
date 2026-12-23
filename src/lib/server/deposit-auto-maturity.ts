@@ -408,9 +408,11 @@ async function autoAccruePeriodicInterest(
   const balance = await loadDepositLotBalance({ householdId, lotId: buy.id });
   const principal = balance?.remainingPrincipal ?? 0;
   const annualRate = toNumber(buy.depositAnnualRate);
-  // 手动指定每期金额时，跳过本金/利率校验；否则仍需存单有本金和利率。
-  if (amountOverride == null && (!(principal > 0) || !(annualRate > 0))) {
-    return { status: "skipped", reason: "missing principal/rate" };
+  // 只挡「没有本金」；**利率缺失不再拦截**（2026-12-23 honker 裁定）：用户既然录了
+  // 周期付息，就应该把每期利息记录生成出来（金额为 0），方便用户事后手工改金额，
+  // 而不是整条计划空挂着什么都不生成。
+  if (amountOverride == null && !(principal > 0)) {
+    return { status: "skipped", reason: "missing principal" };
   }
   const depositAccountId = buy.toAccountId;
   const cashAccountId = buy.accountId;
@@ -559,6 +561,8 @@ async function autoAccruePeriodicInterest(
     // 按月均分：月频率下每期固定 本金×年利率÷12×期数；其余走统一分段计息
     // （整月跨度按 月数/12，否则 天数/365）。
     // 手动覆盖金额（amountOverride）时，每期固定取该金额，不再按本金×利率计算。
+    // 利率缺失（annualRate=0）时按 0 金额生成记录（2026-12-23 honker 裁定）：
+    // 每期照常落一条 0 元利息，用户手工改成实际金额后，后续期次继续按原节奏生成。
     const accrued = amountOverride != null
       ? round2(amountOverride)
       : buy.depositInterestCalcBasis === "monthly" && frequency.unit === "month"
@@ -570,7 +574,8 @@ async function autoAccruePeriodicInterest(
             endDate: payoutDate,
           });
     segmentStart = payoutDate;
-    if (!(accrued > 0)) continue;
+    // 金额为 0 也照常落账（金额 ≥ 0 即生成），只挡负数。
+    if (!(accrued >= 0)) continue;
     await prisma.$transaction(async (tx) => {
       const income = await tx.txRecord.create({
         data: {

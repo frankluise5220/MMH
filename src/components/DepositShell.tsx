@@ -16,7 +16,6 @@ import {
 import { BatchReplacePopoverButton, type BatchReplaceFieldConfig, type BatchReplaceOption } from "./BatchReplacePopoverButton";
 import { BATCH_ACCOUNT_SELECT_BEHAVIOR, toBatchAccountOptions } from "@/lib/batch-account-options";
 import { BusinessLinkActionButton } from "./BusinessLinkActionButton";
-import { DepositPayInterestModal, type PayInterestLotInfo } from "./DepositPayInterestModal";
 import { DetailTablePaginationControls } from "./DetailTablePaginationControls";
 import { EntryRowActions } from "./EntryRowActions";
 import { useIsMobileDevice } from "./DeviceKindProvider";
@@ -34,7 +33,6 @@ import {
 import { useEntryReconcileState } from "@/lib/client/use-entry-reconcile-state";
 import { amountToneClass as amountClass } from "@/lib/client/colors";
 import {
-  isPeriodicDepositInterestPayout,
   parseDepositInterestPayout,
 } from "@/lib/deposit-interest-payout";
 import { formatMoney } from "@/lib/format";
@@ -139,7 +137,6 @@ export function DepositShell({
   const [selectedLotId, setSelectedLotId] = useState<string | null>(null);
   const [productLibraryOpen, setProductLibraryOpen] = useState(false);
   const [lotTab, setLotTab] = useState<LotTab>("held");
-  const [payInterestLot, setPayInterestLot] = useState<PayInterestLotInfo | null>(null);
   const [selectedEntryIds, setSelectedEntryIds] = useState<Set<string>>(new Set());
   const [linkingIds, setLinkingIds] = useState<Set<string>>(new Set());
   const [entryRowCount, setEntryRowCount] = useState(0);
@@ -236,14 +233,18 @@ export function DepositShell({
   const openPayInterestModal = useCallback(
     (lot: DepositLot) => {
       if (!payInterestAction) return;
-      setPayInterestLot({
-        id: lot.id,
-        fundName: lot.fundName,
-        principal: lot.remainingAmount > 0 ? lot.remainingAmount : lot.originalAmount,
-        annualRate: lot.annualRate ?? null,
-        maturityDate: lot.maturityDate ?? null,
-        interestPayoutFrequency: lot.interestPayoutFrequency ?? null,
-      });
+      // 「记利息」已收进存款窗口的第三个 FT 页签（2026-12-23 用户裁定：操作收拢，
+      // 一个入口全包含）。这里改为派发同一事件链路，预选这张存单。
+      window.dispatchEvent(
+        new CustomEvent("mmh:deposit:create", {
+          detail: {
+            requestId: `deposit-pay-interest-${lot.id}-${Date.now()}`,
+            defaultSubtype: "payInterest",
+            defaultRedeemLotId: lot.id,
+            defaultDepositAccountId: lot.depositAccountId ?? "",
+          },
+        }),
+      );
     },
     [payInterestAction],
   );
@@ -558,7 +559,10 @@ export function DepositShell({
     if (lotTab !== "held") return undefined;
     return (
       <div className="flex shrink-0 items-center gap-1">
-        {payInterestAction && isPeriodicDepositInterestPayout(lot.interestPayoutFrequency) ? (
+        {/* 手工取息对所有持有存单开放（2026-12-23 用户裁定）：旧版存单可能缺
+            取息频率字段，之前按 isPeriodicDepositInterestPayout 过滤会把它们
+            挡在取息入口之外，利息只能一直挂账。 */}
+        {payInterestAction ? (
           <button
             type="button"
             disabled={lot.status !== "open"}
@@ -901,14 +905,6 @@ export function DepositShell({
         </section>
       </ResizableVerticalSplit>
       )}
-
-      <DepositPayInterestModal
-        open={!!payInterestLot}
-        onClose={() => setPayInterestLot(null)}
-        lot={payInterestLot}
-        cashAccounts={cashAccounts}
-        payInterestAction={payInterestAction ?? (async () => ({ ok: false as const, error: t("txForm.alert.saveFailed") }))}
-      />
 
       <ProductLibraryModal
         open={productLibraryOpen}
