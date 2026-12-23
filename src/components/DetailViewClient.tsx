@@ -607,6 +607,9 @@ type DetailAccountOption = {
   liabilityDirection?: string | null;
   numberMasked?: string | null;
   isSettlementAccount?: boolean | null;
+  /** 多币种信用卡父卡判定：子户显示要归并到父卡（与表单下拉同口径）。 */
+  isAggregate?: boolean | null;
+  accountParentId?: string | null;
 };
 
 /* Helpers */
@@ -1127,6 +1130,28 @@ export function DetailViewClient({
     () => new Map(accountOptions.map((option) => [option.id, option])),
     [accountOptions],
   );
+  // 多币种信用卡的币种子户在明细里按父卡显示（2026-12-23 用户报障：20260304 那笔
+  // 9840→2615 的对手账户显示「万事达金 · USD」）。记账表单的下拉早已只显示父卡
+  // （normalizeCreditCardTargetId），明细必须同一套口径，否则同一张卡两个名字。
+  const creditCardParentIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const option of accountOptions) {
+      if (option.kind === "bank_credit" && option.isAggregate === true) ids.add(option.id);
+    }
+    return ids;
+  }, [accountOptions]);
+  const resolveCreditCardParentDisplay = useCallback(
+    (id?: string | null): { id: string; option?: DetailAccountOption } | null => {
+      const raw = String(id ?? "").trim();
+      if (!raw) return null;
+      const meta = accountOptionById.get(raw);
+      if (!meta || meta.kind !== "bank_credit") return null;
+      const parentId = String(meta.accountParentId ?? "").trim();
+      if (!parentId || !creditCardParentIds.has(parentId)) return null;
+      return { id: parentId, option: accountOptionById.get(parentId) };
+    },
+    [accountOptionById, creditCardParentIds],
+  );
   // 账户 → 业务产品类型。必须同时看 `kind`：新式存款账户是
   // `kind="deposit"` + `investProductType=NULL`，只看 investProductType
   // 会让存款流水推不出 deposit，落到基金编辑窗（同一笔记录两种窗口的根因）。
@@ -1186,6 +1211,12 @@ export function DetailViewClient({
   const accountDisplayFallback = useCallback((accountId?: string | null, fallback?: string | null) => {
     const byId = accountId ? accountOptionById.get(accountId) : undefined;
     if (byId) {
+      // 信用卡币种子户按父卡显示（与记账表单下拉同口径）。
+      const parentDisplay = resolveCreditCardParentDisplay(accountId);
+      if (parentDisplay?.option) {
+        const parentLabel = formatAccountTableLabel(parentDisplay.option, "", readAccountDisplaySettings());
+        return { label: parentLabel, title: formatAccountTableTitle(parentDisplay.option, parentLabel, readAccountDisplaySettings()) };
+      }
       const label = formatAccountTableLabel(byId, "", readAccountDisplaySettings());
       return { label, title: formatAccountTableTitle(byId, label, readAccountDisplaySettings()) };
     }
@@ -1195,11 +1226,16 @@ export function DetailViewClient({
     const directId = encodedId || (/^cm[a-z0-9]{8,}$/i.test(raw) ? raw : "");
     const byFallbackId = directId ? accountOptionById.get(directId) : undefined;
     if (byFallbackId) {
+      const parentDisplay = resolveCreditCardParentDisplay(directId);
+      if (parentDisplay?.option) {
+        const parentLabel = formatAccountTableLabel(parentDisplay.option, "", readAccountDisplaySettings());
+        return { label: parentLabel, title: formatAccountTableTitle(parentDisplay.option, parentLabel, readAccountDisplaySettings()) };
+      }
       const label = formatAccountTableLabel(byFallbackId, "", readAccountDisplaySettings());
       return { label, title: formatAccountTableTitle(byFallbackId, label, readAccountDisplaySettings()) };
     }
     return { label: raw, title: raw };
-  }, [accountOptionById]);
+  }, [accountOptionById, resolveCreditCardParentDisplay]);
   const accountColumnScopeIds = useMemo(
     () => new Set((reorderAccountIds?.length ? reorderAccountIds : (isAllCashDetailScope(accountId) ? [] : [accountId])).filter(Boolean)),
     [accountId, reorderAccountIds],
