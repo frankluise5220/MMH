@@ -396,8 +396,8 @@ expect(
   "fnOS external-node must accept Node.js >= 22 (matching select_node_bin's minimum), not just exactly 22, or MMH_NODE_BIN pointing at Node 24 breaks startup.",
 );
 expect(
-  /\/usr\/local\/bin\/node;\s*do/.test(buildScript),
-  "fnOS resolve_node_bin must try the App Center nodejs_v22 dependency before /usr/local/bin/node, otherwise external-node picks a user-installed Node that may not match the bundled better-sqlite3.",
+  /\/usr\/local\/bin\/node \\\n\s*\/var\/apps\/nodejs_v22\/bin\/node/.test(buildScript),
+  "fnOS resolve_node_bin must prefer the device's own Node.js (/usr/local/bin/node, e.g. a user-installed Node 24) with the App Center nodejs_v22 dependency as fallback (select_node_bin still enforces major >= MMH_MIN_NODE_MAJOR on every candidate), so MMH does not force an extra Node 22 runtime when a newer one is already present.",
 );
 expect(/mmhReleaseNotes/.test(buildScript), "fnOS package build must copy release notes into the runtime package.json.");
 expect(
