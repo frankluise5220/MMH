@@ -318,12 +318,12 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
   // Bump this timestamp whenever the credit-bill flow calculation logic
   // changes (e.g. classifyCreditBillFlowSide). It forces persisted cycle
   // summaries to be recomputed with the new logic instead of reusing stale
-  // cached values. Last bumped: 2026-12-22 08:00Z (consolidated bill group opened
-  // from a plain single-currency card now also pulls in the multi-currency family
-  // children of its group, so foreign repayments reach 6718/7900 too; previous
-  // bump 2026-12-22 06:00Z, 2026-12-21, 2026-11-16 for
+  // cached values. Last bumped: 2026-12-23 11:30Z (locked cycles without a
+  // matching BillOverride must no longer inject/freeze their stored effectiveBill;
+  // previously 2026-12-22 08:00Z for consolidated bill group family children,
+  // 2026-12-22 06:00Z, 2026-12-21, 2026-11-16 for
   // `signedCreditBillAmountFromCardSide`).
-  const creditBillSummaryLogicUpdatedAt = new Date(Date.UTC(2026, 11, 22, 8, 0, 0));
+  const creditBillSummaryLogicUpdatedAt = new Date(Date.UTC(2026, 11, 23, 11, 30, 0));
   const latestBillingDayRuleUpdatedAt = billingDayRules.reduce<Date | null>(
     (latest, rule) => (!latest || rule.updatedAt > latest ? rule.updatedAt : latest),
     null,
@@ -502,23 +502,37 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
     if (overrideAmount === undefined) return false;
     return Math.abs(toNumber(cycle.effectiveBill) - overrideAmount) > 0.005;
   });
-  // 锁定期（手工改账期 manual_cycle / 对账单导入 statement_import）的应还金额是外部
-  // 事实：重算时把它当作 override 注入累计链，并且不覆盖这几期的金额。否则记一笔账
-  // 就把银行给的/用户手改的金额冲掉，锁定形同虚设。
-  const lockedCycleBillByMonth = new Map<string, number>();
+  // 锁定期（manual_cycle / statement_import）只锁「起止日」这一外部事实；应还金额的
+  // 外部事实只有 BillOverride（对账单导入带金额、用户手改都会写 BillOverride，已进
+  // ledgerBillOverrides）。锁定期没有对应 BillOverride 时，金额仍是按流水算出来的，
+  // 不能把库里存的旧 effectiveBill 当 override 注入或冻结：否则删掉 override、或导入
+  // 时没解析出金额，那一期会永远卡在旧值/0，后面没有流水的月份也不会延续上期金额。
+  const periodLockedCycleMonths = new Set<string>();
+  const staleOverrideLockMonths = new Set<string>();
   for (const cycle of persistedCyclesInitial) {
     if (
       hasCreditCardCycleLockSource(cycle.lockSource, CREDIT_CARD_MANUAL_CYCLE_LOCK_SOURCE) ||
       hasCreditCardCycleLockSource(cycle.lockSource, CREDIT_CARD_STATEMENT_IMPORT_CYCLE_LOCK_SOURCE)
     ) {
-      lockedCycleBillByMonth.set(cycle.statementMonth, toNumber(cycle.effectiveBill));
+      periodLockedCycleMonths.add(cycle.statementMonth);
+    }
+    // lockSource 里的 override 是上一次写回时「这一期有 BillOverride」留下的痕迹；
+    // 对应 override 已删掉时，缓存里的 effectiveBill 是旧 override 的残值，必须重算。
+    if (
+      hasCreditCardCycleLockSource(cycle.lockSource, "override") &&
+      !billOverrideAmountByMonthInitial.has(cycle.statementMonth)
+    ) {
+      staleOverrideLockMonths.add(cycle.statementMonth);
     }
   }
   // 「全锁」只说明已有账期不必重算；一旦跨进新账期（当前期没有周期行），仍然必须
-  // 重算把这一期补出来，否则新账单永远不会出现。
+  // 重算把这一期补出来，否则新账单永远不会出现。残留 override 锁 / 导入金额不一致
+  // 也必须重算修正。
   const allCyclesLocked =
     persistedCyclesInitial.length > 0 &&
-    lockedCycleBillByMonth.size === persistedCyclesInitial.length &&
+    periodLockedCycleMonths.size === persistedCyclesInitial.length &&
+    staleOverrideLockMonths.size === 0 &&
+    !importedStatementCycleNeedsRecalc &&
     (!currentStatementMonth || persistedCycleByMonth.has(currentStatementMonth));
   const creditCycleCacheStale = !!(
     isBillAccount &&
@@ -553,6 +567,7 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
       (!!latestBillingDayRuleUpdatedAt && latestBillingDayRuleUpdatedAt > latestCycleUpdatedAt) ||
       repairedCycleMonths.size > 0 ||
       importedStatementCycleNeedsRecalc ||
+      staleOverrideLockMonths.size > 0 ||
       (!!latestBillTxUpdatedAt?.updatedAt && latestBillTxUpdatedAt.updatedAt > latestCycleUpdatedAt) ||
       (!!latestOverrideUpdatedAt && latestOverrideUpdatedAt > latestCycleUpdatedAt)
     )
@@ -1131,15 +1146,12 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
     : computeCreditBillCascade({
         monthsForCascade: billMonthsForCumulative,
         summaryByMonth: billSummaryByMonth,
-        // 锁定期的金额排在前面、用户手改的 BillOverride 排在后面：Map 构造时后者覆盖
-        // 前者，保住「用户最后一次手改优先」的既有口径。
-        overrides: [
-          ...Array.from(lockedCycleBillByMonth, ([statementMonth, amount]) => ({ statementMonth, amount })),
-          ...ledgerBillOverrides.map((override) => ({
-            statementMonth: override.statementMonth,
-            amount: Number(override.amount),
-          })),
-        ],
+        // 金额的外部事实只有 BillOverride（已排在 overrides 里）；锁定期自身的旧
+        // effectiveBill 不再当 override 注入，否则会盖掉累计链延续。
+        overrides: ledgerBillOverrides.map((override) => ({
+          statementMonth: override.statementMonth,
+          amount: Number(override.amount),
+        })),
       });
   const {
     overrideByMonth,
@@ -1209,17 +1221,15 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
         const isCurrentCycle = hasFixedCyclePeriodLock && persistedCycle
           ? todayUtcStart >= periodStart && todayUtcStart < addDaysUtc(periodEnd, 1)
           : row.isCurrentCycle;
-        // 锁定期只用新数据刷新「还款/累计/账期状态」，金额保持外部事实（对账单导入或
-        // 手工改账期那一刻的值）。用户又在这期手改过金额（BillOverride）时例外：
-        // 那个值必须落库，否则下次打开又会判定为「override 与缓存不一致」而反复重算。
-        const amounts = hasFixedCyclePeriodLock && !billOverrideAmountByMonthInitial.has(row.statementMonth)
-          ? {}
-          : {
-              expenseAbs: String(row.expenseAbs),
-              income: String(row.income),
-              rawBill: String(row.rawBill),
-              effectiveBill: String(row.effectiveBill),
-            };
+        // 金额始终按本次重算结果写回（override 已在累计链里生效）。锁定期没有对应
+        // BillOverride 时金额不是外部事实，不能冻结旧值，否则删掉 override 后残值
+        // 永远修不回来。
+        const amounts = {
+          expenseAbs: String(row.expenseAbs),
+          income: String(row.income),
+          rawBill: String(row.rawBill),
+          effectiveBill: String(row.effectiveBill),
+        };
 
         if (!persistedCycle) {
           creates.push({

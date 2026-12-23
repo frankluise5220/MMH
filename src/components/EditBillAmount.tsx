@@ -107,15 +107,14 @@ export default function EditBillAmount({
   /**
    * 解析输入框里的数字，返回「绝对值 + 用户显式写的符号」。
    *
-   * 符号不能在这里替用户猜：账单金额显示为负数（流出），但溢缴/多还的账单显示为正数。
-   * 早先「没写符号一律当流出（-abs）」的规则会把正数显示的那几期在失焦时翻成欠款，
-   * 用户什么都没改却生成了 override（账单被锁）。现在只有显式写 + / - 才改符号，
-   * 否则沿用这一格原来的符号。
+   * 账单金额格显示的是带符号金额（欠款为负、溢缴为正）。用户输入的数字按字面
+   * 正负生效：写 "-627.60" 是负、写 "627.60" 或 "+627.60" 是正。不能「没写符号
+   * 就沿用原符号」——那样把 "-627.60" 改成 "627.60" 会被当成原样未改，永远锁不成
+   * 正数。只点一下/失焦但没改数字的情况由 commit 里的「与原值相同就不保存」兜住。
    */
   const parseDisplayInput = useCallback((raw: string) => {
     const trimmed = raw.trim().replace(/[,，\s¥￥]/g, "");
     if (!trimmed) return null;
-    const explicitPositive = trimmed.startsWith("+");
     const explicitNegative = trimmed.startsWith("-");
     const numericPart = trimmed.replace(/^[+-]/, "");
     if (!numericPart) return null;
@@ -123,8 +122,8 @@ export default function EditBillAmount({
     if (!Number.isFinite(parsed)) return null;
     return {
       abs: Math.abs(parsed),
-      // 0 = 没写符号
-      sign: explicitPositive ? 1 : explicitNegative ? -1 : 0,
+      // 0 = 没写符号（按正数）
+      sign: explicitNegative ? -1 : 1,
     };
   }, []);
 
@@ -184,9 +183,7 @@ export default function EditBillAmount({
       return;
     }
     const startDisplay = editStartDisplayRef.current;
-    // 没写符号时沿用进编辑时这一格的正负：正常账单是负（流出），溢缴/多还是正。
-    const sign = parsed.sign !== 0 ? parsed.sign : startDisplay > 0 ? 1 : -1;
-    const nextDisplay = roundDisplayNumber(sign * parsed.abs, 2);
+    const nextDisplay = roundDisplayNumber(parsed.sign * parsed.abs, 2);
     // 数字没变（含只点了一下、或只是把显示值原样敲回来）就什么都不做：
     // 不写 override、不锁账单、也不把后台刷新改过的值当成用户输入。
     if (Math.abs(nextDisplay - displayAmount) < 0.005 || Math.abs(nextDisplay - startDisplay) < 0.005) {
