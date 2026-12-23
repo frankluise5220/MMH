@@ -327,6 +327,8 @@ export async function resolveTransferArrivalAccount(params: {
   fromAllowForeignCurrency?: boolean | null;
   /** 转出账户是不是聚合父账户（多币种信用卡父卡）：父卡不能落账，按转出币种解析到币种子户。 */
   fromIsAggregate?: boolean | null;
+  /** 转出账户的上级 id：币种子户本身是单币种记账单元，不能改交易币种。 */
+  fromParentId?: string | null;
   /**
    * 交易货币（转出侧）显式选择：转出账户开启多币种时允许覆盖 fromCurrency，
    * 服务端按它解析/懒升级转出币种子户（2026-12-23 用户裁定恢复交易币种下拉）。
@@ -339,8 +341,11 @@ export async function resolveTransferArrivalAccount(params: {
 }): Promise<TransferArrivalResolution> {
   const rawFromCurrency = normalizeCurrency(params.fromCurrency);
   const fromCurrencyOverride = String(params.fromCurrencyOverride ?? "").trim().toUpperCase() || null;
+  // 币种子户（有上级）本身是单币种记账单元，不参与多币种判定（对齐 isMultiCurrencyAccount：
+  // 只有聚合父账户或根账户算多币种，2026-12-23 用户报障「墨斗鱼的现金 CNY」仍可编辑）。
   const fromIsMultiCurrency = supportsMultiCurrencyHierarchy(params.fromAccountKind)
-    && params.fromAllowForeignCurrency !== false;
+    && params.fromAllowForeignCurrency !== false
+    && (params.fromIsAggregate === true || !params.fromParentId);
   // 交易货币覆盖只在转出账户支持多币种且未关闭时生效；否则跟随账户币种（服务端兜底）。
   const fromCurrency = fromCurrencyOverride && fromIsMultiCurrency
     ? normalizeCurrency(fromCurrencyOverride)

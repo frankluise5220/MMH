@@ -1631,9 +1631,12 @@ export function TransactionFormModal({
     transferCurrencyEditable ? (transferArrivalCurrency || transferToAccountCurrency) : transferToAccountCurrency,
   );
   // 交易货币可编辑 = 转出账户支持多币种且未关闭（单币种与聚合父卡只读，跟随账户币种）。
+  // 币种子户（有上级）本身就是单币种记账单元，不参与此判定（对齐 isMultiCurrencyAccount：
+  // 只有聚合父账户或根账户算多币种，2026-12-23 用户报障「墨斗鱼的现金 CNY」仍可编辑）。
   const transferFromIsMultiCurrency = Boolean(transferFromMeta)
     && supportsMultiCurrencyHierarchy(transferFromMeta?.kind)
-    && transferFromMeta?.allowForeignCurrency !== false;
+    && transferFromMeta?.allowForeignCurrency !== false
+    && (transferFromMeta?.isAggregate === true || !transferFromMeta?.accountParentId);
   const transferTxCurrencyEditable = showTransferTxCurrency && transferFromIsMultiCurrency;
   const transferArrivalSameCurrency = effectiveTransferArrivalCurrency === transferFromCurrency;
   // 多币种非信用卡资金账户之间转账（2026-12-22 用户裁定）：只有一个交易币种、一个交易金额，
