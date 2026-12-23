@@ -4823,42 +4823,15 @@ export function TransactionFormModal({
                     </div>
                   </div>
 
-                  {/* Row 4: 交易币种（选定转入账户后显示，位于券包左侧）+ 券包（窄列、弱化）+ 实付金额 + 入账金额（仅转入信用卡时）。
-                      2026-12-22 用户裁定：多币种现金（借记卡、电子钱包）之间转账只有一个交易币种、一个交易金额，不要入账金额；
-                      转账任一侧是单币种账户时交易币种不可改（入账账户为信用卡除外），也不显示入账金额。
+                  {/* Row 4: 券包（窄列、弱化）+ 实付金额 + 入账币种 + 入账金额（仅转入信用卡时，2026-12-23 用户裁定恢复旧版布局与文案）。
+                      多币种现金（借记卡、电子钱包）之间转账仍只有一个入账币种、一个交易金额，不要入账金额；
+                      任一侧是单币种账户时入账币种不可改（入账账户为信用卡除外），也不显示入账金额。
                       合计金额（实付 + 券包）是汇总值，单独一行（2026-12-05 用户定） */}
                   <div className={showTransferArrivalAmount
-                    ? "grid grid-cols-2 items-end gap-3 sm:grid-cols-[5.33rem_6.5rem_minmax(0,1fr)_minmax(0,1fr)]"
+                    ? "grid grid-cols-2 items-end gap-3 sm:grid-cols-[6.5rem_minmax(0,1fr)_5.33rem_minmax(0,1fr)]"
                     : showTransferCurrency
-                      ? "grid grid-cols-2 items-end gap-3 sm:grid-cols-[5.33rem_6.5rem_minmax(0,1fr)]"
+                      ? "grid grid-cols-2 items-end gap-3 sm:grid-cols-[6.5rem_minmax(0,1fr)_5.33rem]"
                       : "grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-end gap-3 sm:grid-cols-[6.5rem_minmax(0,1fr)]"}>
-                    {showTransferCurrency ? (
-                      <div className="min-w-0 space-y-1">
-                        <div className="form-label">{t("txForm.txnCurrency")}</div>
-                        {transferCurrencyEditable ? (
-                          <CurrencySmartSelect
-                            value={effectiveTransferArrivalCurrency}
-                            onChange={(code) => {
-                              setTransferArrivalCurrency(code);
-                              setTransferArrivalAmount("");
-                            }}
-                            onSubmitted={(code) => {
-                              setTransferArrivalCurrency(code);
-                              setTransferArrivalAmount("");
-                            }}
-                            labelSystem={(code) => t(`entityForm.currency.${code.toLowerCase()}`, { defaultValue: code })}
-                            placeholder={t("txForm.txnCurrency")}
-                            labelMode="code"
-                            minDropdownWidth={168}
-                            density="regular"
-                          />
-                        ) : (
-                          <div className="flex h-9 items-center rounded-[10px] border border-slate-200 bg-slate-50 px-3 text-sm font-medium text-slate-600">
-                            {effectiveTransferArrivalCurrency}
-                          </div>
-                        )}
-                      </div>
-                    ) : null}
                     <div className="space-y-1">
                       <div className="form-label">{t("txForm.voucherAmount")}</div>
                       <CalcInput
@@ -4874,6 +4847,33 @@ export function TransactionFormModal({
                       <div className="form-label">{t("txForm.paidAmount")}</div>
                       <CalcInput ref={amountInputRef} value={amount} onChange={setAmount} placeholder={t("txForm.amountExample")} label={t("txForm.paidAmount")} precision={2} />
                     </div>
+                    {showTransferCurrency ? (
+                      <div className="min-w-0 space-y-1">
+                        <div className="form-label">{t("txForm.arrivalCurrency")}</div>
+                        {transferCurrencyEditable ? (
+                          <CurrencySmartSelect
+                            value={effectiveTransferArrivalCurrency}
+                            onChange={(code) => {
+                              setTransferArrivalCurrency(code);
+                              setTransferArrivalAmount("");
+                            }}
+                            onSubmitted={(code) => {
+                              setTransferArrivalCurrency(code);
+                              setTransferArrivalAmount("");
+                            }}
+                            labelSystem={(code) => t(`entityForm.currency.${code.toLowerCase()}`, { defaultValue: code })}
+                            placeholder={t("txForm.arrivalCurrency")}
+                            labelMode="code"
+                            minDropdownWidth={168}
+                            density="regular"
+                          />
+                        ) : (
+                          <div className="flex h-9 items-center rounded-[10px] border border-slate-200 bg-slate-50 px-3 text-sm font-medium text-slate-600">
+                            {effectiveTransferArrivalCurrency}
+                          </div>
+                        )}
+                      </div>
+                    ) : null}
                     {showTransferArrivalAmount ? (
                       <div className="min-w-0 space-y-1">
                         <div className="form-label">{t("txForm.arrivalAmount")}</div>
