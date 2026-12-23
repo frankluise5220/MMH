@@ -4265,7 +4265,11 @@ export async function PUT(req: Request) {
       parseDateTimeInputToUtc(dateStr) ?? new Date(),
       previousBalanceEntry?.date ?? null,
     );
-    const parsedPostedAt = toDateOrNull(body.postedAt);
+    // body 没带 postedAt 字段（理财/存款/基金等编辑窗不收这个字段）时不能兜底成
+    // 交易日期，否则原导入的入账日期会在每次编辑时被悄悄抹掉；只有请求里明确写空
+    // （""）才视为「清空入账日期」并回落到交易日期。
+    const bodyPostedAtProvided = body.postedAt !== undefined && body.postedAt !== null;
+    const parsedPostedAt = bodyPostedAtProvided ? toDateOrNull(body.postedAt) : previousBalanceEntry?.postedAt ?? null;
     const postedAt = resolvePostedAtUtc(
       date,
       parsedPostedAt
