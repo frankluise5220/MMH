@@ -225,6 +225,16 @@ backup-deleted-*.json
 # household backup data (never commit user financial data)
 *.mh8
 /mh8/
+# personal bill exports / analysis reports (root-level, never commit)
+/*.xlsx
+/*.xls
+/*.csv
+/账单*.md
+/账单*.xlsx
+/所有卡*.xlsx
+# local mail-harvest scratch and incident write-ups (contain personal data)
+/tmp-gmail/
+/pojia/
 
 # runtime user data (attachments, uploads)
 /data/
