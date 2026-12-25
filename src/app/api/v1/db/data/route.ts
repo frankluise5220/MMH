@@ -255,6 +255,19 @@ async function requireScope(req: Request) {
         { status: 403, headers: corsHeaders() },
       );
     }
+    // Read-scope Access Keys are query-only, even though the DB API itself is
+    // an admin capability (the synthetic admin user must not widen the key).
+    if (
+      scope.authMethod === "accessKey" &&
+      scope.accessKey?.scope !== "write" &&
+      req.method !== "GET" &&
+      req.method !== "HEAD"
+    ) {
+      return NextResponse.json(
+        { ok: false, code: "API_KEY_READ_ONLY", error: "只读 Access Key 不能修改数据" },
+        { status: 403, headers: corsHeaders() },
+      );
+    }
     return scope;
   } catch (e) {
     return NextResponse.json(

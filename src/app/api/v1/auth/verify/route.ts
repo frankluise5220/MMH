@@ -14,6 +14,12 @@ import {
 import { getUserSessionDays, issueSessionCookies } from "@/lib/server/session-issue";
 import type { SessionAuthMethod } from "@/lib/server/session-cookies";
 import { deleteSystemSetting } from "@/lib/server/system-setting";
+import {
+  checkLoginThrottle,
+  clearLoginFailures,
+  getLoginClientIp,
+  recordLoginFailure,
+} from "@/lib/server/login-throttle";
 
 const LEGACY_PASSWORD_KEY = LEGACY_ACCESS_PASSWORD_KEY;
 // SQLite may need to load the bundled native driver on the first desktop login.
@@ -371,7 +377,76 @@ async function handleMmhLogin(req: NextRequest, email: string, password: string,
  *   { ok:false, code:"AMBIGUOUS_USER", error, households }.
  */
 export async function POST(req: NextRequest) {
-  const body = await req.json() as { password?: string; userId?: string; username?: string; householdId?: string; verifySystem?: boolean; authMode?: string };
+  let body: VerifyBody;
+  try {
+    body = (await req.json()) as VerifyBody;
+  } catch {
+    return NextResponse.json({ ok: false, code: "INVALID_REQUEST", error: "请求格式错误" }, { status: 400 });
+  }
+
+  const throttleKeys = buildThrottleKeys(req, body);
+  const throttle = checkLoginThrottle(throttleKeys);
+  if (throttle.blocked) {
+    return NextResponse.json(
+      {
+        ok: false,
+        code: "RATE_LIMITED",
+        error: `尝试次数过多，请 ${throttle.retryAfterSeconds} 秒后再试`,
+      },
+      { status: 429, headers: { "retry-after": String(throttle.retryAfterSeconds) } },
+    );
+  }
+
+  const response = await handleVerify(req, body);
+  let payload: { ok?: boolean; code?: string } | null = null;
+  try {
+    payload = (await response.clone().json()) as { ok?: boolean; code?: string };
+  } catch {
+    payload = null;
+  }
+  if (payload?.ok) {
+    clearLoginFailures(throttleKeys);
+  } else if (payload?.code && LOGIN_FAILURE_CODES.has(payload.code)) {
+    recordLoginFailure(throttleKeys);
+  }
+  return response;
+}
+
+type VerifyBody = {
+  password?: string;
+  userId?: string;
+  username?: string;
+  householdId?: string;
+  verifySystem?: boolean;
+  authMode?: string;
+};
+
+/** Codes that mean "this attempt failed" — they feed the brute-force throttle. */
+const LOGIN_FAILURE_CODES = new Set([
+  "INVALID_PASSWORD",
+  "INVALID_CREDENTIALS",
+  "USER_NOT_FOUND",
+  "PASSWORD_NOT_SET",
+  "LOCAL_PASSWORD_REQUIRED",
+  "MMH_USER_NOT_BOUND",
+  "MMH_BINDING_STALE",
+  "AUTH_VERIFICATION_FAILED",
+]);
+
+function buildThrottleKeys(req: NextRequest, body: VerifyBody): string[] {
+  const keys = [`ip:${getLoginClientIp(req)}`];
+  const authMode = (body.authMode ?? "local").trim().toLowerCase();
+  const username = (body.username ?? "").trim().toLowerCase();
+  const userId = (body.userId ?? "").trim();
+  if (username) {
+    keys.push(`account:${authMode}:${username}`);
+  } else if (userId) {
+    keys.push(`account:${authMode}:id:${userId}`);
+  }
+  return keys;
+}
+
+async function handleVerify(req: NextRequest, body: VerifyBody) {
   const password = (body.password ?? "").trim();
   const userId = (body.userId ?? "").trim();
   const username = (body.username ?? "").trim();

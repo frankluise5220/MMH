@@ -166,8 +166,8 @@ function getProvidedApiKey(req: NextRequest): string | null {
   return req.headers.get("x-api-key")?.trim() || null;
 }
 
-async function isValidApiKey(key: string): Promise<boolean> {
-  return Boolean(await withTimeout(verifyAccessKey(key), LOOKUP_TIMEOUT_MS));
+async function getVerifiedApiKey(key: string) {
+  return withTimeout(verifyAccessKey(key), LOOKUP_TIMEOUT_MS);
 }
 
 async function getSessionWriteRole(
@@ -330,8 +330,9 @@ export async function proxy(req: NextRequest) {
 
   if (pathname.startsWith("/api/")) {
     const apiKey = getProvidedApiKey(req);
-    if (apiKey && (await isValidApiKey(apiKey))) {
-      const policy = getApiKeyPolicyDecision(pathname, req.method);
+    const verifiedKey = apiKey ? await getVerifiedApiKey(apiKey) : null;
+    if (verifiedKey) {
+      const policy = getApiKeyPolicyDecision(pathname, req.method, verifiedKey.scope);
       if (!policy.ok) {
         return NextResponse.json(
           { ok: false, code: policy.code ?? "API_KEY_SCOPE_DENIED", error: policy.error ?? "API key access is not allowed for this endpoint." },
