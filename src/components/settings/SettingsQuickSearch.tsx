@@ -9,6 +9,7 @@ import { useSettingsSearch } from "@/components/settings/SettingsSearchContext";
 import { matchesSettingsFullPinyin, useSettingsPinyinMap } from "@/components/settings/useSettingsPinyin";
 import { useI18n } from "@/lib/i18n";
 import { matchesSettingsSearch, type SettingsCatalogItem } from "@/lib/settings/catalog";
+import { DISPLAY_SETTING_SEARCH_ENTRIES } from "@/lib/settings/display-entries";
 
 type SettingsQuickSearchProps = {
   items: SettingsCatalogItem[];
@@ -25,20 +26,36 @@ export function SettingsQuickSearch({ items }: SettingsQuickSearchProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
 
+  // In-page rows of /settings/display, indexed by the same matcher as page
+  // entries so words like「合并」find the row directly (anchor jump).
+  const displayEntries = useMemo<SettingsCatalogItem[]>(
+    () =>
+      DISPLAY_SETTING_SEARCH_ENTRIES.map((entry) => ({
+        id: `display-row:${entry.id}`,
+        label: t(entry.titleKey),
+        description: t(entry.descKey),
+        icon: "settings",
+        surfaces: ["web"] as const,
+        webHref: `/settings/display#${entry.id}`,
+      })),
+    [t],
+  );
+
   const pinyinTexts = useMemo(
-    () => items.map((item) => item.label),
-    [items],
+    () => [...items.map((item) => item.label), ...displayEntries.map((item) => item.label)],
+    [items, displayEntries],
   );
   const pinyinMap = useSettingsPinyinMap(pinyinTexts);
 
   const results = useMemo(() => {
     if (!query.trim()) return [];
-    return items.filter(
+    const pool = [...items, ...displayEntries];
+    return pool.filter(
       (item) =>
         matchesSettingsSearch(query, item.label) ||
         matchesSettingsFullPinyin(query, [item.label], pinyinMap),
     );
-  }, [items, query, pinyinMap]);
+  }, [items, displayEntries, query, pinyinMap]);
 
   useEffect(() => {
     function onPointerDown(event: PointerEvent) {

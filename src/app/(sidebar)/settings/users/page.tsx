@@ -1170,7 +1170,6 @@ export default function UsersPage() {
   const [deleteError, setDeleteError] = useState("");
   const [deleting, setDeleting] = useState(false);
   const [unbindTarget, setUnbindTarget] = useState<ManagedUser | null>(null);
-  const [unbindPassword, setUnbindPassword] = useState("");
   const [unbindError, setUnbindError] = useState("");
   const [unbinding, setUnbinding] = useState(false);
   const [savingSessionUserId, setSavingSessionUserId] = useState("");
@@ -1315,22 +1314,17 @@ export default function UsersPage() {
    */
   async function handleUnbind() {
     if (!unbindTarget || unbinding) return;
-    if (!unbindPassword.trim()) {
-      setUnbindError(t("settings.users.unbind.passwordRequired"));
-      return;
-    }
     setUnbinding(true);
     setUnbindError("");
     try {
       const res = await fetch("/api/v1/settings/users/unbind-mmh", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userId: unbindTarget.id, password: unbindPassword }),
+        body: JSON.stringify({ userId: unbindTarget.id }),
       });
       const result = await res.json().catch(() => null);
       if (result?.ok) {
         setUnbindTarget(null);
-        setUnbindPassword("");
         await fetchUsers();
       } else {
         setUnbindError(result?.error || t("settings.users.unbind.failed"));
@@ -1509,13 +1503,14 @@ export default function UsersPage() {
                     {mmhEnabled ? (
                       u.registrationPrincipalId ? (
                         canManageUsers ? (
+                          /* 用户裁定（2026-12-25）：已绑定显示「×」胶囊，管理员可点。
+                              飞牛绑定用户弹确认解绑；本地密码用户弹窗内说明不能解绑。 */
                           <button
                             type="button"
                             className="cursor-pointer rounded-full border border-violet-700 bg-violet-50 px-2 py-0.5 text-xs font-medium text-violet-800 transition-colors hover:bg-violet-100"
                             title={mmhStatusHint(u)}
                             onClick={() => {
                               setUnbindTarget(u);
-                              setUnbindPassword("");
                               setUnbindError("");
                             }}
                           >
@@ -1529,6 +1524,16 @@ export default function UsersPage() {
                             {t("settings.users.status.mmhUnbind")}
                           </span>
                         )
+                      ) : canManageUsers ? (
+                        /* 未绑定：虚线胶囊可点，直接打开绑定 MMH 弹窗 */
+                        <button
+                          type="button"
+                          className="cursor-pointer rounded-full border border-dashed border-violet-400 bg-white px-2 py-0.5 text-xs font-medium text-violet-500 transition-colors hover:border-violet-600 hover:bg-violet-50 hover:text-violet-700"
+                          title={mmhStatusHint(u)}
+                          onClick={() => setRegisterTarget(u)}
+                        >
+                          {t("settings.users.status.mmh")}
+                        </button>
                       ) : (
                         <span
                           className="rounded-full border border-dashed border-violet-300 bg-white px-2 py-0.5 text-xs font-medium text-violet-400"
@@ -1656,7 +1661,6 @@ export default function UsersPage() {
                           title={mmhStatusHint(u)}
                           onClick={() => {
                             setUnbindTarget(u);
-                            setUnbindPassword("");
                             setUnbindError("");
                           }}
                         >
@@ -1670,6 +1674,15 @@ export default function UsersPage() {
                           {t("settings.users.status.mmhUnbind")}
                         </span>
                       )
+                    ) : canManageUsers ? (
+                      <button
+                        type="button"
+                        className="cursor-pointer rounded-full border border-dashed border-violet-400 bg-white px-2 py-0.5 text-[11px] font-medium text-violet-500 transition-colors hover:border-violet-600 hover:bg-violet-50 hover:text-violet-700"
+                        title={mmhStatusHint(u)}
+                        onClick={() => setRegisterTarget(u)}
+                      >
+                        {t("settings.users.status.mmh")}
+                      </button>
                     ) : (
                       <span
                         className="rounded-full border border-dashed border-violet-300 bg-white px-2 py-0.5 text-[11px] font-medium text-violet-400"
@@ -1840,7 +1853,6 @@ export default function UsersPage() {
                 type="button"
                 onClick={() => {
                   setUnbindTarget(null);
-                  setUnbindPassword("");
                   setUnbindError("");
                 }}
                 className="secondary-button inline-flex h-8 w-8 shrink-0 items-center justify-center px-0"
@@ -1852,17 +1864,9 @@ export default function UsersPage() {
               </button>
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto space-y-4 p-5">
-              <div className="text-xs text-slate-500">{t("settings.users.unbind.passwordHint")}</div>
               <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700">
                 {t("settings.users.unbind.confirm", { name: unbindTarget.name })}
               </div>
-              <CredentialPasswordField
-                value={unbindPassword}
-                onChange={(value) => { setUnbindPassword(value); setUnbindError(""); }}
-                inputClassName="h-9 w-full rounded-md border border-slate-200 bg-white px-3 text-sm outline-none"
-                labelClassName="text-xs font-medium text-slate-600"
-                autoFocus
-              />
               {unbindError && (
                 <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-600">{unbindError}</div>
               )}
@@ -1871,7 +1875,7 @@ export default function UsersPage() {
                   type="button"
                   className="h-9 rounded-md bg-red-600 px-4 text-sm text-white hover:bg-red-700 disabled:opacity-50"
                   onClick={handleUnbind}
-                  disabled={unbinding || !unbindPassword.trim()}
+                  disabled={unbinding}
                 >
                   {unbinding ? t("settings.users.deleting") : t("settings.users.unbind.confirmButton")}
                 </button>
