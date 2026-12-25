@@ -9,6 +9,7 @@ export type SwipeActionItem = {
   label: string;
   icon: ReactNode;
   tone?: SwipeActionTone;
+  disabled?: boolean;
   onAction: () => void;
 };
 
@@ -131,12 +132,14 @@ export function SwipeActionRow({
             type="button"
             tabIndex={swipeOpen ? 0 : -1}
             aria-hidden={!swipeOpen}
+            disabled={action.disabled}
             onClick={(event) => {
               event.stopPropagation();
+              if (action.disabled) return;
               onSwipeOpenChange(false);
               action.onAction();
             }}
-            className={`flex flex-col items-center justify-center gap-1 text-[11px] font-medium ${TONE_CLASS[action.tone ?? "neutral"]}`}
+            className={`flex flex-col items-center justify-center gap-1 text-[11px] font-medium disabled:cursor-not-allowed disabled:opacity-50 ${TONE_CLASS[action.tone ?? "neutral"]}`}
             style={{ width: ACTION_WIDTH }}
           >
             {action.icon}

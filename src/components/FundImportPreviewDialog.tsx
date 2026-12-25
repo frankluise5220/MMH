@@ -1128,9 +1128,13 @@ export function FundImportPreviewDialog({ open, file, context, tabs = null, sour
     }
   }, [autoCreateInstitutionAccounts, requestContext, t]);
 
-  const applyPreviewReplace = useCallback((field: FundPreviewBatchEditField, value: string) => {
+  const applyPreviewReplace = useCallback((field: FundPreviewBatchEditField, value: string, perRowValues?: Array<{ id: string; value: string }>) => {
     const selectedIndexes = new Set(Array.from(selected).filter((idx) => previewItems[idx]));
     if (selectedIndexes.size === 0) throw new Error(t("batchImport.fundPreview.selectRowsFirst"));
+    // 公式引用逐行算出的值按行 idx 覆盖统一 value（数字字面量，evaluate 会原样返回）。
+    const perRowValueById = perRowValues
+      ? new Map(perRowValues.map((entry) => [entry.id, entry.value] as const))
+      : null;
 
     // 账户字段（基金账户/资金账户）：批量设定后重新走服务端预览（账户变了，阻断项/确认到账日都会变）。
     // 只重发被改的行，避免大数据量时整表重算导致界面卡顿。
@@ -1183,14 +1187,14 @@ export function FundImportPreviewDialog({ open, file, context, tabs = null, sour
           }
           nextItem = { ...item, fundSubtype: raw };
         } else if (field === "feeRate") {
-          const rate = evaluateCalcInputExpression(raw, item.feeRateInput ?? 0);
+          const rate = evaluateCalcInputExpression(perRowValueById?.get(String(index)) ?? raw, item.feeRateInput ?? 0);
           if (rate == null || rate < 0) {
             invalid += 1;
             return item;
           }
           nextItem = { ...item, feeRateInput: rate, fee: null };
         } else if (field === "nav") {
-          const nextNav = evaluateCalcInputExpression(raw, item.nav ?? 0);
+          const nextNav = evaluateCalcInputExpression(perRowValueById?.get(String(index)) ?? raw, item.nav ?? 0);
           if (nextNav == null || !(nextNav > 0)) {
             invalid += 1;
             return item;
@@ -1225,7 +1229,7 @@ export function FundImportPreviewDialog({ open, file, context, tabs = null, sour
       if (!selectedIndexes.has(index)) return item;
       const fundAccount = item.fundAccountId ? accountById.get(item.fundAccountId) : undefined;
       if (field === "fee") {
-        const nextFee = evaluateCalcInputExpression(value, item.fee ?? 0);
+        const nextFee = evaluateCalcInputExpression(perRowValueById?.get(String(index)) ?? value, item.fee ?? 0);
         if (nextFee == null || nextFee < 0) {
           invalid += 1;
           return item;
@@ -1941,6 +1945,10 @@ export function FundImportPreviewDialog({ open, file, context, tabs = null, sour
                 buttonTitle={t("batchImport.fundPreview.batchEditSelected", { count: selectedKeys.size })}
                 messageClassName="max-w-52 truncate text-xs text-blue-600"
                 onApply={applyPreviewReplace}
+                referenceColumns={columns}
+                referenceRows={previewRows.filter((row) => selectedKeys.has(String(row.idx)))}
+                getRowId={(row) => String(row.idx)}
+                onApplyRows={(field, values) => applyPreviewReplace(field, values[0]?.value ?? "0", values)}
               >
                 {t("batchImport.fundPreview.batchEditHint")}
               </BatchReplacePopoverButton>

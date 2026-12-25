@@ -16,6 +16,7 @@ import { computeInvestBalances } from "@/lib/invest-balance";
 import { computeInsuranceAccountDisplayBalances } from "@/lib/insurance/balance";
 import { getMaintainedAccountBalances } from "@/lib/server/account-balance";
 import { computeLiabilityDisplaySummary } from "@/lib/server/liability-display-summary";
+import { loadAssetMonthEndLevels } from "@/lib/server/asset-flow-trend";
 import { getConversionRate, getHouseholdBaseCurrency, type ConversionRate } from "@/lib/server/fx-rates";
 import { loadForeignBillConvertedByAccountMonth } from "@/lib/server/credit-card-display-balance";
 import {
@@ -47,6 +48,23 @@ type MonthlyCashFlowRow = {
   month: string;
   income: number;
   expense: number;
+};
+
+/** 资产统计表一行：月末净资产快照（成本/市值两口径），金额折算到本位币。 */
+export type OverviewAssetLevelRow = {
+  month: string;
+  netAssetCost: number;
+  netAssetMarketValue: number;
+  insurance: number;
+  propertyCost: number;
+  propertyMarket: number;
+  settlement: number;
+};
+
+/** 投资盈亏表一行：当月投资总盈亏（投资收益报表月桶口径），金额折算到本位币。 */
+export type OverviewInvestPnLRow = {
+  month: string;
+  totalProfit: number;
 };
 
 type AccountListRow = {
@@ -192,6 +210,10 @@ type OverviewSummary = {
    * 最后一个桶就是本月，别再另写一套统计（否则柱形图和「本月收入」卡片会对不上）。
    */
   monthlyCashFlow: MonthlyCashFlowRow[];
+  /** 资产统计表：与 `monthlyCashFlow` 同一套滚动 12 个月的月末净资产快照。 */
+  assetLevels: OverviewAssetLevelRow[];
+  /** 投资盈亏表：与 `monthlyCashFlow` 同一套滚动 12 个月的逐月投资盈亏。 */
+  investPnLRows: OverviewInvestPnLRow[];
   accountTypeTotals: AccountTypeTotals;
   creditUsedTotal: number;
   creditLimitTotal: number;
@@ -359,6 +381,30 @@ export async function computeOverviewSummary(
     ctx.householdId,
     accounts.map((account) => account.currency),
   );
+
+  // 资产统计表（近 12 个月月末净资产快照）：月份窗口与上面的 cashFlowMonths
+  // 同一套滚动 12 个月，资产口径复用 /statistics 的 loadAssetMonthEndLevels。
+  const assetFlowMonths = Array.from({ length: 12 }, (_, offset) => {
+    const cursor = new Date(Date.UTC(todayYear, todayMonth - 1 - (11 - offset), 1));
+    return `${cursor.getUTCFullYear()}-${String(cursor.getUTCMonth() + 1).padStart(2, "0")}`;
+  });
+  const assetLevelsMap = await loadAssetMonthEndLevels(ctx, { months: assetFlowMonths });
+  const assetLevels: OverviewAssetLevelRow[] = assetFlowMonths.flatMap((month) => {
+    const levels = assetLevelsMap.get(month);
+    return levels ? [{ month, ...levels }] : [];
+  });
+
+  // 投资盈亏表（近 12 个月逐月）：复用投资收益报表引擎（月视图的 12 个桶），
+  // 只取滚动窗口覆盖的那几个月。桶序恒为当年 1-12 月，本位币口径与报表页一致。
+  const yearReport = await loadInvestmentProfitReport(
+    ctx,
+    { period: "month", year: todayYear, month: 1, fundValuationMode: "daily_nav_delta" },
+    language,
+  );
+  const investPnLRows: OverviewInvestPnLRow[] = assetFlowMonths.flatMap((month) => {
+    const row = yearReport.rows.find((item) => item.key === month);
+    return row ? [{ month, totalProfit: row.totalProfit }] : [];
+  });
 
   const currencyOf = (account: { currency?: string | null }) => normalizeCurrency(account.currency);
 
@@ -947,14 +993,8 @@ export async function computeOverviewSummary(
   const investmentTotalReturn = investmentFloatingPnL + investmentRealizedPnL;
 
   // Reuse the investment report engine to aggregate the current calendar year,
-  // matching the daily-pnl year mode.
-  const thisYear = todayYear;
-  const yearReport = await loadInvestmentProfitReport(ctx, {
-    period: "month",
-    year: thisYear,
-    month: 1,
-    fundValuationMode: "daily_nav_delta",
-  }, language);
+  // matching the daily-pnl year mode. 投资盈亏表已在上方加载过同一份月视图报表
+  // （缓存键相同），这里直接取总和，不再重复计算。
   const investmentThisYearProfit = yearReport.totals.totalProfit;
 
   const fixedAssetAccountList: FixedAssetRow[] = fixedAssetAccounts
@@ -1060,6 +1100,8 @@ export async function computeOverviewSummary(
     creditAccountList,
     liabilityAccountList,
     monthlyCashFlow,
+    assetLevels,
+    investPnLRows,
     accountTypeTotals,
     creditUsedTotal,
     creditLimitTotal,

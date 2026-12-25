@@ -22,6 +22,7 @@ import {
   usePruneBasicDetailSelection,
 } from "@/components/BasicDetailSelection";
 import { dispatchFinanceDataChanged } from "@/lib/client/refresh";
+import type { BatchReplaceField } from "@/lib/client/batchReplaceEntries";
 import { replaceCurrentRouteUrl } from "@/lib/client/route-url-sync";
 import { useEntryReconcileState } from "@/lib/client/use-entry-reconcile-state";
 import { useDetailPagination, type DetailPagination } from "@/lib/client/use-detail-pagination";
@@ -40,6 +41,22 @@ import { buildLiabilityActivityEditEvent } from "@/lib/liability-entry-edit";
 import { formatAccountTableLabel, formatAccountTableTitle, type AccountTableDisplaySource } from "@/lib/account-display";
 import { systemCategoryLabel } from "@/lib/system-category-labels";
 import { readAccountDisplaySettings } from "@/lib/client/account-display-settings";
+
+// 固定资产明细显示的是「金额」一列（正负即成本增减），批量修改沿用「金额」，
+// 不按普通明细的「流入 / 流出」口径。
+const PROPERTY_BATCH_REPLACE_FIELDS: BatchReplaceField[] = [
+  "date",
+  "postedAt",
+  "type",
+  "amount",
+  "viewAccount",
+  "toAccount",
+  "categoryId",
+  "institution",
+  "tagId",
+  "appendTagId",
+  "remark",
+];
 
 /**
  * `/api/v1/properties?assetId=...` 返回的整行资产（编辑窗用）。
@@ -366,8 +383,12 @@ function FixedAssetTransactionTable({
                   categoryOptions={categoryOptions}
                   tagOptions={tagOptions}
                   categoryTypes={categoryTypes}
+                  fields={PROPERTY_BATCH_REPLACE_FIELDS}
                   targetLabel={t("propertyShell.transactionDetails")}
                   contextAccountId={accountId}
+                  referenceColumns={transactionColumns}
+                  referenceRows={selectedEntries}
+                  getRowId={(entry) => entry.id}
                 />
                 <BasicDetailBatchDeleteButton />
               </div>
@@ -431,8 +452,12 @@ function FixedAssetTransactionTable({
             categoryOptions={categoryOptions}
             tagOptions={tagOptions}
             categoryTypes={categoryTypes}
+            fields={PROPERTY_BATCH_REPLACE_FIELDS}
             targetLabel={t("propertyShell.transactionDetails")}
             contextAccountId={accountId}
+            referenceColumns={transactionColumns}
+            referenceRows={selectedEntries}
+            getRowId={(entry) => entry.id}
           />
           <BasicDetailBatchDeleteButton />
         </>

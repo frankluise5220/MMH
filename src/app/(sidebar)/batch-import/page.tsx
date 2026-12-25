@@ -2344,10 +2344,14 @@ export default function BatchImportPage() {
     });
   }, [formatText, importProgress, importProgressPercent, importProgressPhaseLabel]);
 
-  const applyReplaceToTargets = useCallback((replaceField: ReplaceField, replaceValue: string) => {
+  const applyReplaceToTargets = useCallback((replaceField: ReplaceField, replaceValue: string, perRowValues?: Array<{ id: string; value: string }>) => {
     const targetIndexes = [...batchTargetIndexes];
     if (targetIndexes.length === 0) throw new Error(t("batchImport.batchReplaceNoTarget"));
     const value = replaceValue.trim();
+    // 公式引用逐行算出的值按行 idx 覆盖统一 value（数字字面量，applyNumberExpression 会原样返回）。
+    const perRowValueById = perRowValues
+      ? new Map(perRowValues.map((entry) => [entry.id, entry.value] as const))
+      : null;
     const accountValue = replaceField === "account" || replaceField === "counterAccount"
       ? accountSelectTextById(value)
       : value;
@@ -2397,7 +2401,7 @@ export default function BatchImportPage() {
         patch.outflow = flow.outflow;
       } else if (replaceField === "outflow" || replaceField === "inflow") {
         const currentNumber = replaceField === "outflow" ? item.outflow ?? 0 : item.inflow ?? 0;
-        const nextNumber = applyNumberExpression(currentNumber, value);
+        const nextNumber = applyNumberExpression(currentNumber, perRowValueById?.get(String(idx)) ?? value);
         if (!Number.isFinite(nextNumber)) {
           invalid++;
           continue;
@@ -3700,6 +3704,10 @@ export default function BatchImportPage() {
                             buttonTitle={formatText("batchImport.batchEditTitle", { count: batchTargetIndexes.length })}
                             messageClassName="sr-only"
                             onApply={applyReplaceToTargets}
+                            referenceColumns={normalPreviewColumns}
+                            referenceRows={batchTargetIndexes.map((idx) => ({ idx }))}
+                            getRowId={(row) => String(row.idx)}
+                            onApplyRows={(field, values) => applyReplaceToTargets(field, values[0]?.value ?? "0", values)}
                           />
                         )}
                         toolbarTitle={t("batchImport.previewTitle")}

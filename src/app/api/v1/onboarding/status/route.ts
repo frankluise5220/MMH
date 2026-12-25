@@ -11,8 +11,10 @@
  *     householdName: string;
  *     defaultOwnerName: string | null;
  *     familyMemberCount: number;
+ *     counterpartyCount: number;
  *     accountCount: number;
  *     cashLikeAccountCount: number;
+ *     customAccountCount: number;
  *     defaultMoneyAccountId: string | null;
  *     defaultMoneyAccountLabel: string | null;
  *     cashAccountCount: number;
@@ -40,6 +42,8 @@ import { getHouseholdBaseCurrency } from "@/lib/server/fx-rates";
 import { BALANCE_INITIALIZATION_SOURCE } from "@/lib/balance-reconcile";
 
 const CASH_LIKE_KINDS = ["cash", "bank_debit", "ewallet"] as const;
+// 建账时自动落的占位账户名：它们让系统开箱可用，但不代表用户已经建过自己的账户。
+const DEFAULT_ACCOUNT_NAMES = new Set(["现金账户", "借记卡", "信用卡", "投资账户"]);
 const DEFAULT_MONEY_ACCOUNT_KIND_ORDER = new Map<string, number>([
   ["cash", 0],
   ["bank_debit", 1],
@@ -51,7 +55,7 @@ export async function GET() {
     const { householdId, hidFilter } = await getHouseholdScope();
     const accountLabelFields = await getServerAccountLabelFields();
     const baseCurrency = await getHouseholdBaseCurrency(householdId);
-    const [household, defaultOwner, familyMemberCount, accounts] = await Promise.all([
+    const [household, defaultOwner, familyMemberCount, counterpartyCount, accounts] = await Promise.all([
       prisma.household.findUnique({ where: { id: householdId }, select: { name: true } }),
       prisma.accountGroup.findFirst({
         where: { householdId },
@@ -59,6 +63,7 @@ export async function GET() {
         select: { name: true },
       }),
       prisma.institution.count({ where: { ...hidFilter, type: "family_member" } }),
+      prisma.counterparty.count({ where: { householdId } }),
       prisma.account.findMany({
         where: {
           ...hidFilter,
@@ -72,6 +77,7 @@ export async function GET() {
           currency: true,
           numberMasked: true,
           groupId: true,
+          institutionId: true,
           investProductType: true,
           Institution: { select: { name: true, shortName: true } },
           AccountGroup: { select: { id: true, name: true } },
@@ -144,8 +150,14 @@ export async function GET() {
         householdName: household?.name ?? "",
         defaultOwnerName: defaultOwner?.name ?? null,
         familyMemberCount,
+        counterpartyCount,
         accountCount: accounts.length,
         cashLikeAccountCount: cashLikeAccounts.length,
+        customAccountCount: accounts.filter((account) =>
+          Boolean(account.institutionId)
+          || account.kind === "ewallet"
+          || !DEFAULT_ACCOUNT_NAMES.has(account.name.trim()),
+        ).length,
         defaultMoneyAccountId: defaultMoneyAccount?.id ?? null,
         defaultMoneyAccountLabel: defaultMoneyAccountDisplay?.fullLabel || defaultMoneyAccountDisplay?.label || defaultMoneyAccount?.name || null,
         cashAccountCount: accounts.filter((account) => account.kind === "cash").length,

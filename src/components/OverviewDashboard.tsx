@@ -1,9 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import dynamic from "next/dynamic";
 import {
-  BarChart3,
   Building2,
   CreditCard,
   HandCoins,
@@ -12,20 +10,13 @@ import {
 } from "lucide-react";
 
 import type { MonthlyCashFlowItem } from "@/components/MonthlyCashFlowChart";
+import { OverviewCashFlowAssetPanel, type OverviewAssetLevelRow, type OverviewInvestPnLRow } from "@/components/OverviewCashFlowAssetPanel";
 import { formatCurrencyMoney, formatMoney, formatMoneyYuan, formatPercent } from "@/lib/format";
 import { pnlClassFromRedUp } from "@/lib/client/colors";
 import { InsuranceOverviewCard, type InsuranceOverview } from "@/components/InsuranceOverviewCard";
 import { getInvestmentAccountView } from "@/lib/account-kind-utils";
 import { MobileOverviewDashboard } from "@/components/mobile/MobileOverviewDashboard";
 import { useI18n } from "@/lib/i18n";
-
-// 概览是手机打开应用的第一屏，而 recharts 一个库就有 ~350 KB（gzip ~105 KB）。
-// 图表在服务端只会渲出一个空容器（ResponsiveContainer 依赖浏览器测宽），
-// 所以按需加载并关掉 SSR：首屏不再等它；占位高度与图表一致，不会跳动。
-const MonthlyCashFlowChart = dynamic(
-  () => import("@/components/MonthlyCashFlowChart").then((m) => m.MonthlyCashFlowChart),
-  { ssr: false, loading: () => <div style={{ height: 220 }} aria-hidden /> },
-);
 
 type AssetDistItem = {
   kind: string;
@@ -133,6 +124,10 @@ export type OverviewDashboardProps = {
   monthExpense: number;
   /** 近 12 个月（含本月）收支，服务端按业务日截止统计；缺失时不渲染柱形图。 */
   monthlyCashFlow?: MonthlyCashFlowItem[];
+  /** 资产统计表数据：与 monthlyCashFlow 同一套滚动 12 个月的月末净资产快照。 */
+  assetLevels?: OverviewAssetLevelRow[];
+  /** 投资盈亏表数据：与 monthlyCashFlow 同一套滚动 12 个月的逐月投资盈亏。 */
+  investPnLRows?: OverviewInvestPnLRow[];
   accountList: AccountItem[];
   creditAccountList: CreditAccountItem[];
   liabilityAccountList?: AccountItem[];
@@ -242,6 +237,8 @@ export function OverviewDashboard({
   monthIncome,
   monthExpense,
   monthlyCashFlow = [],
+  assetLevels,
+  investPnLRows,
   accountList,
   creditAccountList,
   liabilityAccountList = [],
@@ -344,6 +341,8 @@ export function OverviewDashboard({
         monthIncome={monthIncome}
         monthExpense={monthExpense}
         monthlyCashFlow={monthlyCashFlow}
+        assetLevels={assetLevels}
+        investPnLRows={investPnLRows}
         accountList={accountList}
         creditAccountList={creditAccountList}
         liabilityAccountList={liabilityAccountList}
@@ -406,19 +405,16 @@ export function OverviewDashboard({
           </div>
         </section>
 
-        {/* 近 12 个月收支：放在页头「Overview」概览卡下方、各资产卡片上方。 */}
-        {monthlyCashFlow.length > 0 ? (
-          <section className="panel-surface overflow-hidden">
-            <div className="panel-header">
-              <div className="flex items-center gap-2 text-sm font-semibold text-slate-800">
-                <BarChart3 className="h-4 w-4 text-sky-500" />
-                {t("overview.last12MonthsCashFlow")}
-              </div>
-            </div>
-            <div className="px-2 py-3 md:px-3">
-              <MonthlyCashFlowChart rows={monthlyCashFlow} isRedUp={isRedUp} />
-            </div>
-          </section>
+        {/* 收支统计表（默认面）+ 左侧投资盈亏表 + 右侧资产统计表：三面共用同一套滚动
+            12 个月数据，点左/右箭头或水平滑动切换。 */}
+        {monthlyCashFlow.length > 0 || (assetLevels ?? []).length > 0 || (investPnLRows ?? []).length > 0 ? (
+          <OverviewCashFlowAssetPanel
+            className="panel-surface overflow-hidden px-2 py-3 md:px-3"
+            monthlyCashFlow={monthlyCashFlow}
+            assetLevels={assetLevels ?? []}
+            investPnLRows={investPnLRows ?? []}
+            isRedUp={isRedUp}
+          />
         ) : null}
 
         <section className="grid grid-cols-1 gap-4 xl:grid-cols-2">

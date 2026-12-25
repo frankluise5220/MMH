@@ -1728,12 +1728,16 @@ export function StatementImportPreviewDialog({
     );
   }
 
-  function applyPreviewReplace(field: PreviewEditField, value: string) {
+  function applyPreviewReplace(field: PreviewEditField, value: string, perRowValues?: Array<{ id: string; value: string }>) {
     if (!settingsBootstrapLoaded) throw new Error(t("batchImport.processingDataTitle"));
     const sourceRows = rows;
     const effectiveSelectedKeys = selectedKeys;
     const selectedRowKeys = Array.from(effectiveSelectedKeys);
     if (selectedRowKeys.length === 0) throw new Error(t("statementImportPreview.selectRowsFirst"));
+    // 公式引用逐行算出的值按行 key 覆盖统一 value（数字字面量，evaluate 会原样返回）。
+    const perRowValueById = perRowValues
+      ? new Map(perRowValues.map((entry) => [entry.id, entry.value] as const))
+      : null;
     let changed = 0;
     let invalid = 0;
     const nextRows = sourceRows.map((row) => {
@@ -1742,7 +1746,7 @@ export function StatementImportPreviewDialog({
         const currentValue = field === "amount"
           ? row.item.amount
           : Number(row.item[field] ?? 0) || 0;
-        const computed = evaluateCalcInputExpression(value, currentValue);
+        const computed = evaluateCalcInputExpression(perRowValueById?.get(row.key) ?? value, currentValue);
         if (computed == null) {
           invalid++;
           return row;
@@ -1887,7 +1891,6 @@ export function StatementImportPreviewDialog({
       { value: "institution", label: t(IMPORT_PREVIEW_FIELD_LABEL_KEYS.institution), kind: "text", placeholder: t("statementImportPreview.institutionPlaceholder") },
       { value: "outflow", label: t(IMPORT_PREVIEW_FIELD_LABEL_KEYS.outflow), kind: "number", placeholder: t("statementImportPreview.amountExpressionPlaceholder") },
       { value: "inflow", label: t(IMPORT_PREVIEW_FIELD_LABEL_KEYS.inflow), kind: "number", placeholder: t("statementImportPreview.amountExpressionPlaceholder") },
-      { value: "amount", label: t(IMPORT_PREVIEW_FIELD_LABEL_KEYS.amount), kind: "number", placeholder: t("statementImportPreview.amountExpressionPlaceholder") },
     ],
     [previewAccountReplaceOptions, previewCategoryReplaceOptions, t],
   );
@@ -2392,6 +2395,10 @@ export function StatementImportPreviewDialog({
                     buttonTitle={t("statementImportPreview.batchEditSelected", { count: fallbackSelectedKeys.size })}
                     messageClassName="sr-only"
                     onApply={applyPreviewReplace}
+                    referenceColumns={columns}
+                    referenceRows={fallbackRows.filter((row) => fallbackSelectedKeys.has(row.key))}
+                    getRowId={(row) => row.key}
+                    onApplyRows={(field, values) => applyPreviewReplace(field, values[0]?.value ?? "0", values)}
                   />
                 )}
                 toolbarRightContent={(

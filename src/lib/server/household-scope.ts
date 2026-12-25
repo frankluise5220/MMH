@@ -58,6 +58,16 @@ export async function getHouseholdScope(): Promise<HouseholdContext> {
   return ensureHouseholdForUser(user);
 }
 
+/**
+ * 未登录（无有效用户）时返回的占位账簿作用域。
+ *
+ * 数据库为空且请求没有有效用户时（例如清空部署后浏览器还带着旧 session cookie），
+ * 绝不能顺手建出一个「默认」账簿：空部署必须保持空，首次建账才会走
+ * `/api/v1/auth/create-ledger` 的首次初始化分支（免邀请码）。占位 id 查不到任何
+ * 业务数据，页面随即由 layout 的未登录检查重定向到 /login。
+ */
+const NO_HOUSEHOLD_SCOPE_ID = "__no_household__";
+
 async function ensureHouseholdForUser(user: CurrentUser | null): Promise<HouseholdContext> {
   // regular user without a householdId → check for an existing household first, assign if present
   const existing = await prisma.household.findFirst({ select: { id: true }, orderBy: { createdAt: "asc" } });
@@ -68,7 +78,11 @@ async function ensureHouseholdForUser(user: CurrentUser | null): Promise<Househo
     return { householdId: existing.id, hidFilter: { householdId: existing.id }, user };
   }
 
-  // DB is completely empty → create the initial household
+  if (!user) {
+    return { householdId: NO_HOUSEHOLD_SCOPE_ID, hidFilter: { householdId: NO_HOUSEHOLD_SCOPE_ID }, user };
+  }
+
+  // DB is completely empty but the request has a real user → create the initial household
   const household = await prisma.household.create({ data: { name: "默认" } });
 
   const defaultOwner = await prisma.accountGroup.create({

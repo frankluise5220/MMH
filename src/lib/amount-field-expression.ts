@@ -40,10 +40,19 @@ function normalizeReferenceName(name: string) {
 }
 
 function readReferenceValue(name: string, values: AmountFieldReferenceValues) {
-  const key = normalizeReferenceName(name);
-  if (!(key in values)) return null;
-  const value = values[key];
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
+  const trimmed = name.trim();
+  const normalized = normalizeReferenceName(trimmed);
+  // 引用名来自表格列标题：中文列叫「流入 / 流出」，英文列叫「Inflow / Outflow」，
+  // 而内置别名把它们都归一成 inflow / outflow，所以几种写法都要能命中。
+  const candidates = [normalized, trimmed];
+  if (normalized === "inflow") candidates.push("流入");
+  if (normalized === "outflow") candidates.push("流出");
+  for (const key of candidates) {
+    if (!(key in values)) continue;
+    const value = values[key];
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+  }
+  return null;
 }
 
 /**

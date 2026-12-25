@@ -46,6 +46,8 @@ function withAccountDisplayFields<T extends {
     selectorCoreLabel: display.selectorCoreLabel,
     fullLabel: display.fullLabel,
     hoverTitle: display.hoverTitle,
+    // 表格单元格按 listLabel 渲染，悬浮只补行里看不到的信息（所有人/类型/机构/币种）。
+    tableHoverTitle: display.tableHoverTitle,
     displaySubLabel: display.subLabel,
   };
 }

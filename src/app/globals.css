@@ -1018,3 +1018,23 @@ textarea[data-auto-clear][data-auto-clear-value] {
 textarea[data-auto-clear][data-auto-clear-value] {
   background-position: right 0.375rem top 0.5rem;
 }
+
+/* 新手向导「添加」按钮的提示光晕：柔和呼吸，不改变尺寸与布局。 */
+@keyframes guide-add-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(249, 115, 22, 0.5);
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(249, 115, 22, 0);
+  }
+}
+
+.guide-add-pulse {
+  animation: guide-add-pulse 1.6s ease-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .guide-add-pulse {
+    animation: none;
+  }
+}

@@ -2321,6 +2321,11 @@ export function DetailViewClient({
         const amount = detailFlowAmountOf(e);
         return amount > 0 ? amount : null;
       },
+      // 公式引用口径：另一侧按 0 参与计算，`{流入}+{流出}` 才能在混合方向的批次里逐行求值。
+      referenceNumber: (e) => {
+        const amount = detailFlowAmountOf(e);
+        return amount > 0 ? amount : 0;
+      },
       sortValue: (e) => {
         const amount = detailFlowAmountOf(e);
         return amount > 0 ? amount : null;
@@ -2354,6 +2359,11 @@ export function DetailViewClient({
       filterNumber: (e) => {
         const amount = detailFlowAmountOf(e);
         return amount < 0 ? -amount : null;
+      },
+      // 公式引用口径：另一侧按 0 参与计算，`{流入}+{流出}` 才能在混合方向的批次里逐行求值。
+      referenceNumber: (e) => {
+        const amount = detailFlowAmountOf(e);
+        return amount < 0 ? -amount : 0;
       },
       sortValue: (e) => {
         const amount = detailFlowAmountOf(e);
@@ -2555,6 +2565,7 @@ export function DetailViewClient({
       hideable: true,
       defaultHidden: false,
       filterNumber: (e) => e.realizedProfit ?? null,
+      referenceNumber: (e) => e.realizedProfit ?? 0,
       sortValue: (e) => e.realizedProfit ?? null,
       render: (e: DetailEntry) => {
         // 报表下钻用折算后的本位币收益，与左侧合计同口径。
@@ -2680,7 +2691,7 @@ export function DetailViewClient({
 
   const customToolbarLeft = toolbarMode === "custom" ? (
     <div className="flex min-w-0 items-center gap-2">
-      {selectedCount > 0 ? <BasicDetailBatchReplaceButton fields={batchReplaceFields} accountOptions={resolvedBatchReplaceAccountOptions} categoryOptions={categoryOptions} tagOptions={tagOptions} categoryTypes={selectedCategoryTypes} contextAccountId={accountId} contextAccountIds={accountColumnScopeIdList} viewAccountSides={batchViewAccountSides} viewAmounts={batchViewAmounts} /> : null}
+      {selectedCount > 0 ? <BasicDetailBatchReplaceButton fields={batchReplaceFields} accountOptions={resolvedBatchReplaceAccountOptions} categoryOptions={categoryOptions} tagOptions={tagOptions} categoryTypes={selectedCategoryTypes} contextAccountId={accountId} contextAccountIds={accountColumnScopeIdList} viewAccountSides={batchViewAccountSides} viewAmounts={batchViewAmounts} referenceColumns={columns} referenceRows={entries} getRowId={(entry) => entry.id} /> : null}
       {selectedCount > 0 ? <BasicDetailBatchDeleteButton /> : null}
       {selectedCount > 0 && reconcileEnabled ? <BasicDetailBatchReconcileButton contextAccountId={reconcileAccountId} /> : null}
       {/* The reimbursement entry works both ways: with rows picked it pre-seeds the
@@ -3119,7 +3130,7 @@ export function DetailViewClient({
       stickyRowActions={stickyRowActions}
       batchActionSlot={toolbarMode === "default" ? (
         <>
-          <BasicDetailBatchReplaceButton fields={batchReplaceFields} accountOptions={resolvedBatchReplaceAccountOptions} categoryOptions={categoryOptions} tagOptions={tagOptions} categoryTypes={selectedCategoryTypes} contextAccountId={accountId} contextAccountIds={accountColumnScopeIdList} viewAccountSides={batchViewAccountSides} viewAmounts={batchViewAmounts} />
+          <BasicDetailBatchReplaceButton fields={batchReplaceFields} accountOptions={resolvedBatchReplaceAccountOptions} categoryOptions={categoryOptions} tagOptions={tagOptions} categoryTypes={selectedCategoryTypes} contextAccountId={accountId} contextAccountIds={accountColumnScopeIdList} viewAccountSides={batchViewAccountSides} viewAmounts={batchViewAmounts} referenceColumns={columns} referenceRows={entries} getRowId={(entry) => entry.id} />
           <BasicDetailBatchDeleteButton />
           {reconcileEnabled ? <BasicDetailBatchReconcileButton contextAccountId={reconcileAccountId} /> : null}
           {batchExtraActions?.(entries)}

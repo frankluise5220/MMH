@@ -370,6 +370,12 @@ export async function DELETE(req: NextRequest) {
     return NextResponse.json({ ok: false, code: "SYSTEM_USER_IMMUTABLE", error: "系统用户不可删除" }, { status: 403, headers: cors() });
   }
 
+  // The last remaining user of the current household cannot be deleted
+  const remainingUserCount = await prisma.user.count({ where: { householdId, isSystem: false } });
+  if (remainingUserCount <= 1) {
+    return NextResponse.json({ ok: false, code: "LAST_USER_DELETE_BLOCKED", error: "不能删除最后一个用户" }, { status: 409, headers: cors() });
+  }
+
   // The last admin of the current household cannot be deleted
   const adminCount = await prisma.user.count({ where: { householdId, role: "admin" } });
   if (existing.role === "admin" && adminCount <= 1) {

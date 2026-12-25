@@ -59,6 +59,8 @@ export default async function OverviewPage() {
       monthIncome={summary.monthIncome}
       monthExpense={summary.monthExpense}
       monthlyCashFlow={summary.monthlyCashFlow}
+      assetLevels={summary.assetLevels}
+      investPnLRows={summary.investPnLRows}
       accountList={summary.dailyAccountList}
       creditAccountList={summary.creditAccountList}
       liabilityAccountList={summary.liabilityAccountList}

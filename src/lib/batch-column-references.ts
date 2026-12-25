@@ -15,14 +15,26 @@ export type BatchReferenceColumn<Row = any> = {
   label: unknown;
   /** 数字取数口径：数字漏斗列必填。 */
   filterNumber?: (row: Row) => number | null | undefined;
+  /**
+   * 公式引用取数口径（可选，缺省用 filterNumber）。
+   * 用于「空值按 0 参与计算」这类与筛选口径不同的列：明细表的「流入 / 流出」两列
+   * 筛选时只有一侧有值，但 `{流入}+{流出}` 这类公式需要另一侧按 0 参与。
+   */
+  referenceNumber?: (row: Row) => number | null | undefined;
 };
+
+function referencePicker<Row>(column: BatchReferenceColumn<Row>) {
+  if (typeof column.referenceNumber === "function") return column.referenceNumber;
+  if (typeof column.filterNumber === "function") return column.filterNumber;
+  return null;
+}
 
 /** 表格数字列能提供的引用名（列标题），供提示文案展示。 */
 export function batchReferenceNames<Row>(columns: readonly BatchReferenceColumn<Row>[]): string[] {
   const names: string[] = [];
   const seen = new Set<string>();
   for (const column of columns) {
-    if (typeof column.filterNumber !== "function") continue;
+    if (!referencePicker(column)) continue;
     const name = typeof column.label === "string" ? column.label.trim() : "";
     if (!name || seen.has(name)) continue;
     seen.add(name);
@@ -39,11 +51,12 @@ export function buildBatchReferenceValues<Row>(
   const values: AmountFieldReferenceValues = {};
   const seen = new Set<string>();
   for (const column of columns) {
-    if (typeof column.filterNumber !== "function") continue;
+    const pick = referencePicker(column);
+    if (!pick) continue;
     const name = typeof column.label === "string" ? column.label.trim() : "";
     if (!name || seen.has(name)) continue;
     seen.add(name);
-    const value = column.filterNumber(row);
+    const value = pick(row);
     values[name] = typeof value === "number" && Number.isFinite(value) ? value : null;
   }
   return values;

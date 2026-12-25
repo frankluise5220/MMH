@@ -1595,6 +1595,26 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ ok: false, code: "FORBIDDEN", error: "Forbidden" }, { status: 403 });
     }
 
+    // 至少保留一个现金账户和一个借记卡账户：删除最后一个同类账户会被拒绝。
+    if (existing.kind === "cash" || existing.kind === "bank_debit") {
+      const sameKindCount = await prisma.account.count({
+        where: {
+          householdId: existing.householdId,
+          kind: existing.kind,
+          isPlaceholder: { not: true },
+          id: { not: id },
+        },
+      });
+      if (sameKindCount === 0) {
+        const isCash = existing.kind === "cash";
+        return NextResponse.json({
+          ok: false,
+          code: isCash ? "LAST_CASH_ACCOUNT_DELETE_BLOCKED" : "LAST_DEBIT_ACCOUNT_DELETE_BLOCKED",
+          error: isCash ? "不能删除最后一个现金账户" : "不能删除最后一个借记卡账户",
+        }, { status: 409 });
+      }
+    }
+
     // Only active records require password confirmation. Soft-deleted history
     // is already removed from normal views and must not block account cleanup.
     const [recordCount, toRecordCount, plans] = await Promise.all([
