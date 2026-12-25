@@ -169,10 +169,11 @@ async function ensureGuideDemoTag(householdId: string, entryIds: string[]) {
     if (!tag) tag = await findTag();
   }
   if (!tag) return;
-  await prisma.entryTag.createMany({
-    data: ids.map((entryId) => ({ entryId, tagId: tag.id })),
-    skipDuplicates: true,
-  }).catch(() => null);
+  await prisma.entryTag
+    .createMany({
+      data: [...new Set(ids)].map((entryId) => ({ entryId, tagId: tag.id })),
+    })
+    .catch(() => null);
 }
 
 async function pickCategory(householdId: string, type: "expense" | "income", preferredName: string) {
