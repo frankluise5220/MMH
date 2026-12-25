@@ -884,6 +884,13 @@ export function FundShell(props: Props) {
 
   const [showCleared, setShowCleared] = useState(initialShowCleared);
 
+  /**
+   * 清仓列表「合并相同产品」：默认按周期一次清仓一条；开启后同一产品（理财按
+   * wealthProductId、其余按 fundCode，贵金属含单位）的多条清仓记录并成一行，
+   * 金额/收益累加，日期取最早首买日与最晚清仓日。明细仍按产品整体展示。
+   */
+  const [mergeClearedByProduct, setMergeClearedByProduct] = useState(false);
+
   /** FT 卡片当前页签 id：持仓 / 已清仓，所有投资产品同构。 */
   const activePositionTabId = showCleared ? "cleared" : "held";
 
@@ -1401,9 +1408,37 @@ export function FundShell(props: Props) {
 
 
 
+  /**
+   * 合并相同产品：按 positionAssetKey（贵金属再加单位）聚合清仓记录。
+   * 只做展示层合并，不改变底层周期推导；合并行 key 去掉周期段即可稳定复用。
+   */
+  const mergedClearedPositions = useMemo(() => {
+    if (!mergeClearedByProduct) return d.clearedPositions ?? [];
+    const groups = new Map<string, any>();
+    for (const c of d.clearedPositions ?? []) {
+      const key = [positionAssetKey(c), c?.metalUnitId ?? ""].filter(Boolean).join("::") || String(c?.fundCode ?? "");
+      if (!key) continue;
+      const prev = groups.get(key);
+      if (!prev) { groups.set(key, { ...c }); continue; }
+      const num = (v: any) => toNumber(v);
+      prev.historicalProfit = num(prev.historicalProfit) + num(c.historicalProfit);
+      prev.totalInvested = num(prev.totalInvested) + num(c.totalInvested);
+      prev.totalBuyAmount = num(prev.totalBuyAmount) + num(c.totalBuyAmount);
+      prev.totalRedeemAmount = num(prev.totalRedeemAmount) + num(c.totalRedeemAmount);
+      const buy = [prev.firstBuyDate, c.firstBuyDate].filter(Boolean).sort();
+      const clear = [prev.clearedDate, c.clearedDate].filter(Boolean).sort();
+      prev.firstBuyDate = buy[0] ?? "";
+      prev.clearedDate = clear[clear.length - 1] ?? "";
+      if (prev.returnRate != null && num(prev.totalInvested) > 0) {
+        prev.returnRate = num(prev.historicalProfit) / num(prev.totalInvested);
+      }
+    }
+    return Array.from(groups.values());
+  }, [d.clearedPositions, mergeClearedByProduct, positionAssetKey]);
+
   const sortedClearedPositions = useMemo(() => {
 
-    return [...d.clearedPositions].sort((a: any, b: any) => {
+    return [...mergedClearedPositions].sort((a: any, b: any) => {
 
       const clearedDateDiff = String(b.clearedDate ?? "").localeCompare(String(a.clearedDate ?? ""));
       if (clearedDateDiff !== 0) return clearedDateDiff;
@@ -1411,7 +1446,7 @@ export function FundShell(props: Props) {
 
     });
 
-  }, [d.clearedPositions]);
+  }, [mergedClearedPositions]);
 
   const fundSettingsFunds = useMemo<FundProfileNavigationItem[]>(() => {
     const activeFundCodes = new Set(
@@ -3826,6 +3861,22 @@ export function FundShell(props: Props) {
               </button>
             ) : null}
 
+            {showCleared && sortedClearedPositions.length > 1 ? (
+              <label className="hidden desktop:flex h-6 cursor-pointer items-center gap-1.5 rounded px-2 text-xs text-slate-600 hover:bg-slate-50" title={t("fundShell.mergeCleared")}>
+                <input
+                  type="checkbox"
+                  checked={mergeClearedByProduct}
+                  onChange={(event) => {
+                    setMergeClearedByProduct(event.target.checked);
+                    setFundCode("");
+                    goFundPageRef.current(1);
+                  }}
+                  className="h-3.5 w-3.5 rounded border-slate-300"
+                />
+                {t("fundShell.mergeCleared")}
+              </label>
+            ) : null}
+
             {!showCleared ? (
               <div className="relative hidden desktop:block order-last" ref={positionColumnMenuRef}>
                 <button
@@ -3960,7 +4011,23 @@ export function FundShell(props: Props) {
               sortedClearedPositions.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-slate-300 bg-white px-4 py-10 text-center text-sm text-slate-500">{noClearedText}</div>
               ) : (
-                <div className="space-y-2.5">
+                <>
+                  {sortedClearedPositions.length > 1 ? (
+                    <label className="mb-2 flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-600">
+                      <input
+                        type="checkbox"
+                        checked={mergeClearedByProduct}
+                        onChange={(event) => {
+                          setMergeClearedByProduct(event.target.checked);
+                          setFundCode("");
+                          goFundPageRef.current(1);
+                        }}
+                        className="h-4 w-4 rounded border-slate-300"
+                      />
+                      {t("fundShell.mergeCleared")}
+                    </label>
+                  ) : null}
+                  <div className="space-y-2.5">
                   {sortedClearedPositions.map((c: any) => {
                     const clearedKey = positionAssetKey(c);
                     const active = clearedKey === fundCode;
@@ -3993,7 +4060,8 @@ export function FundShell(props: Props) {
                       </article>
                     );
                   })}
-                </div>
+                  </div>
+                </>
               )
             )}
           </div>}
@@ -4034,7 +4102,7 @@ export function FundShell(props: Props) {
             <AdvancedDataTable
               storageKey={`mmh_fund_shell_cleared_advanced_v1:${isWealthAccount ? "wealth" : isMetalAccount ? "metal" : "fund"}`}
               columns={clearedAdvancedColumns}
-              rows={d.clearedPositions}
+              rows={sortedClearedPositions}
               rowKey={(c, index) => clearedRowKey(c) || String(index)}
               emptyText={noClearedText}
               minTableWidth={Math.max(820, minFundTableWidth("cleared", CLEARED_COLS))}
