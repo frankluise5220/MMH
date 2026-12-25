@@ -60,6 +60,7 @@ const SIDEBAR_SHOW_REIMBURSEMENTS_KEY = "sidebar_show_reimbursements";
 const SIDEBAR_MERGE_CONSOLIDATED_CREDIT_CARDS_KEY = "sidebar_merge_consolidated_credit_cards";
 const SIDEBAR_MONEY_FUND_WALLETS_AS_INVESTMENTS_KEY = "sidebar_money_fund_wallets_as_investments";
 const DETAIL_DATE_BACKGROUND_KEY = "detail_date_background";
+const DETAIL_SELECT_ON_ROW_CLICK_KEY = "detail_select_on_row_click";
 const INVESTMENTS_HIDE_ZERO_KEY = "mmh_investments_hide_zero";
 const ACCOUNTS_HIDE_ZERO_KEY = "mmh_accounts_hide_zero";
 const ROW_HEIGHT_MODE_KEY = "advanced_data_table_row_height_mode";
@@ -110,6 +111,7 @@ type AppPreferencesSnapshot = {
   sidebarMergeConsolidatedCreditCards: boolean;
   sidebarMoneyFundWalletsAsInvestments: boolean;
   detailDateBackground: boolean;
+  detailSelectOnRowClick: boolean;
   rowHeightMode: RowHeightMode;
   sidebarCollapsed: boolean;
   accountLabelFields: AccountLabelField[];
@@ -477,6 +479,28 @@ export function setDetailDateBackgroundPreference(value: boolean) {
   emitPreferencesChanged();
 }
 
+/**
+ * 交易明细单击行即勾选复选。默认开（与历史行为一致）；关闭后单击行不再勾选，
+ * 选择只能走行首勾选框，双击仍是打开编辑窗。
+ */
+export function getDetailSelectOnRowClickPreference(): boolean {
+  try {
+    const value = localStorage.getItem(DETAIL_SELECT_ON_ROW_CLICK_KEY) ?? parseCookieValue(DETAIL_SELECT_ON_ROW_CLICK_KEY);
+    return value === "false" || value === "0" ? false : true;
+  } catch {
+    const value = parseCookieValue(DETAIL_SELECT_ON_ROW_CLICK_KEY);
+    return value === "false" || value === "0" ? false : true;
+  }
+}
+
+export function setDetailSelectOnRowClickPreference(value: boolean) {
+  try {
+    localStorage.setItem(DETAIL_SELECT_ON_ROW_CLICK_KEY, String(value));
+  } catch {}
+  setCookieValue(DETAIL_SELECT_ON_ROW_CLICK_KEY, String(value));
+  emitPreferencesChanged();
+}
+
 export function getRowHeightModePreference(): RowHeightMode {
   // cookie 是 PreferencesSync 从数据库拉回后写入的镜像，优先级高于本机 localStorage。
   let raw = parseCookieValue(ROW_HEIGHT_MODE_KEY);
@@ -640,6 +664,7 @@ export function getAppPreferences(): AppPreferencesSnapshot {
     sidebarMergeConsolidatedCreditCards: getSidebarMergeConsolidatedCreditCardsPreference(),
     sidebarMoneyFundWalletsAsInvestments: getSidebarMoneyFundWalletsAsInvestmentsPreference(),
     detailDateBackground: getDetailDateBackgroundPreference(),
+    detailSelectOnRowClick: getDetailSelectOnRowClickPreference(),
     rowHeightMode: getRowHeightModePreference(),
     sidebarCollapsed: getSidebarCollapsedPreference(),
     accountLabelFields: getAccountLabelFieldsPreference(),

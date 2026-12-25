@@ -60,7 +60,7 @@ import { parseImportAccountId } from "@/lib/account-import-match";
 import { accountNumberTail, formatAccountTableLabel, formatAccountTableTitle } from "@/lib/account-display";
 import { systemCategoryLabel } from "@/lib/system-category-labels";
 import { repoCategoryLabel } from "@/lib/bond-entry-display";
-import { APP_PREFS_EVENT, getDateDisplayFormatPreference, getDetailDateBackgroundPreference, getTimeZonePreference, type DateDisplayFormat } from "@/lib/client/appPreferences";
+import { APP_PREFS_EVENT, getDateDisplayFormatPreference, getDetailDateBackgroundPreference, getDetailSelectOnRowClickPreference, getTimeZonePreference, type DateDisplayFormat } from "@/lib/client/appPreferences";
 import { readAccountDisplaySettings } from "@/lib/client/account-display-settings";
 import { cashLedgerFlowAccountId, isAllCashDetailScope } from "@/lib/all-cash-entries";
 import { signedCreditBillAmountFromCardSide } from "@/lib/credit/billing";
@@ -1113,11 +1113,13 @@ export function DetailViewClient({
   }, [storageKey, accountId]);
   const [dateDisplayFormat, setDateDisplayFormat] = useState<DateDisplayFormat>("yyyy-mm-dd");
   const [detailDateBackground, setDetailDateBackground] = useState(false);
+  const [detailSelectOnRowClick, setDetailSelectOnRowClick] = useState(true);
 
   useEffect(() => {
     const syncDisplayPreferences = () => {
       setDateDisplayFormat(getDateDisplayFormatPreference());
       setDetailDateBackground(getDetailDateBackgroundPreference());
+      setDetailSelectOnRowClick(getDetailSelectOnRowClickPreference());
     };
     syncDisplayPreferences();
     window.addEventListener(APP_PREFS_EVENT, syncDisplayPreferences);
@@ -3022,7 +3024,7 @@ export function DetailViewClient({
       minTableWidth={1160}
       emptyText={resolvedEmptyText}
       selectable
-      selectOnRowClick
+      selectOnRowClick={detailSelectOnRowClick}
       selectAllScope="renderedRows"
       selectedKeys={selectedIds}
       onSelectionChange={setSelection}
