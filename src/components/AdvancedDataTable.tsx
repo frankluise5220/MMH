@@ -20,7 +20,7 @@ import {
 import { ArrowRightLeft, SlidersHorizontal, Trash2, X } from "lucide-react";
 import { DateRangeColumnFilter, NumberRangeColumnFilter, TableColumnFilter, TextColumnFilter } from "./TableColumnFilter";
 import { DateRangeSliderFilter } from "./DateRangeSliderFilter";
-import { TABLE_HEADER_HINT_DELAY_MS, TABLE_HINT_MAX_SHOWS, useHint, useHintTrigger, type HintItem } from "./HintLayer";
+import { TABLE_HEADER_HINT_DELAY_MS, TABLE_HINT_MAX_SHOWS, hideHints, useHint, useHintTrigger, type HintItem } from "./HintLayer";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useI18n } from "@/lib/i18n";
 import {
@@ -57,6 +57,12 @@ const HEADER_DOUBLE_CLICK_WINDOW_MS = 450;
 // Do not sort until the double-click recognition window closes. Sorting a large
 // unfiltered list after the first click can block the second click and delay the filter.
 const HEADER_SORT_CLICK_DELAY_MS = HEADER_DOUBLE_CLICK_WINDOW_MS + 50;
+/**
+ * 单击排序生效后短暂提示「按住 Shift 点第二个表头可二次排序」。
+ * 提示属于动作反馈而不是悬停说明，不需要用户再把鼠标停在表头上等 0.9s。
+ */
+const SECONDARY_SORT_HINT_KEY = "advanced-table-secondary-sort-hint";
+const SECONDARY_SORT_HINT_DURATION_MS = 3200;
 
 /**
  * 表头点击记忆放在**模块级**，不是组件内的 ref。
@@ -225,6 +231,11 @@ export type AdvancedDataTableColumn<T> = {
   sortValueCoarse?: (row: T) => string | number | null | undefined;
   filterKind?: "multi" | "dateRange" | "numberRange" | "text";
   filterNumber?: (row: T) => number | null | undefined;
+  /**
+   * 批量编辑公式的引用取数口径（可选，缺省用 filterNumber）。
+   * 用于「空值按 0 参与计算」这类与筛选口径不同的列。
+   */
+  referenceNumber?: (row: T) => number | null | undefined;
   filterTitle?: (row: T) => string;
   filterSearchText?: (row: T) => string;
   /**
@@ -1520,6 +1531,38 @@ export function AdvancedDataTable<T>({
   });
   // 行内小图标（拖拽手柄、清列筛选、工具栏按钮）各自一个锚点，共用一个全局提示层。
   const cellHint = useHintTrigger({ placement: "bottom" });
+  // 单击排序后的「Shift+点击另一列可二次排序」动作提示：立即出现、几秒后自动收起。
+  const secondarySortHint = useHintTrigger({ placement: "top", delayMs: 0 });
+  const secondarySortHintTimerRef = useRef<number | null>(null);
+  const clearSecondarySortHint = useCallback(() => {
+    if (secondarySortHintTimerRef.current != null) {
+      window.clearTimeout(secondarySortHintTimerRef.current);
+      secondarySortHintTimerRef.current = null;
+    }
+    hideHints(SECONDARY_SORT_HINT_KEY);
+  }, []);
+  const showSecondarySortHint = useCallback((anchor: HTMLElement | null) => {
+    if (!anchor || typeof window === "undefined") return;
+    // 触屏没有 Shift 键，这条提示只会误导。
+    if (window.matchMedia("(hover: none)").matches) return;
+    const cell = (anchor.closest("th") as HTMLElement | null) ?? anchor;
+    if (secondarySortHintTimerRef.current != null) window.clearTimeout(secondarySortHintTimerRef.current);
+    secondarySortHint.enter(cell, {
+      key: SECONDARY_SORT_HINT_KEY,
+      items: [{ id: "secondary-sort", icon: "sort", label: t("advancedTable.sortSecondaryHint") }],
+      boundary: tableRootRef.current ?? undefined,
+    });
+    secondarySortHintTimerRef.current = window.setTimeout(() => {
+      secondarySortHintTimerRef.current = null;
+      hideHints(SECONDARY_SORT_HINT_KEY);
+    }, SECONDARY_SORT_HINT_DURATION_MS);
+  }, [secondarySortHint, t]);
+  useEffect(() => () => {
+    if (secondarySortHintTimerRef.current != null) {
+      window.clearTimeout(secondarySortHintTimerRef.current);
+      secondarySortHintTimerRef.current = null;
+    }
+  }, []);
   // 拾起列松手后浏览器会在源表头补一个 click，屏蔽掉，别顺手触发排序。
   const suppressHeaderSortClickRef = useRef(false);
   const suppressNextClickRef = useRef(false);
@@ -3312,7 +3355,17 @@ export function AdvancedDataTable<T>({
    * 慢一点的两次点击会被浏览器当成两次独立单击，那套判定给不出第二语义，用户就只能
    * 眼睁睁看着排序被点起来（2026-11-27 报障）。第一下若已经排过序，第二下顺手回滚。
    */
-  function handleHeaderLabelClick(key: string, options: { sortable: boolean; canOpenFilter: boolean }, shift = false) {
+  /**
+   * 普通单击排序后是否该提示「Shift+点击另一列可二次排序」：
+   * 结果仍是单列排序时提示；已经带次级排序（用户会用 Shift）或这一下是取消排序时不提示。
+   */
+  function shouldHintSecondarySort(current: AdvancedDataTableSortState | null, key: string): boolean {
+    if (!current || current.key !== key) return true;
+    if (current.direction === "asc") return !current.secondary;
+    return false;
+  }
+
+  function handleHeaderLabelClick(key: string, options: { sortable: boolean; canOpenFilter: boolean }, shift = false, anchor: HTMLElement | null = null) {
     const { sortable, canOpenFilter } = options;
     const memoryKey = sortStorageKey;
     // 表头拖拽落幕后浏览器会在源表头补一个 click：吞掉，不触发排序。
@@ -3325,6 +3378,7 @@ export function AdvancedDataTable<T>({
     // Shift+单击是「追加次级排序」的明确手势，不走双击开筛选的判定，也不必等延时：
     // 立刻清掉待提交的单击和点击记忆，避免它和随后可能到来的单击互相干扰。
     if (shift) {
+      clearSecondarySortHint();
       clearPendingHeaderSortClick();
       headerClickMemory.delete(memoryKey);
       headerSortUndoMemory.delete(memoryKey);
@@ -3335,7 +3389,12 @@ export function AdvancedDataTable<T>({
       // 这一列没有可筛选的值（勾选列 / 操作列）：双击没有第二语义，点一下就是排序。
       headerClickMemory.delete(memoryKey);
       headerSortUndoMemory.delete(memoryKey);
-      if (sortable) toggleSort(key, false);
+      if (sortable) {
+        const snapshot = sortState;
+        toggleSort(key, false);
+        if (shouldHintSecondarySort(snapshot, key)) showSecondarySortHint(anchor);
+        else clearSecondarySortHint();
+      }
       return;
     }
     const now = performance.now();
@@ -3344,6 +3403,7 @@ export function AdvancedDataTable<T>({
     if (isDoubleClick) headerClickMemory.delete(memoryKey);
     else headerClickMemory.set(memoryKey, { key, at: now });
     if (isDoubleClick) {
+      clearSecondarySortHint();
       clearPendingHeaderSortClick();
       const undo = headerSortUndoMemory.get(memoryKey);
       headerSortUndoMemory.delete(memoryKey);
@@ -3360,6 +3420,8 @@ export function AdvancedDataTable<T>({
       headerSortClickTimerRef.current = null;
       toggleSort(key, false);
       headerSortUndoMemory.set(memoryKey, { key, snapshot });
+      if (shouldHintSecondarySort(snapshot, key)) showSecondarySortHint(anchor);
+      else clearSecondarySortHint();
     }, HEADER_SORT_CLICK_DELAY_MS);
   }
 
@@ -4450,7 +4512,7 @@ export function AdvancedDataTable<T>({
                         <>
                           <span
                             className={`block min-w-0 truncate cursor-pointer select-none text-xs font-semibold transition-transform duration-200 ${sortRank > 0 ? "text-blue-600" : (filters[column.key]?.length ?? 0) > 0 ? "text-purple-600" : "text-slate-600"} ${columnSortDirection === "desc" ? "rotate-180" : ""}`}
-                            onClick={(event) => handleHeaderLabelClick(column.key, { sortable: true, canOpenFilter: showFilters && !!column.filterText }, event.shiftKey)}
+                            onClick={(event) => handleHeaderLabelClick(column.key, { sortable: true, canOpenFilter: showFilters && !!column.filterText }, event.shiftKey, event.currentTarget)}
                           >
                             {labelText(column.label, column.key)}
                           </span>
@@ -4468,7 +4530,7 @@ export function AdvancedDataTable<T>({
                         <span
                           className={`block min-w-0 truncate text-xs font-semibold ${((filters[column.key]?.length ?? 0) > 0) ? "text-purple-600" : "text-slate-600"} ${showFilters && column.filterText ? "cursor-pointer hover:text-purple-600" : ""}`}
                           onClick={showFilters && column.filterText
-                            ? (event) => handleHeaderLabelClick(column.key, { sortable: false, canOpenFilter: true }, event.shiftKey)
+                            ? (event) => handleHeaderLabelClick(column.key, { sortable: false, canOpenFilter: true }, event.shiftKey, event.currentTarget)
                             : undefined}
                         >
                           {labelText(column.label, column.key)}

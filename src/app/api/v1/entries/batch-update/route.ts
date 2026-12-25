@@ -806,7 +806,9 @@ export async function POST(req: NextRequest) {
         // 否则原值 50 时 `-50` 会算成 0，原值 100 时又变成 50，方向看起来时灵时不灵。
         // 纯数字（含前导负号）一律按目标金额读，符号就是最终符号；余下以运算符开头的写法
         // （*2、+10、-(30+5)、{流入}*0.5）仍然是相对算式，基于该行现值计算。
-        const signedLiteral = amountField === "amount" && /^-?\d+(?:\.\d+)?$/.test(v)
+        // 流入 / 流出 同理（2026-12-25 用户裁定）：界面显示的是正数，填正数就是该方向的正数，
+        // 只有用户自己加负号才反向（选「流入」填 -50＝改成流出 50）。
+        const signedLiteral = /^[+-]?\d+(?:\.\d+)?$/.test(v)
           ? Number(v)
           : null;
         const absNew = signedLiteral != null
@@ -893,27 +895,29 @@ export async function POST(req: NextRequest) {
             data.amount = storedNegative ? -absNew : absNew;
           }
         } else if (finalTypeForAmount === TransactionType.transfer) {
-          const wantsInflow = amountField === "inflow";
-          const sourceAccountId = existing.accountId;
-          const targetAccountId = existing.toAccountId;
-          if (wantsInflow && contextIsSource && !contextIsTarget && sourceAccountId && targetAccountId) {
-            data.accountId = targetAccountId;
-            data.accountName = existing.toAccountName ?? null;
-            data.toAccountId = sourceAccountId;
-            data.toAccountName = existing.accountName ?? null;
-            balanceAccountIds.add(sourceAccountId);
-            balanceAccountIds.add(targetAccountId);
-          } else if (!wantsInflow && contextIsTarget && !contextIsSource && sourceAccountId && targetAccountId) {
-            data.accountId = targetAccountId;
-            data.accountName = existing.toAccountName ?? null;
-            data.toAccountId = sourceAccountId;
-            data.toAccountName = existing.accountName ?? null;
-            balanceAccountIds.add(sourceAccountId);
-            balanceAccountIds.add(targetAccountId);
+          const wantsInflow = amountField === "inflow"
+            ? !(signedLiteral != null && signedLiteral < 0)
+            : (signedLiteral != null && signedLiteral < 0);
+          // 转账存储口径恒为「accountId 付、toAccountId 收、amount = -M」；界面站在展示账户
+          // （displaySide）看方向：展示侧是 accountId 时这一行是流出，是 toAccountId 时是流入。
+          // 用户要求的方向与当前展示方向相反时交换两端账户，落库后展示账户不变、方向按用户所选
+          // （2026-12-25 修复：以前只在上下文恰好只含付款方时才交换，向导示例表没传上下文、
+          // 全部交易视图两端都在上下文里时都不交换，落库金额与原值相同，表格看起来没变化）。
+          const currentlyInflow = displaySide === "toAccount";
+          const effAccountId = typeof data.accountId === "string" ? data.accountId : existing.accountId;
+          const effToAccountId = typeof data.toAccountId === "string" ? data.toAccountId : existing.toAccountId;
+          if (wantsInflow !== currentlyInflow && effAccountId && effToAccountId) {
+            swapEntrySides();
+            // 往来款行翻转方向时 source 跟着翻到配对模式（与「金额」填负数翻转同一口径），
+            // 否则余额/往来报表仍按旧方向解读这一行。
+            const settlementMode = settlementModeOf(existing.source);
+            if (settlementMode) data.source = `liability_${settlementModeFlip[settlementMode]}`;
           }
           data.amount = -absNew;
         } else {
-          const wantsInflow = amountField === "inflow";
+          const wantsInflow = amountField === "inflow"
+            ? !(signedLiteral != null && signedLiteral < 0)
+            : (signedLiteral != null && signedLiteral < 0);
           if (finalTypeForAmount === TransactionType.income || finalTypeForAmount === TransactionType.expense) {
             data.type = wantsInflow ? TransactionType.income : TransactionType.expense;
           }

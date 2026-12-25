@@ -34,6 +34,7 @@ import { dispatchFinanceDataChanged } from "@/lib/client/refresh";
 import { recordRecentAccounts } from "@/lib/client/recentAccounts";
 import { showConfirmDialog } from "@/lib/client/confirm-dialog";
 import { BATCH_ACCOUNT_SELECT_BEHAVIOR, BATCH_TAG_SELECT_BEHAVIOR } from "@/lib/batch-account-options";
+import type { BatchReferenceColumn } from "@/lib/batch-column-references";
 import { batchReplaceEntries, type BatchReplaceField, type BatchViewAccountSide } from "@/lib/client/batchReplaceEntries";
 import { translate, useI18n } from "@/lib/i18n";
 
@@ -56,9 +57,9 @@ function getFieldLabels(t: (key: string) => string): Record<BatchReplaceField, s
     postedAt: t("detail.column.postedAt"),
     type: t("batchImport.field.type"),
     amount: t("txForm.amount"),
-    // 表头叫「资金流向」，这两个字段就是给它定方向，名字必须跟着表头走（2026-11-17）。
-    inflow: t("basicDetailSelection.flowInLabel"),
-    outflow: t("basicDetailSelection.flowOutLabel"),
+    // 批量字段名与表头保持一致：表头是「流入 / 流出」，下拉也直接显示「流入 / 流出」（2026-12-25 用户裁定）。
+    inflow: t("detail.column.inflow"),
+    outflow: t("detail.column.outflow"),
     account: t("basicDetailSelection.accountLabel"),
     viewAccount: t("basicDetailSelection.accountLabel"),
     toAccount: t("batchImport.field.counterAccount"),
@@ -85,10 +86,10 @@ function getTypeOptions(t: (key: string) => string) {
     { value: "investment", label: t("transaction.type.investment") },
   ];
 }
-// 明细表的金额只有「金额」一个字段：表头拆成「流入 / 流出」两列只是显示口径，
-// 一条记录本身只有一笔金额，方向由符号决定。列表里再放「资金流向：流入/流出本账户」
-// 两个字段，用户会以为是第三、第四列（2026-11-24 用户裁定：只留金额，填负数即反向）。
-const defaultBatchReplaceFields: BatchReplaceField[] = ["date", "postedAt", "type", "amount", "viewAccount", "toAccount", "categoryId", "institution", "tagId", "appendTagId", "remark"];
+// 2026-12-25 用户裁定：界面显示的是「流入 / 流出」两列时，批量修改也只给「流入 / 流出」，
+// 不再混入「金额」（同一件事两种字段容易改错方向）。显示「金额」一列的表（固定资产等）
+// 通过 fields 显式传 "amount"。
+const defaultBatchReplaceFields: BatchReplaceField[] = ["date", "postedAt", "type", "inflow", "outflow", "viewAccount", "toAccount", "categoryId", "institution", "tagId", "appendTagId", "remark"];
 
 function scopeBatchCategoryOptions(
   categoryOptions: BasicDetailBatchCategoryOption[],
@@ -190,7 +191,7 @@ export function BasicDetailSelectionProvider({
 
 
 
-export function BasicDetailBatchReplaceButton({
+export function BasicDetailBatchReplaceButton<Row = unknown>({
   accountOptions,
   categoryOptions = [],
   tagOptions = [],
@@ -204,6 +205,9 @@ export function BasicDetailBatchReplaceButton({
   viewAccountSides,
   viewAmounts,
   hint,
+  referenceColumns,
+  referenceRows,
+  getRowId,
 }: {
   accountOptions: AccountOption[];
   categoryOptions?: BasicDetailBatchCategoryOption[];
@@ -226,10 +230,20 @@ export function BasicDetailBatchReplaceButton({
   viewAmounts?: Record<string, number>;
   /** 表格语境说明（例如往来款表的红绿/负数含义），显示在字段选择之上。 */
   hint?: ReactNode;
+  /** 所在表格的列：数字列自动成为批量编辑可点击插入的 `{列名}` 引用。 */
+  referenceColumns?: readonly BatchReferenceColumn<Row>[];
+  /** 所在表格的全部候选行；组件按已勾选 id 过滤后作为公式逐行取数行。 */
+  referenceRows?: readonly Row[];
+  getRowId?: (row: Row) => string;
 }) {
   const { t } = useI18n();
   const { selectedIds, clear } = useBasicDetailSelection();
   const selectedCount = selectedIds.size;
+  // 公式按每行现值求值：取数行 = 当前勾选的行（用全表行按勾选 id 过滤，调用方不必自己筛）。
+  const selectedReferenceRows = useMemo(() => {
+    if (!referenceRows || !getRowId) return [];
+    return referenceRows.filter((row) => selectedIds.has(getRowId(row)));
+  }, [getRowId, referenceRows, selectedIds]);
   const fieldConfigs = useMemo<BatchReplaceFieldConfig<BatchReplaceField>[]>(() => {
     const fieldLabels = { ...getFieldLabels(t), ...fieldLabelOverrides };
     const typeOptions = getTypeOptions(t);
@@ -254,10 +268,8 @@ export function BasicDetailBatchReplaceButton({
       date: { value: "date", label: fieldLabels.date, kind: "date" },
       postedAt: { value: "postedAt", label: fieldLabels.postedAt, kind: "date", allowEmpty: true },
       type: { value: "type", label: fieldLabels.type, kind: "select", options: typeOptions },
-      // 金额只有一个入口：正数按这一行原来的方向改大小，负数则反向（支出变流入、收入变流出），
-      // 收支大类与两端账户都不动。inflow / outflow 是旧口径，明细、报表下钻、信用卡账单三处
-      // 表格都不再提供（表头只有「流入 / 流出」两列，多列会让人以为还有第三、第四列）；
-      // 配置定义保留，只为满足 Record 全键约束与服务端历史入参。
+      // 「金额」按这一行原来的方向改大小（填负数反向）；「流入 / 流出」直接把整行改成对应方向，
+      // 两者语义不同，提示文案必须写清楚（2026-12-24 用户要求允许选流入 / 流出）。
       amount: { value: "amount", label: fieldLabels.amount, kind: "number", placeholder: t("basicDetailSelection.amountPlaceholder"), allowAmountFieldReferences: true, hint: t("basicDetailSelection.hint.amount") },
       inflow: { value: "inflow", label: fieldLabels.inflow, kind: "number", placeholder: t("basicDetailSelection.inflowPlaceholder"), allowAmountFieldReferences: true, hint: t("basicDetailSelection.hint.inflow") },
       outflow: { value: "outflow", label: fieldLabels.outflow, kind: "number", placeholder: t("basicDetailSelection.outflowPlaceholder"), allowAmountFieldReferences: true, hint: t("basicDetailSelection.hint.outflow") },
@@ -365,9 +377,13 @@ export function BasicDetailBatchReplaceButton({
       .filter(Boolean);
   }, [accountOptions, categoryOptions, categoryTypes, fieldHintOverrides, fieldLabelOverrides, fields, t, tagOptions]);
 
-  async function applyReplace(field: BatchReplaceField, value: string) {
-    const entryIds = Array.from(selectedIds);
-    const sideAwareField = field === "toAccount" || field === "viewAccount" || field === "account" || field === "amount";
+  async function applyReplace(field: BatchReplaceField, value: string, perRowValues?: Array<{ id: string; value: string }>) {
+    const entryIds = perRowValues ? perRowValues.map((item) => item.id) : Array.from(selectedIds);
+    const valueById = perRowValues
+      ? Object.fromEntries(perRowValues.map((item) => [item.id, item.value] as const))
+      : undefined;
+    // 流入 / 流出 也要带展示侧：转账行改方向时服务端按展示账户决定是否交换两端账户。
+    const sideAwareField = field === "toAccount" || field === "viewAccount" || field === "account" || field === "amount" || field === "inflow" || field === "outflow";
     const scopedViewAccountSides = sideAwareField && viewAccountSides
       ? Object.fromEntries(
           entryIds.flatMap((id) => {
@@ -384,7 +400,7 @@ export function BasicDetailBatchReplaceButton({
           }),
         )
       : undefined;
-    const result = await batchReplaceEntries({ ids: entryIds, field, value, contextAccountId, contextAccountIds, viewAccountSides: scopedViewAccountSides, viewAmounts: scopedViewAmounts });
+    const result = await batchReplaceEntries({ ids: entryIds, field, value, values: valueById, contextAccountId, contextAccountIds, viewAccountSides: scopedViewAccountSides, viewAmounts: scopedViewAmounts });
     if (!result.ok) {
       const message = result.code === "INVALID_AMOUNT"
         ? t("basicDetailSelection.invalidAmountExpression")
@@ -416,6 +432,10 @@ export function BasicDetailBatchReplaceButton({
       targetLabel={targetLabel}
       buttonClassName="flex h-6 w-6 items-center justify-center rounded border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-40 [&_svg]:h-3.5 [&_svg]:w-3.5"
       onApply={applyReplace}
+      referenceColumns={referenceColumns}
+      referenceRows={selectedReferenceRows}
+      getRowId={getRowId}
+      onApplyRows={(field, values) => applyReplace(field, "", values)}
     >
       {hint ?? null}
     </BatchReplacePopoverButton>

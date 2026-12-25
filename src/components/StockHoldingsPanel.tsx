@@ -72,6 +72,9 @@ type StockPosition = {
 };
 
 const STOCK_DETAIL_COLUMN_SETTINGS_EVENT = "mmh:stock-detail:column-settings";
+
+/** 股票交易批量编辑字段（与 /api/v1/stocks/transactions/batch-update 对应）。 */
+type StockBatchField = "note" | "quantity" | "price" | "netAmount" | "fee";
 const STOCK_POSITION_EPSILON = 0.000001;
 
 /**
@@ -611,14 +614,24 @@ export function StockHoldingsPanel({
     [selectedIds, transactions],
   );
 
-  const batchFields = useMemo<BatchReplaceFieldConfig<"note">[]>(() => [
+  const batchFields = useMemo<BatchReplaceFieldConfig<StockBatchField>[]>(() => [
     { value: "note", label: t("detail.column.remark"), kind: "text", placeholder: t("stockPanel.batchNotePlaceholder"), allowEmpty: true },
+    // 股票交易批量编辑（2026-12-24 用户要求）：基金之外，股票也要能批量改数字字段，
+    // 并在金额框里点选表格数字列（{数量}/{价格}/{毛额}/{净额}/{总费用}/...）插入引用。
+    { value: "quantity", label: t("stockHoldingReport.colQuantity"), kind: "number", precision: 4 },
+    { value: "price", label: t("stockPanel.colPrice"), kind: "number", precision: 4 },
+    { value: "netAmount", label: t("stockTx.netAmountLabel"), kind: "number", precision: 2 },
+    // 「总费用」= 表格那一列的合计口径：写多少就是多少，各费用分项归零。
+    { value: "fee", label: t("stockPanel.colFee"), kind: "number", precision: 2 },
   ], [t]);
 
-  async function applyBatch(field: "note", value: string) {
-    const ids = batchTargetIds;
+  async function applyBatch(field: StockBatchField, value: string, perRowValues?: Array<{ id: string; value: string }>) {
+    const ids = perRowValues ? perRowValues.map((item) => item.id) : batchTargetIds;
     if (ids.length === 0) throw new Error(t("stockPanel.error.selectRowsFirst"));
-    const updates = ids.map((id) => ({ id, [field]: value }));
+    const valueById = perRowValues
+      ? Object.fromEntries(perRowValues.map((item) => [item.id, item.value] as const))
+      : undefined;
+    const updates = ids.map((id) => ({ id, [field]: valueById?.[id] ?? value }));
     const res = await fetch("/api/v1/stocks/transactions/batch-update", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1314,6 +1327,8 @@ export function StockHoldingsPanel({
       filterKind: "numberRange",
       filterText: (tx) => numberFilterText(optionalNumber(tx[key])),
       filterNumber: (tx) => optionalNumber(tx[key]),
+      // 公式引用口径：未填的分项按 0 参与计算，点选 `{佣金}` 这类列不会因某行空值整批报错。
+      referenceNumber: (tx) => optionalNumber(tx[key]) ?? 0,
       sortValue: (tx) => optionalNumber(tx[key]),
       render: (tx) => renderOptionalCurrency(tx[key]),
     });
@@ -1460,6 +1475,8 @@ export function StockHoldingsPanel({
         filterKind: "numberRange",
         filterText: (tx) => numberFilterText(optionalNumber(tx.netAmount)),
         filterNumber: (tx) => optionalNumber(tx.netAmount),
+        // 公式引用口径：未填净金额的行按 0 参与计算。
+        referenceNumber: (tx) => optionalNumber(tx.netAmount) ?? 0,
         sortValue: (tx) => optionalNumber(tx.netAmount),
         render: (tx) => renderOptionalCurrency(tx.netAmount),
       },
@@ -1507,6 +1524,8 @@ export function StockHoldingsPanel({
         filterKind: "numberRange",
         filterText: (tx) => numberFilterText(tx.realizedProfit == null ? null : Number(tx.realizedProfit)),
         filterNumber: (tx) => (tx.realizedProfit == null ? null : Number(tx.realizedProfit)),
+        // 公式引用口径：没有已实现收益的行按 0 参与计算。
+        referenceNumber: (tx) => (tx.realizedProfit == null ? 0 : Number(tx.realizedProfit)),
         sortValue: (tx) => (tx.realizedProfit == null ? null : Number(tx.realizedProfit)),
         render: (tx) => (
           <span className={`tabular-nums ${pnlClass(Number(tx.realizedProfit ?? 0), isRedUp)}`}>
@@ -1621,6 +1640,10 @@ export function StockHoldingsPanel({
         buttonTitle={t("common.edit")}
         buttonClassName="h-6 w-6 rounded border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center [&_svg]:h-3.5 [&_svg]:w-3.5"
         onApply={applyBatch}
+        referenceColumns={transactionColumns}
+        referenceRows={transactions.filter((tx) => batchTargetIds.includes(tx.id))}
+        getRowId={(tx) => tx.id}
+        onApplyRows={(field, values) => applyBatch(field, "", values)}
       />
       <button
         type="button"

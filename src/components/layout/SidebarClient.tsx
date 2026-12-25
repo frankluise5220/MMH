@@ -75,7 +75,6 @@ import { hasCompletedDetailCacheForScope } from "@/lib/client/detail-all-store";
 import { ALL_CASH_DETAIL_SCOPE_ID } from "@/lib/all-cash-entries";
 import { FIXED_ASSET_TYPES } from "@/lib/fixed-asset";
 import { LOAN_TYPES, type LoanTypeValue } from "@/lib/loan-type";
-import { dispatchFirstUseGuideOpen } from "@/lib/client/onboardingGuide";
 import { getDesktopBridge } from "@/lib/client/desktop-bridge";
 
 type AccountItem = {
@@ -1797,14 +1796,9 @@ export function SidebarClient({
             </Link>
           ) : null}
           {!hideFirstUseGuide ? (
-            <button
-              type="button"
-              onClick={dispatchFirstUseGuideOpen}
-              className={collapsedNavCls(false)}
-              {...hintProps("sidebar:collapsed-guide", t("nav.firstUseGuide"))}
-            >
+            <Link href="/guide" className={collapsedNavCls(pathname.startsWith("/guide"))} {...hintProps("sidebar:collapsed-guide", t("nav.firstUseGuide"))}>
               <Compass size={18} />
-            </button>
+            </Link>
           ) : null}
           <Link href="/accounts" className={collapsedNavCls(pathname.startsWith("/accounts") || (pathname === "/" && selectedView !== "allcash" && !isRootInvestmentView))} {...hintProps("sidebar:collapsed-accounts", t("nav.accounts"))}>
             <Landmark size={18} />
@@ -1930,14 +1924,10 @@ export function SidebarClient({
               </Link>
             ) : null}
             {!hideFirstUseGuide ? (
-              <button
-                type="button"
-                onClick={dispatchFirstUseGuideOpen}
-                className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-slate-600 transition-all duration-200 hover:bg-white hover:text-slate-900"
-              >
+              <Link href="/guide" className={navItemCls("/guide")}>
                 <Compass size={18} />
                 <span className="font-medium">{t("nav.firstUseGuide")}</span>
-              </button>
+              </Link>
             ) : null}
           </nav>
         </div>

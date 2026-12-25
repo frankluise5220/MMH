@@ -1605,9 +1605,27 @@ export default function SettingsAccountsPage() {
     [accountTableColumns],
   );
 
+  // 最后一个现金账户 / 最后一个借记卡账户不允许删除（服务端同样拦截）。
+  const essentialAccountDeleteBlockedIds = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const a of accounts) {
+      if (a.isPlaceholder || (a.kind !== "cash" && a.kind !== "bank_debit")) continue;
+      counts.set(a.kind, (counts.get(a.kind) ?? 0) + 1);
+    }
+    const blocked = new Set<string>();
+    for (const a of accounts) {
+      if (a.isPlaceholder) continue;
+      if ((a.kind === "cash" || a.kind === "bank_debit") && (counts.get(a.kind) ?? 0) <= 1) {
+        blocked.add(a.id);
+      }
+    }
+    return blocked;
+  }, [accounts]);
+
   const renderRowActions = useCallback((a: Account) => {
     // 分组表头是伪行，不能有「停用/编辑/删除」这类真账户动作。
     if (isGroupSummaryRow(a)) return null;
+    const deleteBlocked = essentialAccountDeleteBlockedIds.has(a.id);
     return (
     <>
       {!a.isPlaceholder && (
@@ -1627,11 +1645,15 @@ export default function SettingsAccountsPage() {
       <SettingsActionButton
         label={t("common.delete")}
         variant="delete"
+        disabled={deleteBlocked}
+        title={deleteBlocked
+          ? (a.kind === "cash" ? t("settings.accounts.deleteLastCashBlocked") : t("settings.accounts.deleteLastDebitBlocked"))
+          : undefined}
         onClick={(event) => void handleDeleteClick(event, a)}
       />
     </>
     );
-  }, [t, toggleActive, openEdit, handleDeleteClick]);
+  }, [t, toggleActive, openEdit, handleDeleteClick, essentialAccountDeleteBlockedIds]);
 
   return (
     <div className="flex h-full w-full min-w-0 flex-col overflow-hidden">
@@ -1772,6 +1794,7 @@ export default function SettingsAccountsPage() {
                   label: t("common.delete"),
                   icon: <Trash2 className="h-4 w-4" />,
                   tone: "danger",
+                  disabled: essentialAccountDeleteBlockedIds.has(a.id),
                   onAction: () => void handleDeleteClick(null, a),
                 });
 

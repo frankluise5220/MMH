@@ -14,6 +14,7 @@ import { EntryAttachmentButton, uploadEntryAttachmentFiles } from "./EntryAttach
 import { EntryConvertMenu, type ConvertSourceEntry } from "./BasicDetailSelection";
 import { EntryModalShell } from "./EntryModalShell";
 import type { FolderTabsCardItem } from "./FolderTabsCard";
+import { GuideHotspot, firstVisibleGuideRect, type GuideRect } from "./GuideHotspot";
 import { SmartSelect, SmartSelectOption } from "./SmartSelect";
 import { UnifiedEntryLauncher } from "./UnifiedEntryLauncher";
 import { useAccountSSFilter } from "./accountSSFilter";
@@ -465,6 +466,7 @@ export function TransactionFormModal({
   nestedFieldData,
   hideTrigger = false,
   baseCurrency,
+  guideTips = false,
 }: {
   accounts: AccountOption[];
   transferAccounts: AccountOption[];
@@ -492,6 +494,8 @@ export function TransactionFormModal({
   hideTrigger?: boolean;
   /** 账簿本位币；换汇页签用它区分本币/外币。 */
   baseCurrency?: string;
+  /** 向导第四步打开的记账弹窗：在资金账户和下拉里的 + 号上显示向导说明热点。 */
+  guideTips?: boolean;
 }) {
   const { t, language } = useI18n();
   const baseCurrencyCode = normalizeCurrencyLabel(baseCurrency);
@@ -3683,6 +3687,46 @@ export function TransactionFormModal({
     });
   }
 
+  // 向导说明热点（仅 guideTips）：高亮资金账户、入账日期、固定资产开关，以及任意下拉里出现的 + 号（新增账户/分类/往来对象…）。
+  const [guideRects, setGuideRects] = useState<{
+    width: number;
+    height: number;
+    account: GuideRect | null;
+    postedAt: GuideRect | null;
+    fixedAsset: GuideRect | null;
+    createButton: GuideRect | null;
+  } | null>(null);
+  const guideNestedDialogOpen =
+    categoryNestedOpen || accountNestedOpen || counterpartyNestedOpen || locationNestedOpen || institutionNestedOpen || fixedAssetAccountNestedOpen;
+  useEffect(() => {
+    if (!guideTips || !open || guideNestedDialogOpen) {
+      setGuideRects(null);
+      return;
+    }
+    let frameId = 0;
+    let lastKey = "";
+    const measure = () => {
+      const viewport = { width: window.innerWidth, height: window.innerHeight };
+      // 下拉展开时（含 + 号的菜单浮在字段上方）只高亮下拉里的 + 号，字段本身的框先收起来。
+      const dropdownOpen = Boolean(document.querySelector('[data-smart-select-dropdown="true"]'));
+      const account = dropdownOpen
+        ? null
+        : firstVisibleGuideRect(document, viewport, "[data-tx-guide-account] [data-smart-select-trigger]");
+      const postedAt = dropdownOpen ? null : firstVisibleGuideRect(document, viewport, "[data-tx-guide-posted-at]");
+      const fixedAsset = dropdownOpen ? null : firstVisibleGuideRect(document, viewport, "[data-tx-guide-fixed-asset]");
+      const createButton = firstVisibleGuideRect(document.body, viewport, "[data-smart-select-create-button]");
+      const next = { width: viewport.width, height: viewport.height, account, postedAt, fixedAsset, createButton };
+      const key = JSON.stringify(next);
+      if (key !== lastKey) {
+        lastKey = key;
+        setGuideRects(next);
+      }
+      frameId = window.requestAnimationFrame(measure);
+    };
+    frameId = window.requestAnimationFrame(measure);
+    return () => window.cancelAnimationFrame(frameId);
+  }, [guideTips, open, guideNestedDialogOpen]);
+
   return (
     <>
       {!hideTrigger ? (
@@ -3829,7 +3873,7 @@ export function TransactionFormModal({
                         </div>
                         <div className="space-y-1">
                           <div className="form-label">{t("txForm.cashAccount")}</div>
-                          <div className={REQUIRED_FIELD_CLASS}>
+                          <div className={REQUIRED_FIELD_CLASS} data-tx-guide-account="true">
                             <SmartSelect mode="single" value={accountId}
                               onChange={(id: string) => { setAccountId(id); }}
                               options={advanceCashAccountOptions} placeholder={t("txForm.selectPlaceholder")}
@@ -3882,7 +3926,7 @@ export function TransactionFormModal({
                           <div className="form-label">
                             {isCreditCardAccount ? t("txForm.recordAccount") : (txType === "income" ? t("txForm.receiveAccount") : t("txForm.cashAccount"))}
                           </div>
-                          <div className={REQUIRED_FIELD_CLASS}>
+                          <div className={REQUIRED_FIELD_CLASS} data-tx-guide-account="true">
                             <SmartSelect mode="single" value={accountId}
                               onChange={(id: string) => {
                                 setAccountId(id);
@@ -3899,7 +3943,7 @@ export function TransactionFormModal({
                         </div>
                       </div>
                       <div className="grid grid-cols-2 gap-3">
-                        <div className="space-y-1">
+                        <div className="space-y-1" data-tx-guide-posted-at="true">
                           <div className="form-label">{t("detail.column.postedAt")}</div>
                           <DateStepper
                             value={postedAt}
@@ -4090,7 +4134,7 @@ export function TransactionFormModal({
                     <div className="flex flex-wrap items-end justify-between gap-3 border-t border-slate-200 pt-2">
                       {txType === "expense" ? (
                         <div className="flex min-w-0 flex-wrap items-end gap-3">
-                          <div className="space-y-1">
+                          <div className="space-y-1" data-tx-guide-fixed-asset="true">
                             <div className="form-label">{t("txForm.fixedAssetToggle")}</div>
                             <button
                               type="button"
@@ -4744,7 +4788,7 @@ export function TransactionFormModal({
                     <div className="grid grid-cols-[1fr_auto_1fr] gap-3 items-end">
                       <div className="space-y-1">
                         <div className="form-label">{t("txForm.transferFrom")}</div>
-                        <div className={REQUIRED_FIELD_CLASS}>
+                        <div className={REQUIRED_FIELD_CLASS} data-tx-guide-account="true">
                           <SmartSelect mode="single" value={fromAccountId} onChange={v => { setFromAccountId(v); setFromAccountIdEdited(true); setTransferTxCurrency(""); setTransferArrivalAmount(""); }}
                             options={displayTransferOptions} placeholder={t("txForm.selectPlaceholder")}
                             onCreateClick={() => { void openAccountCreate("from"); }} createLabel={t("settings.accounts.add")}
@@ -4771,7 +4815,7 @@ export function TransactionFormModal({
                     <div className="grid grid-cols-[1fr_auto_1fr] gap-3 items-end">
                       <div className="space-y-1">
                         <div className="form-label">{t("txForm.transferFrom")}</div>
-                        <div className={REQUIRED_FIELD_CLASS}>
+                        <div className={REQUIRED_FIELD_CLASS} data-tx-guide-account="true">
                           <SmartSelect mode="single" value={fromAccountId} onChange={v => { setFromAccountId(v); setFromAccountIdEdited(true); setTransferTxCurrency(""); setTransferArrivalAmount(""); }}
                             options={displayTransferOptions} placeholder={t("txForm.selectPlaceholder")}
                             onCreateClick={() => { void openAccountCreate("from"); }} createLabel={t("settings.accounts.add")}
@@ -4799,7 +4843,7 @@ export function TransactionFormModal({
                     <div className="grid grid-cols-[1fr_auto_1fr] gap-3 items-end">
                       <div className="space-y-1">
                         <div className="form-label">{t("txForm.transferFrom")}</div>
-                        <div className={REQUIRED_FIELD_CLASS}>
+                        <div className={REQUIRED_FIELD_CLASS} data-tx-guide-account="true">
                           <SmartSelect mode="single" value={fromAccountId} onChange={(v) => { setFromAccountId(v); setTransferTxCurrency(""); setTransferArrivalAmount(""); }}
                             options={displayTransferOptions} placeholder={t("txForm.selectPlaceholder")}
                             onCreateClick={() => { void openAccountCreate("from"); }} createLabel={t("settings.accounts.add")}
@@ -4846,7 +4890,7 @@ export function TransactionFormModal({
 
                   {/* Row 3: posted date | tags */}
                   <div className="grid grid-cols-2 gap-3">
-                    <div className="space-y-1">
+                    <div className="space-y-1" data-tx-guide-posted-at="true">
                       <div className="form-label">{t("detail.column.postedAt")}</div>
                       <DateStepper
                         value={postedAt}
@@ -5024,6 +5068,55 @@ export function TransactionFormModal({
 
         </EntryModalShell>
       ) : null}
+
+      {guideTips && open && guideRects && typeof document !== "undefined"
+        ? createPortal(
+            <>
+              <GuideHotspot
+                position="fixed"
+                zIndex={30010}
+                desktopOnly
+                rect={guideRects.account}
+                guideWidth={guideRects.width}
+                guideHeight={guideRects.height}
+                title={t("txForm.guide.account.title")}
+                text={t("txForm.guide.account.text")}
+              />
+              <GuideHotspot
+                position="fixed"
+                zIndex={30010}
+                desktopOnly
+                rect={guideRects.postedAt}
+                guideWidth={guideRects.width}
+                guideHeight={guideRects.height}
+                title={t("txForm.guide.postedAt.title")}
+                text={t("txForm.guide.postedAt.text")}
+              />
+              <GuideHotspot
+                position="fixed"
+                zIndex={30010}
+                desktopOnly
+                rect={guideRects.fixedAsset}
+                guideWidth={guideRects.width}
+                guideHeight={guideRects.height}
+                title={t("txForm.guide.fixedAsset.title")}
+                text={t("txForm.guide.fixedAsset.text")}
+              />
+              <GuideHotspot
+                position="fixed"
+                zIndex={30010}
+                desktopOnly
+                rect={guideRects.createButton}
+                guideWidth={guideRects.width}
+                guideHeight={guideRects.height}
+                tone="emerald"
+                title={t("txForm.guide.create.title")}
+                text={t("txForm.guide.create.text")}
+              />
+            </>,
+            document.body,
+          )
+        : null}
     {open && categoryNestedOpen && createPortal(
       <NestedAddModal
         mode="compact"

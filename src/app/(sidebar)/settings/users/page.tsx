@@ -1372,6 +1372,7 @@ export default function UsersPage() {
    * 忘了密码，整套账簿就再也打不开。判定口径与通知栏共用 `hasAccountRecovery`。
    */
   const recoveryRiskUsers = usersMissingAccountRecovery(users);
+  const removableUserCount = users.filter((u) => !u.isSystem).length;
 
   return (
     <div className="space-y-4">
@@ -1574,6 +1575,8 @@ export default function UsersPage() {
                         <SettingsActionButton
                           label={t("settings.users.delete")}
                           variant="delete"
+                          disabled={removableUserCount <= 1}
+                          title={removableUserCount <= 1 ? t("settings.users.delete.lastUserBlocked") : undefined}
                           onClick={() => {
                             setDeleteTarget(u);
                             setDeletePassword("");
@@ -1718,6 +1721,8 @@ export default function UsersPage() {
                         <SettingsActionButton
                           label={t("settings.users.delete")}
                           variant="delete"
+                          disabled={removableUserCount <= 1}
+                          title={removableUserCount <= 1 ? t("settings.users.delete.lastUserBlocked") : undefined}
                           onClick={() => {
                             setDeleteTarget(u);
                             setDeletePassword("");

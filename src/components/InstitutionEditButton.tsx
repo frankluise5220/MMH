@@ -2,7 +2,7 @@
 import { ModalLayer } from "@/components/ModalLayer";
 
 import { X } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import { SettingsActionButton } from "@/components/settings/SettingsPageScaffold";
 import { notifySettingsDataChanged } from "@/lib/client/settingsCache";
 import { INSTITUTION_TYPE_VALUES, institutionTypeLabel } from "@/lib/account-kinds";
@@ -21,6 +21,7 @@ export function InstitutionEditButton({
   allowedTypes,
   showReimbursementToggle = false,
   onSaved,
+  trigger,
 }: {
   institution: { id: string; name: string; shortName?: string | null; type: string | null; isReimbursable?: boolean | null };
   action: (formData: FormData) => void | { ok?: boolean; error?: string } | Promise<void | { ok?: boolean; error?: string }>;
@@ -30,6 +31,8 @@ export function InstitutionEditButton({
   /** Counterparty-only: render the reimbursable switch that gates reimbursement entry points. */
   showReimbursementToggle?: boolean;
   onSaved?: () => void;
+  /** 自定义触发元素（如表格里的名称链接）；不传时仍渲染原来的编辑图标按钮。 */
+  trigger?: (open: () => void) => ReactNode;
 }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
@@ -67,21 +70,25 @@ export function InstitutionEditButton({
     }
   }
 
+  const openEdit = () => {
+    setName(institution.name);
+    setShortName(institution.shortName ?? "");
+    const initialType = (institution.type as InstitutionType) ?? "other";
+    setType((allowedTypes?.includes(initialType) ? initialType : allowedTypes?.[0] ?? "other") as InstitutionType);
+    setReimbursable(institution.isReimbursable === true);
+    setError("");
+    setOpen(true);
+  };
+
   return (
     <>
-      <SettingsActionButton
-        label={title ?? t("settings.counterparties.editTitle")}
-        variant="edit"
-        onClick={() => {
-          setName(institution.name);
-          setShortName(institution.shortName ?? "");
-          const initialType = (institution.type as InstitutionType) ?? "other";
-          setType((allowedTypes?.includes(initialType) ? initialType : allowedTypes?.[0] ?? "other") as InstitutionType);
-          setReimbursable(institution.isReimbursable === true);
-          setError("");
-          setOpen(true);
-        }}
-      />
+      {trigger ? trigger(openEdit) : (
+        <SettingsActionButton
+          label={title ?? t("settings.counterparties.editTitle")}
+          variant="edit"
+          onClick={openEdit}
+        />
+      )}
 
       {open && (
         <ModalLayer className="fixed inset-0 flex items-center justify-center bg-black/35 p-4">

@@ -448,6 +448,9 @@ function InsuranceEntryRecordsTable({
             accountOptions={accountOptions}
             fields={["date", "account", "remark"]}
             targetLabel={t("insuranceShell.entriesTitle")}
+            referenceColumns={columns}
+            referenceRows={rows}
+            getRowId={(entry) => entry.id}
           />
           <BasicDetailBatchDeleteButton recordLabel={t("insuranceShell.entriesTitle")} />
         </>

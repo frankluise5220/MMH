@@ -34,6 +34,11 @@ export type AssetFlowPoint = {
 type Props = {
   points: AssetFlowPoint[];
   isRedUp: boolean;
+  /**
+   * 是否显示上半段的月度收支柱状图。/statistics 页整卡自用保持 true；
+   * 概况页三面卡里收支已有独立一面，传 false 只留资产曲线，避免重复。
+   */
+  showCashFlow?: boolean;
 };
 
 const ASSET_COST_COLOR = "#64748b";
@@ -83,7 +88,7 @@ function readStoredIncludes(): AssetCurveIncludes {
  *   - 资产: month-end net-asset curves, with checkboxes to drop insurance /
  *     fixed assets / 往来款 from the totals
  */
-export default function AssetFlowStatisticsTable({ points, isRedUp }: Props) {
+export default function AssetFlowStatisticsTable({ points, isRedUp, showCashFlow = true }: Props) {
   const { t } = useI18n();
   const incomeColor = isRedUp ? "#dc2626" : "#10b981";
   const expenseColor = isRedUp ? "#10b981" : "#dc2626";
@@ -146,12 +151,12 @@ export default function AssetFlowStatisticsTable({ points, isRedUp }: Props) {
 
   return (
     <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-      <div className="px-4 py-3 border-b border-slate-200 bg-slate-50">
+      <div className={showCashFlow ? "px-4 py-3 border-b border-slate-200 bg-slate-50" : "hidden"}>
         <div className="text-sm font-semibold text-slate-800">{t("stats.assetFlow.title")}</div>
         <p className="mt-1 text-[11px] leading-4 text-slate-400">{t("stats.assetFlow.note")}</p>
       </div>
 
-      <div className="p-3 border-b border-slate-100">
+      <div className={showCashFlow ? "p-3 border-b border-slate-100" : "hidden"}>
         <div className="text-xs font-semibold text-slate-600 mb-2">{t("stats.monthlyIncomeExpense")}</div>
         <ResponsiveContainer width="100%" height={240}>
           <ComposedChart data={cashPoints} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>

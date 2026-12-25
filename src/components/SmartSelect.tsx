@@ -1545,6 +1545,7 @@ export function SmartSelect(props: SmartSelectProps) {
                 {isSingleCreateButton ? (
                   <button
                     type="button"
+                    data-smart-select-create-button="true"
                     onClick={() => {
                       closeDropdown();
                       isSingleCreateButton.onClick();
@@ -1713,6 +1714,7 @@ export function SmartSelect(props: SmartSelectProps) {
             !showNew ? (
               <button
                 type="button"
+                data-smart-select-create-button="inline"
                 onClick={() => setShowNew(true)}
                 title={isMultiInlineCreate.buttonLabel ?? t("smartSelect.add")}
                 aria-label={isMultiInlineCreate.buttonLabel ?? t("smartSelect.add")}
@@ -1846,6 +1848,7 @@ export function SmartSelect(props: SmartSelectProps) {
     <>
       <div
         ref={triggerRef}
+        data-smart-select-trigger="true"
         role="button"
         tabIndex={0}
         onClick={() => (open ? commitMultiAndClose() : openDropdown())}

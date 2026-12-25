@@ -44,6 +44,56 @@ export async function GET(req: NextRequest) {
  * Error: { ok: false, code, error }, including 409 when any institution full name or short name
  * in the current household already uses the submitted full name or short name.
  */
+/**
+ * PUT /api/v1/institution
+ * Body: { id: string, name: string, shortName?: string, type?: string }
+ * Success: { ok: true, institution: { id, name, shortName, type } }
+ */
+export async function PUT(req: NextRequest) {
+  const body = await req.json().catch(() => null);
+  const id = typeof body?.id === "string" ? body.id.trim() : "";
+  const name = typeof body?.name === "string" ? body.name.trim() : "";
+  const shortName = typeof body?.shortName === "string" ? body.shortName.trim() : "";
+  const type = typeof body?.type === "string" ? body.type.trim() : "";
+
+  if (!id || !name) {
+    return NextResponse.json({ ok: false, code: "MISSING_REQUIRED_FIELDS", error: "Missing required fields." }, { status: 400 });
+  }
+
+  const { householdId } = await getHouseholdScope();
+
+  try {
+    const updated = await prisma.$transaction(async (tx) => {
+      const existing = await tx.institution.findFirst({ where: { id, householdId } });
+      if (!existing) return null;
+      await assertInstitutionDisplayNamesUnique(tx, {
+        householdId,
+        name,
+        shortName,
+        excludeId: id,
+      });
+      const nextType = (VALID_INSTITUTION_TYPES as readonly string[]).includes(type) ? type : existing.type;
+      return tx.institution.update({
+        where: { id },
+        data: { name, shortName: shortName || null, type: nextType },
+      });
+    });
+    if (!updated) {
+      return NextResponse.json({ ok: false, code: "INSTITUTION_NOT_FOUND", error: "Institution not found." }, { status: 404 });
+    }
+    revalidateAfterSettingsChange();
+    return NextResponse.json({
+      ok: true,
+      institution: { id: updated.id, name: updated.name, shortName: updated.shortName, type: updated.type },
+    });
+  } catch (error) {
+    if (isInstitutionNameUniqueError(error)) {
+      return NextResponse.json({ ok: false, code: "INSTITUTION_NAME_CONFLICT", error: error.message }, { status: error.status });
+    }
+    return NextResponse.json({ ok: false, code: "INTERNAL_ERROR", error: "Failed to update institution." }, { status: 500 });
+  }
+}
+
 export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => null);
   const name = typeof body?.name === "string" ? body.name.trim() : "";

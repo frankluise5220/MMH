@@ -32,9 +32,9 @@ const REPORT_BATCH_REPLACE_FIELDS: BatchReplaceField[] = [
   "date",
   "postedAt",
   "type",
-  // 与明细表一致：金额只有一个字段，方向由符号决定（负数＝反向），
-  // 不再单列「流入 / 流出」两项（2026-11-24 用户裁定）。
-  "amount",
+  // 界面是「流入 / 流出」两列，批量修改也只给这两个字段，不再混入「金额」。
+  "inflow",
+  "outflow",
   "account",
   "toAccount",
   "categoryId",

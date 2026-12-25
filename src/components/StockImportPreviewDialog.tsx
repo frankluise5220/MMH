@@ -570,16 +570,20 @@ export function StockImportPreviewDialog({ open, items, context, onClose, onImpo
     },
   ], [bankAccountBatchOptions, stockAccountBatchOptions, t]);
 
-  const applyPreviewReplace = useCallback(async (field: StockPreviewBatchEditField, value: string) => {
+  const applyPreviewReplace = useCallback(async (field: StockPreviewBatchEditField, value: string, perRowValues?: Array<{ id: string; value: string }>) => {
     const selectedIndexes = new Set(Array.from(selected).filter((idx) => uploadItems[idx]));
     if (selectedIndexes.size === 0) throw new Error(t("viewImport.stockPreview.selectRowsFirst"));
+    // 公式引用逐行算出的值按行 idx 覆盖统一 value（数字字面量，evaluate 会原样返回）。
+    const perRowValueById = perRowValues
+      ? new Map(perRowValues.map((entry) => [entry.id, entry.value] as const))
+      : null;
     let changed = 0;
     let invalid = 0;
     const nextUploadItems = uploadItems.map((item, index) => {
       if (!selectedIndexes.has(index)) return item;
       if (field === "fee") {
         const current = previewItems[index]?.fee ?? item.fee ?? 0;
-        const nextFee = evaluateCalcInputExpression(value, current);
+        const nextFee = evaluateCalcInputExpression(perRowValueById?.get(String(index)) ?? value, current);
         if (nextFee == null || nextFee < 0) {
           invalid += 1;
           return item;
@@ -1253,6 +1257,10 @@ export function StockImportPreviewDialog({ open, items, context, onClose, onImpo
                 buttonTitle={t("viewImport.stockPreview.batchEditSelected", { count: selectedKeys.size })}
                 messageClassName="max-w-52 truncate text-xs text-blue-600"
                 onApply={applyPreviewReplace}
+                referenceColumns={columns}
+                referenceRows={previewRows.filter((row) => selectedKeys.has(String(row.idx)))}
+                getRowId={(row) => String(row.idx)}
+                onApplyRows={(field, values) => applyPreviewReplace(field, values[0]?.value ?? "0", values)}
               >
                 {t("viewImport.stockPreview.batchEditHint")}
               </BatchReplacePopoverButton>

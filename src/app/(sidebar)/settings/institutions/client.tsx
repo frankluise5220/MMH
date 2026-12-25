@@ -2,19 +2,15 @@
 
 import { useMemo, useState, useCallback, useEffect } from "react";
 
+import { AdvancedDataTable, type AdvancedDataTableColumn } from "@/components/AdvancedDataTable";
 import { EntityCreateForm } from "@/components/EntityCreateForm";
 import { InstitutionEditButton } from "@/components/InstitutionEditButton";
 import { SettingsDeleteButton } from "@/components/SettingsDeleteButton";
 import {
-  SettingsEmptyRow,
   SettingsMobileList,
   SettingsMobileRow,
   SettingsPrimaryAddButton,
-  SettingsRowActions,
   SettingsSection,
-  SettingsTable,
-  SettingsTd,
-  SettingsTh,
 } from "@/components/settings/SettingsPageScaffold";
 import { COUNTERPARTY_TYPE_VALUES, FINANCIAL_INSTITUTION_TYPE_VALUES, institutionTypeLabel } from "@/lib/account-kinds";
 import { fetchSettingsAccountData, notifySettingsDataChanged } from "@/lib/client/settingsCache";
@@ -77,6 +73,11 @@ export function SettingsInstitutionsClient({
     setSelectedIds(new Set());
   }, [mode]);
 
+  // 切换类型筛选后，已选集合里可能留着被筛掉的行；清掉，避免「批量删除」删到看不见的项。
+  useEffect(() => {
+    setSelectedIds(new Set());
+  }, [typeFilter]);
+
   const visibleInstitutions = useMemo(
     () => institutions.filter((item) => {
       const type = item.type ?? "other";
@@ -84,7 +85,6 @@ export function SettingsInstitutionsClient({
     }),
     [allowedTypes, institutions, mode, typeFilter],
   );
-  const allVisibleSelected = visibleInstitutions.length > 0 && visibleInstitutions.every((item) => selectedIds.has(item.id));
   const createExistingNames = visibleInstitutions.flatMap((item) => [
     item.name,
     item.shortName?.trim() || "",
@@ -202,19 +202,61 @@ export function SettingsInstitutionsClient({
     </label>
   ) : null;
 
-  const batchControls = selectedIds.size > 0 ? (
-    <div className="flex w-full items-center justify-between gap-2 md:w-auto md:justify-end">
-      <span className="text-xs text-slate-500">{t("settings.institutions.selectedCount", { count: selectedIds.size })}</span>
-      <button
-        type="button"
-        disabled={batchDeleting}
-        onClick={() => void handleBatchDelete()}
-        className="inline-flex h-10 items-center rounded-xl border border-red-200 bg-red-50 px-3 text-sm font-medium text-red-600 transition-colors active:bg-red-100 disabled:cursor-not-allowed disabled:opacity-50 md:h-8 md:rounded-md md:text-xs md:hover:bg-red-100"
-      >
-        {t("settings.batchDelete.title")}
-      </button>
-    </div>
-  ) : null;
+  const columns: AdvancedDataTableColumn<Institution>[] = [
+    {
+      key: "name",
+      label: t("settings.institutions.name"),
+      width: 240,
+      sortValue: (item) => item.name,
+      render: (item) => <span className="font-medium text-slate-800">{item.name}</span>,
+    },
+    {
+      key: "shortName",
+      label: t("settings.institutions.shortName"),
+      width: 150,
+      sortValue: (item) => item.shortName?.trim() || "",
+      render: (item) => item.shortName?.trim() || "-",
+    },
+    {
+      key: "type",
+      label: t("settings.institutions.type"),
+      width: 130,
+      sortValue: (item) => typeLabel(item.type),
+      render: (item) => typeLabel(item.type),
+    },
+    ...(mode === "counterparty" ? [{
+      key: "reimbursable",
+      label: t("settings.counterparties.reimbursable"),
+      width: 110,
+      sortValue: (item: Institution) => (item.isReimbursable ? 1 : 0),
+      render: (item: Institution) => (
+        <span className={item.isReimbursable ? "text-slate-700" : "text-slate-400"}>
+          {item.isReimbursable ? t("settings.counterparties.reimbursableYes") : t("settings.counterparties.reimbursableNo")}
+        </span>
+      ),
+    }] : []),
+    {
+      key: "accountCount",
+      label: t("settings.institutions.accountCountColumn"),
+      width: 110,
+      align: "right",
+      sortValue: (item) => item.accountCount ?? 0,
+      render: (item) => (
+        <span
+          className={`tabular-nums ${(item.accountCount ?? 0) > 0 ? "text-slate-700" : "text-slate-400"}`}
+          title={t("settings.institutions.accountCount", { count: item.accountCount ?? 0 })}
+        >
+          {item.accountCount ?? 0}
+        </span>
+      ),
+    },
+  ];
+
+  const batchActions = [{
+    label: t("settings.batchDelete.title"),
+    onClick: () => void handleBatchDelete(),
+    disabled: batchDeleting,
+  }];
 
   // 整册基础资料的模板导出/导入（2026-11-04 用户要求）：紧挨「新增」左侧，tooltip 说明作用域。
   // 卡片标题栏一行放不下「标题 + 分类筛选 + 三个按钮」时（实测内容列 < 576px，如 1024px
@@ -263,8 +305,8 @@ export function SettingsInstitutionsClient({
       <SettingsSection
         title={listTitle}
         count={visibleInstitutions.length}
-        actions={<>{filterControl}{batchControls}{importExportActions}{addButton}</>}
-        mobileActions={<>{filterControl}{batchControls}{addButton}</>}
+        actions={<>{filterControl}{importExportActions}{addButton}</>}
+        mobileActions={<>{filterControl}{addButton}</>}
         fillHeight
       >
         {/* 手机端：一行一张卡（表格 780px 宽在小屏上只能横向拖动，没法用） */}
@@ -302,77 +344,25 @@ export function SettingsInstitutionsClient({
           )}
         </SettingsMobileList>
 
-        {/* 桌面表格层：卡片里的可伸缩体，滚动交给 `SettingsTable` 的内层 */}
-        <div className="hidden desktop:flex desktop:min-h-0 desktop:flex-1 desktop:flex-col">
-        <SettingsTable minWidth={mode === "counterparty" ? 900 : 780} fillHeight>
-            <thead className="sticky top-0 z-10">
-              <tr>
-                <SettingsTh>
-                  <input
-                    type="checkbox"
-                    checked={allVisibleSelected}
-                    onChange={(event) => setSelectedIds((current) => {
-                      const next = new Set(current);
-                      for (const item of visibleInstitutions) {
-                        if (event.target.checked) next.add(item.id);
-                        else next.delete(item.id);
-                      }
-                      return next;
-                    })}
-                    aria-label={t("settings.institutions.selectAll")}
-                  />
-                </SettingsTh>
-                <SettingsTh>{t("settings.institutions.name")}</SettingsTh>
-                <SettingsTh>{t("settings.institutions.shortName")}</SettingsTh>
-                <SettingsTh>{t("settings.institutions.type")}</SettingsTh>
-                {mode === "counterparty" ? <SettingsTh>{t("settings.counterparties.reimbursable")}</SettingsTh> : null}
-                <SettingsTh align="right">{t("settings.institutions.accountCountColumn")}</SettingsTh>
-                <SettingsTh align="right">{t("settings.institutions.actions")}</SettingsTh>
-              </tr>
-            </thead>
-            <tbody className="text-sm">
-              {visibleInstitutions.length ? visibleInstitutions.map((item) => (
-                <tr key={item.id} className="hover:bg-slate-50">
-                  <SettingsTd className="w-10">
-                    <input
-                      type="checkbox"
-                      checked={selectedIds.has(item.id)}
-                      onChange={(event) => setSelectedIds((current) => {
-                        const next = new Set(current);
-                        if (event.target.checked) next.add(item.id);
-                        else next.delete(item.id);
-                        return next;
-                      })}
-                      aria-label={t("settings.institutions.selectRow", { name: item.name })}
-                    />
-                  </SettingsTd>
-                  <SettingsTd className="text-sm font-medium text-slate-800">{item.name}</SettingsTd>
-                  <SettingsTd>{item.shortName?.trim() || "-"}</SettingsTd>
-                  <SettingsTd>{typeLabel(item.type)}</SettingsTd>
-                  {mode === "counterparty" ? (
-                    <SettingsTd>
-                      <span className={item.isReimbursable ? "text-slate-700" : "text-slate-400"}>
-                        {item.isReimbursable ? t("settings.counterparties.reimbursableYes") : t("settings.counterparties.reimbursableNo")}
-                      </span>
-                    </SettingsTd>
-                  ) : null}
-                  <SettingsTd align="right">
-                    <span
-                      className={`tabular-nums ${(item.accountCount ?? 0) > 0 ? "text-slate-700" : "text-slate-400"}`}
-                      title={t("settings.institutions.accountCount", { count: item.accountCount ?? 0 })}
-                    >
-                      {item.accountCount ?? 0}
-                    </span>
-                  </SettingsTd>
-                  <SettingsTd align="right">
-                    <SettingsRowActions>{renderItemActions(item)}</SettingsRowActions>
-                  </SettingsTd>
-                </tr>
-              )) : (
-                <SettingsEmptyRow colSpan={mode === "counterparty" ? 7 : 6}>{emptyText}</SettingsEmptyRow>
-              )}
-            </tbody>
-        </SettingsTable>
+        {/* 桌面表格层：ADT 自带勾选列与表头全选（全选当前列表），选中后工具栏出现批量删除 */}
+        <div className="hidden min-h-0 flex-1 flex-col desktop:flex">
+          <AdvancedDataTable
+            storageKey={`mmh_settings_institutions_table_v1_${mode}`}
+            columns={columns}
+            rows={visibleInstitutions}
+            rowKey={(item) => item.id}
+            minTableWidth={mode === "counterparty" ? 900 : 780}
+            fillHeight
+            showFilters={false}
+            sortable
+            selectable
+            selectedKeys={selectedIds}
+            onSelectionChange={setSelectedIds}
+            batchActions={batchActions}
+            rowActions={renderItemActions}
+            rowActionsWidth={76}
+            emptyText={emptyText}
+          />
         </div>
       </SettingsSection>
         </div>

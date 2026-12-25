@@ -60,6 +60,8 @@ type Props<Field extends string, Row = unknown> = {
   targetLabel?: string;
   disabledTitle?: string;
   buttonTitle?: string;
+  /** 额外挂在触发按钮上的 data-* 属性（例如向导示例表需要稳定的定位标记）。 */
+  triggerProps?: Record<`data-${string}`, string>;
   panelAlign?: "left" | "right";
   buttonClassName?: string;
   messageClassName?: string;
@@ -84,6 +86,7 @@ export function BatchReplacePopoverButton<Field extends string, Row = unknown>({
   targetLabel,
   disabledTitle,
   buttonTitle,
+  triggerProps,
   panelAlign = "right",
   buttonClassName,
   messageClassName = "text-xs text-slate-500",
@@ -126,6 +129,12 @@ export function BatchReplacePopoverButton<Field extends string, Row = unknown>({
     () => (expressionActive && referenceColumns ? batchReferenceNames(referenceColumns) : []),
     [expressionActive, referenceColumns],
   );
+  // 说明里的示例必须用当前表格真正能引用的列名（2026-12-25 用户裁定）：
+  // 资金明细只有「流入 / 流出」，不能套用存单/基金的「本金 / 手续费率」示例。
+  const expressionExample = useMemo(() => {
+    if (!expressionActive || expressionNames.length === 0) return "";
+    return `{${expressionNames[0]}}*0.5`;
+  }, [expressionActive, expressionNames]);
   // 铅笔按钮是纯图标，说明走统一提示层（禁用时讲清为什么点不动）。
   const triggerHint = useHint("batch-replace-trigger", [{
     id: "batch-replace",
@@ -295,7 +304,9 @@ export function BatchReplacePopoverButton<Field extends string, Row = unknown>({
         setValue("");
         return;
       }
-      if (expressionActive && /^[+\-*/]/.test(trimmed.replace(/[０-９．。＋－＊／（）]/g, (ch) => ch))) {
+      // `-50` / `+50` 是带符号字面量（批量改方向/金额），不是依赖当前值的相对简写，必须放行。
+      const signedLiteral = /^[+-]?\d+(\.\d+)?$/.test(trimmed);
+      if (expressionActive && !signedLiteral && /^[+\-*/]/.test(trimmed.replace(/[０-９．。＋－＊／（）]/g, (ch) => ch))) {
         // `*2` 这类相对简写依赖「当前值」，批量场景各行基数不同、语义不成立。
         setMessage(t("batchReplace.expressionShorthandHint"));
         return;
@@ -324,6 +335,7 @@ export function BatchReplacePopoverButton<Field extends string, Row = unknown>({
       <button
         type="button"
         data-batch-replace-trigger
+        {...(triggerProps ?? {})}
         onClick={() => setOpen((current) => !current)}
         disabled={disabled}
         className={buttonClassName ?? "flex h-8 w-8 items-center justify-center rounded-md border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-40"}
@@ -435,7 +447,7 @@ export function BatchReplacePopoverButton<Field extends string, Row = unknown>({
               ) : null}
               {expressionActive && expressionNames.length > 0 ? (
                 <div className="mt-2 rounded bg-blue-50 px-2 py-1.5 text-[11px] leading-relaxed text-blue-700">
-                  <p>{t("batchReplace.expressionHint")}</p>
+                  <p>{t("batchReplace.expressionHint", { example: expressionExample })}</p>
                   {/* 列名做成按钮：不依赖输入法能不能打出 {}，点一下就插入 {列名}。 */}
                   <div className="mt-1.5 flex flex-wrap gap-1">
                     {expressionNames.map((name) => (

@@ -2979,6 +2979,9 @@ function LiabilityEntriesTable({
             fieldLabelOverrides={isLoanTableView ? { liabilityAccount: t("liabilityShell.colLoanAccount") } : undefined}
             // 本表金额的符号就是资金方向：负数会把这一行整体翻成反方向。
             fieldHintOverrides={{ amount: t("liabilityShell.batchAmountHint") }}
+            referenceColumns={columns}
+            referenceRows={displayRows}
+            getRowId={(entry) => entry.id}
           />
           <BasicDetailBatchDeleteButton recordLabel={t("liabilityShell.recordLabel")} />
         </>

@@ -8,6 +8,8 @@ type BatchReplaceRequest = {
   ids: string[];
   field: BatchReplaceField;
   value: string;
+  /** 逐行值（公式按每行算出不同结果时用）；未提供的 id 退回统一的 value。 */
+  values?: Partial<Record<string, string>>;
   contextAccountId?: string | null;
   contextAccountIds?: string[];
   /** 每行界面「账户」列显示的是哪一侧；服务端按它定位本方/展示账户。 */
@@ -39,14 +41,17 @@ export async function batchReplaceEntries(request: BatchReplaceRequest): Promise
   if (ids.length === 0) return { ok: false, error: "请先勾选记录" };
 
   const value = request.value.trim();
-  if (!["remark", "categoryId", "postedAt", "institution", "tagId", "appendTagId"].includes(request.field) && !value) return { ok: false, error: "请输入替换值" };
+  const valueById = request.values;
+  const hasPerRowValues = Boolean(valueById && Object.keys(valueById).length > 0);
+  if (!["remark", "categoryId", "postedAt", "institution", "tagId", "appendTagId"].includes(request.field) && !value && !hasPerRowValues) return { ok: false, error: "请输入替换值" };
 
   const updates = ids.map((id) => {
     const side = request.viewAccountSides?.[id];
     const viewAmount = request.viewAmounts?.[id];
+    const rowValue = valueById?.[id] !== undefined ? String(valueById[id]).trim() : value;
     return {
       id,
-      [request.field]: value,
+      [request.field]: rowValue,
       ...(side === "account" || side === "toAccount" ? { viewAccountSide: side } : {}),
       ...(typeof viewAmount === "number" && Number.isFinite(viewAmount) ? { viewAmount } : {}),
     };

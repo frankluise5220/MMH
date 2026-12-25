@@ -359,20 +359,24 @@ export function DepositShell({
     },
   ], [cashBatchAccountOptions, t]);
 
-  async function applyBatch(field: DepositBatchField, value: string) {
-    const ids = Array.from(selectedEntryIds);
+  async function applyBatch(field: DepositBatchField, value: string, perRowValues?: Array<{ id: string; value: string }>) {
+    const ids = perRowValues ? perRowValues.map((item) => item.id) : Array.from(selectedEntryIds);
     if (ids.length === 0) throw new Error(t("stockPanel.error.selectRowsFirst"));
+    const valueById = perRowValues
+      ? Object.fromEntries(perRowValues.map((item) => [item.id, item.value] as const))
+      : undefined;
     const entryById = new Map(visibleEntries.map((entry) => [entry.id, entry]));
     const updates = ids.map((id) => {
-      if (field === "remark") return { id, remark: value };
-      if (field === "cashAccountId") return { id, cashAccountId: value };
-      if (field === "amount") return { id, amount: value };
+      const rowValue = valueById?.[id] ?? value;
+      if (field === "remark") return { id, remark: rowValue };
+      if (field === "cashAccountId") return { id, cashAccountId: rowValue };
+      if (field === "amount") return { id, amount: rowValue };
       // date: the detail table renders income/expense rows as postedAt ?? date,
       // so sync postedAt as well or the visible date would not change.
       const rowType = entryById.get(id)?.edit?.type;
       return rowType === "income" || rowType === "expense" || rowType === "transfer"
-        ? { id, date: value, postedAt: value }
-        : { id, date: value };
+        ? { id, date: rowValue, postedAt: rowValue }
+        : { id, date: rowValue };
     });
     const res = await fetch("/api/v1/entries/batch-update", {
       method: "POST",
@@ -641,6 +645,10 @@ export function DepositShell({
         buttonTitle={t("common.edit")}
         buttonClassName="h-6 w-6 rounded border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center [&_svg]:h-3.5 [&_svg]:w-3.5"
         onApply={applyBatch}
+        referenceColumns={entryColumns}
+        referenceRows={visibleEntries.filter((entry) => selectedEntryIds.has(entry.id))}
+        getRowId={(entry) => entry.id}
+        onApplyRows={(field, values) => applyBatch(field, "", values)}
       />
       <button
         type="button"
@@ -827,6 +835,10 @@ export function DepositShell({
                     buttonTitle={t("common.edit")}
                     buttonClassName="h-6 w-6 rounded border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center [&_svg]:h-3.5 [&_svg]:w-3.5"
                     onApply={applyBatch}
+                    referenceColumns={entryColumns}
+                    referenceRows={visibleEntries.filter((entry) => selectedEntryIds.has(entry.id))}
+                    getRowId={(entry) => entry.id}
+                    onApplyRows={(field, values) => applyBatch(field, "", values)}
                   />
                   <button
                     type="button"
