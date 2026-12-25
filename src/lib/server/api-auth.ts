@@ -58,16 +58,16 @@ export async function getApiHouseholdScope(req: Request): Promise<ApiHouseholdCo
   }
 
   const url = new URL(req.url);
-  const policy = getApiKeyPolicyDecision(url.pathname, req.method);
+  const accessKey = await verifyAccessKey(apiKey);
+  if (!accessKey) {
+    throw new Error("Invalid API key.");
+  }
+
+  const policy = getApiKeyPolicyDecision(url.pathname, req.method, accessKey.scope);
   if (!policy.ok) {
     const error = new Error(policy.error ?? "API key access is not allowed for this endpoint.");
     error.name = policy.code ?? "API_KEY_SCOPE_DENIED";
     throw error;
-  }
-
-  const accessKey = await verifyAccessKey(apiKey);
-  if (!accessKey) {
-    throw new Error("Invalid API key.");
   }
 
   const adminUser = await prisma.user.findFirst({

@@ -21,7 +21,7 @@ type ApiKeyPolicyDecision = {
   error?: string;
 };
 
-type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+type HttpMethod = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS";
 
 /**
  * Exact paths reachable with an Access Key, mapped to the methods each allows.
@@ -94,11 +94,28 @@ function isMethodAllowed(methods: readonly HttpMethod[], method: string) {
   return methods.includes(method as HttpMethod);
 }
 
-function deny(error: string): ApiKeyPolicyDecision {
-  return { ok: false, code: "API_KEY_SCOPE_DENIED", error };
+function deny(error: string, code = "API_KEY_SCOPE_DENIED"): ApiKeyPolicyDecision {
+  return { ok: false, code, error };
 }
 
-export function getApiKeyPolicyDecision(pathname: string, method = "GET"): ApiKeyPolicyDecision {
+/**
+ * Methods a read-scope key may always use. Everything else is denied for
+ * read keys even when the endpoint/method pair is allowlisted above.
+ */
+const READ_SCOPE_METHODS: readonly HttpMethod[] = ["GET", "HEAD", "OPTIONS"];
+
+/**
+ * Endpoints where POST is a read-only transport, so read keys keep access.
+ * The MCP route enforces `ctx.scope` itself: read keys only see and run read
+ * tools (see src/app/api/v1/mcp/route.ts).
+ */
+const READ_SCOPE_POST_PATHS = new Set(["/api/v1/mcp"]);
+
+export function getApiKeyPolicyDecision(
+  pathname: string,
+  method = "GET",
+  scope: "read" | "write" = "write",
+): ApiKeyPolicyDecision {
   const path = normalizePath(pathname);
   const verb = method.toUpperCase();
 
@@ -109,18 +126,23 @@ export function getApiKeyPolicyDecision(pathname: string, method = "GET"): ApiKe
 
   const exact = ALLOWED_PATH_METHODS[path];
   if (exact) {
-    return isMethodAllowed(exact, verb)
-      ? { ok: true }
-      : deny(`API keys cannot use ${verb} on this endpoint.`);
-  }
-
-  for (const entry of ALLOWED_PREFIX_METHODS) {
-    if (path.startsWith(entry.prefix)) {
-      return isMethodAllowed(entry.methods, verb)
-        ? { ok: true }
-        : deny(`API keys cannot use ${verb} on this endpoint.`);
+    if (!isMethodAllowed(exact, verb)) {
+      return deny(`API keys cannot use ${verb} on this endpoint.`);
+    }
+  } else {
+    const prefixEntry = ALLOWED_PREFIX_METHODS.find((entry) => path.startsWith(entry.prefix));
+    if (!prefixEntry) return deny("API keys cannot access this endpoint.");
+    if (!isMethodAllowed(prefixEntry.methods, verb)) {
+      return deny(`API keys cannot use ${verb} on this endpoint.`);
     }
   }
 
-  return deny("API keys cannot access this endpoint.");
+  if (scope !== "write" && !isMethodAllowed(READ_SCOPE_METHODS, verb) && !READ_SCOPE_POST_PATHS.has(path)) {
+    return deny(
+      `This access key is read-only: ${verb} is not allowed. Use a key with write scope.`,
+      "API_KEY_READ_ONLY",
+    );
+  }
+
+  return { ok: true };
 }
