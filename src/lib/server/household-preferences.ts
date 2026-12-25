@@ -58,6 +58,7 @@ export function preferenceRowData(prefs: AppPreferences) {
     sidebarShowReimbursements: prefs.sidebarShowReimbursements,
     sidebarMergeConsolidatedCreditCards: prefs.sidebarMergeConsolidatedCreditCards,
     detailDateBackground: prefs.detailDateBackground,
+    detailSelectOnRowClick: prefs.detailSelectOnRowClick,
     detailWindowYears: prefs.detailWindowYears,
     rowHeightMode: prefs.rowHeightMode,
     accountLabelFields: serializeAccountLabelFields(prefs.accountLabelFields),

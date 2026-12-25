@@ -3997,6 +3997,17 @@ const MIGRATIONS = [
       }
     },
   },
+  {
+    // 2026-12-25 「交易明细单击即复选」开关。household-preferences 走全列 findUnique，
+    // 存量库缺列会让首屏/侧边栏抛 "no such column"。与 prisma/migrations/
+    // 20261225_add_detail_select_on_row_click 及 build-win-desktop.cjs 同义。
+    version: "20261225_add_detail_select_on_row_click",
+    description: "Add HouseholdPreference.detailSelectOnRowClick",
+    apply(db) {
+      if (!tableExists(db, "HouseholdPreference")) return;
+      addColumnIfMissing(db, "HouseholdPreference", "detailSelectOnRowClick", "BOOLEAN NOT NULL DEFAULT 1");
+    },
+  },
 ];
 
 // 到期日「周年 − 1 天」→ 周年；返回 null 表示不是旧口径。

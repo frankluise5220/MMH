@@ -108,6 +108,7 @@ export async function PUT(req: NextRequest) {
       patch.sidebarMergeConsolidatedCreditCards = normalizeBoolean(body.sidebarMergeConsolidatedCreditCards, false);
     }
     if (has("detailDateBackground")) patch.detailDateBackground = normalizeBoolean(body.detailDateBackground, false);
+    if (has("detailSelectOnRowClick")) patch.detailSelectOnRowClick = normalizeBoolean(body.detailSelectOnRowClick, true);
     if (has("detailWindowYears")) patch.detailWindowYears = normalizeDetailWindowYears(body.detailWindowYears);
     if (has("rowHeightMode")) patch.rowHeightMode = normalizeRowHeightMode(body.rowHeightMode);
     if (has("accountLabelFields")) {

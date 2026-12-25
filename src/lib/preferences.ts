@@ -81,6 +81,7 @@ export type PreferenceRow = {
   sidebarShowReimbursements?: boolean | null;
   sidebarMergeConsolidatedCreditCards?: boolean | null;
   detailDateBackground?: boolean | null;
+  detailSelectOnRowClick?: boolean | null;
   detailWindowYears?: number | null;
   rowHeightMode?: number | string | null;
   accountLabelFields?: string | null;
@@ -117,6 +118,8 @@ export type AppPreferences = {
   /** 合并账单（同机构 + 同所有人）的信用卡在侧边栏只显示一条「机构·信用卡」。 */
   sidebarMergeConsolidatedCreditCards: boolean;
   detailDateBackground: boolean;
+  /** 交易明细单击行即勾选复选；关闭后只能用行首勾选框选择。 */
+  detailSelectOnRowClick: boolean;
   detailWindowYears: number;
   rowHeightMode: RowHeightMode;
   accountLabelFields: AccountLabelField[];
@@ -250,6 +253,7 @@ export function preferencesFromRow(row: PreferenceRow | null | undefined): AppPr
     sidebarShowReimbursements: normalizeBoolean(row?.sidebarShowReimbursements, true),
     sidebarMergeConsolidatedCreditCards: normalizeBoolean(row?.sidebarMergeConsolidatedCreditCards, false),
     detailDateBackground: normalizeBoolean(row?.detailDateBackground, false),
+    detailSelectOnRowClick: normalizeBoolean(row?.detailSelectOnRowClick, true),
     detailWindowYears: normalizeDetailWindowYears(row?.detailWindowYears ?? DEFAULT_DETAIL_WINDOW_YEARS),
     rowHeightMode: normalizeRowHeightMode(row?.rowHeightMode ?? DEFAULT_ROW_HEIGHT_MODE),
     accountLabelFields: row?.accountLabelFields
@@ -294,6 +298,7 @@ export const PREFERENCE_COOKIE_MIRROR = [
     pick: (p: AppPreferences) => String(p.sidebarMergeConsolidatedCreditCards),
   },
   { key: "detail_date_background", pick: (p: AppPreferences) => String(p.detailDateBackground) },
+  { key: "detail_select_on_row_click", pick: (p: AppPreferences) => String(p.detailSelectOnRowClick) },
   { key: "advanced_data_table_row_height_mode", pick: (p: AppPreferences) => String(p.rowHeightMode) },
   { key: "mmh_account_label_fields", pick: (p: AppPreferences) => serializeAccountLabelFields(p.accountLabelFields) },
   { key: "mmh_account_dropdown_restrict_type", pick: (p: AppPreferences) => (p.accountDropdownRestrictType ? "1" : "0") },

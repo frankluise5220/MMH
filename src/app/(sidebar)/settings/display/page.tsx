@@ -21,6 +21,7 @@ import {
   getAccountDropdownRestrictTypePreference,
   getAccountUsageSortEnabledPreference,
   getDetailDateBackgroundPreference,
+  getDetailSelectOnRowClickPreference,
   getDateDisplayFormatPreference,
   getDisplayLanguagePreference,
   getSidebarGroupPreference,
@@ -42,6 +43,7 @@ import {
   setAccountUsageSortEnabledPreference,
   setRowHeightModePreference,
   setDetailDateBackgroundPreference,
+  setDetailSelectOnRowClickPreference,
   setDateDisplayFormatPreference,
   setDisplayLanguagePreference,
   setSidebarGroupPreference,
@@ -253,6 +255,7 @@ export default function DisplaySettingsPage() {
   const [sidebarShowAllCashEntries, setSidebarShowAllCashEntries] = useState(true);
   const [sidebarShowReimbursements, setSidebarShowReimbursements] = useState(true);
   const [detailDateBackground, setDetailDateBackground] = useState(false);
+  const [detailSelectOnRowClick, setDetailSelectOnRowClick] = useState(true);
   const [accountDropdownRestrictType, setAccountDropdownRestrictType] = useState(true);
   // 账户下拉分组维度（2026-11-13）：owner 是历史行为，默认值必须与库里的 default 一致。
   const [accountDropdownGroupBy, setAccountDropdownGroupBy] = useState<AccountDropdownGroupBy>("owner");
@@ -289,6 +292,7 @@ export default function DisplaySettingsPage() {
     setSidebarShowAllCashEntries(getSidebarShowAllCashEntriesPreference());
     setSidebarShowReimbursements(getSidebarShowReimbursementsPreference());
     setDetailDateBackground(getDetailDateBackgroundPreference());
+    setDetailSelectOnRowClick(getDetailSelectOnRowClickPreference());
     setAccountDropdownRestrictType(getAccountDropdownRestrictTypePreference());
     setAccountDropdownGroupBy(getAccountDropdownGroupByPreference());
     setAccountUsageSortEnabled(getAccountUsageSortEnabledPreference());
@@ -765,6 +769,27 @@ export default function DisplaySettingsPage() {
     }
   }
 
+  async function updateDetailSelectOnRowClick(next: boolean) {
+    const prev = detailSelectOnRowClick;
+    setDetailSelectOnRowClick(next);
+    setDetailSelectOnRowClickPreference(next);
+    try {
+      const res = await fetch("/api/v1/settings/app-preferences", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ detailSelectOnRowClick: next }),
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        setDetailSelectOnRowClick(prev);
+        setDetailSelectOnRowClickPreference(prev);
+      }
+    } catch {
+      setDetailSelectOnRowClick(prev);
+      setDetailSelectOnRowClickPreference(prev);
+    }
+  }
+
   async function updateAccountDropdownRestrictType(next: boolean) {
     const prev = accountDropdownRestrictType;
     setAccountDropdownRestrictType(next);
@@ -988,6 +1013,19 @@ export default function DisplaySettingsPage() {
               checked={detailDateBackground}
               onCheckedChange={(next) => void updateDetailDateBackground(next)}
               label={t("settings.display.detailDateBackground")}
+            />
+          </MobileSettingRow>
+
+          <MobileSettingRow
+            title={t("settings.display.detailSelectOnRowClick")}
+            desc={t("settings.display.detailSelectOnRowClickDesc")}
+            hideDesc={hideSettingDescriptions}
+            inline
+          >
+            <SettingsSwitch
+              checked={detailSelectOnRowClick}
+              onCheckedChange={(next) => void updateDetailSelectOnRowClick(next)}
+              label={t("settings.display.detailSelectOnRowClick")}
             />
           </MobileSettingRow>
 
@@ -1368,6 +1406,13 @@ export default function DisplaySettingsPage() {
             checked={detailDateBackground}
             onCheckedChange={(next) => void updateDetailDateBackground(next)}
             label={t("settings.display.detailDateBackground")}
+          />
+        </SettingRow>
+        <SettingRow title={t("settings.display.detailSelectOnRowClick")} desc={t("settings.display.detailSelectOnRowClickDesc")} hideDesc={hideSettingDescriptions}>
+          <SettingsSwitch
+            checked={detailSelectOnRowClick}
+            onCheckedChange={(next) => void updateDetailSelectOnRowClick(next)}
+            label={t("settings.display.detailSelectOnRowClick")}
           />
         </SettingRow>
         <SettingRow title={t("settings.display.detailWindow")} desc={t("settings.display.detailWindowDesc")} hideDesc={hideSettingDescriptions}>
