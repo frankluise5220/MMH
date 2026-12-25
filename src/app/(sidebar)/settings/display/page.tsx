@@ -153,18 +153,24 @@ function SettingRow({
   children,
   wide = false,
   hideDesc = false,
+  anchor,
+  highlighted = false,
 }: {
   title: string;
   desc: string;
   children: ReactNode;
   wide?: boolean;
   hideDesc?: boolean;
+  anchor?: string;
+  highlighted?: boolean;
 }) {
   const showDesc = Boolean(desc) && !hideDesc;
 
   return (
     <div
-      className="flex flex-col gap-3 border-b border-slate-100 px-4 py-3 last:border-b-0 lg:flex-row lg:items-center lg:justify-between"
+      id={anchor}
+      data-setting-anchor={anchor}
+      className={`flex flex-col gap-3 border-b border-slate-100 px-4 py-3 last:border-b-0 lg:flex-row lg:items-center lg:justify-between scroll-mt-16 transition-colors ${highlighted ? "bg-blue-50/80" : ""}`}
       title={hideDesc ? desc : undefined}
     >
       <div className="min-w-0 lg:w-56 lg:shrink-0">
@@ -208,18 +214,26 @@ function MobileSettingRow({
   desc,
   hideDesc = false,
   inline = false,
+  anchor,
+  highlighted = false,
   children,
 }: {
   title: string;
   desc?: string;
   hideDesc?: boolean;
   inline?: boolean;
+  anchor?: string;
+  highlighted?: boolean;
   children: ReactNode;
 }) {
   const showDesc = Boolean(desc) && !hideDesc;
   if (inline) {
     return (
-      <div className="flex min-h-14 items-center justify-between gap-3 px-4 py-3">
+      <div
+        id={anchor}
+        data-setting-anchor={anchor}
+        className={`flex min-h-14 items-center justify-between gap-3 px-4 py-3 scroll-mt-16 transition-colors ${highlighted ? "bg-blue-50/80" : ""}`}
+      >
         <div className="min-w-0">
           <div className="text-sm font-medium text-slate-900">{title}</div>
           {showDesc ? <div className="mt-0.5 text-xs leading-5 text-slate-500">{desc}</div> : null}
@@ -229,7 +243,11 @@ function MobileSettingRow({
     );
   }
   return (
-    <div className="px-4 py-3.5">
+    <div
+      id={anchor}
+      data-setting-anchor={anchor}
+      className={`px-4 py-3.5 scroll-mt-16 transition-colors ${highlighted ? "bg-blue-50/80" : ""}`}
+    >
       <div className="text-sm font-medium text-slate-900">{title}</div>
       {showDesc ? <div className="mt-0.5 text-xs leading-5 text-slate-500">{desc}</div> : null}
       <div className="mt-2.5">{children}</div>
@@ -308,6 +326,21 @@ export default function DisplaySettingsPage() {
     window.addEventListener(APP_PREFS_EVENT, applyLocalPreferences);
     return () => window.removeEventListener(APP_PREFS_EVENT, applyLocalPreferences);
   }, [applyLocalPreferences]);
+
+  // 设置搜索点进来带 #锚点：滚动到对应设置行并短暂高亮。
+  const [highlightedAnchor, setHighlightedAnchor] = useState<string | null>(null);
+  useEffect(() => {
+    const anchor = window.location.hash.replace(/^#/, "");
+    if (!anchor) return;
+    const timer = window.setTimeout(() => {
+      const el = document.querySelector<HTMLElement>(`[data-setting-anchor="${CSS.escape(anchor)}"]`);
+      if (!el) return;
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      setHighlightedAnchor(anchor);
+      window.setTimeout(() => setHighlightedAnchor(null), 2000);
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   async function loadBaseCurrency() {
     try {
@@ -981,7 +1014,7 @@ export default function DisplaySettingsPage() {
         </header>
 
         <MobileSettingGroup title={t("settings.display.mobile.appearance")}>
-          <MobileSettingRow title={t("settings.display.colorScheme")} desc={t("settings.display.colorSchemeDesc")} hideDesc={hideSettingDescriptions}>
+          <MobileSettingRow anchor="colorScheme" highlighted={highlightedAnchor === "colorScheme"} title={t("settings.display.colorScheme")} desc={t("settings.display.colorSchemeDesc")} hideDesc={hideSettingDescriptions}>
             <select
               value={scheme}
               onChange={(e) => void saveScheme(e.target.value as ColorScheme)}
@@ -1004,6 +1037,8 @@ export default function DisplaySettingsPage() {
           </MobileSettingRow>
 
           <MobileSettingRow
+            anchor="detailDateBackground"
+            highlighted={highlightedAnchor === "detailDateBackground"}
             title={t("settings.display.detailDateBackground")}
             desc={t("settings.display.detailDateBackgroundDesc")}
             hideDesc={hideSettingDescriptions}
@@ -1017,6 +1052,8 @@ export default function DisplaySettingsPage() {
           </MobileSettingRow>
 
           <MobileSettingRow
+            anchor="detailSelectOnRowClick"
+            highlighted={highlightedAnchor === "detailSelectOnRowClick"}
             title={t("settings.display.detailSelectOnRowClick")}
             desc={t("settings.display.detailSelectOnRowClickDesc")}
             hideDesc={hideSettingDescriptions}
@@ -1032,7 +1069,7 @@ export default function DisplaySettingsPage() {
         </MobileSettingGroup>
 
         <MobileSettingGroup title={t("settings.display.mobile.language")}>
-          <MobileSettingRow title={t("settings.display.language")} desc={t("settings.display.languageDesc")} hideDesc={hideSettingDescriptions}>
+          <MobileSettingRow anchor="language" highlighted={highlightedAnchor === "language"} title={t("settings.display.language")} desc={t("settings.display.languageDesc")} hideDesc={hideSettingDescriptions}>
             <select
               value={displayLanguage}
               onChange={(e) => saveDisplayLanguage(e.target.value as DisplayLanguage)}
@@ -1048,7 +1085,7 @@ export default function DisplaySettingsPage() {
             </select>
           </MobileSettingRow>
 
-          <MobileSettingRow title={t("settings.display.dateFormat")} desc={t("settings.display.dateFormatDesc")} hideDesc={hideSettingDescriptions}>
+          <MobileSettingRow anchor="dateFormat" highlighted={highlightedAnchor === "dateFormat"} title={t("settings.display.dateFormat")} desc={t("settings.display.dateFormatDesc")} hideDesc={hideSettingDescriptions}>
             <select
               value={dateDisplayFormat}
               onChange={(e) => void saveDateDisplayFormat(e.target.value as DateDisplayFormat)}
@@ -1064,7 +1101,7 @@ export default function DisplaySettingsPage() {
             </select>
           </MobileSettingRow>
 
-          <MobileSettingRow title={t("settings.display.baseCurrency")} desc={t("settings.display.baseCurrencyDesc")} hideDesc={hideSettingDescriptions}>
+          <MobileSettingRow anchor="baseCurrency" highlighted={highlightedAnchor === "baseCurrency"} title={t("settings.display.baseCurrency")} desc={t("settings.display.baseCurrencyDesc")} hideDesc={hideSettingDescriptions}>
             {/* SmartSelect 触发器默认 36px，比这一页其它下拉矮；只用 aria-haspopup 命中触发器，
                 不动旁边那个 28px 的「新增货币」小按钮。 */}
             <div className="[&_[aria-haspopup]]:h-11">
@@ -1078,7 +1115,7 @@ export default function DisplaySettingsPage() {
             {savingBaseCurrency ? <p className="mt-1 text-[11px] text-slate-400">{t("common.loading")}</p> : null}
           </MobileSettingRow>
 
-          <MobileSettingRow title={t("settings.display.timeZone")} desc={t("settings.display.timeZoneDesc")} hideDesc={hideSettingDescriptions}>
+          <MobileSettingRow anchor="timeZone" highlighted={highlightedAnchor === "timeZone"} title={t("settings.display.timeZone")} desc={t("settings.display.timeZoneDesc")} hideDesc={hideSettingDescriptions}>
             <select
               value={timeZone}
               onChange={(e) => void saveTimeZone(e.target.value)}
@@ -1094,7 +1131,7 @@ export default function DisplaySettingsPage() {
             </select>
           </MobileSettingRow>
 
-          <MobileSettingRow title={t("settings.display.accountFormat")} desc={t("settings.display.accountFormatDesc")} hideDesc={hideSettingDescriptions}>
+          <MobileSettingRow anchor="accountFormat" highlighted={highlightedAnchor === "accountFormat"} title={t("settings.display.accountFormat")} desc={t("settings.display.accountFormatDesc")} hideDesc={hideSettingDescriptions}>
             <div className="flex flex-wrap gap-1.5">
               {accountLabelFields.map((field) => {
                 const option = ACCOUNT_LABEL_FIELD_OPTIONS.find((item) => item.value === field);
@@ -1154,7 +1191,7 @@ export default function DisplaySettingsPage() {
         </MobileSettingGroup>
 
         <MobileSettingGroup title={t("settings.display.mobile.detailGroup")}>
-          <MobileSettingRow title={t("settings.display.detailWindow")} desc={t("settings.display.detailWindowDesc")} hideDesc={hideSettingDescriptions}>
+          <MobileSettingRow anchor="detailWindow" highlighted={highlightedAnchor === "detailWindow"} title={t("settings.display.detailWindow")} desc={t("settings.display.detailWindowDesc")} hideDesc={hideSettingDescriptions}>
             <select
               value={String(detailWindowYears)}
               onChange={(e) => void updateDetailWindowYears(Number(e.target.value))}
@@ -1175,6 +1212,8 @@ export default function DisplaySettingsPage() {
             使用向导都只画在桌面侧边栏，表格行高只作用于桌面表格，手机上一律没有效果。 */}
         <MobileSettingGroup title={t("settings.display.mobile.entryGroup")}>
           <MobileSettingRow
+            anchor="mergeConsolidatedCreditCards"
+            highlighted={highlightedAnchor === "mergeConsolidatedCreditCards"}
             title={t("settings.display.mergeConsolidatedCreditCards")}
             desc={t("settings.display.mergeConsolidatedCreditCardsDescMobile")}
             hideDesc={hideSettingDescriptions}
@@ -1187,6 +1226,8 @@ export default function DisplaySettingsPage() {
             />
           </MobileSettingRow>
           <MobileSettingRow
+            anchor="accountDropdownRestrictType"
+            highlighted={highlightedAnchor === "accountDropdownRestrictType"}
             title={t("settings.display.accountDropdownRestrictType")}
             desc={t("settings.display.accountDropdownRestrictTypeDesc")}
             hideDesc={hideSettingDescriptions}
@@ -1199,6 +1240,8 @@ export default function DisplaySettingsPage() {
             />
           </MobileSettingRow>
           <MobileSettingRow
+            anchor="accountDropdownGroupBy"
+            highlighted={highlightedAnchor === "accountDropdownGroupBy"}
             title={t("settings.display.accountDropdownGroupBy")}
             desc={t("settings.display.accountDropdownGroupByDesc")}
             hideDesc={hideSettingDescriptions}
@@ -1214,7 +1257,7 @@ export default function DisplaySettingsPage() {
               <option value="institution">{t("settings.display.groupByInstitution")}</option>
             </select>
           </MobileSettingRow>
-          <MobileSettingRow title={t("settings.display.accountUsageSort")} desc={t("settings.display.accountUsageSortDesc")} hideDesc={hideSettingDescriptions} inline>
+          <MobileSettingRow anchor="accountUsageSort" highlighted={highlightedAnchor === "accountUsageSort"} title={t("settings.display.accountUsageSort")} desc={t("settings.display.accountUsageSortDesc")} hideDesc={hideSettingDescriptions} inline>
             <SettingsSwitch
               checked={accountUsageSortEnabled}
               onCheckedChange={(next) => void updateAccountUsageSortEnabled(next)}
@@ -1225,6 +1268,8 @@ export default function DisplaySettingsPage() {
 
         <MobileSettingGroup title={t("settings.scheduledTasks.title")}>
           <MobileSettingRow
+            anchor="balanceGuard"
+            highlighted={highlightedAnchor === "balanceGuard"}
             title={t("settings.scheduledTasks.balanceGuard")}
             desc={t("settings.scheduledTasks.balanceGuardDesc")}
             hideDesc={hideSettingDescriptions}
@@ -1251,7 +1296,7 @@ export default function DisplaySettingsPage() {
 
       <section className="panel-surface overflow-hidden">
         <div>
-          <SettingRow title={t("settings.display.sidebarGroup")} desc={t("settings.display.sidebarGroupDesc")} hideDesc={hideSettingDescriptions}>
+          <SettingRow anchor="sidebarGroup" highlighted={highlightedAnchor === "sidebarGroup"} title={t("settings.display.sidebarGroup")} desc={t("settings.display.sidebarGroupDesc")} hideDesc={hideSettingDescriptions}>
             <div className="flex gap-2">
               <button
                 type="button"
@@ -1277,6 +1322,8 @@ export default function DisplaySettingsPage() {
             </div>
           </SettingRow>
           <SettingRow
+            anchor="mergeConsolidatedCreditCards"
+            highlighted={highlightedAnchor === "mergeConsolidatedCreditCards"}
             title={t("settings.display.mergeConsolidatedCreditCards")}
             desc={t("settings.display.mergeConsolidatedCreditCardsDesc")}
             hideDesc={hideSettingDescriptions}
@@ -1288,6 +1335,8 @@ export default function DisplaySettingsPage() {
             />
           </SettingRow>
           <SettingRow
+            anchor="accountDropdownGroupBy"
+            highlighted={highlightedAnchor === "accountDropdownGroupBy"}
             title={t("settings.display.accountDropdownGroupBy")}
             desc={t("settings.display.accountDropdownGroupByDesc")}
             hideDesc={hideSettingDescriptions}
@@ -1309,14 +1358,14 @@ export default function DisplaySettingsPage() {
               ))}
             </div>
           </SettingRow>
-          <SettingRow title={t("settings.display.showZero")} desc={t("settings.display.showZeroDesc")} hideDesc={hideSettingDescriptions}>
+          <SettingRow anchor="showZero" highlighted={highlightedAnchor === "showZero"} title={t("settings.display.showZero")} desc={t("settings.display.showZeroDesc")} hideDesc={hideSettingDescriptions}>
             <SettingsSwitch
               checked={!sidebarHideZero}
               onCheckedChange={(next) => void updateSidebarHideZero(!next)}
               label={t("settings.display.showZero")}
             />
           </SettingRow>
-          <SettingRow title={t("settings.display.showFixedAssets")} desc={t("settings.display.showFixedAssetsDesc")} hideDesc={hideSettingDescriptions}>
+          <SettingRow anchor="showFixedAssets" highlighted={highlightedAnchor === "showFixedAssets"} title={t("settings.display.showFixedAssets")} desc={t("settings.display.showFixedAssetsDesc")} hideDesc={hideSettingDescriptions}>
             <SettingsSwitch
               checked={sidebarShowFixedAssets}
               onCheckedChange={(next) => void updateSidebarShowFixedAssets(next)}
@@ -1324,6 +1373,8 @@ export default function DisplaySettingsPage() {
             />
           </SettingRow>
           <SettingRow
+            anchor="moneyFundWalletsAsInvestments"
+            highlighted={highlightedAnchor === "moneyFundWalletsAsInvestments"}
             title={t("settings.display.moneyFundWalletsAsInvestments")}
             desc={t("settings.display.moneyFundWalletsAsInvestmentsDesc")}
             hideDesc={hideSettingDescriptions}
@@ -1334,28 +1385,28 @@ export default function DisplaySettingsPage() {
               label={t("settings.display.moneyFundWalletsAsInvestments")}
             />
           </SettingRow>
-          <SettingRow title={t("settings.display.showAllCashEntries")} desc={t("settings.display.showAllCashEntriesDesc")} hideDesc={hideSettingDescriptions}>
+          <SettingRow anchor="showAllCashEntries" highlighted={highlightedAnchor === "showAllCashEntries"} title={t("settings.display.showAllCashEntries")} desc={t("settings.display.showAllCashEntriesDesc")} hideDesc={hideSettingDescriptions}>
             <SettingsSwitch
               checked={sidebarShowAllCashEntries}
               onCheckedChange={(next) => void updateSidebarShowAllCashEntries(next)}
               label={t("settings.display.showAllCashEntries")}
             />
           </SettingRow>
-          <SettingRow title={t("settings.display.showReimbursements")} desc={t("settings.display.showReimbursementsDesc")} hideDesc={hideSettingDescriptions}>
+          <SettingRow anchor="showReimbursements" highlighted={highlightedAnchor === "showReimbursements"} title={t("settings.display.showReimbursements")} desc={t("settings.display.showReimbursementsDesc")} hideDesc={hideSettingDescriptions}>
             <SettingsSwitch
               checked={sidebarShowReimbursements}
               onCheckedChange={(next) => void updateSidebarShowReimbursements(next)}
               label={t("settings.display.showReimbursements")}
             />
           </SettingRow>
-          <SettingRow title={t("settings.display.accountDropdownRestrictType")} desc={t("settings.display.accountDropdownRestrictTypeDesc")} hideDesc={hideSettingDescriptions}>
+          <SettingRow anchor="accountDropdownRestrictType" highlighted={highlightedAnchor === "accountDropdownRestrictType"} title={t("settings.display.accountDropdownRestrictType")} desc={t("settings.display.accountDropdownRestrictTypeDesc")} hideDesc={hideSettingDescriptions}>
             <SettingsSwitch
               checked={accountDropdownRestrictType}
               onCheckedChange={(next) => void updateAccountDropdownRestrictType(next)}
               label={t("settings.display.accountDropdownRestrictType")}
             />
           </SettingRow>
-          <SettingRow title={t("settings.display.accountUsageSort")} desc={t("settings.display.accountUsageSortDesc")} hideDesc={hideSettingDescriptions}>
+          <SettingRow anchor="accountUsageSort" highlighted={highlightedAnchor === "accountUsageSort"} title={t("settings.display.accountUsageSort")} desc={t("settings.display.accountUsageSortDesc")} hideDesc={hideSettingDescriptions}>
             <SettingsSwitch
               checked={accountUsageSortEnabled}
               onCheckedChange={(next) => void updateAccountUsageSortEnabled(next)}
@@ -1363,6 +1414,8 @@ export default function DisplaySettingsPage() {
             />
           </SettingRow>
           <SettingRow
+            anchor="hideInitialData"
+            highlighted={highlightedAnchor === "hideInitialData"}
             title={t("settings.display.hideInitialData")}
             desc={t("settings.display.hideInitialDataDesc")}
             hideDesc={hideSettingDescriptions}
@@ -1379,7 +1432,7 @@ export default function DisplaySettingsPage() {
       </section>
 
       <section className="panel-surface overflow-hidden">
-        <SettingRow title={t("settings.display.colorScheme")} desc={t("settings.display.colorSchemeDesc")} hideDesc={hideSettingDescriptions}>
+        <SettingRow anchor="colorScheme" highlighted={highlightedAnchor === "colorScheme"} title={t("settings.display.colorScheme")} desc={t("settings.display.colorSchemeDesc")} hideDesc={hideSettingDescriptions}>
           <div className="space-y-2">
             <select
               value={scheme}
@@ -1401,21 +1454,21 @@ export default function DisplaySettingsPage() {
             </div>
           </div>
         </SettingRow>
-        <SettingRow title={t("settings.display.detailDateBackground")} desc={t("settings.display.detailDateBackgroundDesc")} hideDesc={hideSettingDescriptions}>
+        <SettingRow anchor="detailDateBackground" highlighted={highlightedAnchor === "detailDateBackground"} title={t("settings.display.detailDateBackground")} desc={t("settings.display.detailDateBackgroundDesc")} hideDesc={hideSettingDescriptions}>
           <SettingsSwitch
             checked={detailDateBackground}
             onCheckedChange={(next) => void updateDetailDateBackground(next)}
             label={t("settings.display.detailDateBackground")}
           />
         </SettingRow>
-        <SettingRow title={t("settings.display.detailSelectOnRowClick")} desc={t("settings.display.detailSelectOnRowClickDesc")} hideDesc={hideSettingDescriptions}>
+        <SettingRow anchor="detailSelectOnRowClick" highlighted={highlightedAnchor === "detailSelectOnRowClick"} title={t("settings.display.detailSelectOnRowClick")} desc={t("settings.display.detailSelectOnRowClickDesc")} hideDesc={hideSettingDescriptions}>
           <SettingsSwitch
             checked={detailSelectOnRowClick}
             onCheckedChange={(next) => void updateDetailSelectOnRowClick(next)}
             label={t("settings.display.detailSelectOnRowClick")}
           />
         </SettingRow>
-        <SettingRow title={t("settings.display.detailWindow")} desc={t("settings.display.detailWindowDesc")} hideDesc={hideSettingDescriptions}>
+        <SettingRow anchor="detailWindow" highlighted={highlightedAnchor === "detailWindow"} title={t("settings.display.detailWindow")} desc={t("settings.display.detailWindowDesc")} hideDesc={hideSettingDescriptions}>
           <select
             value={String(detailWindowYears)}
             onChange={(e) => void updateDetailWindowYears(Number(e.target.value))}
@@ -1432,7 +1485,7 @@ export default function DisplaySettingsPage() {
             ))}
           </select>
         </SettingRow>
-        <SettingRow title={t("settings.display.rowHeight")} desc={t("settings.display.rowHeightDesc")} hideDesc={hideSettingDescriptions}>
+        <SettingRow anchor="rowHeight" highlighted={highlightedAnchor === "rowHeight"} title={t("settings.display.rowHeight")} desc={t("settings.display.rowHeightDesc")} hideDesc={hideSettingDescriptions}>
           <div className="w-full max-w-md space-y-2">
             <div className="flex items-center justify-between text-xs">
               <span className="font-medium text-slate-700">{rowHeightMode}px</span>
@@ -1463,7 +1516,7 @@ export default function DisplaySettingsPage() {
 
       <section className="panel-surface overflow-hidden">
         <div>
-          <SettingRow title={t("settings.display.baseCurrency")} desc={t("settings.display.baseCurrencyDesc")} hideDesc={hideSettingDescriptions}>
+          <SettingRow anchor="baseCurrency" highlighted={highlightedAnchor === "baseCurrency"} title={t("settings.display.baseCurrency")} desc={t("settings.display.baseCurrencyDesc")} hideDesc={hideSettingDescriptions}>
             <div className="w-full sm:max-w-xs">
               <CurrencySmartSelect
                 value={baseCurrency}
@@ -1476,7 +1529,7 @@ export default function DisplaySettingsPage() {
               ) : null}
             </div>
           </SettingRow>
-          <SettingRow title={t("settings.display.language")} desc={t("settings.display.languageDesc")} hideDesc={hideSettingDescriptions}>
+          <SettingRow anchor="language" highlighted={highlightedAnchor === "language"} title={t("settings.display.language")} desc={t("settings.display.languageDesc")} hideDesc={hideSettingDescriptions}>
             <select
               value={displayLanguage}
               onChange={(e) => saveDisplayLanguage(e.target.value as DisplayLanguage)}
@@ -1490,7 +1543,7 @@ export default function DisplaySettingsPage() {
               ))}
             </select>
           </SettingRow>
-          <SettingRow title={t("settings.display.timeZone")} desc={t("settings.display.timeZoneDesc")} hideDesc={hideSettingDescriptions}>
+          <SettingRow anchor="timeZone" highlighted={highlightedAnchor === "timeZone"} title={t("settings.display.timeZone")} desc={t("settings.display.timeZoneDesc")} hideDesc={hideSettingDescriptions}>
             <select
               value={timeZone}
               onChange={(e) => void saveTimeZone(e.target.value)}
@@ -1504,7 +1557,7 @@ export default function DisplaySettingsPage() {
               ))}
             </select>
           </SettingRow>
-          <SettingRow title={t("settings.display.dateFormat")} desc={t("settings.display.dateFormatDesc")} hideDesc={hideSettingDescriptions}>
+          <SettingRow anchor="dateFormat" highlighted={highlightedAnchor === "dateFormat"} title={t("settings.display.dateFormat")} desc={t("settings.display.dateFormatDesc")} hideDesc={hideSettingDescriptions}>
             <select
               value={dateDisplayFormat}
               onChange={(e) => void saveDateDisplayFormat(e.target.value as DateDisplayFormat)}
@@ -1523,7 +1576,7 @@ export default function DisplaySettingsPage() {
 
       <section className="panel-surface overflow-hidden">
         <div>
-          <SettingRow title={t("settings.display.accountFormat")} desc={t("settings.display.accountFormatDesc")} hideDesc={hideSettingDescriptions} wide>
+          <SettingRow anchor="accountFormat" highlighted={highlightedAnchor === "accountFormat"} title={t("settings.display.accountFormat")} desc={t("settings.display.accountFormatDesc")} hideDesc={hideSettingDescriptions} wide>
             {/* 横排与否看容器宽度，不看视口：1280 视口下这一栏只有约 200px 可用，
                 `lg:` 按视口命中会把字段芯片压成竖排。 */}
             <div className="flex flex-col gap-3 @3xl:flex-row @3xl:items-start @3xl:gap-4 @4xl:gap-6">
@@ -1640,7 +1693,7 @@ export default function DisplaySettingsPage() {
 
       <section className="panel-surface overflow-hidden">
         <div>
-          <SettingRow title={t("settings.scheduledTasks.balanceGuard")} desc={t("settings.scheduledTasks.balanceGuardDesc")} hideDesc={hideSettingDescriptions}>
+          <SettingRow anchor="balanceGuard" highlighted={highlightedAnchor === "balanceGuard"} title={t("settings.scheduledTasks.balanceGuard")} desc={t("settings.scheduledTasks.balanceGuardDesc")} hideDesc={hideSettingDescriptions}>
             <div className="space-y-2">
               <SettingsSwitch
                 checked={balanceGuard}
