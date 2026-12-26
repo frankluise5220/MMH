@@ -1421,7 +1421,7 @@ export async function PUT(req: NextRequest) {
       });
       await invalidateCreditCardCycleCacheForAccountIds(
         affectedCreditAccountIds,
-        { deleteManualCycles: false },
+        { deleteManualCycles: creditCycleRuleChanged },
       );
     }
     // 归属变化后两个父账户的折合余额都要重算：旧父少了一个子户、新父多了一个。

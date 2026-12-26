@@ -107,8 +107,6 @@ type LoadCreditBillPageDataParams = {
   view: string;
   t: (key: string) => string;
   forceCycleRefresh?: boolean;
-  /** 手动重算时允许「全锁卡」也走一遍（金额仍保持锁定值），见 refreshCreditCardCycleCachesForAccountIds。 */
-  forceLockedCyclesRefresh?: boolean;
   categoryLabels: Map<string, string>;
   isSettlementLiabilityAccountId: (accountId: string | null | undefined) => boolean;
   isCreditCardRepaymentForDisplay: (entry: any) => boolean;
@@ -537,7 +535,7 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
   const creditCycleCacheStale = !!(
     isBillAccount &&
     selectedAccount &&
-    (!allCyclesLocked || !!params.forceLockedCyclesRefresh) &&
+    !allCyclesLocked &&
     (
       forceCycleRefresh ||
       installmentsChanged ||
@@ -1502,11 +1500,6 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
 export async function refreshCreditCardCycleCachesForAccountIds(params: {
   householdId: string;
   accountIds: Iterable<string | null | undefined>;
-  /**
-   * 用户手动点「重算账单」时传 true：全锁卡也走一遍，好让还款进度/累计金额跟上，
-   * 但锁定期本身的金额与账期仍然保持外部事实（不会被重算覆盖）。
-   */
-  forceLocked?: boolean;
 }) {
   const accountIds = Array.from(
     new Set(Array.from(params.accountIds).filter((accountId): accountId is string => Boolean(accountId))),
@@ -1581,7 +1574,7 @@ export async function refreshCreditCardCycleCachesForAccountIds(params: {
   for (const group of refreshGroups.values()) {
     // 全卡账单都锁定（手工改账期 / 对账单导入）且当前期已有行时，重算既改不动任何
     // 金额、又要白算 140+ 期，直接跳过；跨进新账期（当前期缺行）仍需补期。
-    if (!params.forceLocked && await areCreditCardCyclesFullyLocked(group.billStorageAccountId, params.householdId)) continue;
+    if (await areCreditCardCyclesFullyLocked(group.billStorageAccountId, params.householdId)) continue;
     await loadCreditBillPageData({
       householdId: params.householdId,
       selectedAccount: group.selectedAccount,
@@ -1595,7 +1588,6 @@ export async function refreshCreditCardCycleCachesForAccountIds(params: {
       view: "refresh",
       t: (key) => key,
       forceCycleRefresh: true,
-      forceLockedCyclesRefresh: !!params.forceLocked,
       categoryLabels: new Map(),
       isSettlementLiabilityAccountId: () => false,
       isCreditCardRepaymentForDisplay: () => false,

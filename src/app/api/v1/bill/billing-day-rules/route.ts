@@ -272,7 +272,7 @@ export async function POST(req: Request) {
         accountIds: group.billAccountIds,
       });
     });
-    await invalidateCreditCardCycleCacheForAccountIds(group.billAccountIds, { deleteManualCycles: false });
+    await invalidateCreditCardCycleCacheForAccountIds(group.billAccountIds, { deleteManualCycles: true });
     revalidateAfterSettingsChange();
     return NextResponse.json({ ok: true, data: await listRules(group.storageAccountId) });
   } catch (error) {
@@ -340,7 +340,7 @@ export async function PUT(req: Request) {
         accountIds: group.billAccountIds,
       });
     });
-    await invalidateCreditCardCycleCacheForAccountIds(group.billAccountIds, { deleteManualCycles: false });
+    await invalidateCreditCardCycleCacheForAccountIds(group.billAccountIds, { deleteManualCycles: true });
     revalidateAfterSettingsChange();
     return NextResponse.json({ ok: true, data: await listRules(group.storageAccountId) });
   } catch (error) {
@@ -406,7 +406,7 @@ export async function DELETE(req: Request) {
       }
     }
 
-    await invalidateCreditCardCycleCacheForAccountIds(group.billAccountIds, { deleteManualCycles: false });
+    await invalidateCreditCardCycleCacheForAccountIds(group.billAccountIds, { deleteManualCycles: true });
     revalidateAfterSettingsChange();
     return NextResponse.json({ ok: true, data: await listRules(group.storageAccountId) });
   } catch (error) {
@@ -525,7 +525,7 @@ export async function PATCH(req: Request) {
       }
     });
 
-    await invalidateCreditCardCycleCacheForAccountIds(affectedIds, { deleteManualCycles: false });
+    await invalidateCreditCardCycleCacheForAccountIds(affectedIds, { deleteManualCycles: true });
     revalidateAfterSettingsChange();
     const updated = await prisma.account.findUnique({
       where: { id: accountId },

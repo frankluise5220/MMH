@@ -15,7 +15,8 @@ import { NextResponse } from "next/server";
 import { AccountKind } from "@prisma/client";
 import { prisma } from "@/lib/db/prisma";
 import { getHouseholdScope } from "@/lib/server/household-scope";
-import { refreshCreditCardCycleCachesForAccountIds } from "@/lib/server/credit-bill-page-data";
+import { getCreditBillAccountIds } from "@/lib/server/credit-card-institution-settings";
+import { invalidateCreditCardCycleCacheForAccountIds } from "@/lib/server/credit-card-cycle-cache";
 import { revalidateAfterTxChange } from "@/lib/server/revalidate";
 
 export const runtime = "nodejs";
@@ -31,17 +32,30 @@ export async function POST(req: Request) {
 
     const account = await prisma.account.findFirst({
       where: { id: accountId, householdId, kind: AccountKind.bank_credit },
-      select: { id: true },
+      select: {
+        id: true,
+        householdId: true,
+        institutionId: true,
+        kind: true,
+        creditBillMode: true,
+        cardRole: true,
+        groupId: true,
+        primaryCardId: true,
+        currency: true,
+        isAggregate: true,
+        parentId: true,
+        createdAt: true,
+      },
     });
     if (!account) {
       return NextResponse.json({ ok: false, code: "CREDIT_ACCOUNT_NOT_FOUND", error: "信用卡账户不存在" }, { status: 404 });
     }
 
-    const refreshed = await refreshCreditCardCycleCachesForAccountIds({
-      householdId,
-      accountIds: [account.id],
-      // 手动重算：全锁卡也跑一遍刷新还款进度，但锁定的金额/账期保持不动。
-      forceLocked: true,
+    // 手动重算：整份删掉该账单组的周期再按当前账单日规则重建，手工改期 / 对账单
+    // 导入留下的账期锁不再挡住重算；金额外部事实仍只认 BillOverride。
+    const billAccountIds = await getCreditBillAccountIds(prisma, account);
+    const refreshed = await invalidateCreditCardCycleCacheForAccountIds(billAccountIds, {
+      deleteManualCycles: true,
     });
     // 只失效 tag，不 purge 首页：客户端拿到响应后自己 refresh 当前路由，
     // 避免「点重算 = 整页重渲染」。
