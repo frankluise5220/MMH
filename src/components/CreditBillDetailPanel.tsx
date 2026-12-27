@@ -12,7 +12,7 @@ import type { BatchReplaceField } from "@/lib/client/batchReplaceEntries";
 import { withoutBasePath } from "@/lib/base-path";
 import { CREDIT_BILL_DETAIL_SELECTION_EVENT, type CreditBillDetailSelectionDetail } from "@/lib/client/creditBillDetailSelection";
 import { useI18n } from "@/lib/i18n";
-import { useDetailPagination } from "@/lib/client/use-detail-pagination";
+import { useDetailPagination, type DetailRowsMode } from "@/lib/client/use-detail-pagination";
 import { FINANCE_DATA_CHANGED_EVENT, financeChangeNeedsRowRefresh, type FinanceDataChangedDetail } from "@/lib/client/refresh";
 import { creditBillDetailCache, type CreditBillDetailData } from "@/lib/client/credit-bill-detail-cache";
 import {
@@ -133,7 +133,17 @@ export function CreditBillDetailPanel({
         url.searchParams.delete("detailAll");
         url.searchParams.set("detailPage", String(safePage));
       }
-      writeStoredDetailPreference(accountId, state.rows, state.mode === "all", safePage, state.mode === "fit");
+      // 「全部」不改变行数来源：进入前是自适应，退出 / 刷新后仍是自适应，不能被
+      // 冻结成当时量到的那个数字（11/14 行）当成手选值；进入前的来源丢了（整页
+      // 直接落在全部口径）时传 undefined，由写入口保留上一次的值。
+      const autoFitSource = state.mode === "fit"
+        ? true
+        : state.mode === "all"
+          ? (state.beforeAll ? state.beforeAll.mode === "fit" : undefined)
+          : false;
+      // 「全部」和 40 / 80 / 自适应一样是账户级的每页行数选择：切账单月、编辑保存、
+      // 刷新页面都要保持「全部」，不能只在「所有账单明细」口径里才算数。
+      writeStoredDetailPreference(accountId, state.rows, state.mode === "all", safePage, autoFitSource);
       const nextHref = `${url.pathname}${url.search}${url.hash}`;
       const currentHref = `${window.location.pathname}${window.location.search}${window.location.hash}`;
       if (nextHref !== currentHref) replaceCurrentRouteUrl(nextHref);
@@ -157,10 +167,9 @@ export function CreditBillDetailPanel({
       // 这里必须补读，否则用户选的行数只在「换账户」时生效、刷新后就丢。
       const storedPreference = readStoredDetailPreference(accountId);
       const nextPageSize = storedPreference?.pageSize ?? normalizedInitialPageSize;
-      const isAllScope = /:all:credit-bill-detail$/.test(propScopeKey);
-      const nextDetailAll = isAllScope
-        ? (storedPreference?.detailAll ?? initialDetailAll)
-        : false;
+      // 「全部」也是账户级行数选择：具体账单月同样按偏好恢复，不再按 scope 是否
+      // 「所有账单明细」区分（否则具体月里选「全部」编辑保存后就被打回分页）。
+      const nextDetailAll = storedPreference?.detailAll ?? initialDetailAll;
       const nextTotalPages = Math.max(1, Math.ceil(entries.length / nextPageSize));
       replaceBillPagination({
         mode: nextDetailAll ? "all" : (storedPreference?.autoFit ?? initialAutoFit) ? "fit" : "manual",
@@ -211,19 +220,43 @@ export function CreditBillDetailPanel({
           const nextEntries = data.entries;
           const storedPreference = readStoredDetailPreference(accountId);
           const nextPageSize = storedPreference?.pageSize ?? billPager.rows;
-          // 切到具体账单月：只看这一期，不吃「全部」偏好，只带走每页行数。
-          // 切到 all（所有账单明细）：沿用「全部」偏好，和以前走 RSC 时的口径一致。
-          const nextDetailAll = billMonth === "all"
-            ? (storedPreference?.detailAll ?? initialDetailAll)
-            : false;
+          // 「全部」属于账户级行数选择：切账单月不改变它，和手选 40 / 80 一样保持。
+          const nextDetailAll = storedPreference?.detailAll ?? initialDetailAll;
           const nextTotalPages = Math.max(1, Math.ceil(nextEntries.length / nextPageSize));
+          const nextMode: DetailRowsMode = nextDetailAll
+            ? "all"
+            : (storedPreference?.autoFit ?? billPager.autoFit)
+              ? "fit"
+              : "manual";
+          const nextPage = nextDetailAll ? 1 : clampPage(storedPreference?.detailPage ?? 1, nextTotalPages);
           setLocalEntries(nextEntries);
           setClientSelectedBillMonth(billMonth === "all" ? "" : billMonth);
-          replaceBillPagination({
-            mode: nextDetailAll ? "all" : (storedPreference?.autoFit ?? billPager.autoFit) ? "fit" : "manual",
-            rows: nextPageSize,
-            page: nextDetailAll ? 1 : clampPage(storedPreference?.detailPage ?? 1, nextTotalPages),
-          });
+          replaceBillPagination({ mode: nextMode, rows: nextPageSize, page: nextPage });
+          // 记账单月 / 切回所有账单明细：这是「换了一份账单」，不是用户重设了每页行数。
+          // 行数来源（自适应 / 手选 / 全部）属于这个账户，切月不改变它。
+          // 「全部」时 autoFit 来源由写入口保留上一次的值（退出全部后回到原来源）。
+          // 同时把地址栏对齐：URL 里留着 detailAll=1（旧口径）会让刷新后服务端仍按
+          // 「全部」算页大小，且 pageSize 是上一份口径的落地值。
+          writeStoredDetailPreference(
+            accountId,
+            nextPageSize,
+            nextDetailAll,
+            nextPage,
+            nextMode === "all" ? undefined : nextMode === "fit",
+          );
+          const nextUrl = new URL(window.location.href);
+          nextUrl.searchParams.set("view", "bill");
+          nextUrl.searchParams.set("pageSize", String(nextPageSize));
+          if (nextDetailAll) {
+            nextUrl.searchParams.set("detailAll", "1");
+            nextUrl.searchParams.delete("detailPage");
+          } else {
+            nextUrl.searchParams.delete("detailAll");
+            nextUrl.searchParams.set("detailPage", String(nextPage));
+          }
+          const nextHref = withoutBasePath(`${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`);
+          const currentHref = withoutBasePath(`${window.location.pathname}${window.location.search}${window.location.hash}`);
+          if (nextHref !== currentHref) replaceCurrentRouteUrl(nextHref);
           setClientScopeKey(`${accountId}:${billMonth}:${scopeCurrency || "all"}:credit-bill-detail`);
           // 标题标注明细口径：汇总行=整期全部，人民币行/外币行带币种短名。
           const currencyKey = `entityForm.currency.${scopeCurrency.toLowerCase()}`;

@@ -1,4 +1,4 @@
-const SW_VERSION = "mmh-pwa-v10";
+const SW_VERSION = "mmh-pwa-v11";
 
 // fnOS unified gateway: the app is served under /app/mmh and this worker is
 // registered with that exact scope, so self.registration.scope is the single
@@ -27,9 +27,18 @@ const SHELL_ASSETS = [
 
 const isApiRequest = (url) => url.pathname.startsWith(`${BASE}/api/`);
 const isNextAsset = (url) => url.pathname.startsWith(`${BASE}/_next/`);
+// `/` and `/overview` are app routes (HTML), not static files: they are precached
+// for the offline fallback but must go through networkFirst when online, or a
+// deploy would keep serving the old shell. Only real static files are cache-first.
+const isAppRoute = (url) => url.pathname === `${BASE}/` || url.pathname === `${BASE}/overview`;
 const isStaticShellAsset = (url) =>
-  SHELL_ASSETS.includes(url.pathname) ||
-  url.pathname.startsWith(`${BASE}/branding/`);
+  !isAppRoute(url) &&
+  (SHELL_ASSETS.includes(url.pathname) || url.pathname.startsWith(`${BASE}/branding/`));
+// RSC requests (`?_rsc=…` / `RSC: 1`) are rendered per user state (cookies, data).
+// The cache key carries no cookies, so caching them would replay stale props
+// (old page-size / bill-month state) on later router.refresh / router.replace.
+const isRscRequest = (request, url) =>
+  url.searchParams.has("_rsc") || request.headers.get("RSC") === "1";
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -100,6 +109,7 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin || isApiRequest(url)) return;
+  if (isRscRequest(event.request, url)) return;
 
   if (isNextAsset(url) || isStaticShellAsset(url)) {
     event.respondWith(cacheFirst(event.request));

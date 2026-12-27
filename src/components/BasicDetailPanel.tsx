@@ -789,7 +789,15 @@ export function BasicDetailPanel({
         url.searchParams.delete("detailAll");
         url.searchParams.set("detailPage", String(nextSafePage));
       }
-      writeStoredDetailPreference(accountId, state.rows, state.mode === "all", nextSafePage, state.mode === "fit");
+      // 「全部」不改变行数来源：进入前是自适应，退出 / 刷新后仍是自适应，不能被
+      // 冻结成当时量到的那个数字（11/14 行）当成手选值；进入前的来源丢了（整页
+      // 直接落在全部口径）时传 undefined，由写入口保留上一次的值。
+      const autoFitSource = state.mode === "fit"
+        ? true
+        : state.mode === "all"
+          ? (state.beforeAll ? state.beforeAll.mode === "fit" : undefined)
+          : false;
+      writeStoredDetailPreference(accountId, state.rows, state.mode === "all", nextSafePage, autoFitSource);
       const nextHref = `${url.pathname}${url.search}${url.hash}`;
       const currentHref = `${window.location.pathname}${window.location.search}${window.location.hash}`;
       if (nextHref !== currentHref && canRefreshCurrentRoute()) {
@@ -1866,15 +1874,20 @@ export function BasicDetailPanel({
     if (accountScopeChanged || focusEntryChanged) {
       lastAccountScopeKeyRef.current = accountScopeKey;
       lastFocusEntryIdRef.current = nextFocusEntryId;
-      const storedPreference = nextFocusEntryId ? null : readStoredDetailPreference(accountId);
-      const nextPageSize = nextFocusEntryId ? normalizedInitialPageSize : storedPreference?.pageSize ?? normalizedInitialPageSize;
-      const nextDetailAll = nextFocusEntryId ? initialDetailAll : storedPreference?.detailAll ?? initialDetailAll;
-      const nextAutoFit = nextFocusEntryId ? initialAutoFit : storedPreference?.autoFit ?? initialAutoFit;
+      const storedPreference = readStoredDetailPreference(accountId);
+      // 行数来源是账户级的：即使这次是带 focusEntryId 的定位跳转（别处点账户名
+      // 过来，URL 带着 pageSize=40 之类的外部默认值），也不能让没读到的 cookie
+      // 把用户手选的 80 打回自适应 —— 定位只影响页码，不改行数来源。
+      const nextPageSize = storedPreference?.pageSize ?? normalizedInitialPageSize;
+      // 「全部」与手选 40 / 80 / 自适应一样是账户级选择：定位跳转（别处带
+      // pageSize=40 过来）也不能把用户选的「全部」打回分页。
+      const nextDetailAll = storedPreference?.detailAll ?? initialDetailAll;
+      const nextAutoFit = storedPreference?.autoFit ?? initialAutoFit;
       const nextTotalPages = Math.max(1, Math.ceil(totalCount / nextPageSize));
       // 时间轴范围也按视图各自一份：换账户后不能沿用上一个账户选的那段，要恢复
       // 这个账户自己存的范围；没存过就用服务端给这个视图算的默认观测窗口。
       // 顺带把 `lastInitialRangeKeyRef` 对齐，免得上面那个 effect 再把默认值盖回来。
-      const nextRange = storedPreference?.range
+      const nextRange = (nextFocusEntryId ? null : storedPreference?.range)
         ?? (initialDateRange ? { from: initialDateRange.from, to: initialDateRange.to } : { from: "", to: "" });
       lastInitialRangeKeyRef.current = initialRangeKey;
       setDetailDateRange(nextRange);
@@ -1883,7 +1896,7 @@ export function BasicDetailPanel({
       replaceDetailPagination({
         mode: nextDetailAll ? "all" : nextAutoFit ? "fit" : "manual",
         rows: nextPageSize,
-        page: nextDetailAll ? 1 : clampPage(storedPreference?.detailPage ?? initialPage, nextTotalPages),
+        page: nextDetailAll ? 1 : clampPage(nextFocusEntryId ? initialPage : (storedPreference?.detailPage ?? initialPage), nextTotalPages),
         fitRows: null,
       });
     }

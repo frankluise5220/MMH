@@ -67,6 +67,13 @@ type DetailPaginationPreference = {
    * 一次页面就回落到默认窗口 —— 用户明明改过，看起来就是「被改回去了」。
    */
   range?: DetailDateRangePreference | null;
+  /**
+   * 最后一次写入时间（毫秒）。同一份偏好会同时写进 sessionStorage / localStorage /
+   * cookie 三处，但读的时候不能无脑信 sessionStorage：另一个标签页、或早先打开的
+   * 页面里那份还是旧值（比如旧的自适应），按它恢复就会把手选的固定行数「打回
+   * 自适应」。三份各带时间戳，读最新的一份。旧数据没有这个字段，按 0 算。
+   */
+  updatedAt?: number;
 };
 
 const DETAIL_DATE_PART_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -142,6 +149,8 @@ function encodeDetailPaginationPreference(pref: DetailPaginationPreference) {
     autoFit: pref.autoFit !== false,
     // 没存过范围时不写这两个键：cookie 保持原样，默认窗口口径也不会被空串占位。
     ...(range ? { rangeFrom: range.from, rangeTo: range.to } : {}),
+    // 写入时间戳（毫秒），三份存储各存一份，读取时按它取最新的一份。
+    updatedAt: Number.isFinite(pref.updatedAt) ? Math.floor(pref.updatedAt as number) : Date.now(),
   }));
 }
 
@@ -158,6 +167,9 @@ export function decodeDetailPaginationPreference(value: string | null | undefine
       detailAll: parsed.detailAll === true,
       autoFit: parsed.autoFit !== false,
       range: normalizeDetailDateRange(parsed.rangeFrom, parsed.rangeTo),
+      updatedAt: typeof parsed.updatedAt === "number" && Number.isFinite(parsed.updatedAt)
+        ? parsed.updatedAt
+        : 0,
     };
   } catch {
     return null;
@@ -248,13 +260,32 @@ export function cleanupLegacyDetailPreferenceCookies() {
   }
 }
 
-/** Read the account's detail pagination preference from sessionStorage (falling back to local + cookie). */
+/**
+ * 同一份偏好同时存在 sessionStorage / localStorage / cookie 三处，取**最近写入**
+ * 的那一份。不能无条件信 sessionStorage：另一个标签页（或早先打开、一直没关的
+ * 页面）里它还是旧值，按旧值恢复就会把手选的固定行数打回自适应。旧数据没有
+ * 时间戳（按 0），并列时仍按 session → local → cookie 的旧优先级。
+ */
 export function readStoredDetailPreference(accountId: string): DetailPaginationPreference | null {
+  if (typeof window === "undefined") return null;
   const key = detailPaginationCookieName(accountId);
-  const stored = typeof window === "undefined"
-    ? null
-    : decodeDetailPaginationPreference(window.sessionStorage.getItem(key) ?? readLocalPreference(key));
-  return stored ?? decodeDetailPaginationPreference(readDetailPreferenceMap()[accountId]);
+  const candidates = [
+    decodeDetailPaginationPreference(readSessionPreference(key)),
+    decodeDetailPaginationPreference(readLocalPreference(key)),
+    decodeDetailPaginationPreference(readDetailPreferenceMap()[accountId]),
+  ].filter((pref): pref is DetailPaginationPreference => !!pref);
+  if (candidates.length === 0) return null;
+  return candidates.reduce((newest, pref) => (
+    (pref.updatedAt ?? 0) > (newest.updatedAt ?? 0) ? pref : newest
+  ));
+}
+
+function readSessionPreference(key: string): string | null {
+  try {
+    return window.sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
 }
 
 function readLocalPreference(key: string): string | null {
@@ -274,12 +305,9 @@ export function writeStoredDetailPreference(
   autoFit?: boolean,
 ) {
   if (typeof window === "undefined") return;
-  const storageKey = detailPaginationCookieName(accountId);
   // Panels that do not manage auto-fit themselves must not flip the flag:
   // keep the previously stored value when the caller omits it.
-  const previous = decodeDetailPaginationPreference(
-    window.sessionStorage.getItem(storageKey) ?? readLocalPreference(storageKey) ?? readDetailPreferenceMap()[accountId],
-  );
+  const previous = readStoredDetailPreference(accountId);
   const value = encodeDetailPaginationPreference({
     pageSize,
     detailAll,
@@ -360,10 +388,7 @@ export function writeStoredTableRowsPreference(scopeId: string, pref: DetailTabl
  */
 export function writeStoredDetailRangePreference(accountId: string, range: DetailDateRangePreference | null) {
   if (typeof window === "undefined") return;
-  const storageKey = detailPaginationCookieName(accountId);
-  const previous = decodeDetailPaginationPreference(
-    window.sessionStorage.getItem(storageKey) ?? readLocalPreference(storageKey) ?? readDetailPreferenceMap()[accountId],
-  );
+  const previous = readStoredDetailPreference(accountId);
   const value = encodeDetailPaginationPreference({
     pageSize: previous?.pageSize ?? 40,
     detailPage: previous?.detailPage ?? 1,
