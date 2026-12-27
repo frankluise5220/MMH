@@ -721,12 +721,19 @@ export default function SystemUpdatePage() {
     let statusFetchFailures = 0;
     let lastCurrentStep = "";
     let restartWaitStartedAt: number | null = null;
+    // The updater recreates itself after the app is restarted (sleep 3s, then
+    // compose up --force-recreate updater), so for ~10-20s the app answers
+    // while app→updater /status fails. Count that window by total elapsed time
+    // instead of failing after a few polls, otherwise a finished update gets
+    // reported as failed while the executor is simply swapping containers.
+    let updaterWaitStartedAt: number | null = null;
     // While the app container restarts, this page cannot reach the app and
     // fetch failures are expected. On low-power NAS devices a cold start
     // (compat migration + Prisma sync + Next.js boot) can take over a minute,
     // so the restart wait budget is measured by total consecutive downtime
     // rather than by the number of failures.
     const RESTART_MAX_WAIT_MS = 8 * 60 * 1000;
+    const UPDATER_MAX_WAIT_MS = 3 * 60 * 1000;
     const STATUS_FETCH_TIMEOUT_MS = 20 * 1000;
     const MAX_UPSTREAM_ERRORS = 5;
     while (shouldContinue) {
@@ -738,16 +745,47 @@ export default function SystemUpdatePage() {
           cache: "no-store",
           signal: controller.signal,
         }).finally(() => clearTimeout(timer));
-        const data = await res.json();
-        if (!data.ok) throw new Error(data.error || t("settings.systemUpdate.statusQueryFailed"));
-        statusFetchFailures = 0;
-        const task = data.task as {
-          status?: string;
-          currentStep?: string;
-          logs?: string[];
+        const data = await res.json().catch(() => null) as {
+          ok?: boolean;
+          code?: string;
           error?: string;
-          rollback?: { attempted?: boolean; appRestored?: boolean; dbRestored?: boolean; error?: string } | null;
-        };
+          task?: {
+            status?: string;
+            currentStep?: string;
+            logs?: string[];
+            error?: string;
+            rollback?: { attempted?: boolean; appRestored?: boolean; dbRestored?: boolean; error?: string } | null;
+          };
+        } | null;
+        if (!data || (data.ok === false && data.code === "UPDATE_STATUS_QUERY_FAILED")) {
+          if (updaterWaitStartedAt === null) updaterWaitStartedAt = Date.now();
+          const waitedMs = Date.now() - updaterWaitStartedAt;
+          if (waitedMs < UPDATER_MAX_WAIT_MS) {
+            setSteps((prev) =>
+              prev.map((step) =>
+                step.key === "重启服务"
+                  ? { ...step, status: "running", output: t("settings.systemUpdate.reconnecting", { seconds: Math.round(waitedMs / 1000) }) }
+                  : step,
+              ),
+            );
+            await new Promise((resolve) => setTimeout(resolve, 1500));
+            continue;
+          }
+          setUpdateDone(true);
+          setUpdateOk(false);
+          setUpdateError(
+            t("settings.systemUpdate.updaterQueryFailed", {
+              message: data?.error || t("settings.systemUpdate.statusQueryFailed"),
+            }),
+          );
+          setUpdating(false);
+          shouldContinue = false;
+          break;
+        }
+        if (!data.ok) throw new Error(data.error || t("settings.systemUpdate.statusQueryFailed"));
+        updaterWaitStartedAt = null;
+        statusFetchFailures = 0;
+        const task = data.task ?? {};
         const current = task.currentStep || "";
         lastCurrentStep = current || lastCurrentStep;
         // The updater echoes every command it runs, so the console panel shows
