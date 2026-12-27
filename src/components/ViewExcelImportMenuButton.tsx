@@ -1049,7 +1049,7 @@ const FUND_DETECT_HEADER_KEYS = {
   cashAccount: ["cashAccount", "viewImport.cashAccount", "batchImport.template.fund.label.cashAccount", "现金账户", "付款账户"],
   fundAccount: ["fundAccount", "viewImport.fundAccount", "batchImport.template.fund.label.fundAccount", "投资账户", "viewImport.wealthAccount", "理财账户", "投顾账户"],
   fundCode: ["fundCode", "viewImport.fundCode", "batchImport.template.fund.label.fundCode", "代码", "viewImport.wealthProductName", "理财产品名称", "理财产品ID", "产品名称"],
-  amount: ["amount", "viewImport.amount", "batchImport.template.fund.label.amount", "发生金额", "入账/出账金额"],
+  amount: ["amount", "viewImport.amount", "batchImport.template.fund.label.amount", "发生金额", "入账金额", "入账/出账金额", "Settlement Amount", "入金金額"],
   units: ["units", "viewImport.units", "batchImport.template.fund.label.units", "确认份额", "份额"],
   nav: ["nav", "viewImport.nav", "batchImport.template.fund.label.nav", "成交净值", "viewImport.wealthNav", "净值/估值"],
   feeRate: ["feeRate", "feeRateInput", "viewImport.feeRate", "batchImport.template.fund.label.feeRate"],

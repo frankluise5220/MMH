@@ -4451,7 +4451,7 @@ const I18N_MESSAGES = {
     "fundShell.alert.missingBusinessId": "这条{kind}记录缺少业务记录 ID，无法自动建立关联",
     "fundShell.allRecords.fund": "所有记录",
     "fundShell.allRecords.wealth": "所有交易",
-    "fundShell.amount.wealth": "入账/出账金额",
+    "fundShell.amount.wealth": "入账金额",
     "fundShell.batch.amountPlaceholder": "如 100、*2、+10、-5、/2",
     "fundShell.batch.skippedFeeUnsupported": "{count} 条不支持批量改费率，已跳过",
     "fundShell.batch.refetchNavConfirm": "已修改 {count} 条的净值日期，是否按新日期重新获取净值并重算份额？",

@@ -4434,7 +4434,7 @@ const MESSAGES = {
     "fundShell.alert.missingBusinessId": "この{kind}記録は業務レコード ID がなく、自動連携を作成できません",
     "fundShell.allRecords.fund": "全記録",
     "fundShell.allRecords.wealth": "全取引",
-    "fundShell.amount.wealth": "入出金金額",
+    "fundShell.amount.wealth": "入金金額",
     "fundShell.batch.amountPlaceholder": "例: 100、*2、+10、-5、/2",
     "fundShell.batch.skippedFeeUnsupported": "费率の一括変更に対応しない {count} 件をスキップしました",
     "fundShell.batch.refetchNavConfirm": "{count} 件の基準価額日を変更しました。新しい日付の基準価額を取得して口数を再計算しますか？",

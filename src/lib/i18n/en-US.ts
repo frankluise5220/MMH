@@ -4424,7 +4424,7 @@ const MESSAGES = {
     "fundShell.alert.missingBusinessId": "This {kind} record is missing its business record ID and cannot be linked automatically",
     "fundShell.allRecords.fund": "All Records",
     "fundShell.allRecords.wealth": "All Transactions",
-    "fundShell.amount.wealth": "Inflow/Outflow Amount",
+    "fundShell.amount.wealth": "Settlement Amount",
     "fundShell.batch.amountPlaceholder": "e.g. 100, *2, +10, -5, /2",
     "fundShell.batch.skippedFeeUnsupported": "{count} record(s) do not support batch fee-rate changes and were skipped",
     "fundShell.batch.refetchNavConfirm": "Changed the NAV date of {count} record(s). Fetch the NAV for the new date and recompute units now?",

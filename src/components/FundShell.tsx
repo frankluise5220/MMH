@@ -1285,7 +1285,8 @@ export function FundShell(props: Props) {
       t("txForm.cashAccount"),
       // 导出明细要能直接当导入模板用：缺这一列，回导时只能靠页面上下文猜是哪个账户。
       investmentAccountLabel,
-      isWealthAccount ? t("fundShell.export.wealthProductId") : t("viewImport.fundCode"),
+      // 理财/贵金属的产品/品种代码是内部 id，挂出来只是噪声；基金/货基的 6 位代码才是有意义的。
+      ...(hideAssetCode ? [] : [t("viewImport.fundCode")]),
       isWealthAccount ? t("fundShell.export.wealthName") : t("viewImport.fundName"),
       navColumnLabel,
       isMetalAccount ? t("fundShell.col.quantity") : t("viewImport.units"),
@@ -1294,6 +1295,7 @@ export function FundShell(props: Props) {
       detailAmountColumnLabel,
       t("overview.profit"),
       ...(isWealthAccount ? [] : [t("fundShell.col.status")]),
+      t("detail.column.remark"),
     ];
 
     const accountLabelByIdLocal = new Map<string, string>();
@@ -1364,7 +1366,7 @@ export function FundShell(props: Props) {
 
         fundAccountExportLabel,
 
-        isWealthAccount ? e.wealthProductId || "" : e.fundCode || "",
+        ...(hideAssetCode ? [] : [e.fundCode || ""]),
 
         displayFundName(e),
 
@@ -1381,6 +1383,8 @@ export function FundShell(props: Props) {
         profit === "" ? "" : Number(profit),
 
         ...(isWealthAccount ? [] : [status]),
+
+        String(e.note ?? "").trim(),
 
       ]);
 
