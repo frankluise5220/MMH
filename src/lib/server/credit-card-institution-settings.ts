@@ -152,6 +152,59 @@ export function creditBillGroupKey(account: {
   return `${account.householdId}|${account.institutionId}|${account.groupId}|${normalizeCurrency(account.currency)}`;
 }
 
+/**
+ * 设为合并账单时，把同一账单组键（同账簿 + 同机构 + 同所有人 + 同币种）里的其他
+ * 信用卡一并改成合并账单。
+ *
+ * 合并账单组只收 `creditBillMode = consolidated` 的卡：只改当前一张，同机构其他卡
+ * 还是独立账单，解析出来仍是「自己一组」，账单看起来并没有合并。用户选「同机构
+ * 同所有人合并账单」的语义就是整组合并，所以保存一张卡时一次性收口（2026-12-26 裁定）。
+ * 附属卡（无条件并入主卡）与多币种父壳（不存账单）不参与；把当前卡改回独立账单
+ * 不会波及组内其他卡。
+ */
+export async function unifyConsolidatedBillModeForAccount(
+  writer: AccountWriter,
+  account: CreditBillAccountInput,
+): Promise<string[]> {
+  if (account.kind !== AccountKind.bank_credit) return [];
+  if (isAggregateBillAccount(account)) return [];
+  if (isSupplementaryBillAccount(account)) return [];
+  if (account.creditBillMode !== CREDIT_BILL_MODE_CONSOLIDATED) return [];
+  const groupKey = creditBillGroupKey(account);
+  if (!groupKey) return [];
+  const accounts = await writer.account.findMany({
+    where: { householdId: account.householdId, kind: AccountKind.bank_credit },
+    select: {
+      id: true,
+      householdId: true,
+      institutionId: true,
+      groupId: true,
+      kind: true,
+      creditBillMode: true,
+      cardRole: true,
+      primaryCardId: true,
+      currency: true,
+      isAggregate: true,
+      parentId: true,
+      createdAt: true,
+    },
+  });
+  const peerIds = accounts
+    .filter((row) =>
+      row.id !== account.id
+      && !isAggregateBillAccount(row)
+      && !isSupplementaryBillAccount(row)
+      && row.creditBillMode !== CREDIT_BILL_MODE_CONSOLIDATED
+      && creditBillGroupKey(row) === groupKey)
+    .map((row) => row.id);
+  if (peerIds.length === 0) return [];
+  await writer.account.updateMany({
+    where: { householdId: account.householdId, id: { in: peerIds } },
+    data: { creditBillMode: CREDIT_BILL_MODE_CONSOLIDATED },
+  });
+  return peerIds;
+}
+
 export type CreditBillAccountInput = {
   id: string;
   householdId: string;
@@ -170,11 +223,11 @@ export type CreditBillAccountInput = {
 };
 
 /** 附属卡判定：卡别优先，兼容尚未回填卡别的历史账单模式=附属卡数据。 */
-function isSupplementaryBillAccount(account: Pick<CreditBillAccountInput, "cardRole" | "creditBillMode">) {
+export function isSupplementaryBillAccount(account: Pick<CreditBillAccountInput, "cardRole" | "creditBillMode">) {
   return account.cardRole === "supplementary" || account.creditBillMode === CREDIT_BILL_MODE_SUPPLEMENTARY;
 }
 
-function isAggregateBillAccount(account: Pick<CreditBillAccountInput, "isAggregate">) {
+export function isAggregateBillAccount(account: Pick<CreditBillAccountInput, "isAggregate">) {
   return account.isAggregate === true;
 }
 

@@ -201,6 +201,8 @@ type StockCreateEventDetail = {
   defaultStockCode?: string;
   defaultStockName?: string;
   defaultMarket?: string;
+  /** 期初建账：无资金来源、不生成现金分录，source 记 opening。 */
+  opening?: boolean;
 };
 
 type StockEditEventDetail = {
@@ -214,6 +216,7 @@ type StockEditEventDetail = {
     stockCode: string;
     stockName?: string | null;
     action: string;
+    source?: string | null;
     tradeDate: string;
     settleDate?: string | null;
     grossAmount?: number | null;
@@ -557,6 +560,7 @@ export function StockTransactionFormModal({
   });
 
   const [action, setAction] = useState<StockModalAction>("buy");
+  const [openingMode, setOpeningMode] = useState(false);
   const [dividendMode, setDividendMode] = useState<StockDividendMode>("cash");
   const [shareChangeAction, setShareChangeAction] = useState<Extract<StockTransactionAction, "bonus_share" | "split_share" | "merge_share">>("bonus_share");
   // 税费调整页签：默认「股息/红利税」，编辑历史 fee_adjustment 行时保持原类型。
@@ -1029,6 +1033,7 @@ export function StockTransactionFormModal({
     setConversionEntry(isEntryConversionRequest(detail?.requestId));
     setEditingId(null);
     setRepoEditing(null);
+    setOpeningMode(Boolean(detail?.opening));
     setAction(STOCK_ACTIONS.find((item) => item.key === detail?.defaultAction)?.key ?? "buy");
     setDividendMode("cash");
     setAdjustAction("tax_adjustment");
@@ -1066,7 +1071,7 @@ export function StockTransactionFormModal({
     autoCreateAttemptedRef.current = false;
     cashAccountTouchedRef.current = false;
     setStockAccountId(nextStockAccountId);
-    setCashAccountId(nextCashAccountId);
+    setCashAccountId(detail?.opening ? "" : nextCashAccountId);
   }, [defaultCashAccountId, defaultStockAccountId, localCashAccounts, localStockAccounts, resetFeeDraft]);
 
   const resetDraftForEdit = useCallback((detail: StockEditEventDetail) => {
@@ -1075,6 +1080,7 @@ export function StockTransactionFormModal({
     setRequestId(detail.requestId ?? null);
     setConversionEntry(false);
     setEditingId(tx.id);
+    setOpeningMode(tx.source === "opening");
     // Backfill the action: within dividend, distinguish cash vs bonus shares; share_change maps to capital changes.
     if (tx.action === "buy" || tx.action === "sell") {
       setAction(tx.action);
@@ -1846,7 +1852,7 @@ export function StockTransactionFormModal({
     try {
       const commonPayload = {
         stockAccountId,
-        cashAccountId: selectedCashAccount?.id || cashAccountId || undefined,
+        cashAccountId: openingMode ? undefined : (selectedCashAccount?.id || cashAccountId || undefined),
         securityId: selectedSecurityId || undefined,
         market,
         stockCode: normalizedCode,
@@ -1854,7 +1860,7 @@ export function StockTransactionFormModal({
         tradeDate,
         settleDate: settleDate || undefined,
         note: note.trim() || undefined,
-        source: "manual",
+        source: openingMode ? "opening" : editingId ? undefined : "manual",
       };
       const postTransaction = async (body: Record<string, unknown>) => {
         const res = await fetch(editingId ? `/api/v1/stocks/transactions?id=${encodeURIComponent(editingId)}` : "/api/v1/stocks/transactions", {
@@ -2032,12 +2038,16 @@ export function StockTransactionFormModal({
         closeTitle={t("stockTx.close")}
         onSubmit={submit}
         formRef={formRef}
-        tabs={STOCK_ACTIONS
+        tabs={openingMode
+          ? [{ id: "buy", label: t("openingSetup.button") }]
+          : STOCK_ACTIONS
           // 逆回购是「新借一笔」，编辑已有股票交易时不出这个页签。
           .filter((item) => !(editingId && item.key === "repo"))
           .map((item) => ({ id: item.key, label: t(item.labelKey) }))}
         activeTabId={action}
-        onTabChange={(id) => changeModalAction(id as StockModalAction)}
+        onTabChange={(id) => {
+          if (!openingMode) changeModalAction(id as StockModalAction);
+        }}
         footer={(
           <>
             {!editingId && !repoEditing && !conversionEntry ? (
@@ -2124,6 +2134,7 @@ export function StockTransactionFormModal({
                   <div className="form-label">{t("stockTx.tradeDateLabel")}</div>
                   <DateStepper value={tradeDate} onChange={handleTradeDateChange} />
                 </div>
+                {!openingMode ? (
                 <div className="space-y-1">
                   <div className="form-label">{t("txForm.cashAccount")}</div>
                   <SmartSelect
@@ -2149,6 +2160,7 @@ export function StockTransactionFormModal({
                     </div>
                   ) : null}
                 </div>
+                ) : null}
               </div>
 
               <div className="grid grid-cols-1 gap-3">
@@ -2396,7 +2408,7 @@ export function StockTransactionFormModal({
                 ) : null}
               </div>
 
-              {isBuySell && !editingId ? (
+              {isBuySell && !editingId && !openingMode ? (
                 <div className="space-y-2">
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
                     {feeInputConfigs.map((item) => (

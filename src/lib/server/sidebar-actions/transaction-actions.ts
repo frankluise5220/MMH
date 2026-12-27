@@ -514,6 +514,9 @@ async function createSplitWealthTransaction(
   const entryFundProductType = String(formData.get("fundProductType") ?? "").trim();
   const requestedWealthAccountId = String(formData.get("accountId") ?? formData.get("toAccountId") ?? "").trim();
   const cashAccountId = String(formData.get("cashAccountId") ?? "").trim();
+  const wealthSourceValue = String(formData.get("source") ?? "").trim() || "manual";
+  // 期初建账：无资金来源、不生成现金腿，只在理财账户上落单边分录。
+  const isOpeningEntry = wealthSourceValue === "opening";
   // 只服务理财与投顾组合：债券在 createTransaction 里已早退到 createBondEntry，不会走到这里。
   // fundProductType 携带账户侧类型（wealth / advisor），据此解析对应类型的投资账户。
   const productNameInput = String(formData.get("fundName") ?? "").trim();
@@ -546,20 +549,22 @@ async function createSplitWealthTransaction(
   let touchedAccountIds: string[] = [];
   let createdCashEntryId: string | null = null;
   await prisma.$transaction(async (tx) => {
-    const cashAcc = await tx.account.findUnique({
-      where: { id: cashAccountId },
-      select: { id: true, name: true, currency: true },
-    });
-    if (!cashAcc) throw new Error(isRedeem || isDividend ? t("sidebar.action.selectArrivalAccount") : t("txForm.alert.selectCashSourceAccount"));
+    const cashAcc = isOpeningEntry
+      ? null
+      : await tx.account.findUnique({
+          where: { id: cashAccountId },
+          select: { id: true, name: true, currency: true },
+        });
+    if (!cashAcc && !isOpeningEntry) throw new Error(isRedeem || isDividend ? t("sidebar.action.selectArrivalAccount") : t("txForm.alert.selectCashSourceAccount"));
 
-    const wealthAcc = isRedeem || isDividend
+    const wealthAcc = isRedeem || isDividend || isOpeningEntry
       ? await tx.account.findUnique({
           where: { id: requestedWealthAccountId },
           select: { id: true, name: true, institutionId: true, currency: true },
         })
       : await resolveOrCreateWealthAccount(tx, {
           householdId,
-          cashAccountId: cashAcc.id,
+          cashAccountId: cashAcc!.id,
           requestedAccountId: requestedWealthAccountId || null,
           accountProductType: entryFundProductType === "advisor" ? "advisor" : "wealth",
         });
@@ -569,15 +574,15 @@ async function createSplitWealthTransaction(
       householdId,
       institutionId: wealthAcc.institutionId,
       productType: entryFundProductType === "advisor" ? "advisor" : "wealth",
-      // 产品币种跟随买入账户（资金来源账户）；理财账户币种兜底。
-      currency: cashAcc.currency,
+      // 产品币种跟随买入账户（资金来源账户）；期初无资金账户时用理财账户币种。
+      currency: cashAcc?.currency,
       fallbackCurrency: wealthAcc.currency,
       productId: wealthProductIdInput,
       name: productNameInput,
       annualRate,
     });
     if (!wealthProduct) throw new Error(t("sidebar.action.selectOrCreateWealthProduct"));
-    if (!isRedeem && !isDividend) {
+    if (!isRedeem && !isDividend && !isOpeningEntry) {
       await assertWealthUnitsWhenRequiredInTx(t, tx, {
         householdId,
         accountId: wealthAcc.id,
@@ -594,7 +599,9 @@ async function createSplitWealthTransaction(
     const investmentCategory = investmentCategoryName
       ? await resolveCategorySnapshot(tx, householdId, { categoryName: investmentCategoryName, type: "investment" })
       : null;
-    const signedCashAmount = isRedeem || isDividend ? Math.abs(arrivalAmount ?? amountAbs) : -amountAbs;
+    const signedCashAmount = isOpeningEntry
+      ? amountAbs
+      : isRedeem || isDividend ? Math.abs(arrivalAmount ?? amountAbs) : -amountAbs;
     const cashNote = buildWealthCashFlowNote({
       action: subtype,
       productName: wealthProduct.name,
@@ -607,15 +614,15 @@ async function createSplitWealthTransaction(
         householdId,
         date: isRedeem || isDividend ? (arrivalDate ?? date) : date,
         type: TransactionType.investment,
-        accountId: isRedeem || isDividend ? wealthAcc.id : cashAcc.id,
-        accountName: isRedeem || isDividend ? wealthAcc.name : cashAcc.name,
-        toAccountId: isRedeem || isDividend ? cashAcc.id : wealthAcc.id,
-        toAccountName: isRedeem || isDividend ? cashAcc.name : wealthAcc.name,
+        accountId: isRedeem || isDividend || isOpeningEntry ? wealthAcc.id : cashAcc!.id,
+        accountName: isRedeem || isDividend || isOpeningEntry ? wealthAcc.name : cashAcc!.name,
+        toAccountId: isOpeningEntry ? null : (isRedeem || isDividend ? cashAcc!.id : wealthAcc.id),
+        toAccountName: isOpeningEntry ? null : (isRedeem || isDividend ? cashAcc!.name : wealthAcc.name),
         amount: signedCashAmount,
         categoryId: investmentCategory?.id ?? null,
         categoryName: investmentCategory?.name ?? investmentCategoryName ?? null,
-        currency: cashAcc.currency ?? wealthAcc.currency ?? "CNY",
-        source: "manual",
+        currency: cashAcc?.currency ?? wealthAcc.currency ?? "CNY",
+        source: wealthSourceValue,
         note: cashNote,
       },
     });
@@ -625,12 +632,12 @@ async function createSplitWealthTransaction(
       data: {
         householdId,
         accountId: wealthAcc.id,
-        cashAccountId: cashAcc.id,
+        cashAccountId: cashAcc?.id ?? null,
         cashEntryId: cashEntry.id,
         wealthProductId: wealthProduct.id,
         productName: wealthProduct.name,
         action: subtype,
-        source: "manual",
+        source: wealthSourceValue,
         tradeDate: date,
         confirmDate: date,
         arrivalDate,
@@ -656,12 +663,12 @@ async function createSplitWealthTransaction(
       businessEntryId: null,
       wealthTransactionId: wealthTransaction.id,
       businessType: "wealth",
-      cashFlowDirection: signedCashAmount < 0 ? "outflow" : signedCashAmount > 0 ? "inflow" : "none",
-      source: "manual",
+      cashFlowDirection: isOpeningEntry ? "none" : signedCashAmount < 0 ? "outflow" : signedCashAmount > 0 ? "inflow" : "none",
+      source: isOpeningEntry ? "opening" : "manual",
       note: "Linked cash flow to wealth transaction",
       metadata: { splitRecord: true, independentBusinessTransaction: true },
     });
-    touchedAccountIds = Array.from(new Set([cashAcc.id, wealthAcc.id].filter(Boolean)));
+    touchedAccountIds = Array.from(new Set([cashAcc?.id, wealthAcc.id].filter((id): id is string => Boolean(id))));
   });
 
   for (const id of touchedAccountIds) {
@@ -2201,6 +2208,8 @@ async function editSplitWealthTransaction(
       });
     }
     if (!wealthRow) throw new Error(t("sidebar.action.wealthRecordNotFound"));
+    const isOpeningEntry =
+      String(formData.get("source") ?? "").trim() === "opening" || wealthRow.source === "opening";
 
     const oldCashEntry = wealthRow.cashEntryId
       ? await tx.txRecord.findUnique({
@@ -2220,11 +2229,13 @@ async function editSplitWealthTransaction(
       wealthRow.cashAccountId ||
       (isRedeem || isDividend ? oldCashEntry?.toAccountId : oldCashEntry?.accountId) ||
       "";
-    const cashAcc = await tx.account.findUnique({
-      where: { id: fallbackCashAccountId },
-      select: { id: true, name: true, currency: true },
-    });
-    if (!cashAcc) throw new Error(isRedeem || isDividend ? t("sidebar.action.selectArrivalAccount") : t("txForm.alert.selectCashSourceAccount"));
+    const cashAcc = isOpeningEntry
+      ? null
+      : await tx.account.findUnique({
+          where: { id: fallbackCashAccountId },
+          select: { id: true, name: true, currency: true },
+        });
+    if (!cashAcc && !isOpeningEntry) throw new Error(isRedeem || isDividend ? t("sidebar.action.selectArrivalAccount") : t("txForm.alert.selectCashSourceAccount"));
     const wealthAcc = await tx.account.findUnique({
       where: { id: requestedWealthAccountId || wealthRow.accountId },
       select: { id: true, name: true, institutionId: true, currency: true, investProductType: true },
@@ -2238,14 +2249,14 @@ async function editSplitWealthTransaction(
       institutionId: wealthAcc.institutionId,
       productType: wealthAcc.investProductType === "advisor" ? "advisor" : "wealth",
       // 产品币种跟随买入账户（资金来源账户）；理财账户币种兜底。
-      currency: cashAcc.currency,
+      currency: cashAcc?.currency,
       fallbackCurrency: wealthAcc.currency,
       productId: resolvedWealthProductId,
       name: resolvedProductNameInput,
       annualRate,
     });
     if (!wealthProduct) throw new Error(t("sidebar.action.selectOrCreateWealthProduct"));
-    if (!isRedeem && !isDividend && wealthAcc.investProductType !== "bond") {
+    if (!isRedeem && !isDividend && wealthAcc.investProductType !== "bond" && !isOpeningEntry) {
       await assertWealthUnitsWhenRequiredInTx(t, tx, {
         householdId,
         accountId: wealthAcc.id,
@@ -2255,7 +2266,9 @@ async function editSplitWealthTransaction(
       });
     }
 
-    const signedCashAmount = isRedeem || isDividend ? Math.abs(arrivalAmount ?? amountAbs) : -amountAbs;
+    const signedCashAmount = isOpeningEntry
+      ? amountAbs
+      : isRedeem || isDividend ? Math.abs(arrivalAmount ?? amountAbs) : -amountAbs;
     const investmentCategoryName = getInvestmentCategoryName({
       fundProductType: editWealthProductType === "advisor" ? "advisor" : "wealth",
       fundSubtype: subtype,
@@ -2274,15 +2287,15 @@ async function editSplitWealthTransaction(
       householdId,
       date: isRedeem || isDividend ? (arrivalDate ?? date) : date,
       type: TransactionType.investment,
-      accountId: isRedeem || isDividend ? wealthAcc.id : cashAcc.id,
-      accountName: isRedeem || isDividend ? wealthAcc.name : cashAcc.name,
-      toAccountId: isRedeem || isDividend ? cashAcc.id : wealthAcc.id,
-      toAccountName: isRedeem || isDividend ? cashAcc.name : wealthAcc.name,
+      accountId: isOpeningEntry || isRedeem || isDividend ? wealthAcc.id : cashAcc!.id,
+      accountName: isOpeningEntry || isRedeem || isDividend ? wealthAcc.name : cashAcc!.name,
+      toAccountId: isOpeningEntry ? null : (isRedeem || isDividend ? cashAcc!.id : wealthAcc.id),
+      toAccountName: isOpeningEntry ? null : (isRedeem || isDividend ? cashAcc!.name : wealthAcc.name),
       amount: signedCashAmount,
       categoryId: investmentCategory?.id ?? null,
       categoryName: investmentCategory?.name ?? investmentCategoryName ?? null,
-      currency: cashAcc.currency ?? wealthAcc.currency ?? "CNY",
-      source: "manual",
+      currency: cashAcc?.currency ?? wealthAcc.currency ?? "CNY",
+      source: isOpeningEntry ? "opening" : "manual",
       note: cashNote,
       fundCode: null,
       fundProductType: null,
@@ -2307,12 +2320,12 @@ async function editSplitWealthTransaction(
       where: { id: wealthRow.id },
       data: {
         accountId: wealthAcc.id,
-        cashAccountId: cashAcc.id,
+        cashAccountId: cashAcc?.id ?? null,
         cashEntryId: cashEntry.id,
         wealthProductId: wealthProduct.id,
         productName: wealthProduct.name,
         action: subtype,
-        source: "manual",
+        source: isOpeningEntry ? "opening" : "manual",
         tradeDate: date,
         confirmDate: date,
         arrivalDate,
@@ -2349,12 +2362,12 @@ async function editSplitWealthTransaction(
       businessEntryId: null,
       wealthTransactionId: wealthRow.id,
       businessType: "wealth",
-      cashFlowDirection: signedCashAmount < 0 ? "outflow" : signedCashAmount > 0 ? "inflow" : "none",
-      source: "manual",
+      cashFlowDirection: isOpeningEntry ? "none" : signedCashAmount < 0 ? "outflow" : signedCashAmount > 0 ? "inflow" : "none",
+      source: isOpeningEntry ? "opening" : "manual",
       note: "Linked cash flow to wealth transaction",
       metadata: { splitRecord: true, independentBusinessTransaction: true },
     });
-    touchedAccountIds.add(cashAcc.id);
+    if (cashAcc) touchedAccountIds.add(cashAcc.id);
     touchedAccountIds.add(wealthAcc.id);
     return { entryId: cashEntry.id, previous: oldCashEntry };
   });

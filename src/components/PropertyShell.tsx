@@ -570,6 +570,8 @@ export function PropertyShell({
   const transactionPager = useDetailPagination({
     scopeKey: selectedAssetId ?? "",
     rowCount: transactionRowCount,
+    // 这张表自己记住行数（按账户），刷新 / 编辑保存后不被默认值覆盖。
+    persistScope: `${accountId}:property:transactions`,
   });
 
   // 换资产：回到第一页，并同步行数（表格的 onRowCountChange 要等一次渲染才回报）。

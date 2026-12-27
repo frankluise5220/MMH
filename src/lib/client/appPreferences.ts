@@ -61,6 +61,7 @@ const SIDEBAR_MERGE_CONSOLIDATED_CREDIT_CARDS_KEY = "sidebar_merge_consolidated_
 const SIDEBAR_MONEY_FUND_WALLETS_AS_INVESTMENTS_KEY = "sidebar_money_fund_wallets_as_investments";
 const DETAIL_DATE_BACKGROUND_KEY = "detail_date_background";
 const DETAIL_SELECT_ON_ROW_CLICK_KEY = "detail_select_on_row_click";
+const SHOW_OPENING_SETUP_BUTTON_KEY = "show_opening_setup_button";
 const INVESTMENTS_HIDE_ZERO_KEY = "mmh_investments_hide_zero";
 const ACCOUNTS_HIDE_ZERO_KEY = "mmh_accounts_hide_zero";
 const ROW_HEIGHT_MODE_KEY = "advanced_data_table_row_height_mode";
@@ -112,6 +113,7 @@ type AppPreferencesSnapshot = {
   sidebarMoneyFundWalletsAsInvestments: boolean;
   detailDateBackground: boolean;
   detailSelectOnRowClick: boolean;
+  showOpeningSetupButton: boolean;
   rowHeightMode: RowHeightMode;
   sidebarCollapsed: boolean;
   accountLabelFields: AccountLabelField[];
@@ -501,6 +503,25 @@ export function setDetailSelectOnRowClickPreference(value: boolean) {
   emitPreferencesChanged();
 }
 
+/** 投资账户视图表头的「期初建账」入口是否显示。默认开，用户可在个性化里关闭。 */
+export function getShowOpeningSetupButtonPreference(): boolean {
+  try {
+    const value = localStorage.getItem(SHOW_OPENING_SETUP_BUTTON_KEY) ?? parseCookieValue(SHOW_OPENING_SETUP_BUTTON_KEY);
+    return value === "false" || value === "0" ? false : true;
+  } catch {
+    const value = parseCookieValue(SHOW_OPENING_SETUP_BUTTON_KEY);
+    return value === "false" || value === "0" ? false : true;
+  }
+}
+
+export function setShowOpeningSetupButtonPreference(value: boolean) {
+  try {
+    localStorage.setItem(SHOW_OPENING_SETUP_BUTTON_KEY, String(value));
+  } catch {}
+  setCookieValue(SHOW_OPENING_SETUP_BUTTON_KEY, String(value));
+  emitPreferencesChanged();
+}
+
 export function getRowHeightModePreference(): RowHeightMode {
   // cookie 是 PreferencesSync 从数据库拉回后写入的镜像，优先级高于本机 localStorage。
   let raw = parseCookieValue(ROW_HEIGHT_MODE_KEY);
@@ -665,6 +686,7 @@ export function getAppPreferences(): AppPreferencesSnapshot {
     sidebarMoneyFundWalletsAsInvestments: getSidebarMoneyFundWalletsAsInvestmentsPreference(),
     detailDateBackground: getDetailDateBackgroundPreference(),
     detailSelectOnRowClick: getDetailSelectOnRowClickPreference(),
+    showOpeningSetupButton: getShowOpeningSetupButtonPreference(),
     rowHeightMode: getRowHeightModePreference(),
     sidebarCollapsed: getSidebarCollapsedPreference(),
     accountLabelFields: getAccountLabelFieldsPreference(),

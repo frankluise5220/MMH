@@ -201,6 +201,8 @@ export function BondShell({
     scopeKey: "bond",
     // 手机端没有表格回报容量，直接按明细条数给页码上限。
     rowCount: isMobileDevice ? visibleEntries.length : entryRowCount,
+    // 这张表自己记住行数（按账户），刷新 / 编辑保存后不被默认值覆盖。
+    persistScope: `${accountId}:bond:entries`,
   });
 
   // 换一只债券：回到第一页（每页行数保持用户或视口当前的选择）。

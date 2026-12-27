@@ -465,6 +465,50 @@ export function counterpartyQualifiedAccountName(
   return `${counterpartyName}${ACCOUNT_LABEL_SEPARATOR}${name}`;
 }
 
+/** 导出/导入模板用账户形状：只读字段，Prisma 行与接口行都能直接传。 */
+export type ExportAccountLike = {
+  name?: string | null;
+  kind?: string | null;
+  numberMasked?: string | null;
+  parentId?: string | null;
+  isAggregate?: boolean | null;
+  Institution?: { name?: string | null; shortName?: string | null } | null;
+  AccountGroup?: { name?: string | null } | null;
+  Counterparty?: { name?: string | null; shortName?: string | null } | null;
+} | null | undefined;
+
+/**
+ * 导出与导入模板里的「账户」身份串：**所有人·机构·尾号/名称·类型**。
+ *
+ * 导入匹配器（account-import-match）的账户候选正是按这几段展开的，带上所有人和机构
+ * 才能让同名账户（不同人 / 不同机构下的「余额」「理财账户」）唯一匹配；
+ * 导出明细与模板示例行共用这一份写法，复制出来就能回导。
+ *
+ * 与界面上的账户标签无关：界面标签跟随「显示 → 账户显示格式」设置，导出/模板要的是
+ * 可读且不随设置漂移的完整身份串（guardrail 已显式豁免本函数）。
+ */
+export function exportAccountLabel(account: ExportAccountLike, fallbackName?: string | null) {
+  // 贷款/往来款不挂「所有人」：导入匹配器的 accountOwnerNames 对这两类返回空，
+  // 写进导出串反而会让匹配器按所有人把账户自己筛掉。
+  const owner = account?.kind === "loan" || account?.kind === "settlement" ? "" : account?.AccountGroup?.name?.trim() || "";
+  const institution = account?.Institution?.shortName?.trim() || account?.Institution?.name?.trim() || "";
+  const accountName = account?.name?.trim() || fallbackName?.trim() || "";
+  const isSettlementOrLoan = account?.kind === "loan" || account?.kind === "settlement";
+  const qualifiedName = isSettlementOrLoan ? counterpartyQualifiedAccountName(accountName, account?.Counterparty) : accountName;
+  // 卡号一律只写后四位：库里可能存着完整卡号，导出里不该出现整串数字。
+  const tail = accountNumberTail(account?.numberMasked);
+  // 多币种信用卡的父卡与各币种子卡共用同一个尾号，只写尾号三张卡会撞成同一串
+  // （「付斌·华夏·2615·信用卡」），回导时无法区分；这类账户把账户名（自带币种）补上。
+  const isMultiCurrencyFamily = account?.isAggregate === true || !!account?.parentId;
+  const tailOrName = tail
+    ? isMultiCurrencyFamily && qualifiedName
+      ? `${qualifiedName}·${tail}`
+      : tail
+    : qualifiedName;
+  const accountType = account?.kind ? kindLabel(account.kind) : "";
+  return [owner, institution, tailOrName, accountType].filter(Boolean).join("·");
+}
+
 /**
  * 账户标签里的机构名：**简称优先**（2026-11-14 用户裁定，只有账户语境用简称）。
  * 机构作为独立主体展示时走 `institutionFullName`（src/lib/institution-display.ts）。

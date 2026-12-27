@@ -1614,6 +1614,8 @@ model HouseholdPreference {
   detailDateBackground              Boolean         @default(false)
   /// 交易明细单击行即勾选复选（默认开：与历史行为一致；关闭后只能用行首勾选框选择）。
   detailSelectOnRowClick            Boolean         @default(true)
+  /// 投资账户视图表头是否显示「期初建账」入口（默认显示，可在个性化里关闭）。
+  showOpeningSetupButton            Boolean         @default(true)
   /// 明细默认观测窗口（年）。0 = 不限（全部时间）。「全部」视图与首屏都按它裁数据。
   detailWindowYears                 Int             @default(5)
   rowHeightMode                     Int             @default(35)

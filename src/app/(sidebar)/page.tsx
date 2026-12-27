@@ -24,6 +24,7 @@ import { LiabilityTransactionModal } from "@/components/LiabilityTransactionModa
 import { RegularInvestForm } from "@/components/RegularInvestForm";
 import { DashboardOverview } from "@/components/DashboardOverview";
 import { UnifiedEntryLauncher } from "@/components/UnifiedEntryLauncher";
+import { OpeningSetupButton } from "@/components/OpeningSetupButton";
 import { MoneyFundHeaderButton } from "@/components/accounts/MoneyFundHeaderButton";
 import type { DetailEntry } from "@/components/DetailViewClient";
 import { BasicDetailPanel } from "@/components/BasicDetailPanel";
@@ -492,8 +493,7 @@ export default async function Home({
 
   // Read the cookie preference. The pagination cookie preserves the detail-table
   // context after an edit refresh.
-  const cookieStore = await cookies();
-  // 「账户下拉按类型筛选」设置（默认开）。关掉时所有账户下拉都应显示全部账户 —— 用户定版「要关就关全面」。
+  const cookieStore = await cookies();  // 「账户下拉按类型筛选」设置（默认开）。关掉时所有账户下拉都应显示全部账户 —— 用户定版「要关就关全面」。
   // 注意：只放宽【类型类】条件；占位符 / 停用 / 同所有人 这类条件仍须保留。
   const restrictAccountTypes = await getServerAccountDropdownRestrictType();
   const accountLabelFields = accountLabelFieldsFromCookieValue(cookieStore.get(ACCOUNT_LABEL_FIELDS_COOKIE)?.value);
@@ -588,7 +588,7 @@ export default async function Home({
   const { hidFilter, householdId } = ctx;
   const baseCurrency = await getHouseholdBaseCurrency(householdId);
   // 明细默认观测窗口（设置 → 显示，单位年；0 = 不限）。
-  const { detailWindowYears } = await getHouseholdPreferences(householdId);
+  const { detailWindowYears, showOpeningSetupButton } = await getHouseholdPreferences(householdId);
   // Color helper.
   const pnlCls = (n: number) => pnlClassFromRedUp(n, isRedUp);
   // Common data: shared across accounts, cached across requests.
@@ -907,13 +907,17 @@ export default async function Home({
               ...hid,
               deletedAt: null,
               type: "investment",
-              source: "insurance",
-              OR: [
-                { accountId },
-                { toAccountId: accountId },
-                ...(insuranceProductIdsForAccount.length > 0
-                  ? [{ insuranceProductId: { in: insuranceProductIdsForAccount } }]
-                  : []),
+              AND: [
+                { OR: [{ source: "insurance" }, { source: "opening", insuranceProductId: { not: null } }] },
+                {
+                  OR: [
+                    { accountId },
+                    { toAccountId: accountId },
+                    ...(insuranceProductIdsForAccount.length > 0
+                      ? [{ insuranceProductId: { in: insuranceProductIdsForAccount } }]
+                      : []),
+                  ],
+                },
               ],
             },
             include: {
@@ -1025,6 +1029,7 @@ export default async function Home({
     if (column === "type" && balanceTarget != null && e.source === BALANCE_INITIALIZATION_SOURCE) return t("detailView.initialBalance");
     if (column === "type" && e.source === BALANCE_RECONCILE_SOURCE) return t("detailView.balanceReconcile");
     if (column === "type") {
+      if (e.source === "opening") return t("openingSetup.button");
       if (e.source === "insurance") return getInsuranceDetailCategoryName(e);
       if ((e.source === "advance" || e.source === "reimbursement") && e.type !== TransactionType.expense) return t("txForm.advance");
       if (e.type === "investment" && e.fundProductType === "deposit") {
@@ -1048,6 +1053,7 @@ export default async function Home({
         return t("systemCategory.reimbursement");
       }
       if (e.type === TransactionType.investment) {
+        if (e.source === "opening") return t("openingSetup.button");
         if (e.source === "insurance") return getInsuranceDetailCategoryName(e);
         return e.categoryName || getInvestmentCategoryName(e) || t("detail.emptyValue");
       }
@@ -1340,6 +1346,9 @@ export default async function Home({
       kind: a.kind,
       numberMasked: a.numberMasked,
       label: display.selectorLabel,
+      // 导出/导入模板用的账户身份串（所有人·机构·尾号/名称·类型）：模板示例行与
+      // 明细导出共用这一份写法，同名账户回导时才能唯一匹配。
+      exportLabel: exportAccountLabel(a),
       // Table cells render `listLabel`, which follows the configured display
       // fields (owner and account kind included); `label`/`selectorLabel` stay
       // the dropdown labels so pickers keep their existing shape.
@@ -1729,6 +1738,7 @@ export default async function Home({
       isSettlementAccount: a.isSettlementAccount ?? null,
       isConsumerLoan: a.isConsumerLoan ?? null,
       label: a.label,
+      exportLabel: a.exportLabel,
       // 所有人已经在下拉右侧 subLabel 里显示，悬浮只补没显示的（2026-10-18）。
       title: stripVisibleHoverParts(a.hoverTitle, [a.groupName]),
       hoverTitle: stripVisibleHoverParts(a.hoverTitle, [a.groupName]),
@@ -1932,6 +1942,8 @@ export default async function Home({
     }
     return accountName || "";
   })();
+  // 导出/导入模板里的账户写法：带所有人、机构、尾号/名称与类型，避免同名账户匹配不上。
+  const selectedAccountExportLabel = selectedAccount ? exportAccountLabel(selectedAccount) : "";
   const repaymentScheduleRows = buildLiabilityRepaymentScheduleRows({
     selectedLiabilityRow,
     selectedRepaymentPlan,
@@ -2685,23 +2697,29 @@ export default async function Home({
     view === "insurance"
       ? (await loadInsuranceTransactionDetailLike({ householdId, accountId: accountId ?? "" }))
           .map((entry) => {
+            const isOpening = entry.source === "opening";
             const insuranceAction = getInsuranceAction({
               source: "insurance",
               insuranceAction: (entry as { insuranceAction?: string | null }).insuranceAction ?? null,
               fundSubtype: entry.fundSubtype ?? null,
             });
             const isCashInEntry = isInsuranceCashInAction(insuranceAction);
-            const cashAccountId = isCashInEntry ? (entry.toAccountId ?? null) : (entry.accountId ?? null);
-            const cashAccountFallbackName = isCashInEntry ? (entry.toAccountName ?? "") : (entry.accountName ?? "");
+            const cashAccountId = isOpening
+              ? (entry.accountId ?? null)
+              : isCashInEntry ? (entry.toAccountId ?? null) : (entry.accountId ?? null);
+            const cashAccountFallbackName = isOpening
+              ? (entry.accountName ?? "")
+              : isCashInEntry ? (entry.toAccountName ?? "") : (entry.accountName ?? "");
             const { label: cashAccountLabel, title: cashAccountTitle } = resolveAccountTableLabel(
               cashAccountId,
               cashAccountFallbackName,
               accountTableLabelLookup,
             );
-            const amount = isCashInEntry ? Math.abs(toNumber(entry.amount)) : -Math.abs(toNumber(entry.amount));
+            const amount = isOpening || isCashInEntry ? Math.abs(toNumber(entry.amount)) : -Math.abs(toNumber(entry.amount));
             const entryDate = toYmdOrNull(entry.date) ?? "";
-            const typeLabel =
-              insuranceAction === "refund"
+            const typeLabel = isOpening
+              ? t("openingSetup.button")
+              : insuranceAction === "refund"
                 ? t("insuranceShell.entryType.refund")
                 : insuranceAction === "dividend"
                   ? t("insuranceShell.entryType.dividend")
@@ -2733,14 +2751,18 @@ export default async function Home({
                 date: entryDate,
                 amount: Math.abs(toNumber(entry.amount)),
                 note: entry.note ?? "",
-                accountId: isCashInEntry ? (entry.accountId ?? "") : (entry.toAccountId ?? ""),
-                cashAccountId: isCashInEntry ? (entry.toAccountId ?? "") : (entry.accountId ?? ""),
+                accountId: isOpening
+                  ? (entry.accountId ?? "")
+                  : isCashInEntry ? (entry.accountId ?? "") : (entry.toAccountId ?? ""),
+                cashAccountId: isOpening
+                  ? ""
+                  : isCashInEntry ? (entry.toAccountId ?? "") : (entry.accountId ?? ""),
                 insuranceProductId: (entry as { insuranceProductId?: string | null }).insuranceProductId ?? null,
                 insuranceAction,
                 fundName: entry.fundName ?? undefined,
                 fundProductType: entry.fundProductType ?? undefined,
                 fundSubtype: entry.fundSubtype ?? undefined,
-                source: "insurance",
+                source: isOpening ? "opening" : "insurance",
               },
             };
           })
@@ -3339,6 +3361,15 @@ export default async function Home({
               {moneyFundWallet ? (
                 <MoneyFundHeaderButton account={moneyFundWallet} />
               ) : null}
+              {/* 「期初建账」：投资账户视图表头的存量持仓/保单录入入口；个性化可关。 */}
+              {selectedAccount ? (
+                <OpeningSetupButton
+                  view={view}
+                  accountId={selectedAccount.id}
+                  investProductType={selectedAccount.investProductType ?? null}
+                  initialVisible={showOpeningSetupButton}
+                />
+              ) : null}
               {/* 「胶囊菜单」（用户口径）：视图右上角的快捷记账入口，悬浮展开一级菜单、
                   行内 ▸ 再展开二级菜单（如 债券 ▸ 债券/逆回购借出/逆回购回款、
                   银行理财 ▸ 银行理财/投顾组合）。派发走下方 case "xxx" 的 CustomEvent
@@ -3918,6 +3949,7 @@ export default async function Home({
                     <CreditBillSummaryTable
                       accountId={selectedAccount?.id ?? ""}
                       accountName={selectedAccount?.name ?? ""}
+                      accountExportLabel={selectedAccountExportLabel}
                       billingDayTxPeriod={billingDayTxPeriod}
                       billingDayRules={billingDayRules}
                       rows={creditBillSummaryRows}
@@ -4171,6 +4203,7 @@ export default async function Home({
               key={`investstock-${accountId}-${stockTabRepo ? "repo" : "pos"}`}
               accountId={accountId}
               accountLabel={selectedAccountLabel}
+              accountExportLabel={selectedAccountExportLabel}
               currency={selectedAccount?.currency ?? baseCurrency}
               positions={JSON.parse(JSON.stringify(investstockData.positions))}
               clearedPositions={JSON.parse(JSON.stringify(investstockData.clearedPositions))}
@@ -4296,6 +4329,7 @@ export default async function Home({
                   accountKind={selectedAccount?.kind ?? null}
                   accountName={selectedAccount?.name ?? ""}
                   accountLabel={selectedAccountLabel}
+                  accountExportLabel={selectedAccountExportLabel}
                   currentBalance={selectedAccountRawBalanceValue}
                   focusEntryId={focusEntryId}
                   showGuideOverlay={guideParam === "daily-table"}

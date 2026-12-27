@@ -18,7 +18,7 @@ import { createPortal } from "react-dom";
 import { ROW_ACTION_BUTTON_BOX_CLASS } from "@/components/AdvancedDataTable";
 import { TABLE_HINT_MAX_SHOWS, useHint } from "@/components/HintLayer";
 import { BatchReplacePopoverButton, type BatchReplaceFieldConfig, type BatchReplaceOption } from "@/components/BatchReplacePopoverButton";
-import { CATEGORY_SMART_SELECT_BEHAVIOR } from "@/components/categorySmartSelect";
+import { CATEGORY_BATCH_REPLACE_SMART_SELECT_BEHAVIOR } from "@/components/categorySmartSelect";
 import { useDerivedLayerZIndex } from "@/components/ModalLayer";
 import type { ReimbursementFormEntry } from "@/components/ReimbursementFormModal";
 import { callReconcileEntries } from "@/lib/api/entry-reconcile";
@@ -337,10 +337,7 @@ export function BasicDetailBatchReplaceButton<Row = unknown>({
         options: categorySelectOptions,
         placeholder: t("basicDetailSelection.selectCategory"),
         allowEmpty: true,
-        smartSelectBehavior: {
-          ...CATEGORY_SMART_SELECT_BEHAVIOR,
-          maxDropdownWidth: 560,
-        },
+        smartSelectBehavior: CATEGORY_BATCH_REPLACE_SMART_SELECT_BEHAVIOR,
       },
       institution: { value: "institution", label: fieldLabels.institution, kind: "text", placeholder: t("basicDetailSelection.institutionPlaceholder"), allowEmpty: true },
       tagId: {

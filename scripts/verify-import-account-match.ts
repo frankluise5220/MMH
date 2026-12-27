@@ -19,6 +19,7 @@ import {
   parseSettlementCounterpartyFromText,
   type ImportAccountKind,
 } from "../src/lib/account-import-match";
+import { exportAccountLabel } from "../src/lib/account-display";
 
 type Source = {
   id: string;
@@ -579,6 +580,37 @@ expectInactive("付斌·农商行·信用卡", "rcb-jd", "停用的泛名卡不�
     console.error(
       `FAIL  "付斌·招行·2758" -> ${hit.account?.id ?? `歧义${hit.ambiguousAccounts.length}个`}，期望 cmb-2758`,
     );
+  }
+}
+
+// 2026-12-26 用户要求：导出/导入模板里的账户写法带所有人、机构（exportAccountLabel）。
+// 导出明细复制出来必须能原样回导到同一个账户，重名账户（不同人/机构）才不歧义；
+// 贷款/往来款不写所有人（匹配器对这两类不挂所有人），多币种信用卡父子卡补账户名区分币种。
+{
+  const roundTripAccounts: Array<Source & { parentId?: string | null; isAggregate?: boolean | null }> = [
+    { id: "inv-fb", name: "理财账户", kind: "investment", Institution: { name: "招商银行", shortName: "招行" }, AccountGroup: { name: "付斌" } },
+    { id: "inv-mdy", name: "理财账户", kind: "investment", Institution: { name: "招商银行", shortName: "招行" }, AccountGroup: { name: "墨斗鱼" } },
+    { id: "dep", name: "定期存款", kind: "deposit", Institution: { name: "江苏银行", shortName: "江苏" }, AccountGroup: { name: "付斌" } },
+    { id: "ins", name: "增额寿", kind: "insurance", Institution: { name: "中国人寿", shortName: "国寿" }, AccountGroup: { name: "付斌" } },
+    { id: "loan-1", name: "房贷", kind: "loan", Institution: { name: "建设银行", shortName: "建行" }, AccountGroup: { name: "付斌" } },
+    { id: "settle-1", name: "姜奶奶", kind: "settlement", AccountGroup: { name: "付斌" }, Counterparty: { name: "姜奶奶" } },
+    { id: "debit-1", name: "借记卡账户", kind: "bank_debit", numberMasked: "1234", Institution: { name: "招商银行", shortName: "招行" }, AccountGroup: { name: "付斌" } },
+    { id: "cc-parent", name: "万事达金", kind: "bank_credit", numberMasked: "2615", creditBillMode: "consolidated", isAggregate: true, Institution: { name: "华夏银行", shortName: "华夏" }, AccountGroup: { name: "付斌" } },
+    { id: "cc-cny", name: "万事达金 · CNY", kind: "bank_credit", numberMasked: "2615", creditBillMode: "consolidated", parentId: "cc-parent", isAggregate: false, Institution: { name: "华夏银行", shortName: "华夏" }, AccountGroup: { name: "付斌" } },
+    { id: "cc-usd", name: "万事达金 · USD", kind: "bank_credit", numberMasked: "2615", creditBillMode: "consolidated", parentId: "cc-parent", isAggregate: false, Institution: { name: "华夏银行", shortName: "华夏" }, AccountGroup: { name: "付斌" } },
+  ];
+  const roundTripMatch = createImportAccountMatcher(roundTripAccounts);
+  for (const account of roundTripAccounts) {
+    const label = exportAccountLabel(account);
+    const hit = roundTripMatch(label);
+    if (hit.account?.id === account.id && hit.ambiguousAccounts.length === 0) {
+      console.log(`PASS  exportAccountLabel 回环 "${label}" -> ${account.id}`);
+    } else {
+      failed += 1;
+      console.error(
+        `FAIL  exportAccountLabel 回环 "${label}" -> ${hit.account?.id ?? `歧义${hit.ambiguousAccounts.length}个`}，期望 ${account.id}`,
+      );
+    }
   }
 }
 

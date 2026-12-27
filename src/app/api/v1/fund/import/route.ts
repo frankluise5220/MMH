@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { AccountKind, FundCashFlowKind, FundProductType, FundSubtype, Prisma } from "@prisma/client";
+import { AccountKind, FundCashFlowKind, FundProductType, FundSubtype, Prisma, TransactionType } from "@prisma/client";
 import { prisma } from "@/lib/db/prisma";
 import { getHouseholdScope } from "@/lib/server/household-scope";
 import {
@@ -18,8 +18,14 @@ import { fundFeeFromRatePercent } from "@/lib/fund/fee-calculation";
 import { createFundTransactionWithCashFlows, type FundCashFlowInput } from "@/lib/fund/transactions";
 import { normalizeFundUnitsDecimals, roundFundUnits } from "@/lib/fund/unit-precision-core";
 import { recalcFundPositions } from "@/lib/fund/recalcPosition";
-import { recalcAndSaveAccountBalance } from "@/lib/server/account-balance";
+import { recalcAndSaveAccountBalance, applyEntryChangesToAccountBalances } from "@/lib/server/account-balance";
 import { attachEntryTagsByNames, parseTagNamesInput } from "@/lib/server/entry-tags";
+import { resolveOrCreateWealthProduct } from "@/lib/server/wealth-product";
+import { calculateWealthCashDividendProfit, recalcWealthPositions } from "@/lib/wealth-position";
+import { buildWealthCashFlowNote } from "@/lib/wealth-cash-note";
+import { getInvestmentCategoryName } from "@/lib/investment-category";
+import { resolveCategorySnapshot } from "@/lib/default-categories";
+import { upsertEntryBusinessCashFlowLink } from "@/lib/server/entry-business-link";
 import { addTradingDaysUtc, parseFlexibleDateToYmd } from "@/lib/date-utils";
 import { getCurrentUser, isReadOnly } from "@/lib/server/auth";
 
@@ -147,6 +153,8 @@ type FundImportRequestContext = {
   fundAccount?: string | null;
   fundCode?: string | null;
   fundName?: string | null;
+  /** 当前投资账户的产品类型：wealth/advisor 走理财导入（WealthTransaction），其余走基金导入。 */
+  fundProductType?: string | null;
 };
 
 type ResolvedFundImportRequestContext = {
@@ -154,6 +162,7 @@ type ResolvedFundImportRequestContext = {
   fundAccount: string;
   fundCode: string | null;
   fundName: string | null;
+  fundProductType: string | null;
 };
 
 type ImportContext = {
@@ -225,6 +234,27 @@ async function mapWithConcurrency<T, R>(
 
 function isPureInvestmentAccount(account: Pick<AccountLookupRow, "kind" | "investProductType"> | null | undefined) {
   return !!account && account.kind === AccountKind.investment && account.investProductType !== "deposit";
+}
+
+function isWealthProductType(value: string | null | undefined) {
+  return value === "wealth" || value === "advisor";
+}
+
+function isWealthInvestmentAccount(account: Pick<AccountLookupRow, "kind" | "investProductType"> | null | undefined) {
+  return !!account && account.kind === AccountKind.investment
+    && (account.investProductType === "wealth" || account.investProductType === "advisor");
+}
+
+/**
+ * 这一行走理财导入还是基金导入：行内账户类型优先（理财/投顾账户 → 理财），
+ * 账户解析不到时回落到当前视图上下文的产品类型；其余一律按基金。
+ */
+function resolveWealthImportProductType(fundAccountMeta: AccountLookupRow | null, ctx: ImportContext) {
+  if (fundAccountMeta) {
+    return isWealthProductType(fundAccountMeta.investProductType) ? fundAccountMeta.investProductType : null;
+  }
+  const contextType = ctx.requestContext?.fundProductType ?? null;
+  return isWealthProductType(contextType) ? contextType : null;
 }
 
 function normalizeImportDatePart(value: string | null | undefined) {
@@ -299,7 +329,7 @@ function firstUsableFundName(fundCode: string, ...values: unknown[]) {
 
 function normalizeSubtype(raw: string) {
   const value = String(raw ?? "").trim().toLowerCase();
-  const valid = new Set(["buy", "redeem", "dividend_cash", "dividend_reinvest", "buy_failed"]);
+  const valid = new Set(["buy", "redeem", "dividend_cash", "dividend_reinvest", "buy_failed", "write_off"]);
   return valid.has(value) ? value : "";
 }
 
@@ -754,12 +784,15 @@ async function resolveFundImportRequestContext(
   const fundName = fundCode
     ? normalizeUsableFundName(input?.fundName, fundCode)
     : String(input?.fundName ?? "").trim() || null;
-  if (!usableFundAccountMeta && !rawFundAccount && !fundCode && !fundName) return null;
+  const rawProductType = String(input?.fundProductType ?? "").trim();
+  const fundProductType = isWealthProductType(rawProductType) ? rawProductType : null;
+  if (!usableFundAccountMeta && !rawFundAccount && !fundCode && !fundName && !fundProductType) return null;
   return {
     fundAccountMeta: usableFundAccountMeta,
     fundAccount: usableFundAccountMeta?.name ?? rawFundAccount,
     fundCode,
     fundName,
+    fundProductType,
   };
 }
 
@@ -868,9 +901,13 @@ async function enrichImportItem(
     fundAccount = inputFundAccountId;
   }
 
-  const needsCashAccount = subtypeNeedsCashAccount(subtype, source);
+  const isWealthWriteOff = subtype === "write_off";
+  const needsCashAccount = !isWealthWriteOff && subtypeNeedsCashAccount(subtype, source);
+  const contextIsWealth = isWealthProductType(ctx.requestContext?.fundProductType);
   if (!hasCashAccountInput && needsCashAccount && fundAccountMeta && canInferCashAccountFromContext(ctx, fundAccountMeta)) {
-    cashAccountMeta = await loadInferredCashAccountForFundAccount(ctx, fundAccountMeta.id);
+    cashAccountMeta = contextIsWealth
+      ? null
+      : await loadInferredCashAccountForFundAccount(ctx, fundAccountMeta.id);
     if (cashAccountMeta) cashAccount = cashAccountMeta.name;
   } else if (cashAccountMeta) {
     cashAccount = cashAccountMeta.name;
@@ -881,12 +918,130 @@ async function enrichImportItem(
   // 行里的基金账户名解析不到时（支付宝账单写的「蚂蚁财富-…」只是销售机构）：
   // 取同所有人、同机构（支付宝）下的那个基金账户。资金账户已经在上面解析出来了，
   // 它和基金账户在账本里是同一个机构下的两个账户。
-  if (!fundAccountMeta) {
+  if (!fundAccountMeta && !contextIsWealth) {
     const siblingFundAccount = await findSiblingFundAccount(ctx, cashAccountMeta);
     if (siblingFundAccount) {
       fundAccountMeta = siblingFundAccount;
       fundAccount = siblingFundAccount.name;
     }
+  }
+
+  const remark = String(input.remark ?? "").trim();
+  const tags = parseTagNamesInput(input.tags).join(",");
+
+  // 理财/投顾组合走独立分支：产品按名称（或产品ID）识别、动作只有买入/赎回/现金分红/核销，
+  // 不查基金净值、不校验 6 位基金代码、不按基金确认规则推算日期。
+  const wealthProductType = resolveWealthImportProductType(fundAccountMeta, ctx);
+  if (wealthProductType) {
+    const wealthAllowed = wealthProductType === "advisor"
+      ? subtype === "buy" || subtype === "redeem"
+      : subtype === "buy" || subtype === "redeem" || subtype === "dividend_cash" || subtype === "write_off";
+    const wealthCashIn = subtype === "redeem" || subtype === "dividend_cash";
+    if (!date) issues.push({ level: "error", message: "缺少日期" });
+    if (!wealthAllowed) issues.push({
+      level: "error",
+      message: wealthProductType === "advisor" ? "投顾组合动作无效，仅支持买入、赎回" : "理财动作无效，仅支持买入、赎回、现金分红、核销",
+    });
+    if (!fundAccount) issues.push({ level: "error", message: "缺少理财账户" });
+    else if (!fundAccountMeta) issues.push({ level: "error", message: `理财账户“${fundAccount}”未匹配` });
+    else if (!isWealthInvestmentAccount(fundAccountMeta)) issues.push({ level: "error", message: `理财账户“${fundAccount}”不是理财/投顾账户` });
+
+    if (needsCashAccount && !cashAccount) {
+      issues.push({ level: "error", code: "MISSING_CASH_ACCOUNT", message: "MISSING_CASH_ACCOUNT" });
+    } else if (needsCashAccount && cashAccount) {
+      if (!cashAccountMeta) issues.push({ level: "error", message: `资金账户“${cashAccount}”未匹配，无法建立资金流水关联` });
+      else if (isPureInvestmentAccount(cashAccountMeta)) issues.push({ level: "error", message: `资金账户“${cashAccount}”不是资金侧账户` });
+    }
+    if (!fundCode) issues.push({ level: "error", message: "缺少理财产品名称" });
+
+    let wealthAmount = amount;
+    let wealthNav = parseUserPositiveNumber(input, "nav", sourceCalculatedFields);
+    const wealthFee = parseUserNonNegativeNumber(input, "fee", sourceCalculatedFields);
+    let wealthUnits = parseUserPositiveNumber(input, "units", sourceCalculatedFields);
+    if (subtype === "redeem" && !(wealthAmount > 0) && wealthUnits != null && wealthNav != null && wealthNav > 0) {
+      wealthAmount = Number((wealthUnits * wealthNav).toFixed(2));
+    }
+    if (subtype === "buy" && wealthUnits == null && wealthNav != null && wealthNav > 0 && wealthAmount > 0) {
+      const decimals = normalizeFundUnitsDecimals(fundAccountMeta?.fundUnitsDecimals ?? null);
+      wealthUnits = roundFundUnits(Math.max(0, wealthAmount - (wealthFee ?? 0)) / wealthNav, decimals);
+      calculatedFields.add("units");
+    }
+    if (subtype === "buy" && wealthNav == null && wealthUnits != null && wealthUnits > 0 && wealthAmount > 0) {
+      const derivedNav = (wealthAmount - (wealthFee ?? 0)) / wealthUnits;
+      if (Number.isFinite(derivedNav) && derivedNav > 0) {
+        wealthNav = Number(derivedNav.toFixed(4));
+        calculatedFields.add("nav");
+      }
+    }
+    const wealthNameInput = String(input.fundName ?? "").trim();
+    if (!(wealthAmount > 0)) issues.push({ level: "error", message: "金额无效" });
+
+    // 与手工记账同一口径：该产品在本账户已有份额记录时，继续买入必须能确定份额
+    // （填了份额或净值就能推出来），否则持仓会被记成一条无份额的买入。
+    if (
+      subtype === "buy"
+      && !(wealthUnits && wealthUnits > 0)
+      && fundCode
+      && fundAccountMeta
+      && isWealthInvestmentAccount(fundAccountMeta)
+    ) {
+      const productKey = fundCode.trim();
+      const nameClauses = [productKey, wealthNameInput].filter((value, index, list) => value && list.indexOf(value) === index);
+      const matchedProducts = await prisma.wealthProduct.findMany({
+        where: { householdId: ctx.householdId, OR: [{ id: productKey }, ...nameClauses.map((name) => ({ name }))] },
+        select: { id: true, name: true },
+      });
+      const existingUnitRecord = matchedProducts.length > 0
+        ? await prisma.wealthTransaction.findFirst({
+            where: {
+              householdId: ctx.householdId,
+              accountId: fundAccountMeta.id,
+              deletedAt: null,
+              units: { not: null },
+              OR: [
+                { wealthProductId: { in: matchedProducts.map((product) => product.id) } },
+                ...matchedProducts.map((product) => ({ productName: product.name })),
+              ],
+            },
+            select: { id: true },
+          })
+        : null;
+      if (existingUnitRecord) {
+        issues.push({ level: "error", message: "该理财产品已有份额记录，继续买入时必须填写份额或净值" });
+      }
+    }
+
+    const wealthConfirmDate = normalizeImportDatePart(String(input.confirmDate ?? "").trim()) || date || null;
+    const wealthArrivalDate = normalizeImportDatePart(String(input.arrivalDate ?? "").trim())
+      || (wealthCashIn ? date || null : null);
+    return {
+      rawText: String(input.rawText ?? "").trim() || JSON.stringify(input),
+      date,
+      fundSubtype: subtype,
+      source: normalizeSource(String(input.source ?? ""), subtype, rawSubtype),
+      cashAccount: isWealthWriteOff ? "" : cashAccount,
+      fundAccount,
+      fundCode,
+      fundName: wealthNameInput || null,
+      amount: wealthAmount,
+      units: isWealthWriteOff ? null : wealthUnits,
+      nav: isWealthWriteOff ? null : wealthNav,
+      fee: isWealthWriteOff ? null : wealthFee,
+      confirmDate: wealthConfirmDate,
+      arrivalDate: wealthArrivalDate,
+      remark,
+      tags,
+      feeRate: null,
+      confirmDays: null,
+      arrivalDays: null,
+      cashAccountId: isWealthWriteOff ? null : cashAccountMeta?.id ?? null,
+      fundAccountId: fundAccountMeta?.id ?? null,
+      fundProductType: wealthProductType,
+      pendingInstitutionCashAccount: null,
+      pendingInstitutionFundAccount: null,
+      calculatedFields: sortedCalculatedFields(calculatedFields),
+      issues,
+    };
   }
 
   // 勾选「缺少账户时在同机构下自动创建」：同机构下确实没有基金账户时，在**资金账户所属机构**
@@ -959,8 +1114,6 @@ async function enrichImportItem(
   let feeRate: number | null = fee == null ? feeRateInput : 0;
   let fundName = firstUsableFundName(fundCode, input.fundName, contextFundCodeUsed ? ctx.requestContext?.fundName : null);
   let arrivalDate = normalizeImportDatePart(String(input.arrivalDate ?? "").trim()) ?? null;
-  const remark = String(input.remark ?? "").trim();
-  const tags = parseTagNamesInput(input.tags).join(",");
 
   if (fundAccountMeta && fundCode && supportedFundCode && date) {
     const confirmRule = await memoizedAccountFundLookup(
@@ -1125,7 +1278,161 @@ async function enrichImportItem(
   };
 }
 
+/**
+ * 理财/投顾组合导入落库：与手工记账（transactions/detail 的 createSplitWealthTransactionFromBody）
+ * 同一口径——TxRecord 资金腿（买入：资金账户→理财账户，赎回/分红反向，核销单边）
+ * + WealthTransaction + 资金流水关联。理财持仓与账户余额由调用方在事务后重算。
+ */
+async function createWealthTransactionFromImport(
+  tx: Prisma.TransactionClient,
+  householdId: string,
+  item: FundImportEnrichedItem,
+) {
+  if (!item.fundAccountId) throw new Error("理财账户未匹配");
+  const wealthAccount = await tx.account.findUnique({
+    where: { id: item.fundAccountId },
+    select: { id: true, name: true, institutionId: true, currency: true },
+  });
+  if (!wealthAccount) throw new Error("理财账户不存在");
+  const subtype = normalizeSubtype(item.fundSubtype) as FundSubtype;
+  const productType = item.fundProductType === "advisor" ? "advisor" : "wealth";
+  const isWriteOff = subtype === FundSubtype.write_off;
+  const isDividend = subtype === FundSubtype.dividend_cash;
+  const isCashIn = subtype === FundSubtype.redeem || subtype === FundSubtype.switch_out || isDividend;
+  const amountAbs = Math.abs(item.amount);
+
+  const cashAccount = !isWriteOff && item.cashAccountId
+    ? await tx.account.findUnique({ where: { id: item.cashAccountId }, select: { id: true, name: true, currency: true } })
+    : null;
+  if (!isWriteOff && item.cashAccount && !item.cashAccountId) {
+    throw new Error(`资金账户“${item.cashAccount}”未匹配，无法建立资金流水关联`);
+  }
+  if (!isWriteOff && item.cashAccountId && !cashAccount) {
+    throw new Error(`资金账户“${item.cashAccount || item.cashAccountId}”不存在，无法建立资金流水关联`);
+  }
+  if (!isWriteOff && !cashAccount) throw new Error(isCashIn ? "请选择到账账户" : "请选择资金来源账户");
+  if (cashAccount?.currency && wealthAccount.currency && cashAccount.currency !== wealthAccount.currency) {
+    throw new Error(`理财资金账户与理财账户币种不一致。资金账户是 ${cashAccount.currency}，理财账户是 ${wealthAccount.currency}`);
+  }
+
+  const productKey = item.fundCode.trim();
+  // 理财产品身份优先按主键（导出明细带的是产品ID）；否则按「机构 + 名称」复用或新建。
+  const productById = productKey
+    ? await tx.wealthProduct.findFirst({ where: { id: productKey, householdId }, select: { id: true } })
+    : null;
+  const wealthProduct = await resolveOrCreateWealthProduct(tx, {
+    householdId,
+    institutionId: wealthAccount.institutionId,
+    productType,
+    currency: cashAccount?.currency,
+    fallbackCurrency: wealthAccount.currency,
+    productId: productById?.id ?? null,
+    name: productById ? null : (item.fundName?.trim() || productKey),
+  });
+  if (!wealthProduct) throw new Error("请选择或新增理财产品");
+
+  const units = isWriteOff ? null : item.units ?? null;
+  const nav = isWriteOff ? null : item.nav ?? null;
+  const fee = isWriteOff ? null : item.fee ?? null;
+  const interest = isWriteOff ? null : isDividend ? amountAbs : null;
+  const recordDate = toUtcDate(item.date);
+  const confirmDate = item.confirmDate ? toUtcDate(item.confirmDate) : recordDate;
+  const arrivalDate = item.arrivalDate ? toUtcDate(item.arrivalDate) : (isCashIn ? recordDate : null);
+  const principalAmount = isCashIn && !isDividend && units && nav ? Number((units * nav).toFixed(2)) : amountAbs;
+  const grossAmount = isCashIn && !isDividend ? principalAmount : amountAbs;
+  const arrivalAmount = isWriteOff
+    ? null
+    : isDividend
+      ? amountAbs
+      : isCashIn
+        ? Number(Math.max(0, principalAmount + (interest ?? 0) - Math.max(0, fee ?? 0)).toFixed(2))
+        : null;
+  const signedCashAmount = isWriteOff ? -amountAbs : isCashIn ? Math.abs(arrivalAmount ?? amountAbs) : -amountAbs;
+  const source = item.source || "manual";
+
+  const investmentCategoryName = getInvestmentCategoryName({ fundProductType: productType, fundSubtype: subtype });
+  const investmentCategory = investmentCategoryName
+    ? await resolveCategorySnapshot(tx, householdId, { categoryName: investmentCategoryName, type: "investment" })
+    : null;
+  const cashNote = buildWealthCashFlowNote({
+    action: subtype,
+    productName: wealthProduct.name,
+    units,
+    userNote: item.remark,
+    productType,
+  });
+  const cashEntry = await tx.txRecord.create({
+    data: {
+      householdId,
+      date: isCashIn ? arrivalDate ?? recordDate : recordDate,
+      type: TransactionType.investment,
+      accountId: isCashIn || isWriteOff ? wealthAccount.id : cashAccount!.id,
+      accountName: isCashIn || isWriteOff ? wealthAccount.name : cashAccount!.name,
+      toAccountId: isCashIn ? cashAccount!.id : isWriteOff ? null : wealthAccount.id,
+      toAccountName: isCashIn ? cashAccount!.name : isWriteOff ? null : wealthAccount.name,
+      amount: signedCashAmount,
+      categoryId: investmentCategory?.id ?? null,
+      categoryName: investmentCategory?.name ?? investmentCategoryName ?? null,
+      currency: cashAccount?.currency ?? wealthAccount.currency ?? "CNY",
+      source,
+      note: cashNote,
+    },
+  });
+
+  const wealthTransaction = await tx.wealthTransaction.create({
+    data: {
+      householdId,
+      accountId: wealthAccount.id,
+      cashAccountId: cashAccount?.id ?? null,
+      cashEntryId: cashEntry.id,
+      wealthProductId: wealthProduct.id,
+      productName: wealthProduct.name,
+      action: subtype,
+      source,
+      tradeDate: recordDate,
+      confirmDate,
+      arrivalDate,
+      grossAmount,
+      arrivalAmount,
+      units,
+      nav,
+      interest,
+      fee,
+      annualRate: null,
+      realizedProfit: isWriteOff
+        ? -amountAbs
+        : isDividend
+          ? calculateWealthCashDividendProfit({ arrivalAmount, grossAmount })
+          : isCashIn
+            ? (interest ?? 0) - Math.max(0, fee ?? 0)
+            : null,
+      note: item.remark || null,
+    },
+  });
+
+  await upsertEntryBusinessCashFlowLink(tx, {
+    householdId,
+    cashEntryId: cashEntry.id,
+    businessEntryId: null,
+    wealthTransactionId: wealthTransaction.id,
+    businessType: "wealth",
+    cashFlowDirection: signedCashAmount < 0 ? "outflow" : signedCashAmount > 0 ? "inflow" : "none",
+    source: "manual",
+    note: "Linked cash flow to wealth transaction",
+    metadata: { splitRecord: true, independentBusinessTransaction: true },
+  });
+
+  return {
+    id: cashEntry.id,
+    fundTransactionId: wealthTransaction.id,
+    cashEntryId: cashEntry.id,
+  };
+}
+
 async function createFundTransaction(tx: Prisma.TransactionClient, householdId: string, item: FundImportEnrichedItem) {
+  if (isWealthProductType(item.fundProductType)) {
+    return createWealthTransactionFromImport(tx, householdId, item);
+  }
   if (!item.fundAccountId) throw new Error("基金账户未匹配");
   const fundAccount = await tx.account.findUnique({
     where: { id: item.fundAccountId },
@@ -1425,12 +1732,25 @@ export async function POST(req: Request) {
     }
 
     for (const accountId of fundAccountIds) {
-      const fundCodes = Array.from(new Set(enrichedItems.filter((item) => item.fundAccountId === accountId).map((item) => item.fundCode)));
+      const accountItems = enrichedItems.filter((item) => item.fundAccountId === accountId);
+      if (accountItems.length > 0 && accountItems.every((item) => isWealthProductType(item.fundProductType))) {
+        await recalcWealthPositions(accountId).catch(() => {});
+        await recalcAndSaveAccountBalance(accountId).catch(() => {});
+        continue;
+      }
+      const fundCodes = Array.from(new Set(accountItems.map((item) => item.fundCode)));
       await recalcFundPositions(accountId, fundCodes).catch(() => {});
       await recalcAndSaveAccountBalance(accountId).catch(() => {});
     }
     for (const accountId of cashAccountIds) {
       if (!fundAccountIds.has(accountId)) await recalcAndSaveAccountBalance(accountId).catch(() => {});
+    }
+    // 理财导入的现金腿走与手工记账相同的账户余额重算入口（applyEntryChangesToAccountBalances）。
+    const wealthEntryIds = created
+      .map((row, index) => (isWealthProductType(enrichedItems[index]?.fundProductType) ? row?.cashEntryId ?? null : null))
+      .filter((id): id is string => Boolean(id));
+    if (wealthEntryIds.length > 0) {
+      await applyEntryChangesToAccountBalances(wealthEntryIds.map((entryId) => ({ entryId }))).catch(() => {});
     }
 
     return NextResponse.json(

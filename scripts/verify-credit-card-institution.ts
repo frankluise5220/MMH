@@ -16,7 +16,13 @@ import {
   getCreditBillAccountIds,
   normalizeAccountCardRole,
   normalizeCreditBillMode,
+  unifyConsolidatedBillModeForAccount,
 } from "../src/lib/server/credit-card-institution-settings";
+import {
+  discardCreditBillStorageArtifacts,
+  loadExistingCreditBillGroupSettings,
+  migrateCreditBillStorageAccount,
+} from "../src/lib/server/credit-card-billing-day-rules";
 
 let failures = 0;
 function check(label: string, actual: unknown, expected: unknown) {
@@ -104,6 +110,9 @@ type BillRow = {
   creditBillMode: string;
   cardRole?: string | null;
   primaryCardId: string | null;
+  currency?: string | null;
+  isAggregate?: boolean | null;
+  parentId?: string | null;
 };
 
 function mockBillWriter(rows: BillRow[]) {
@@ -129,6 +138,11 @@ function mockBillWriter(rows: BillRow[]) {
         const found = rows.filter((row) => matches(row, where));
         if (orderBy?.id === "asc") found.sort((a, b) => a.id.localeCompare(b.id));
         return found;
+      },
+      updateMany: async ({ where, data }: { where?: Record<string, unknown>; data?: Record<string, unknown> }) => {
+        const targets = rows.filter((row) => matches(row, where));
+        for (const row of targets) Object.assign(row, data);
+        return { count: targets.length };
       },
     },
   } as never;
@@ -215,6 +229,151 @@ void (async () => {
   );
   check("Snapshot resolver can be reused for a primary", resolveBatch(batchedSnapshot[0] as never).join(","), "batch-main-a,batch-main-b,batch-sub");
   check("Snapshot resolver can be reused for a supplementary card", resolveBatch(batchedSnapshot[2] as never).join(","), "batch-main-a,batch-main-b,batch-sub");
+
+  // 2026-12-26：设为合并账单时，同机构同所有人的其他主卡一并转为合并账单。
+  const unifyRows: BillRow[] = [
+    credit("cc1", "consolidated"),
+    credit("cc2", "separate"),
+    credit("cc3", "separate"),
+    credit("cc-sub", "separate", "cc1", inst, owner, "supplementary"),
+    credit("cc-other-owner", "separate", null, inst, "g2"),
+    credit("cc-other-inst", "separate", null, "i2", owner),
+    credit("cc-usd", "separate", null, inst, owner),
+    { ...credit("cc-parent", "consolidated"), isAggregate: true },
+  ];
+  unifyRows.find((row) => row.id === "cc-usd")!.currency = "USD";
+  const unifyWriter = mockBillWriter(unifyRows);
+  const unified = await unifyConsolidatedBillModeForAccount(unifyWriter, unifyRows[0] as never);
+  check("设为合并账单：同组其他主卡一起转为合并账单", unified.sort().join(","), "cc2,cc3");
+  check("合并账单组解析出整组（含附属卡）", await billIds(unifyRows, "cc1"), "cc1,cc2,cc3,cc-sub");
+  check("不同所有人 / 不同机构 / 不同币种的卡不受影响", [
+    unifyRows.find((row) => row.id === "cc-other-owner")!.creditBillMode,
+    unifyRows.find((row) => row.id === "cc-other-inst")!.creditBillMode,
+    unifyRows.find((row) => row.id === "cc-usd")!.creditBillMode,
+  ].join(","), "separate,separate,separate");
+  check("附属卡账单模式不被改写", unifyRows.find((row) => row.id === "cc-sub")!.creditBillMode, "separate");
+  check("聚合父壳不参与收口", await unifyConsolidatedBillModeForAccount(unifyWriter, unifyRows.find((row) => row.id === "cc-parent") as never).then((ids) => ids.join(",")), "");
+  check("独立账单卡不触发收口", await unifyConsolidatedBillModeForAccount(unifyWriter, { ...unifyRows[1], creditBillMode: "separate" } as never).then((ids) => ids.join(",")), "");
+
+  // 2026-12-26：后合并进来的卡不能改写已合并卡的账单日，只能沿用组里已有账单的那一份。
+  type MergeAccountRow = BillRow & {
+    billingDay?: number | null;
+    repaymentDay?: number | null;
+    repaymentOffsetDays?: number | null;
+    billingDayTxPeriod?: string | null;
+  };
+  type RuleSeed = {
+    id: string;
+    accountId: string;
+    effectiveDate: string;
+    billingDay: number;
+    repaymentDay?: number | null;
+    repaymentOffsetDays?: number | null;
+  };
+  const toRuleRow = (seed: RuleSeed) => ({
+    ...seed,
+    effectiveDate: new Date(seed.effectiveDate),
+    repaymentDay: seed.repaymentDay ?? null,
+    repaymentOffsetDays: seed.repaymentOffsetDays ?? null,
+    createdAt: new Date(seed.effectiveDate),
+  });
+  const mergeAccounts: MergeAccountRow[] = [
+    { ...credit("m-sep", "separate"), billingDay: 28, repaymentDay: 18, repaymentOffsetDays: null },
+    { ...credit("m-cons", "consolidated"), billingDay: 25, repaymentDay: null, repaymentOffsetDays: 20, billingDayTxPeriod: "natural_month" },
+    { ...credit("m-cons2", "consolidated"), billingDay: 12 },
+    { ...credit("m-sub", "supplementary", "m-cons", inst, owner, "supplementary"), billingDay: 3 },
+    { ...credit("m-agg", "consolidated"), isAggregate: true, billingDay: 9 },
+  ];
+  const mockSettingsWriter = (accounts: MergeAccountRow[], seeds: RuleSeed[]) => ({
+    account: { findMany: async () => accounts },
+    creditCardBillingDay: {
+      findMany: async ({ where }: { where?: { accountId?: string } } = {}) =>
+        seeds
+          .filter((seed) => !where?.accountId || seed.accountId === where.accountId)
+          .map(toRuleRow),
+    },
+  }) as never;
+
+  const mergeSettings = await loadExistingCreditBillGroupSettings(
+    mockSettingsWriter(mergeAccounts, [
+      { id: "r1", accountId: "m-cons", effectiveDate: "2020-01-01", billingDay: 25, repaymentOffsetDays: 20 },
+    ]),
+    { householdId: hid, institutionId: inst, groupId: owner, currency: null },
+  );
+  check("并入已有合并账单：账单主账户 = 已合并卡里 id 最小者", mergeSettings?.ownerStorageAccountId, "m-cons");
+  check("并入已有合并账单：沿用已合并卡的账单日", mergeSettings?.billingDay, 25);
+  check("并入已有合并账单：沿用还款日口径", mergeSettings?.repaymentOffsetDays, 20);
+  check("并入已有合并账单：沿用交易归属期", mergeSettings?.billingDayTxPeriod, "natural_month");
+
+  const consolidatedFirst = await loadExistingCreditBillGroupSettings(
+    mockSettingsWriter([
+      { ...credit("a0", "separate"), billingDay: 1 },
+      { ...credit("z1", "consolidated"), billingDay: 25 },
+    ], []),
+    { householdId: hid, institutionId: inst, groupId: owner, currency: null },
+  );
+  check("已有合并卡优先于 id 更小的独立卡", `${consolidatedFirst?.ownerStorageAccountId}:${consolidatedFirst?.billingDay}`, "z1:25");
+
+  const separateOnlyTarget = await loadExistingCreditBillGroupSettings(
+    mockSettingsWriter([
+      { ...credit("m-sep", "separate"), billingDay: 28, repaymentDay: 18 },
+    ], []),
+    { householdId: hid, institutionId: inst, groupId: owner, currency: null },
+  );
+  check("组里只有独立卡时以既有独立卡为准（无规则回退账户列）", `${separateOnlyTarget?.ownerStorageAccountId}:${separateOnlyTarget?.billingDay}:${separateOnlyTarget?.repaymentDay}`, "m-sep:28:18");
+
+  type StoredRow = { id: string; accountId: string; billingDay?: number; [key: string]: unknown };
+  const mockStorageWriter = (seeds: RuleSeed[]) => {
+    const rules: StoredRow[] = seeds.map((seed) => ({ ...toRuleRow(seed) }));
+    const cycles: StoredRow[] = [{ id: "cy1", accountId: "m-cons" }];
+    const overrides: StoredRow[] = [{ id: "ov1", accountId: "m-cons" }];
+    const matchIds = (cond: string | { in: string[] } | undefined, accountId: string) => {
+      if (typeof cond === "string") return accountId === cond;
+      if (cond && typeof cond === "object" && "in" in cond) return cond.in.includes(accountId);
+      return true;
+    };
+    const table = (rows: StoredRow[]) => ({
+      findMany: async ({ where }: { where?: { accountId?: string | { in: string[] } } } = {}) =>
+        rows.filter((row) => matchIds(where?.accountId, row.accountId)),
+      deleteMany: async ({ where }: { where?: { accountId?: string | { in: string[] } } } = {}) => {
+        const removed = rows.filter((row) => matchIds(where?.accountId, row.accountId));
+        for (const row of removed) rows.splice(rows.indexOf(row), 1);
+        return { count: removed.length };
+      },
+      updateMany: async ({ where, data }: { where?: { accountId?: string }; data: { accountId: string } }) => {
+        let count = 0;
+        for (const row of rows) {
+          if (where?.accountId && row.accountId !== where.accountId) continue;
+          row.accountId = data.accountId;
+          count += 1;
+        }
+        return { count };
+      },
+    });
+    return {
+      creditCardBillingDay: table(rules),
+      creditCardCycle: table(cycles),
+      billOverride: table(overrides),
+      rules,
+      cycles,
+      overrides,
+    };
+  };
+
+  const migrated = mockStorageWriter([
+    { id: "r-old", accountId: "m-cons", effectiveDate: "2020-01-01", billingDay: 25 },
+    { id: "r-new", accountId: "a-new", effectiveDate: "2021-01-01", billingDay: 9 },
+  ]);
+  await migrateCreditBillStorageAccount(migrated as never, { fromAccountId: "m-cons", toAccountId: "a-new" });
+  check("账单主账户换人：原账单规则整套搬到新主账户（丢弃新卡旧规则）", migrated.rules.map((row) => `${row.accountId}:${row.billingDay}`).join(","), "a-new:25");
+  check("账单主账户换人：周期与覆盖一并迁移", `${migrated.cycles[0]?.accountId},${migrated.overrides[0]?.accountId}`, "a-new,a-new");
+
+  const discarded = mockStorageWriter([
+    { id: "r1", accountId: "m-sep", effectiveDate: "2020-01-01", billingDay: 28 },
+    { id: "r2", accountId: "m-cons", effectiveDate: "2020-01-01", billingDay: 25 },
+  ]);
+  await discardCreditBillStorageArtifacts(discarded as never, ["m-sep", "m-cons2"]);
+  check("丢弃被并入卡原有独立账单规则（保留组主账户）", discarded.rules.map((row) => row.accountId).join(","), "m-cons");
 
   if (failures > 0) {
     console.error(`\n${failures} 个用例失败`);

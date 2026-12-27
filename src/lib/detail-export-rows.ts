@@ -9,24 +9,14 @@
  * 纯函数、不碰 prisma：RSC 与 API 路由都可以直接调用。导出需要的视图口径
  * （资金侧账户、金额符号、生效日、账户标签）由调用方以回调注入。
  */
-import { accountNumberTail, counterpartyQualifiedAccountName } from "@/lib/account-display";
-import { kindLabel } from "@/lib/account-kinds";
 import { getInsuranceDetailCategoryName, getInsuranceDetailNote } from "@/lib/insurance/detail-display";
 import { getInvestmentCategoryName } from "@/lib/investment-category";
 import { systemCategoryLabel } from "@/lib/system-category-labels";
 import { repoCategoryLabel } from "@/lib/bond-entry-display";
 
-export type TranslateFn = (key: string, params?: Record<string, string | number>) => string;
+export { exportAccountLabel, type ExportAccountLike } from "@/lib/account-display";
 
-/** 导出用账户形状：只读字段，Prisma 行与接口行都能直接传。 */
-export type ExportAccountLike = {
-  name?: string | null;
-  kind?: string | null;
-  numberMasked?: string | null;
-  Institution?: { name?: string | null; shortName?: string | null } | null;
-  AccountGroup?: { name?: string | null } | null;
-  Counterparty?: { name?: string | null; shortName?: string | null } | null;
-} | null | undefined;
+export type TranslateFn = (key: string, params?: Record<string, string | number>) => string;
 
 /**
  * 导出用明细行形状。
@@ -108,24 +98,6 @@ export function buildCategoryExportLabels(
     labelById.set(c.id, exportNames.map((name) => systemCategoryLabel(name, t)).join("."));
   }
   return labelById;
-}
-
-/**
- * 导出里的「账户」身份串（所有者·机构·尾号/名称·类型）。
- *
- * 与界面上的账户标签无关：界面标签跟随「显示 → 账户显示格式」设置，导出要的是
- * 可读且不随设置漂移的完整身份串（guardrail 已显式豁免本函数）。
- */
-export function exportAccountLabel(account: ExportAccountLike, fallbackName?: string | null) {
-  const owner = account?.kind === "loan" ? "" : account?.AccountGroup?.name?.trim() || "";
-  const institution = account?.Institution?.shortName?.trim() || account?.Institution?.name?.trim() || "";
-  const accountName = account?.name?.trim() || fallbackName?.trim() || "";
-  const isSettlementOrLoan = account?.kind === "loan" || account?.kind === "settlement";
-  const qualifiedName = isSettlementOrLoan ? counterpartyQualifiedAccountName(accountName, account?.Counterparty) : accountName;
-  // 卡号一律只写后四位：库里可能存着完整卡号，导出里不该出现整串数字。
-  const tailOrName = accountNumberTail(account?.numberMasked) || qualifiedName;
-  const accountType = account?.kind ? kindLabel(account.kind) : "";
-  return [owner, institution, tailOrName, accountType].filter(Boolean).join("·");
 }
 
 export function stripExportCategoryRootLabel(value?: string | null) {

@@ -515,7 +515,9 @@ export function AccountTypeQuickEdit({ account, accountLabel, openSignal = 0, sh
               >
                 <option value="separate">{t("settings.accounts.separateBill")}</option>
                 <option value="consolidated">{t("settings.accounts.consolidatedBill")}</option>
-              </select></Field>}
+              </select>
+              {form.creditBillMode === "consolidated" && <span className="mt-1 block text-[11px] leading-4 text-slate-400">{t("settings.accounts.consolidatedBillHint")}</span>}
+            </Field>}
               {isSupplementaryCard && <Field label={t("settings.accounts.cardHolderName")}><input value={form.cardHolderName ?? ""} onChange={(event) => setField("cardHolderName", event.target.value)} className={inputClass} /></Field>}
               {isSupplementaryCard && <Field label={t("settings.accounts.primaryCard")}>
                 <SmartSelect mode="single" value={form.primaryCardId ?? ""} onChange={(id) => setField("primaryCardId", id)} options={primaryCardOptions} placeholder={t("settings.accounts.selectPrimaryCard")} searchable />

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { BasicDetailBatchDeleteMessage, BasicDetailSelectionProvider } from "@/components/BasicDetailSelection";
 import type { BasicDetailBatchCategoryOption } from "@/components/BasicDetailSelection";
@@ -83,6 +83,8 @@ export function ReportDetailTable({
   const detailPager = useDetailPagination({
     scopeKey: resetKey,
     rowCount: displayEntries.length,
+    // 这张表自己记住行数（按账户），刷新 / 编辑保存后不被默认值覆盖。
+    persistScope: `${accountId}:report:detail`,
   });
   const pageEntries = detailPager.slice(displayEntries);
 
@@ -91,8 +93,12 @@ export function ReportDetailTable({
   }, [entries]);
 
   // 换账期 / 换视图：退出「全部」并回到第一页（每页行数保持用户当前的选择）。
+  // 挂载首帧不跑：否则刚从落地偏好恢复的「全部」会被立刻退出，偏好也跟着被改写。
   const { leaveAll: leaveAllRows, goPage: goDetailPage } = detailPager;
+  const lastResetKeyRef = useRef(resetKey);
   useEffect(() => {
+    if (lastResetKeyRef.current === resetKey) return;
+    lastResetKeyRef.current = resetKey;
     leaveAllRows();
     goDetailPage(1);
   }, [resetKey, leaveAllRows, goDetailPage]);

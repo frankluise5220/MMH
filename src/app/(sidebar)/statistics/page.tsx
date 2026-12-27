@@ -361,6 +361,8 @@ export default async function StatisticsPage({ searchParams }: { searchParams: P
           }
         }
       } else if (e.type === TransactionType.investment) {
+      // 期初建账只是把存量资产记进台账，不是本期投入，统计里不计。
+      if (e.source === "opening") continue;
       // 新口径（2026-11-19）：电子钱包直接绑货基代码，收益按日结进钱包余额。
       // 这是已实现收益，计入收入/支出；不进 investPnL，避免与收入列重复计。
       // 旧口径的镜像行带 fundSubtype 与份额，已由货基账户口径覆盖，这里排除。

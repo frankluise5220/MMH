@@ -109,7 +109,7 @@ export function CreditBillDetailPanel({
   const [clientScopeKey, setClientScopeKey] = useState(resetKey || `${accountId}:credit-bill-detail`);
   const propScopeKey = resetKey || `${accountId}:credit-bill-detail`;
   const scopeKey = clientScopeKey;
-  const lastScopeKeyRef = useRef(scopeKey);
+  const lastScopeKeyRef = useRef<string | null>(null);
   const selectionFetchSeqRef = useRef(0);
   // 页码 / 每页行数 / 全部只有一个状态点：初值来自服务端 props，之后换账户、
   // 换账单月都走 `replace`，用户操作走 `select` / `showAll` / `restoreFit`。
@@ -150,12 +150,17 @@ export function CreditBillDetailPanel({
     setClientScopeKey(propScopeKey);
     if (lastScopeKeyRef.current !== propScopeKey) {
       lastScopeKeyRef.current = propScopeKey;
+      // 挂载与换作用域都按账户落地偏好对齐一次。批量修改后整页刷新（RSC 重渲染）
+      // 会用服务端 props 重挂这个面板：服务端 cookie 里没有这个账户的落地值
+      // （上限 16 个作用域、超 4KB 会被挤掉）时初值退回默认行数，「全部」就被
+      // 打回 40。cookie 缺失时客户端 sessionStorage/localStorage 里还有一份，
+      // 这里必须补读，否则用户选的行数只在「换账户」时生效、刷新后就丢。
       const storedPreference = readStoredDetailPreference(accountId);
       const nextPageSize = storedPreference?.pageSize ?? normalizedInitialPageSize;
-      // When the scope is a specific bill month (not "all"), show that
-      // month's details rather than the persisted "show all" preference.
       const isAllScope = /:all:credit-bill-detail$/.test(propScopeKey);
-      const nextDetailAll = isAllScope ? (storedPreference?.detailAll ?? initialDetailAll) : false;
+      const nextDetailAll = isAllScope
+        ? (storedPreference?.detailAll ?? initialDetailAll)
+        : false;
       const nextTotalPages = Math.max(1, Math.ceil(entries.length / nextPageSize));
       replaceBillPagination({
         mode: nextDetailAll ? "all" : (storedPreference?.autoFit ?? initialAutoFit) ? "fit" : "manual",

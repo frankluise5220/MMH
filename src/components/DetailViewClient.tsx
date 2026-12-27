@@ -243,6 +243,7 @@ export type DetailEntry = {
     stockCode: string;
     stockName?: string | null;
     action: string;
+    source?: string | null;
     tradeDate: string;
     settleDate?: string | null;
     grossAmount?: number | null;
@@ -817,6 +818,7 @@ type ReorderResponse = {
 };
 
 function activityLabel(type: string, fundSubtype: string | null, source: string | null, t: (key: string) => string, balanceTarget: number | null = null): string {
+  if (source === "opening") return t("openingSetup.button");
   if (balanceTarget != null && source === BALANCE_INITIALIZATION_SOURCE) return t("detailView.initialBalance");
   if (source === BALANCE_RECONCILE_SOURCE) return t("detailView.balanceReconcile");
   if (source === TRANSACTION_SOURCE_INSURANCE) {
@@ -848,6 +850,7 @@ function investmentCategoryLabel(
   entryFundProductType: string | null | undefined,
   t: (key: string) => string,
 ): string {
+  if (String(entry.source ?? "") === "opening") return t("openingSetup.button");
   // 逆回购行按逆回购自己的分类显示，不能沿用落库时的「城投债…」分类名。
   const repoLabel = repoCategoryLabel(
     {
@@ -1699,6 +1702,7 @@ export function DetailViewClient({
               stockCode: linkedStockTransaction.stockCode || "",
               stockName: linkedStockTransaction.stockName ?? null,
               action: linkedStockTransaction.action || "buy",
+              source: linkedStockTransaction.source ?? null,
               tradeDate: linkedStockTransaction.tradeDate || dateStr,
               settleDate: linkedStockTransaction.settleDate ?? null,
               grossAmount: linkedStockTransaction.grossAmount ?? null,

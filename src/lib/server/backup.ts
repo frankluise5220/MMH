@@ -3943,19 +3943,50 @@ async function restoreSingleHouseholdBackup(
     }
 
     if (data.fundQueryApis.length > 0) {
+      // `code` 是全局唯一键（全局内置源与各账簿自建源共用），备份里的行可能与目标库
+      // 已有行撞键：账簿备份恢复时目标库仍保留全局默认源；多账簿系统备份逐组恢复时
+      // 后续组仍能看到前一组写入的行；老版本自建源还可能占了默认源的 code。
+      // 直接 createMany 会因 P2002 让整包回滚，这里给撞键的行分配新 code，保留行本身
+      // （账户的 defaultFundQueryApiId 指向 id，不依赖 code）。
+      // 老备份没有 parser 列，那时 code 本身就是解析器标识：code 被改名时要把原 code
+      // 固化进 parser，否则解析器回退到新 code 会找不到实现。
+      const existingFundQueryApis = await tx.fundQueryApi.findMany({
+        select: { code: true },
+      });
+      const takenFundQueryApiCodes = new Set(existingFundQueryApis.map((row) => row.code));
+      const allocateFundQueryApiCode = (rawCode: string) => {
+        let candidate = rawCode;
+        let suffix = 2;
+        while (takenFundQueryApiCodes.has(candidate)) {
+          candidate = `${rawCode}_${suffix}`;
+          suffix += 1;
+        }
+        takenFundQueryApiCodes.add(candidate);
+        return candidate;
+      };
       await tx.fundQueryApi.createMany({
-        data: data.fundQueryApis.map((item) => ({
-          id: String(item.id),
-          name: String(item.name ?? ""),
-          code: String(item.code ?? ""),
-          baseUrl: String(item.baseUrl ?? ""),
-          apiKey: item.apiKey == null ? null : String(item.apiKey),
-          priority: Number(item.priority ?? 0),
-          isActive: item.isActive == null ? true : Boolean(item.isActive),
-          householdId: isSystemRestore && item.householdId == null ? null : householdId,
-          createdAt: item.createdAt ? new Date(String(item.createdAt)) : new Date(),
-          updatedAt: item.updatedAt ? new Date(String(item.updatedAt)) : new Date(),
-        })),
+        data: data.fundQueryApis.map((item) => {
+          const rawCode = String(item.code ?? "");
+          const code = allocateFundQueryApiCode(rawCode);
+          const renamed = code !== rawCode;
+          return {
+            id: String(item.id),
+            name: String(item.name ?? ""),
+            code,
+            baseUrl: String(item.baseUrl ?? ""),
+            apiKey: item.apiKey == null ? null : String(item.apiKey),
+            parser:
+              item.parser == null
+                ? renamed ? rawCode : null
+                : String(item.parser),
+            parserConfig: item.parserConfig ?? undefined,
+            priority: Number(item.priority ?? 0),
+            isActive: item.isActive == null ? true : Boolean(item.isActive),
+            householdId: isSystemRestore && item.householdId == null ? null : householdId,
+            createdAt: item.createdAt ? new Date(String(item.createdAt)) : new Date(),
+            updatedAt: item.updatedAt ? new Date(String(item.updatedAt)) : new Date(),
+          };
+        }),
       });
     }
 

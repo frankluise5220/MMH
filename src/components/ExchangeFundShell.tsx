@@ -120,6 +120,8 @@ export function ExchangeFundShell({
   const entryPager = useDetailPagination({
     scopeKey: "exchange_fund",
     rowCount: isMobileDevice ? visibleEntries.length : entryRowCount,
+    // 这张表自己记住行数（按账户），刷新 / 编辑保存后不被默认值覆盖。
+    persistScope: `${accountId}:exchange-fund:entries`,
   });
   const goEntryPage = entryPager.goPage;
   useEffect(() => {

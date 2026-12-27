@@ -483,7 +483,6 @@ const GUIDE_NOTE_COLUMN_START = 2;
 const GUIDE_NOTE_COLUMN_SPAN = 5;
 const GUIDE_NOTE_COLUMN_END = GUIDE_NOTE_COLUMN_START + GUIDE_NOTE_COLUMN_SPAN - 1;
 const GUIDE_COLUMN_COUNT = GUIDE_NOTE_COLUMN_END + 1;
-const GUIDE_NOTICE_ROW_HEIGHT = 42;
 const GENERIC_TYPE_FIELDS = new Set<AccountBatchImportField>([
   "institutionType",
   "counterpartyType",
@@ -1987,14 +1986,38 @@ function guideWideRow(cells: string[]) {
   return [...cells, ...Array.from({ length: Math.max(0, GUIDE_COLUMN_COUNT - cells.length) }, () => "")];
 }
 
-function applyGuideMerges(sheet: WorksheetWithMerges, guideStartRow: number, guideHeaderRow: number, rows: string[][]) {
+/** 说明区最小行高：按整表宽度估算所需行数，一行 15 磅，不额外留白。 */
+const GUIDE_LINE_HEIGHT = 15;
+function guideTextUnits(text: string) {
+  let units = 0;
+  for (const ch of String(text ?? "")) units += /[\u3000-\u9fff\uff00-\uffef\u3400-\u4dbf]/.test(ch) ? 2 : 1;
+  return units;
+}
+function guideMinRowHeight(sheet: { "!cols"?: Array<{ wch?: number }> }, text: string) {
+  const totalWidth = (sheet["!cols"] ?? []).reduce((sum, col) => sum + (col?.wch ?? 8), 0);
+  const charsPerLine = Math.max(2, Math.floor(totalWidth));
+  const lines = Math.max(1, Math.ceil(guideTextUnits(text) / charsPerLine));
+  return { hpt: Math.min(lines, 8) * GUIDE_LINE_HEIGHT };
+}
+
+function applyGuideMerges(
+  sheet: WorksheetWithMerges,
+  guideStartRow: number,
+  guideHeaderRow: number,
+  rows: string[][],
+  columnCount: number,
+) {
   const rowCount = rows.length;
   const merges = sheet["!merges"] ?? [];
+  // 说明区（标题行、表头、说明列）都铺满整个表格宽度（用户 2026-12-27 要求）。
+  const introEndColumn = Math.max(GUIDE_NOTE_COLUMN_END, columnCount - 1);
   for (let rowIndex = guideStartRow; rowIndex < guideHeaderRow; rowIndex += 1) {
-    merges.push({ s: { r: rowIndex, c: 0 }, e: { r: rowIndex, c: GUIDE_NOTE_COLUMN_END } });
+    merges.push({ s: { r: rowIndex, c: 0 }, e: { r: rowIndex, c: introEndColumn } });
   }
-  for (let rowIndex = guideHeaderRow; rowIndex < rowCount; rowIndex += 1) {
-    merges.push({ s: { r: rowIndex, c: GUIDE_NOTE_COLUMN_START }, e: { r: rowIndex, c: GUIDE_NOTE_COLUMN_END } });
+  // 「说明」表头与说明列同宽。
+  merges.push({ s: { r: guideHeaderRow, c: GUIDE_NOTE_COLUMN_START }, e: { r: guideHeaderRow, c: introEndColumn } });
+  for (let rowIndex = guideHeaderRow + 1; rowIndex < rowCount; rowIndex += 1) {
+    merges.push({ s: { r: rowIndex, c: GUIDE_NOTE_COLUMN_START }, e: { r: rowIndex, c: introEndColumn } });
   }
   let fieldStartRow = guideHeaderRow + 1;
   for (let rowIndex = fieldStartRow + 1; rowIndex <= rowCount; rowIndex += 1) {
@@ -2097,9 +2120,10 @@ function appendStyledSheet(
   const guideStartRow = dataRows.length + 1;
   const guideHeaderRow = guideStartRow + 1;
   for (let rowIndex = guideStartRow; rowIndex < guideHeaderRow; rowIndex += 1) {
-    const guideIntroCell = XLSX.utils.encode_cell({ r: rowIndex, c: 0 });
-    if (sheet[guideIntroCell]) {
-      sheet[guideIntroCell].s = {
+    for (let columnIndex = 0; columnIndex < columnCount; columnIndex += 1) {
+      const guideIntroCell = XLSX.utils.encode_cell({ r: rowIndex, c: columnIndex });
+      const cell = sheet[guideIntroCell] ?? (sheet[guideIntroCell] = { t: "s", v: "" });
+      cell.s = {
         font: { bold: rowIndex === guideStartRow, color: { rgb: rowIndex === guideStartRow ? "1F2937" : "374151" } },
         fill: { patternType: "solid", fgColor: { rgb: "DBEAFE" } },
         alignment: { horizontal: "left", vertical: "center", wrapText: true },
@@ -2107,21 +2131,20 @@ function appendStyledSheet(
       };
     }
   }
-  // Merged cells do not auto-fit row height in Excel, so reserve space for guide notice rows.
+  // Merged cells do not auto-fit row height in Excel; use the minimal height for the notice row.
   const guideRowHeights = sheet["!rows"] ?? [];
-  guideRowHeights[guideStartRow] = { hpt: GUIDE_NOTICE_ROW_HEIGHT };
+  guideRowHeights[guideStartRow] = guideMinRowHeight(sheet, String(allRows[guideStartRow]?.[0] ?? ""));
   sheet["!rows"] = guideRowHeights;
-  applyGuideMerges(sheet, guideStartRow, guideHeaderRow, allRows);
-  for (let columnIndex = 0; columnIndex < GUIDE_COLUMN_COUNT; columnIndex += 1) {
+  applyGuideMerges(sheet, guideStartRow, guideHeaderRow, allRows, columnCount);
+  for (let columnIndex = 0; columnIndex < columnCount; columnIndex += 1) {
     const address = XLSX.utils.encode_cell({ r: guideHeaderRow, c: columnIndex });
-    if (sheet[address]) {
-      sheet[address].s = {
-        fill: { patternType: "solid", fgColor: { rgb: "E2E8F0" } },
-        font: { bold: true, color: { rgb: "1F2937" } },
-        alignment: { horizontal: "left", vertical: "center", wrapText: true },
-        border,
-      };
-    }
+    const cell = sheet[address] ?? (sheet[address] = { t: "s", v: "" });
+    cell.s = {
+      fill: { patternType: "solid", fgColor: { rgb: "E2E8F0" } },
+      font: { bold: true, color: { rgb: "1F2937" } },
+      alignment: { horizontal: "left", vertical: "center", wrapText: true },
+      border,
+    };
   }
   const requiredGuideLabels = new Set(fields.filter((field) => isRequiredField(sheetType, field)).map((field) => HEADER_LABELS[field](t)));
   const mergedGuideFieldRows = mergedFieldLabelStartRows(sheet);
@@ -2150,11 +2173,11 @@ function appendStyledSheet(
   for (let rowIndex = guideHeaderRow + 1; rowIndex < allRows.length; rowIndex += 1) {
     const guideFieldLabel = String(allRows[rowIndex]?.[0] ?? "");
     if (guideFieldLabel) currentGuideFieldRequired = requiredGuideLabels.has(guideFieldLabel);
-    for (let columnIndex = 0; columnIndex < GUIDE_COLUMN_COUNT; columnIndex += 1) {
+    for (let columnIndex = 0; columnIndex < columnCount; columnIndex += 1) {
       const address = XLSX.utils.encode_cell({ r: rowIndex, c: columnIndex });
-      if (!sheet[address]) continue;
+      const cell = sheet[address] ?? (sheet[address] = { t: "s", v: "" });
       const swatch = columnIndex === 1 ? swatchByCellText(String(allRows[rowIndex]?.[1] ?? "")) : undefined;
-      sheet[address].s = swatch
+      cell.s = swatch
         ? swatchStyle(swatch, "center")
         : {
             font: { bold: currentGuideFieldRequired && columnIndex === 0, color: { rgb: currentGuideFieldRequired ? "C00000" : "374151" } },
@@ -2345,9 +2368,10 @@ function appendCategoryStyledSheet(
   const guideStartRow = dataRows.length + 1;
   const guideHeaderRow = guideStartRow + 1;
   for (let rowIndex = guideStartRow; rowIndex < guideHeaderRow; rowIndex += 1) {
-    const guideIntroCell = XLSX.utils.encode_cell({ r: rowIndex, c: 0 });
-    if (sheet[guideIntroCell]) {
-      sheet[guideIntroCell].s = {
+    for (let columnIndex = 0; columnIndex < columnCount; columnIndex += 1) {
+      const guideIntroCell = XLSX.utils.encode_cell({ r: rowIndex, c: columnIndex });
+      const cell = sheet[guideIntroCell] ?? (sheet[guideIntroCell] = { t: "s", v: "" });
+      cell.s = {
         font: { bold: rowIndex === guideStartRow, color: { rgb: rowIndex === guideStartRow ? "1F2937" : "374151" } },
         fill: { patternType: "solid", fgColor: { rgb: "DBEAFE" } },
         alignment: { horizontal: "left", vertical: "center", wrapText: true },
@@ -2355,21 +2379,21 @@ function appendCategoryStyledSheet(
       };
     }
   }
-  // Merged cells do not auto-fit row height in Excel, so reserve space for guide notice rows.
+  // Merged cells do not auto-fit row height in Excel; use the minimal height for the notice row.
   const guideRowHeights = sheet["!rows"] ?? [];
-  guideRowHeights[guideStartRow] = { hpt: GUIDE_NOTICE_ROW_HEIGHT };
+  guideRowHeights[guideStartRow] = guideMinRowHeight(sheet, String(allRows[guideStartRow]?.[0] ?? ""));
   sheet["!rows"] = guideRowHeights;
-  applyGuideMerges(sheet, guideStartRow, guideHeaderRow, allRows);
+  applyGuideMerges(sheet, guideStartRow, guideHeaderRow, allRows, columnCount);
   const requiredGuideLabels = new Set(guideRows.filter(([, , , required]) => required).map(([field]) => field));
   const mergedGuideFieldRows = mergedFieldLabelStartRows(sheet);
   let currentGuideFieldRequired = false;
   for (let rowIndex = guideHeaderRow; rowIndex < allRows.length; rowIndex += 1) {
     const guideFieldLabel = String(allRows[rowIndex]?.[0] ?? "");
     if (guideFieldLabel) currentGuideFieldRequired = requiredGuideLabels.has(guideFieldLabel);
-    for (let columnIndex = 0; columnIndex < GUIDE_COLUMN_COUNT; columnIndex += 1) {
+    for (let columnIndex = 0; columnIndex < columnCount; columnIndex += 1) {
       const address = XLSX.utils.encode_cell({ r: rowIndex, c: columnIndex });
-      if (!sheet[address]) continue;
-      sheet[address].s = {
+      const cell = sheet[address] ?? (sheet[address] = { t: "s", v: "" });
+      cell.s = {
         fill: rowIndex === guideHeaderRow ? { patternType: "solid", fgColor: { rgb: "E2E8F0" } } : undefined,
         font: {
           bold: rowIndex === guideHeaderRow || (currentGuideFieldRequired && columnIndex === 0),

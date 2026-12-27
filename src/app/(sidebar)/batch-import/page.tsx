@@ -11,7 +11,7 @@ import { BatchReplacePopoverButton, type BatchReplaceFieldConfig, type BatchRepl
 import { evaluateCalcInputExpression } from "@/components/CalcInput";
 import { DateStepper } from "@/components/DateStepper";
 import { SmartSelect, type SmartSelectOption } from "@/components/SmartSelect";
-import { sortCategorySources } from "@/components/categorySmartSelect";
+import { CATEGORY_BATCH_REPLACE_SMART_SELECT_BEHAVIOR, CATEGORY_SMART_SELECT_BEHAVIOR, buildCategorySmartSelectOptions, type CategorySmartSelectOption } from "@/components/categorySmartSelect";
 import { formatAccountSelectorLabel, formatAccountTableLabel, formatAccountTableTitle } from "@/lib/account-display";
 import {
   IMPORT_ACCOUNT_ID_PREFIX,
@@ -231,54 +231,24 @@ function postImportDebugLog(traceId: string, event: string, details: ImportDebug
   });
 }
 
-function buildCategorySmartSelectOptions(
+/** 导入预览里的分类下拉：与明细批量修改共用 categorySmartSelect 的同一套外观与选项结构，只保留导入场景的「未分类」空项。 */
+function buildImportCategoryOptions(
   categories: BookCategory[],
   txType: ParsedItem["type"] | "all" | undefined,
   t: (key: string) => string,
-): SmartSelectOption[] {
-  const options: SmartSelectOption[] = [{ id: "", label: t("batchImport.uncategorized") }];
-  const indent = "　";
-  const categoryTypes = txType === "all"
-    ? ["income", "expense"]
-    : [txType === "income" ? "income" : "expense"];
-
-  for (const categoryType of categoryTypes) {
-    const typedCategories = categories.filter((category) => category.type === categoryType);
-    const childrenByParentId = new Map<string | null, BookCategory[]>();
-    for (const category of typedCategories) {
-      const key = category.parentId ?? null;
-      const list = childrenByParentId.get(key) ?? [];
-      list.push(category);
-      childrenByParentId.set(key, list);
-    }
-    for (const [parentId, list] of childrenByParentId) {
-      childrenByParentId.set(parentId, sortCategorySources(list));
-    }
-
-    const headerId = `category-type:${categoryType}`;
-    if (typedCategories.length > 0) {
-      options.push({
-        id: headerId,
-        label: categoryType === "income" ? t("batchImport.incomeCategory") : t("batchImport.expenseCategory"),
-        isHeader: true,
-      });
-    }
-    const walk = (parentId: string | null, level: number, parentOptionId?: string) => {
-      const children = childrenByParentId.get(parentId) ?? [];
-      for (const category of children) {
-        const hasChildren = (childrenByParentId.get(category.id) ?? []).length > 0;
-        options.push({
-          id: category.id,
-          label: `${indent.repeat(level)}${systemCategoryLabel(category.name, t)}`,
-          parentId: parentOptionId,
-          isGroup: hasChildren,
-        });
-        walk(category.id, level + 1, category.id);
-      }
-    };
-    walk(null, 0, headerId);
-  }
-  return options;
+): CategorySmartSelectOption[] {
+  const types = txType === "all" ? ["expense", "income"] : [txType === "income" ? "income" : "expense"];
+  return [
+    { id: "", label: t("batchImport.uncategorized") },
+    ...buildCategorySmartSelectOptions({
+      categories,
+      types,
+      typeLabels: { expense: t("batchImport.expenseCategory"), income: t("batchImport.incomeCategory") },
+      typeHeaderPrefix: "category-type",
+      includeTypeHeaders: true,
+      t,
+    }),
+  ];
 }
 const FUND_CANONICAL_HEADERS = [
   "date",
@@ -364,7 +334,7 @@ function buildTemplates(t: (key: string, params?: Record<string, string | number
     title: t("batchImport.template.normal.title"),
     description: t("batchImport.template.normal.description"),
     status: t("batchImport.template.normal.status"),
-    filename: `${t("viewImport.billTemplateFile", { name: t("viewImport.import") })}.xlsx`,
+    filename: `${t("viewImport.billTemplateFile")}.xlsx`,
     downloadFormat: "xlsx",
     sheetName: t("batchImport.sheet.template"),
     headers: normalHeaders,
@@ -472,6 +442,13 @@ function buildCsv(template: ImportTemplate) {
   return [exportHeaders, ...template.rows].map((row) => row.map(escapeCsvCell).join(",")).join("\r\n");
 }
 
+/** 文本宽度统一以 wch 单位计量：中文/全角按 2，其余按 1。 */
+function templateTextUnits(text: string) {
+  let units = 0;
+  for (const ch of String(text ?? "")) units += /[\u3000-\u9fff\uff00-\uffef\u3400-\u4dbf]/.test(ch) ? 2 : 1;
+  return units;
+}
+
 async function buildTemplateWorkbook(
   template: ImportTemplate,
   t: (key: string) => string,
@@ -492,9 +469,27 @@ async function buildTemplateWorkbook(
       : []),
   ];
   const templateSheet = XLSX.utils.aoa_to_sheet(templateRows);
-  templateSheet["!cols"] = template.headers.map((header, index) => ({
-    wch: Math.max(header.length, displayHeaders[index]?.length ?? 0, 14),
-  }));
+  // 列宽只看表头、显示名与样板行：原先每列保底 14 会把整张表撑得过宽；
+  // 底部填写说明（footerRows）是跨列长文本，不参与列宽计算。
+  const widthRows = [
+    exportHeaders,
+    ...(needsLabelRow ? [displayHeaders] : []),
+    ...template.rows,
+  ];
+  const columnCount = Math.max(
+    exportHeaders.length,
+    displayHeaders.length,
+    ...template.rows.map((row) => row.length),
+  );
+  templateSheet["!cols"] = Array.from({ length: columnCount }, (_, index) => {
+    let contentWidth = 0;
+    for (const row of widthRows) {
+      for (const line of String(row[index] ?? "").split("\n")) {
+        contentWidth = Math.max(contentWidth, templateTextUnits(line));
+      }
+    }
+    return { wch: Math.min(18, Math.max(6, contentWidth + 1)) };
+  });
   XLSX.utils.book_append_sheet(workbook, templateSheet, template.sheetName ?? t("batchImport.sheet.template"));
 
   const noteRows = [
@@ -2302,13 +2297,15 @@ export default function BatchImportPage() {
     return categoryById.get(categoryId)?.name ?? "";
   }, [categoryById]);
   const categoryReplaceOptions = useMemo<BatchReplaceOption[]>(
-    () => buildCategorySmartSelectOptions(bookCategories, "all", t).map((option) => ({
+    () => buildImportCategoryOptions(bookCategories, "all", t).map((option) => ({
       value: option.id,
       label: option.label,
+      subLabel: option.subLabel,
       isHeader: option.isHeader,
       isGroup: option.isGroup,
       parentId: option.parentId,
       title: option.title,
+      categoryType: option.categoryType,
     })),
     [bookCategories, t],
   );
@@ -2743,20 +2740,7 @@ export default function BatchImportPage() {
       kind: "smartSelect",
       options: categoryReplaceOptions,
       allowEmpty: true,
-      smartSelectBehavior: {
-        hierarchy: true,
-        search: true,
-        initialCollapsedAll: true,
-        accordionGroups: true,
-        selectableGroups: true,
-        groupSelectOnDoubleClick: false,
-        minDropdownWidth: 252,
-        fitContent: true,
-        dropdownMaxHeight: 180,
-        density: "micro",
-        expandedGroupColumns: 4,
-        resizableDropdown: true,
-      },
+      smartSelectBehavior: CATEGORY_BATCH_REPLACE_SMART_SELECT_BEHAVIOR,
     },
     { value: "institution", label: replaceFieldLabels.institution, kind: "text", placeholder: t("batchImport.institutionPlaceholder") },
     { value: "remark", label: replaceFieldLabels.remark, kind: "text", placeholder: t("batchImport.replaceContentPlaceholder") },
@@ -3206,22 +3190,11 @@ export default function BatchImportPage() {
                     updateCategoryForMatchingRemarks(idx, categoryNameById(categoryId));
                     closeCellEdit();
                   }}
-                  options={buildCategorySmartSelectOptions(bookCategories, item.type, t)}
+                  options={buildImportCategoryOptions(bookCategories, item.type, t)}
                   placeholder={t("batchImport.categoryPlaceholder")}
                   searchable
                   behavior={{
-                    hierarchy: true,
-                    search: true,
-                    initialCollapsedAll: true,
-                    accordionGroups: true,
-                    selectableGroups: true,
-                    groupSelectOnDoubleClick: false,
-                    minDropdownWidth: 252,
-                    fitContent: true,
-                    dropdownMaxHeight: 180,
-                    density: "micro",
-                    expandedGroupColumns: 4,
-                    resizableDropdown: true,
+                    ...CATEGORY_SMART_SELECT_BEHAVIOR,
                     autoOpen: true,
                   }}
                 />

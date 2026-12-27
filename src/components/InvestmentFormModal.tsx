@@ -269,6 +269,8 @@ type OpenInvestmentCreateDetail = {
   defaultSubtype?: "metal_extract" | "buy" | "redeem";
   defaultMetalTypeId?: string | null;
   defaultMetalUnitId?: string | null;
+  /** 期初建账：无资金来源、不生成现金分录，source 记 opening。 */
+  opening?: boolean;
 };
 
 type NestedFieldData = Record<string, Array<{ id: string; name: string; type?: string }>>;
@@ -580,6 +582,7 @@ export function InvestmentFormModal({
   const [applyDate, setApplyDate] = useState(initDate);
   const [confirmDate, setConfirmDate] = useState(initConfirmDate);
   const [cashAccountId, setCashAccountId] = useState(initCashAccountId);
+  const [openingMode, setOpeningMode] = useState(false);
   const [toAccountId, setToAccountId] = useState(initToAccountId);
   const cashAccountIdRef = useRef(initCashAccountId);
   const cashAccountTouchedRef = useRef(false);
@@ -1061,6 +1064,7 @@ export function InvestmentFormModal({
   }
 
   function renderCashAccountSelect(placeholder = t("investForm.selectCashAccount")) {
+    if (openingMode) return null;
     return (
       <SmartSelect
         mode="single"
@@ -1353,6 +1357,7 @@ export function InvestmentFormModal({
     ].join("|");
     if (lastResetSignatureRef.current === resetSignature) return;
     lastResetSignatureRef.current = resetSignature;
+    setOpeningMode(editEntry.source === "opening");
     // 保存被服务端拒绝后带着草稿重开：只记下签名，不回填旧值。
     if (reopenWithDraftRef.current) {
       reopenWithDraftRef.current = false;
@@ -1588,6 +1593,11 @@ export function InvestmentFormModal({
       requestIdRef.current = detail.requestId;
       resetForCreate(false, { preferDefaults: true });
       setConversionEntry(isEntryConversionRequest(detail.requestId));
+      setOpeningMode(Boolean(detail.opening));
+      if (detail.opening) {
+        setSubtype("buy");
+        setCashAccountId("");
+      }
       const explicitProductType: ProductType | null =
         detail.defaultProductType && ["fund", "money", "wealth", "deposit", "metal"].includes(detail.defaultProductType)
           ? (detail.defaultProductType as ProductType)
@@ -3160,7 +3170,7 @@ export function InvestmentFormModal({
     }
 
     const effectiveAmount = subtype === "dividend_reinvest" ? 0 : finalAmount;
-    const shouldSubmitCashAccount = subtype !== "dividend_reinvest";
+    const shouldSubmitCashAccount = subtype !== "dividend_reinvest" && !openingMode;
     const shouldSubmitFundNavFields = !isDividend(subtype) || subtype === "dividend_reinvest";
 
     const isCreateMode = mode === "create";
@@ -3258,6 +3268,7 @@ export function InvestmentFormModal({
       formData.set("type", "investment");
       formData.set("subtype", subtype);
       formData.set("fundSubtype", subtype);
+      if (openingMode) formData.set("source", "opening");
       formData.set("buyResultStatus", subtype === "buy" ? buyResultStatus : "normal");
       formData.set("accountId", toAccountId);
       if (shouldSubmitCashAccount && cashAccountId) formData.set("cashAccountId", cashAccountId);

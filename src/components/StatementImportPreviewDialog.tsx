@@ -9,7 +9,7 @@ import { ImportPreviewHeader } from "@/components/ImportPreviewHeader";
 import { evaluateCalcInputExpression } from "@/components/CalcInput";
 import { DateStepper } from "@/components/DateStepper";
 import { SmartSelect, type SmartSelectOption } from "@/components/SmartSelect";
-import { CATEGORY_SMART_SELECT_BEHAVIOR, buildCategorySmartSelectOptions } from "@/components/categorySmartSelect";
+import { CATEGORY_BATCH_REPLACE_SMART_SELECT_BEHAVIOR, CATEGORY_SMART_SELECT_BEHAVIOR, buildCategorySmartSelectOptions } from "@/components/categorySmartSelect";
 import { useAccountSSFilter } from "@/components/accountSSFilter";
 import {
   buildAccountDisplayOption,
@@ -1886,7 +1886,7 @@ export function StatementImportPreviewDialog({
         options: previewCategoryReplaceOptions,
         placeholder: t("statementImportPreview.selectCategory"),
         allowEmpty: true,
-        smartSelectBehavior: CATEGORY_SMART_SELECT_BEHAVIOR,
+        smartSelectBehavior: CATEGORY_BATCH_REPLACE_SMART_SELECT_BEHAVIOR,
       },
       { value: "institution", label: t(IMPORT_PREVIEW_FIELD_LABEL_KEYS.institution), kind: "text", placeholder: t("statementImportPreview.institutionPlaceholder") },
       { value: "outflow", label: t(IMPORT_PREVIEW_FIELD_LABEL_KEYS.outflow), kind: "number", placeholder: t("statementImportPreview.amountExpressionPlaceholder") },

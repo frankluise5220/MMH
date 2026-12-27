@@ -33,6 +33,15 @@ export const CATEGORY_SMART_SELECT_BEHAVIOR = {
   resizableDropdown: true,
 } satisfies SingleSelectBehavior;
 
+/**
+ * 批量修改面板里的分类下拉（明细批量修改、导入预览批量修改共用同一套外观与交互）。
+ * 批量面板比行内编辑宽，多给一档最大宽度，避免长分类名被截断。
+ */
+export const CATEGORY_BATCH_REPLACE_SMART_SELECT_BEHAVIOR = {
+  ...CATEGORY_SMART_SELECT_BEHAVIOR,
+  maxDropdownWidth: 560,
+} satisfies SingleSelectBehavior;
+
 export function compareCategoryOrder(a: CategorySource, b: CategorySource) {
   const aSystem = a.isSystem === true ? 1 : 0;
   const bSystem = b.isSystem === true ? 1 : 0;

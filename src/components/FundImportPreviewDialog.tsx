@@ -57,6 +57,8 @@ export type FundImportDialogContext = {
   fundAccount?: string;
   fundCode?: string;
   fundName?: string;
+  /** 当前投资账户的产品类型：wealth/advisor 走理财导入，其余走基金导入。 */
+  fundProductType?: string | null;
 };
 
 type FundImportUploadItem = {
@@ -169,6 +171,8 @@ type FundImportFileParseResult = {
 };
 
 const FUND_PREVIEW_SUBTYPES = ["buy", "redeem", "dividend_cash", "dividend_reinvest", "buy_failed"] as const;
+const WEALTH_PREVIEW_SUBTYPES = ["buy", "redeem", "dividend_cash", "write_off"] as const;
+const ADVISOR_PREVIEW_SUBTYPES = ["buy", "redeem"] as const;
 
 const FUND_PREVIEW_COMPONENT_NUMBER_FIELDS = ["amount", "feeRate", "fee", "nav", "units"] as const;
 
@@ -239,20 +243,26 @@ const FUND_LABEL_HEADER_SET = new Set([
   "\u51c0\u503c\u65e5\u671f",
   "\u5165\u8d26\u65e5\u671f",
   "\u5907\u6ce8",
+  "\u7406\u8d22\u52a8\u4f5c",
+  "\u7406\u8d22\u8d26\u6237",
+  "\u7406\u8d22\u4ea7\u54c1\u540d\u79f0",
+  "\u7406\u8d22\u4ea7\u54c1ID",
+  "\u51c0\u503c/\u4f30\u503c",
+  "\u51c0\u503c/\u4f30\u503c\u65e5\u671f",
 ]);
 
 const FUND_FIELD_ALIASES: Record<FundImportHeaderField, string[]> = {
   date: ["date", "\u65e5\u671f", "\u4ea4\u6613\u65e5\u671f", "\u7533\u8bf7\u65e5\u671f", "Date", "\u65e5\u4ed8"],
-  fundSubtype: ["fundSubtype", "\u5206\u7c7b", "\u4e1a\u52a1\u7c7b\u578b", "\u57fa\u91d1\u52a8\u4f5c", "\u57fa\u91d1\u7c7b\u578b", "\u52a8\u4f5c", "Fund Action", "Action", "\u57fa\u91d1\u30a2\u30af\u30b7\u30e7\u30f3", "\u30d5\u30a1\u30f3\u30c9\u64cd\u4f5c", "cash dividend", "dividend reinvest", "\u73fe\u91d1\u5206\u914d", "\u5206\u914d\u91d1\u518d\u6295\u8cc7"],
+  fundSubtype: ["fundSubtype", "\u5206\u7c7b", "\u4e1a\u52a1\u7c7b\u578b", "\u57fa\u91d1\u52a8\u4f5c", "\u57fa\u91d1\u7c7b\u578b", "\u52a8\u4f5c", "Fund Action", "Action", "\u57fa\u91d1\u30a2\u30af\u30b7\u30e7\u30f3", "\u30d5\u30a1\u30f3\u30c9\u64cd\u4f5c", "cash dividend", "dividend reinvest", "\u73fe\u91d1\u5206\u914d", "\u5206\u914d\u91d1\u518d\u6295\u8cc7", "\u7406\u8d22\u52a8\u4f5c", "\u4ea4\u6613\u7c7b\u578b"],
   cashAccount: ["cashAccount", "\u8d44\u91d1\u8d26\u6237", "\u73b0\u91d1\u8d26\u6237", "\u4ed8\u6b3e\u8d26\u6237", "cash account", "Cash Account", "\u8cc7\u91d1\u53e3\u5ea7"],
-  fundAccount: ["fundAccount", "\u57fa\u91d1\u8d26\u6237", "\u6295\u8d44\u8d26\u6237", "account", "fund account", "Fund Account", "\u30d5\u30a1\u30f3\u30c9\u53e3\u5ea7"],
-  fundCode: ["fundCode", "\u57fa\u91d1\u4ee3\u7801", "\u4ee3\u7801", "fund code", "Fund Code", "\u30d5\u30a1\u30f3\u30c9\u30b3\u30fc\u30c9", "\u57fa\u91d1\u30b3\u30fc\u30c9"],
-  amount: ["amount", "\u91d1\u989d", "\u53d1\u751f\u91d1\u989d", "Amount", "\u91d1\u984d"],
+  fundAccount: ["fundAccount", "\u57fa\u91d1\u8d26\u6237", "\u6295\u8d44\u8d26\u6237", "account", "fund account", "Fund Account", "\u30d5\u30a1\u30f3\u30c9\u53e3\u5ea7", "\u7406\u8d22\u8d26\u6237", "\u6295\u987e\u8d26\u6237"],
+  fundCode: ["fundCode", "\u57fa\u91d1\u4ee3\u7801", "\u4ee3\u7801", "fund code", "Fund Code", "\u30d5\u30a1\u30f3\u30c9\u30b3\u30fc\u30c9", "\u57fa\u91d1\u30b3\u30fc\u30c9", "\u7406\u8d22\u4ea7\u54c1ID", "\u7406\u8d22\u4ea7\u54c1\u540d\u79f0", "\u7406\u8d22\u4ea7\u54c1", "\u4ea7\u54c1ID", "\u4ea7\u54c1\u540d\u79f0"],
+  amount: ["amount", "\u91d1\u989d", "\u53d1\u751f\u91d1\u989d", "Amount", "\u91d1\u984d", "\u5165\u8d26/\u51fa\u8d26\u91d1\u989d"],
   feeRateInput: ["feeRateInput", "feeRate", "\u624b\u7eed\u8d39\u7387", "\u8d39\u7387", "Fee Rate", "Fee Rate (%)", "\u624b\u6570\u6599\u7387"],
   fee: ["fee", "\u624b\u7eed\u8d39", "Fee", "\u624b\u6570\u6599"],
-  nav: ["nav", "\u51c0\u503c", "\u6210\u4ea4\u51c0\u503c", "NAV", "\u57fa\u6e96\u4fa1\u984d"],
+  nav: ["nav", "\u51c0\u503c", "\u6210\u4ea4\u51c0\u503c", "NAV", "\u57fa\u6e96\u4fa1\u984d", "\u51c0\u503c/\u4f30\u503c", "\u5355\u4f4d\u51c0\u503c"],
   units: ["units", "\u4efd\u989d", "\u786e\u8ba4\u4efd\u989d", "Units", "\u53e3\u6570"],
-  confirmDate: ["confirmDate", "\u786e\u8ba4\u65e5\u671f", "\u51c0\u503c\u65e5\u671f", "NAV Date", "\u57fa\u6e96\u4fa1\u984d\u65e5"],
+  confirmDate: ["confirmDate", "\u786e\u8ba4\u65e5\u671f", "\u51c0\u503c\u65e5\u671f", "NAV Date", "\u57fa\u6e96\u4fa1\u984d\u65e5", "\u51c0\u503c/\u4f30\u503c\u65e5\u671f"],
   arrivalDate: ["arrivalDate", "\u5165\u8d26\u65e5\u671f", "\u5230\u8d26\u65e5\u671f", "Posting Date", "\u5165\u5e33\u65e5"],
   remark: ["remark", "\u5907\u6ce8", "\u8bf4\u660e", "Remark", "Note", "\u5099\u8003", "\u30e1\u30e2"],
   tags: ["tags", "\u6807\u7b7e", "\u6a19\u7c64", "Tags", "Tag", "\u30bf\u30b0"],
@@ -272,12 +282,14 @@ function normalizeFundImportContext(context?: FundImportDialogContext | null): F
   const fundAccount = String(context?.fundAccount ?? "").trim();
   const fundCode = String(context?.fundCode ?? "").trim();
   const fundName = String(context?.fundName ?? "").trim();
-  if (!fundAccountId && !fundAccount && !fundCode && !fundName) return null;
+  const fundProductType = String(context?.fundProductType ?? "").trim();
+  if (!fundAccountId && !fundAccount && !fundCode && !fundName && !fundProductType) return null;
   return {
     ...(fundAccountId ? { fundAccountId } : {}),
     ...(fundAccount ? { fundAccount } : {}),
     ...(fundCode ? { fundCode } : {}),
     ...(fundName ? { fundName } : {}),
+    ...(fundProductType ? { fundProductType } : {}),
   };
 }
 
@@ -443,6 +455,8 @@ function normalizeFundActionText(value: string) {
 
 function normalizeFundImportAction(rawAction: string) {
   const action = normalizeFundActionText(rawAction);
+  // 核销（理财坏账核销）：无现金流动，单独识别，不能被当成赎回/分红。
+  if (action.includes("\u6838\u9500") || action.includes("\u511f\u5374") || ["writeoff", "write-off", "write_off"].includes(action)) return "write_off";
   // 红利再投 / 再投 must be checked before 分红 so reinvest is not misread as cash dividend.
   if (action.includes("\u7ea2\u5229\u518d\u6295") || action.includes("\u518d\u6295") || action.includes("\u518d\u6295\u8cc7") || action.includes("\u5206\u914d\u91d1\u518d\u6295\u8cc7")) return "dividend_reinvest";
   if (action.includes("\u73b0\u91d1\u5206\u7ea2") || action.includes("\u5206\u7ea2") || action.includes("\u914d\u5f53") || action.includes("\u73fe\u91d1\u5206\u914d")) return "dividend_cash";
@@ -684,6 +698,7 @@ function recalculatePreviewUnitsAfterFee(
 }
 
 function getFundImportSubtypeLabel(subtype: string, source: string, t: (key: string) => string) {
+  if (subtype === "write_off") return t("fund.subtype.write_off");
   if (subtype === "buy_failed" && source === "regular_invest_refund") return t("batchImport.fundSubtype.refund");
   if (subtype === "buy_failed") return t("batchImport.fundSubtype.unfilledRefund");
   if (subtype === "buy" && source === "regular_invest") return t("fund.subtype.regular_invest");
@@ -707,7 +722,10 @@ function isFundCashLikeAccount(account: FundPreviewAccount) {
   return account.kind === "cash" || account.kind === "bank_debit" || account.kind === "ewallet";
 }
 
-function isFundImportAccount(account: FundPreviewAccount) {
+function isFundImportAccount(account: FundPreviewAccount, wealthMode = false) {
+  if (wealthMode) {
+    return account.kind === "investment" && (account.investProductType === "wealth" || account.investProductType === "advisor");
+  }
   return account.kind === "investment" && (!account.investProductType || account.investProductType === "fund" || account.investProductType === "money");
 }
 
@@ -732,6 +750,25 @@ function buildPreviewAccountDisplayOption(account: FundPreviewAccount): AccountD
 export function FundImportPreviewDialog({ open, file, context, tabs = null, sourceLabel = "", hidden = false, onClose, onImported }: Props) {
   const { t } = useI18n();
   const requestContext = useMemo(() => normalizeFundImportContext(context), [context]);
+  const advisorMode = requestContext?.fundProductType === "advisor";
+  const wealthMode = requestContext?.fundProductType === "wealth" || advisorMode;
+  const previewSubtypes = useMemo<readonly string[]>(
+    () => (advisorMode ? ADVISOR_PREVIEW_SUBTYPES : wealthMode ? WEALTH_PREVIEW_SUBTYPES : FUND_PREVIEW_SUBTYPES),
+    [advisorMode, wealthMode],
+  );
+  /** 预览列名/批量字段名：理财模式换成理财口径（理财动作/理财账户/理财产品名称/净值估值）。 */
+  const fundPreviewLabel = useCallback((key: string) => {
+    if (!wealthMode) return t(key);
+    switch (key) {
+      case "batchImport.template.fund.label.fundSubtype": return t("viewImport.wealthSubtype");
+      case "batchImport.template.fund.label.fundAccount": return t("viewImport.wealthAccount");
+      case "batchImport.template.fund.label.fundCode": return t("viewImport.wealthProductName");
+      case "batchImport.template.fund.label.fundName": return t("viewImport.wealthProductName");
+      case "batchImport.template.fund.label.nav": return t("viewImport.wealthNav");
+      case "batchImport.template.fund.label.confirmDate": return t("viewImport.wealthNavDate");
+      default: return t(key);
+    }
+  }, [t, wealthMode]);
   // 缺少账户时在同机构下自动创建：缺基金账户 → 在资金账户所属机构（支付宝）下建基金账户；
   // 缺资金账户 → 复用/创建基金账户同机构的电子钱包。
   const [autoCreateInstitutionAccounts, setAutoCreateInstitutionAccounts] = useState(false);
@@ -784,10 +821,10 @@ export function FundImportPreviewDialog({ open, file, context, tabs = null, sour
     [bookAccounts],
   );
   const fundAccountDisplayOptions = useMemo<AccountDisplayOption[]>(
-    () => restrictAccountsByType(bookAccounts, isFundImportAccount)
+    () => restrictAccountsByType(bookAccounts, (account) => isFundImportAccount(account, wealthMode))
       .map(buildPreviewAccountDisplayOption)
       .sort((a, b) => a.selectorLabel.localeCompare(b.selectorLabel, "zh-Hans-CN")),
-    [bookAccounts],
+    [bookAccounts, wealthMode],
   );
   const cashAccountDisplayById = useMemo(() => new Map(cashAccountDisplayOptions.map((account) => [account.id, account])), [cashAccountDisplayOptions]);
   const fundAccountDisplayById = useMemo(() => new Map(fundAccountDisplayOptions.map((account) => [account.id, account])), [fundAccountDisplayOptions]);
@@ -887,7 +924,7 @@ export function FundImportPreviewDialog({ open, file, context, tabs = null, sour
     () => [
       {
         value: "fundAccount",
-        label: t("batchImport.template.fund.label.fundAccount"),
+        label: fundPreviewLabel("batchImport.template.fund.label.fundAccount"),
         kind: "smartSelect" as const,
         options: fundAccountOptions.map((option) => ({
           value: option.id,
@@ -917,14 +954,14 @@ export function FundImportPreviewDialog({ open, file, context, tabs = null, sour
       },
       {
         value: "fundCode",
-        label: t("batchImport.template.fund.label.fundCode"),
+        label: fundPreviewLabel("batchImport.template.fund.label.fundCode"),
         kind: "text" as const,
       },
       {
         value: "fundSubtype",
-        label: t("batchImport.template.fund.label.fundSubtype"),
+        label: fundPreviewLabel("batchImport.template.fund.label.fundSubtype"),
         kind: "select" as const,
-        options: FUND_PREVIEW_SUBTYPES.map((subtype) => ({
+        options: previewSubtypes.map((subtype) => ({
           value: subtype,
           label: getFundImportSubtypeLabel(subtype, "manual", t),
         })),
@@ -937,7 +974,7 @@ export function FundImportPreviewDialog({ open, file, context, tabs = null, sour
       },
       {
         value: "nav",
-        label: t("batchImport.template.fund.label.nav"),
+        label: fundPreviewLabel("batchImport.template.fund.label.nav"),
         kind: "number",
         placeholder: t("batchImport.numberExpressionPlaceholder"),
       },
@@ -966,7 +1003,7 @@ export function FundImportPreviewDialog({ open, file, context, tabs = null, sour
         placeholder: t("batchImport.fundPreview.dateOffsetPlaceholder"),
       },
     ],
-    [cashAccountOptions, fundAccountOptions, t],
+    [cashAccountOptions, fundAccountOptions, fundPreviewLabel, previewSubtypes, t],
   );
 
 
@@ -1157,7 +1194,7 @@ export function FundImportPreviewDialog({ open, file, context, tabs = null, sour
       return t("batchImport.fundPreview.batchReplaceResult", {
         count: selectedIndexes.size,
         field: field === "fundAccount"
-          ? t("batchImport.template.fund.label.fundAccount")
+          ? fundPreviewLabel("batchImport.template.fund.label.fundAccount")
           : t("batchImport.template.fund.label.cashAccount"),
         invalidSuffix: "",
       });
@@ -1173,15 +1210,15 @@ export function FundImportPreviewDialog({ open, file, context, tabs = null, sour
         if (!selectedIndexes.has(index)) return item;
         let nextItem: FundImportUploadItem | null = null;
         if (field === "fundCode") {
-          const code = raw.replace(/\s+/g, "");
-          if (!/^\d{6}$/.test(code)) {
+          const code = wealthMode ? raw.trim() : raw.replace(/\s+/g, "");
+          if (wealthMode ? !code : !/^\d{6}$/.test(code)) {
             invalid += 1;
             return item;
           }
-          // 换了基金，名称 / 净值 / 份额都不再成立，交给服务端按新代码重算。
+          // 换了基金/理财产品，名称 / 净值 / 份额都不再成立，交给服务端按新代码重算。
           nextItem = { ...item, fundCode: code, nav: null, units: null };
         } else if (field === "fundSubtype") {
-          if (!(FUND_PREVIEW_SUBTYPES as readonly string[]).includes(raw)) {
+          if (!previewSubtypes.includes(raw)) {
             invalid += 1;
             return item;
           }
@@ -1216,7 +1253,7 @@ export function FundImportPreviewDialog({ open, file, context, tabs = null, sour
       void requestPreviewForRows(patches);
       return t("batchImport.fundPreview.batchReplaceResult", {
         count: patches.length,
-        field: t(FUND_PREVIEW_BATCH_FIELD_LABEL_KEYS[field]),
+        field: fundPreviewLabel(FUND_PREVIEW_BATCH_FIELD_LABEL_KEYS[field]),
         invalidSuffix: invalid > 0
           ? t("batchImport.fundPreview.invalidNumberSkipped", { count: invalid })
           : "",
@@ -1263,10 +1300,10 @@ export function FundImportPreviewDialog({ open, file, context, tabs = null, sour
       : "";
     return t("batchImport.fundPreview.batchReplaceResult", {
       count: changed,
-      field: t(FUND_PREVIEW_BATCH_FIELD_LABEL_KEYS[field]),
+      field: fundPreviewLabel(FUND_PREVIEW_BATCH_FIELD_LABEL_KEYS[field]),
       invalidSuffix,
     });
-  }, [accountById, cashAccountDisplayById, fundAccountDisplayById, previewItems, requestPreviewForRows, selected, t, uploadItems]);
+  }, [accountById, cashAccountDisplayById, fundAccountDisplayById, fundPreviewLabel, previewItems, previewSubtypes, requestPreviewForRows, selected, t, uploadItems, wealthMode]);
 
   useEffect(() => {
     if (!file) {
@@ -1618,7 +1655,7 @@ export function FundImportPreviewDialog({ open, file, context, tabs = null, sour
 
   function renderSubtypeCell(row: FundPreviewTableRow) {
     if (editingCell?.idx === row.idx && editingCell.field === "fundSubtype") {
-      const subtypeOptions = Array.from(new Set([row.fundSubtype, ...FUND_PREVIEW_SUBTYPES].filter(Boolean)));
+      const subtypeOptions = Array.from(new Set([row.fundSubtype, ...previewSubtypes].filter(Boolean)));
       return (
         <select
           data-row-double-click-ignore
@@ -1661,7 +1698,9 @@ export function FundImportPreviewDialog({ open, file, context, tabs = null, sour
                 : { fundAccountId: nextAccountId || null, fundAccount: account?.selectorLabel ?? "" });
             }}
             options={options}
-            placeholder={t(isCashField ? "batchImport.template.fund.label.cashAccount" : "batchImport.template.fund.label.fundAccount")}
+            placeholder={isCashField
+              ? t("batchImport.template.fund.label.cashAccount")
+              : fundPreviewLabel("batchImport.template.fund.label.fundAccount")}
             behavior={{
               search: true,
               hierarchy: true,
@@ -1804,7 +1843,7 @@ export function FundImportPreviewDialog({ open, file, context, tabs = null, sour
       },
     },
     { key: "date", label: t("batchImport.template.fund.label.date"), width: 112, minWidth: 92, filterKind: "dateRange", filterText: (row) => row.date || "-", sortValue: (row) => row.date || "", render: (row) => renderTextEditCell(row, "date", row.date, "tabular-nums text-slate-700") },
-    { key: "fundSubtype", label: t("batchImport.template.fund.label.fundSubtype"), width: 116, minWidth: 92, filterText: (row) => getFundImportSubtypeLabel(row.fundSubtype, row.source, t), render: renderSubtypeCell },
+    { key: "fundSubtype", label: fundPreviewLabel("batchImport.template.fund.label.fundSubtype"), width: 116, minWidth: 92, filterText: (row) => getFundImportSubtypeLabel(row.fundSubtype, row.source, t), render: renderSubtypeCell },
     {
       key: "cashAccount",
       label: t("batchImport.template.fund.label.cashAccount"),
@@ -1815,24 +1854,24 @@ export function FundImportPreviewDialog({ open, file, context, tabs = null, sour
     },
     {
       key: "fundAccount",
-      label: t("batchImport.template.fund.label.fundAccount"),
+      label: fundPreviewLabel("batchImport.template.fund.label.fundAccount"),
       width: 180,
       minWidth: 130,
       filterText: (row) => previewAccountLabel(row.fundAccountId, row.fundAccount),
       render: (row) => renderAccountEditCell(row, "fundAccount"),
     },
-    { key: "fundCode", label: t("batchImport.template.fund.label.fundCode"), width: 96, minWidth: 76, filterText: (row) => row.fundCode || "-", render: (row) => renderTextEditCell(row, "fundCode", row.fundCode, "tabular-nums text-slate-700") },
-    { key: "fundName", label: t("batchImport.template.fund.label.fundName"), width: 220, minWidth: 150, hideable: true, filterText: (row) => row.fundName || "-", render: (row) => <span className="truncate text-slate-700" title={row.fundName || ""}>{row.fundName || "-"}</span> },
+    { key: "fundCode", label: fundPreviewLabel("batchImport.template.fund.label.fundCode"), width: 140, minWidth: 76, filterText: (row) => row.fundCode || "-", render: (row) => renderTextEditCell(row, "fundCode", row.fundCode, "tabular-nums text-slate-700") },
+    { key: "fundName", label: fundPreviewLabel("batchImport.template.fund.label.fundName"), width: 220, minWidth: 150, hideable: true, filterText: (row) => row.fundName || "-", render: (row) => <span className="truncate text-slate-700" title={row.fundName || ""}>{row.fundName || "-"}</span> },
     { key: "amount", label: t("batchImport.template.fund.label.amount"), width: 116, minWidth: 90, align: "right", filterKind: "numberRange", filterText: (row) => formatOptionalNumber(row.amount, 2), filterNumber: (row) => row.amount, sortValue: (row) => row.amount, render: (row) => renderNumberEditCell(row, "amount", row.amount, 2) },
     { key: "feeRate", label: t("batchImport.template.fund.label.feeRate"), width: 96, minWidth: 78, hideable: true, align: "right", filterKind: "numberRange", filterText: (row) => row.feeRate != null ? row.feeRate.toFixed(4) : "-", filterNumber: (row) => row.feeRate, sortValue: (row) => row.feeRate ?? 0, render: (row) => renderNumberEditCell(row, "feeRate", row.feeRate, 4, "feeRate", "%") },
     { key: "fee", label: t("batchImport.template.fund.label.fee"), width: 96, minWidth: 76, hideable: true, align: "right", filterKind: "numberRange", filterText: (row) => formatOptionalNumber(row.fee, 2), filterNumber: (row) => row.fee, sortValue: (row) => row.fee ?? 0, render: (row) => renderNumberEditCell(row, "fee", row.fee, 2, "fee") },
-    { key: "nav", label: t("batchImport.template.fund.label.nav"), width: 96, minWidth: 78, hideable: true, align: "right", filterKind: "numberRange", filterText: (row) => formatOptionalNumber(row.nav, 4), filterNumber: (row) => row.nav, sortValue: (row) => row.nav ?? 0, render: (row) => renderNumberEditCell(row, "nav", row.nav, 4, "nav") },
+    { key: "nav", label: fundPreviewLabel("batchImport.template.fund.label.nav"), width: 96, minWidth: 78, hideable: true, align: "right", filterKind: "numberRange", filterText: (row) => formatOptionalNumber(row.nav, 4), filterNumber: (row) => row.nav, sortValue: (row) => row.nav ?? 0, render: (row) => renderNumberEditCell(row, "nav", row.nav, 4, "nav") },
     { key: "units", label: t("batchImport.template.fund.label.units"), width: 116, minWidth: 90, hideable: true, align: "right", filterKind: "numberRange", filterText: (row) => formatOptionalNumber(row.units, 2), filterNumber: (row) => row.units, sortValue: (row) => row.units ?? 0, render: (row) => renderNumberEditCell(row, "units", row.units, 2, "units") },
-    { key: "confirmDate", label: t("batchImport.template.fund.label.confirmDate"), width: 112, minWidth: 92, hideable: true, filterKind: "dateRange", filterText: (row) => row.confirmDate || "-", sortValue: (row) => row.confirmDate || "", render: (row) => renderTextEditCell(row, "confirmDate", row.confirmDate, "tabular-nums text-slate-700") },
+    { key: "confirmDate", label: fundPreviewLabel("batchImport.template.fund.label.confirmDate"), width: 112, minWidth: 92, hideable: true, filterKind: "dateRange", filterText: (row) => row.confirmDate || "-", sortValue: (row) => row.confirmDate || "", render: (row) => renderTextEditCell(row, "confirmDate", row.confirmDate, "tabular-nums text-slate-700") },
     { key: "arrivalDate", label: t("batchImport.template.fund.label.arrivalDate"), width: 112, minWidth: 92, hideable: true, filterKind: "dateRange", filterText: (row) => row.arrivalDate || "-", sortValue: (row) => row.arrivalDate || "", render: (row) => renderTextEditCell(row, "arrivalDate", row.arrivalDate, "tabular-nums text-slate-700") },
     { key: "remark", label: t("batchImport.template.fund.label.remark"), width: 220, minWidth: 150, hideable: true, filterText: (row) => row.remark || "-", render: (row) => renderTextEditCell(row, "remark", row.remark) },
     { key: "tags", label: t("detail.column.tags"), width: 150, minWidth: 110, hideable: true, filterText: (row) => row.tags || "-", render: (row) => renderTextEditCell(row, "tags", row.tags) },
-  ], [cashAccountDisplayById, cashAccountOptions, draftValue, editingCell, fundAccountDisplayById, fundAccountOptions, importing, patchUploadItem, previewAccountLabel, previewAccountTitle, t, uploading]);
+  ], [cashAccountDisplayById, cashAccountOptions, draftValue, editingCell, fundAccountDisplayById, fundAccountOptions, fundPreviewLabel, importing, patchUploadItem, previewAccountLabel, previewAccountTitle, t, uploading]);
 
   if (!open || !file) return null;
 
@@ -1846,8 +1885,10 @@ export function FundImportPreviewDialog({ open, file, context, tabs = null, sour
             与账单预览共用 `ImportPreviewHeader`（原先这里的标题是 text-base、说明是 mt-1
             且不截断，切到账单页签时字号和高度都变，看起来像闪一下）。 */}
         <ImportPreviewHeader
-          title={t("batchImport.previewFundTitle")}
-          description={uploading ? t("batchImport.previewParsing") : formatText(t, "batchImport.previewFundHint", { count: previewItems.length })}
+          title={t(wealthMode ? "batchImport.previewWealthTitle" : "batchImport.previewFundTitle")}
+          description={uploading
+            ? t("batchImport.previewParsing")
+            : formatText(t, wealthMode ? "batchImport.previewWealthHint" : "batchImport.previewFundHint", { count: previewItems.length })}
           onClose={onClose}
           closeDisabled={importing}
         />
@@ -1953,7 +1994,7 @@ export function FundImportPreviewDialog({ open, file, context, tabs = null, sour
                 {t("batchImport.fundPreview.batchEditHint")}
               </BatchReplacePopoverButton>
             )}
-            toolbarTitle={t("batchImport.previewFundTitle")}
+            toolbarTitle={t(wealthMode ? "batchImport.previewWealthTitle" : "batchImport.previewFundTitle")}
             toolbarRightContent={(
               <div className="flex items-center gap-3 text-xs text-slate-500">
                 <label className="inline-flex shrink-0 items-center gap-1.5 text-slate-600">

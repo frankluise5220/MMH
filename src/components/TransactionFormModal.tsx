@@ -2656,9 +2656,12 @@ export function TransactionFormModal({
       if (editForeignTxn && editOriginalCurrency) {
         // New-model row: dialog shows the original settlement amount; the posted
         // local amount goes into the dedicated local-amount field.
-        const originalNumericAbs = Number.isFinite(originalNumeric) && originalNumeric !== 0 ? Math.abs(originalNumeric) : 0;
-        setAmount(originalNumericAbs !== 0 ? formatAmountDraft(originalNumericAbs) : "");
-        setLocalAmount(numericAmount !== 0 ? formatAmountDraft(Math.abs(numericAmount)) : "");
+        // 落库的 originalAmount / amount 与支出同符号（负=消费，正=退款），
+        // 弹窗里支出金额格正数=消费、负数=退款，回填时取相反数保留负号（退款）。
+        const originalDialog = Number.isFinite(originalNumeric) && originalNumeric !== 0 ? -originalNumeric : 0;
+        const localDialog = Number.isFinite(numericAmount) && numericAmount !== 0 ? -numericAmount : 0;
+        setAmount(originalDialog !== 0 ? formatAmountDraft(originalDialog) : "");
+        setLocalAmount(localDialog !== 0 ? formatAmountDraft(localDialog) : "");
       } else {
         // 金额格是实付，落库主交易 amount 也是实付，回填直接用；券包单独一格，「合计金额」由两者相加得到。
         const editVoucher = Number(detail.voucherAmount ?? 0);
@@ -3538,14 +3541,17 @@ export function TransactionFormModal({
               // 信用卡本币入账：本币入账金额留空 = 没有用本币入账，仍按原币落账
               // （currency=USD, amount=-30）；填了才切换成「本币入账 + 原币事实」：
               // amount = 入账金额，原币/原金额进 originalCurrency/originalAmount（2026-12-21 用户口径）。
+              // 支出允许填负数表示退款（正数=流出，负数=流入/退款）：落库 amount /
+              // originalAmount 取相反数（负=消费，正=退款），本币入账金额方向跟随实付金额。
               const localValue = parseMoneyDraft(localAmount);
               const originalValue = parseMoneyDraft(amount);
-              if (!(originalValue > 0)) {
-                window.alert(t("txForm.alert.amountsPositive"));
+              if (originalValue === 0) {
+                window.alert(t("txForm.alert.invalidAmount"));
                 return;
               }
+              const direction = originalValue < 0 ? -1 : 1;
               if (localValue !== 0) {
-                formData.set("amount", String(-localValue));
+                formData.set("amount", String(-(Math.abs(localValue) * direction)));
                 formData.set("currency", "");
                 formData.set("originalCurrency", normalizedTxCurrency);
                 formData.set("originalAmount", String(-originalValue));

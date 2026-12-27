@@ -255,7 +255,7 @@ export function WealthFormModal({
     memo, setMemo, pendingAttachmentFiles, setPendingAttachmentFiles, submitting, setSubmitting,
     requestId, editEntryId, editBusinessTransactionId, conversionEntry,
     setInvestmentAccountList, setLocalInvestSSOpts, setNestedEntityType,
-    isRedeem, isDividend, isWriteOff, isHoldingAction,
+    isRedeem, isDividend, isWriteOff, openingMode, isHoldingAction,
     selectedCashAccount, accountIds: wealthAccountIds,
     selectableAccountIds: selectableWealthAccountIds,
     selectOptions: wealthSelectOptions, selectedInvestAccount: selectedWealthAccount,
@@ -499,7 +499,7 @@ export function WealthFormModal({
     const selectedProduct = wealthProducts.find((product) => product.id === wealthProductId);
     const resolvedFundName = selectedHolding?.fundName || selectedProduct?.name || fundName.trim();
     if (!resolvedFundName) { window.alert(label("wealthForm.alert.selectOrCreateProductName")); return; }
-    if (!isWriteOff && !cashAccountId) { window.alert(isHoldingAction ? label("wealthForm.alert.selectArrivalAccount") : t("txForm.alert.selectCashSourceAccount")); return; }
+    if (!isWriteOff && !openingMode && !cashAccountId) { window.alert(isHoldingAction ? label("wealthForm.alert.selectArrivalAccount") : t("txForm.alert.selectCashSourceAccount")); return; }
     if (toAccountId && !wealthAccountIds.has(toAccountId)) { window.alert(label("wealthForm.alert.selectWealthAccount")); return; }
     if (!isHoldingAction && toAccountId && !selectableWealthAccountIds.has(toAccountId)) {
       window.alert(label("wealthForm.alert.wealthAccountScope"));
@@ -507,7 +507,7 @@ export function WealthFormModal({
     }
     if (isHoldingAction && !toAccountId) { window.alert(label("wealthForm.alert.selectWealthAccount")); return; }
     if (isHoldingAction && !selectedHoldingId) { window.alert(label("wealthForm.alert.selectHoldingProduct")); return; }
-    if (isHoldingAction && !isWriteOff && !cashAccountId) { window.alert(label("wealthForm.alert.selectArrivalAccount")); return; }
+    if (isHoldingAction && !isWriteOff && !openingMode && !cashAccountId) { window.alert(label("wealthForm.alert.selectArrivalAccount")); return; }
     const unitsValue = parseNumber(units);
     if (!isHoldingAction && selectedBuyProductRequiresUnits && unitsValue <= 0) {
       window.alert(label("wealthForm.alert.unitsRequiredForExisting"));
@@ -531,7 +531,8 @@ export function WealthFormModal({
         fd.set("accountId", toAccountId);
         fd.set("toAccountId", toAccountId);
       }
-      if (!isWriteOff) fd.set("cashAccountId", cashAccountId);
+      if (!isWriteOff && !openingMode) fd.set("cashAccountId", cashAccountId);
+      if (openingMode) fd.set("source", "opening");
       if ((isRedeem || isDividend) && !isWriteOff) fd.set("fundArrivalDate", arrivalDate || date);
       if (unitsValue > 0) fd.set("fundUnits", String(unitsValue));
       const enteredNavValue = parseNumber(nav);
@@ -928,6 +929,7 @@ export function WealthFormModal({
                       <div className="form-label">{t("detail.column.date")}</div>
                       <DateStepper value={date} onChange={changeTradeDate} />
                     </div>
+                    {!openingMode ? (
                     <div className="space-y-1">
                       <div className="form-label">{label("wealthForm.sourceAccount")}</div>
                       <SmartSelect
@@ -942,6 +944,7 @@ export function WealthFormModal({
                         ownerFilterLabel={cfLabel}
                       />
                     </div>
+                    ) : null}
                   </div>
 
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

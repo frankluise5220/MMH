@@ -238,6 +238,8 @@ type BasicDetailPanelProps = {
   accountKind?: string | null;
   accountName?: string;
   accountLabel?: string;
+  /** 导出/导入模板里的账户写法（所有人·机构·尾号/名称·类型）。 */
+  accountExportLabel?: string;
   currentBalance?: number;
   focusEntryId?: string;
   showGuideOverlay?: boolean;
@@ -536,6 +538,7 @@ export function BasicDetailPanel({
   accountKind = null,
   accountName = "",
   accountLabel = "",
+  accountExportLabel = "",
   currentBalance = 0,
   focusEntryId,
   showGuideOverlay = false,
@@ -632,7 +635,11 @@ export function BasicDetailPanel({
   }, [accountId, initialDateRange]);
   const locatingDateRef = useRef(false);
   const accountScopeKey = `${accountId}:${isInvestAccount ? "invest" : "detail"}`;
-  const lastAccountScopeKeyRef = useRef(accountScopeKey);
+  // 初值 null：首挂载也算「换作用域」，按账户落地偏好对齐一次。批量修改后整页
+  // 刷新（RSC 重渲染）会重挂面板，服务端 cookie 里没有该账户落地值（上限 16 个
+  // 作用域、超 4KB 被挤掉）时初值退回默认行数——用户选的「全部 / 80 行」就被打回。
+  // 客户端 sessionStorage/localStorage 里还有一份，首次挂载必须补读。
+  const lastAccountScopeKeyRef = useRef<string | null>(null);
   const lastFocusEntryIdRef = useRef(focusEntryId ?? "");
   const lastClientPaginationKeyRef = useRef("");
   /**
@@ -2685,7 +2692,9 @@ export function BasicDetailPanel({
                     className={HANDSET_HIDDEN_CLASS}
                     kind="normal"
                     accountId={accountId}
+                    accountKind={accountKind}
                     accountName={accountName || accountLabel || t("basicDetail.currentAccount")}
+                    accountExportLabel={accountExportLabel}
                     mailImport={{
                       accountId,
                       accountName: accountName || accountLabel || t("basicDetail.currentAccount"),

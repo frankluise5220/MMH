@@ -120,6 +120,7 @@ export function InsuranceEntryEditBridge({
             insuranceProductName: entry.insuranceProductName ?? detail.insuranceProductName ?? null,
             fundName: entry.fundName ?? null,
           }) || t("insuranceEntryEdit.defaultProductName"),
+          opening: entry.source === "opening",
         });
       } catch (error) {
         window.alert(error instanceof Error ? error.message : t("insuranceEntryEdit.loadFailed"));

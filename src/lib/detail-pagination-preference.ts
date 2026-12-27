@@ -298,6 +298,59 @@ export function writeStoredDetailPreference(
 }
 
 /**
+ * 其他表（存款 / 债券 / 基金 / 股票 / 房产 / 换汇 / 报表）的「每页行数」偏好。
+ *
+ * 只存 localStorage，不进 `mmh_detail_prefs` cookie：这些表都是客户端渲染，SSR 首屏
+ * 用不到；写进那个 cookie 还会挤掉明细面板那 16 个作用域（明细面板首屏依赖它）。
+ * 作用域按「账户 + 表」各自一份，一张表改了不会动到别的表。
+ */
+export type DetailTableRowsPreference = {
+  pageSize: number;
+  detailAll: boolean;
+  autoFit: boolean;
+};
+
+function detailTableRowsStorageKey(scopeId: string) {
+  const safe = String(scopeId ?? "").replace(/[^A-Za-z0-9_-]/g, "_");
+  return `mmh_table_rows_${safe}`;
+}
+
+/** 读某张表上次的行数选择；没存过（新账户 / 清过站点数据）返回 null。 */
+export function readStoredTableRowsPreference(scopeId: string): DetailTableRowsPreference | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(detailTableRowsStorageKey(scopeId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<DetailTableRowsPreference> | null;
+    if (!parsed || typeof parsed !== "object") return null;
+    return {
+      pageSize: normalizeDetailPageSize(parsed.pageSize),
+      detailAll: parsed.detailAll === true,
+      autoFit: parsed.autoFit !== false,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** 写某张表的行数选择（只记行数来源与大小，不记页码）。 */
+export function writeStoredTableRowsPreference(scopeId: string, pref: DetailTableRowsPreference) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      detailTableRowsStorageKey(scopeId),
+      JSON.stringify({
+        pageSize: normalizeDetailPageSize(pref.pageSize),
+        detailAll: pref.detailAll === true,
+        autoFit: pref.autoFit !== false,
+      }),
+    );
+  } catch {
+    // 配额满 / 隐私模式：只影响下次打开时的初始行数，不打断当前操作。
+  }
+}
+
+/**
  * 时间轴的「显示范围」按视图单独落盘（sessionStorage + cookie）。
  *
  * 每次导航都会重新挂载面板，而服务端首屏按 cookie 里的这份范围取数（见

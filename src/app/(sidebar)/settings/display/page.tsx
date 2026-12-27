@@ -22,6 +22,7 @@ import {
   getAccountUsageSortEnabledPreference,
   getDetailDateBackgroundPreference,
   getDetailSelectOnRowClickPreference,
+  getShowOpeningSetupButtonPreference,
   getDateDisplayFormatPreference,
   getDisplayLanguagePreference,
   getSidebarGroupPreference,
@@ -44,6 +45,7 @@ import {
   setRowHeightModePreference,
   setDetailDateBackgroundPreference,
   setDetailSelectOnRowClickPreference,
+  setShowOpeningSetupButtonPreference,
   setDateDisplayFormatPreference,
   setDisplayLanguagePreference,
   setSidebarGroupPreference,
@@ -274,6 +276,7 @@ export default function DisplaySettingsPage() {
   const [sidebarShowReimbursements, setSidebarShowReimbursements] = useState(true);
   const [detailDateBackground, setDetailDateBackground] = useState(false);
   const [detailSelectOnRowClick, setDetailSelectOnRowClick] = useState(true);
+  const [showOpeningSetupButton, setShowOpeningSetupButton] = useState(true);
   const [accountDropdownRestrictType, setAccountDropdownRestrictType] = useState(true);
   // 账户下拉分组维度（2026-11-13）：owner 是历史行为，默认值必须与库里的 default 一致。
   const [accountDropdownGroupBy, setAccountDropdownGroupBy] = useState<AccountDropdownGroupBy>("owner");
@@ -311,6 +314,7 @@ export default function DisplaySettingsPage() {
     setSidebarShowReimbursements(getSidebarShowReimbursementsPreference());
     setDetailDateBackground(getDetailDateBackgroundPreference());
     setDetailSelectOnRowClick(getDetailSelectOnRowClickPreference());
+    setShowOpeningSetupButton(getShowOpeningSetupButtonPreference());
     setAccountDropdownRestrictType(getAccountDropdownRestrictTypePreference());
     setAccountDropdownGroupBy(getAccountDropdownGroupByPreference());
     setAccountUsageSortEnabled(getAccountUsageSortEnabledPreference());
@@ -823,6 +827,27 @@ export default function DisplaySettingsPage() {
     }
   }
 
+  async function updateShowOpeningSetupButton(next: boolean) {
+    const prev = showOpeningSetupButton;
+    setShowOpeningSetupButton(next);
+    setShowOpeningSetupButtonPreference(next);
+    try {
+      const res = await fetch("/api/v1/settings/app-preferences", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ showOpeningSetupButton: next }),
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        setShowOpeningSetupButton(prev);
+        setShowOpeningSetupButtonPreference(prev);
+      }
+    } catch {
+      setShowOpeningSetupButton(prev);
+      setShowOpeningSetupButtonPreference(prev);
+    }
+  }
+
   async function updateAccountDropdownRestrictType(next: boolean) {
     const prev = accountDropdownRestrictType;
     setAccountDropdownRestrictType(next);
@@ -1063,6 +1088,21 @@ export default function DisplaySettingsPage() {
               checked={detailSelectOnRowClick}
               onCheckedChange={(next) => void updateDetailSelectOnRowClick(next)}
               label={t("settings.display.detailSelectOnRowClick")}
+            />
+          </MobileSettingRow>
+
+          <MobileSettingRow
+            anchor="showOpeningSetupButton"
+            highlighted={highlightedAnchor === "showOpeningSetupButton"}
+            title={t("settings.display.showOpeningSetupButton")}
+            desc={t("settings.display.showOpeningSetupButtonDesc")}
+            hideDesc={hideSettingDescriptions}
+            inline
+          >
+            <SettingsSwitch
+              checked={showOpeningSetupButton}
+              onCheckedChange={(next) => void updateShowOpeningSetupButton(next)}
+              label={t("settings.display.showOpeningSetupButton")}
             />
           </MobileSettingRow>
 
@@ -1466,6 +1506,13 @@ export default function DisplaySettingsPage() {
             checked={detailSelectOnRowClick}
             onCheckedChange={(next) => void updateDetailSelectOnRowClick(next)}
             label={t("settings.display.detailSelectOnRowClick")}
+          />
+        </SettingRow>
+        <SettingRow anchor="showOpeningSetupButton" highlighted={highlightedAnchor === "showOpeningSetupButton"} title={t("settings.display.showOpeningSetupButton")} desc={t("settings.display.showOpeningSetupButtonDesc")} hideDesc={hideSettingDescriptions}>
+          <SettingsSwitch
+            checked={showOpeningSetupButton}
+            onCheckedChange={(next) => void updateShowOpeningSetupButton(next)}
+            label={t("settings.display.showOpeningSetupButton")}
           />
         </SettingRow>
         <SettingRow anchor="detailWindow" highlighted={highlightedAnchor === "detailWindow"} title={t("settings.display.detailWindow")} desc={t("settings.display.detailWindowDesc")} hideDesc={hideSettingDescriptions}>

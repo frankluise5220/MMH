@@ -1210,6 +1210,11 @@ export function AccountEditDialog({
                         <option value="separate">{t("settings.accounts.separateBill")}</option>
                         <option value="consolidated">{t("settings.accounts.consolidatedBill")}</option>
                       </select>
+                      {editForm.creditBillMode === "consolidated" && (
+                        <div className="mt-1 text-[11px] leading-4 text-slate-400">
+                          {t("settings.accounts.consolidatedBillHint")}
+                        </div>
+                      )}
                     </div>
                   )}
                   {isSupplementaryCard && (

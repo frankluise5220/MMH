@@ -131,6 +131,7 @@ const STOCK_TRANSACTION_SUMMARY_SELECT = {
   stockCode: true,
   stockName: true,
   action: true,
+  source: true,
   tradeDate: true,
   settleDate: true,
   grossAmount: true,

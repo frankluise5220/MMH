@@ -12,8 +12,14 @@ import { AccountKind, TransactionType } from "@prisma/client";
 import type { DetailEntry } from "@/components/DetailViewClient";
 import { prisma } from "@/lib/db/prisma";
 import { addDaysUtc, toNumber, formatDateUtc } from "@/lib/date-utils";
-import { cycleForStatementMonthWithBillingDayRules, creditBillFlowRowCurrency } from "@/lib/credit/billing";
+import { cycleForStatementMonthWithBillingDayRules, creditBillFlowRowCurrency, signedCreditBillAmountFromCardSide } from "@/lib/credit/billing";
 import { normalizeCurrency } from "@/lib/currency";
+import { effectiveAmountForAccount } from "@/lib/balance-reconcile";
+import { categoryOrderBy } from "@/lib/category-order";
+import { buildCategoryExportLabels, buildDetailExportRows, detailExportHeader, exportAccountLabel } from "@/lib/detail-export-rows";
+import { getDetailEntryDisplayDate } from "@/lib/detail-entry-order";
+import { isCreditCardRepaymentTransfer } from "@/lib/transaction-semantics";
+import { getServerT } from "@/lib/server/i18n";
 import { loadConsistentCreditCycles } from "@/lib/server/credit-cycles";
 import { getCreditBillAccountIds, getCreditBillFamilyAccountIds } from "@/lib/server/credit-card-institution-settings";
 import { reconcileCreditCardBillingDayRulesFromAccounts } from "@/lib/server/credit-card-billing-day-rules";
@@ -318,6 +324,55 @@ export async function GET(req: Request) {
 
     const details = rows.map((row) => mapDetailEntry(row, billAccountIdSet, familyAccountIdSet));
 
+    const exportMode = url.searchParams.get("export") === "1";
+    let exportRows: string[][] | null = null;
+    if (exportMode) {
+      const t = await getServerT();
+      const categories = await prisma.category.findMany({
+        where: { householdId },
+        orderBy: categoryOrderBy(),
+      });
+      const accounts = await prisma.account.findMany({
+        where: { isPlaceholder: { not: true }, householdId },
+        include: { Institution: true, Counterparty: true, AccountGroup: true },
+      });
+      const accountById = new Map(accounts.map((item) => [item.id, item]));
+      const billChannelIdSet = new Set(billChannelAccountIds);
+      const flowAccountIdOf = (entry: (typeof rows)[number]) => {
+        if (entry.accountId && billChannelIdSet.has(entry.accountId)) return entry.accountId;
+        if (entry.toAccountId && billChannelIdSet.has(entry.toAccountId)) return entry.toAccountId;
+        return entry.accountId ?? entry.toAccountId ?? null;
+      };
+      const isSettlementAccountId = (id?: string | null) => {
+        if (!id) return false;
+        const item = accountById.get(id);
+        if (!item) return false;
+        return item.kind === AccountKind.settlement || (item.kind === AccountKind.loan && !!item.counterpartyId);
+      };
+      const built = buildDetailExportRows(rows, {
+        t,
+        categoryExportLabels: buildCategoryExportLabels(t, categories),
+        isCreditCardRepayment: (entry) => {
+          if (isSettlementAccountId(entry.accountId) || isSettlementAccountId(entry.toAccountId)) return false;
+          return isCreditCardRepaymentTransfer({
+            type: entry.type,
+            accountKind: entry.account?.kind ?? accountById.get(entry.accountId ?? "")?.kind ?? null,
+            toAccountKind: entry.toAccount?.kind ?? accountById.get(entry.toAccountId ?? "")?.kind ?? null,
+          });
+        },
+        flowAccountIdOf,
+        tableAccountIdOf: flowAccountIdOf,
+        flowAmountOf: (entry) => {
+          const signed = signedCreditBillAmountFromCardSide(entry, billAccountIdSet, familyAccountIdSet);
+          if (signed != null) return signed;
+          return effectiveAmountForAccount(entry, flowAccountIdOf(entry));
+        },
+        dateOf: (entry) => formatDateUtc(getDetailEntryDisplayDate(entry, flowAccountIdOf(entry))),
+        accountLabelOf: (accountId) => exportAccountLabel(accountById.get(accountId ?? "")),
+      });
+      exportRows = [detailExportHeader(t), ...built.map((item) => item.row)];
+    }
+
     return NextResponse.json({
       ok: true,
       data: {
@@ -336,6 +391,7 @@ export async function GET(req: Request) {
               isCurrentCycle: cycle.isCurrentCycle,
             }
           : null,
+        ...(exportRows ? { rows: exportRows, count: Math.max(0, exportRows.length - 1) } : {}),
       },
     });
   } catch (error) {

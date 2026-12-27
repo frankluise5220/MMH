@@ -27,6 +27,8 @@ type InsuranceEntryEditValue = {
   insuranceAction: InsuranceAction;
   insuranceProductId: string;
   insuranceProductName: string;
+  /** 期初建账：无资金来源、不生成现金分录。 */
+  opening?: boolean;
 };
 
 export type { InsuranceEntryEditValue };
@@ -118,7 +120,7 @@ export function InsuranceEntryEditModal({
       window.alert(t("insuranceEntryEdit.alert.validAmount"));
       return;
     }
-    if (!currentDraft.cashAccountId) {
+    if (!currentDraft.opening && !currentDraft.cashAccountId) {
       window.alert(isInsuranceCashInAction(currentDraft.insuranceAction) ? t("insuranceEntryEdit.alert.selectArrivalAccount") : t("insuranceEntryEdit.alert.selectSourceAccount"));
       return;
     }
@@ -135,10 +137,10 @@ export function InsuranceEntryEditModal({
           date: currentDraft.date,
           fundArrivalDate: isCashIn ? (currentDraft.arrivalDate || currentDraft.date) : undefined,
           amount: amountValue,
-          cashAccountId: currentDraft.cashAccountId,
+          cashAccountId: currentDraft.opening ? undefined : currentDraft.cashAccountId,
           fundSubtype: isCashIn ? "redeem" : "buy",
           fundProductType: null,
-          source: "insurance",
+          source: currentDraft.opening ? "opening" : "insurance",
           insuranceAction: currentDraft.insuranceAction,
           insuranceProductName: currentDraft.insuranceProductName,
           insuranceProductId: currentDraft.insuranceProductId,
@@ -290,26 +292,28 @@ export function InsuranceEntryEditModal({
             )}
 
             {/* Cash source */}
-            <div className="space-y-1">
-              <div className="form-label">{isCashIn ? t("insuranceEntryEdit.arrivalAccount") : t("insuranceEntryEdit.sourceAccount")}</div>
-              <SmartSelect
-                mode="single"
-                value={draft.cashAccountId}
-                onChange={(id) => setDraft({ ...draft, cashAccountId: id })}
-                options={cashOptions}
-                placeholder={t("insuranceEntryEdit.selectAccount")}
-                behavior={{
-                  hierarchy: false,
-                  search: "auto",
-                  clearable: false,
-                  create: {
-                    type: "button",
-                    onClick: () => setNestedEntityType("cash-account"),
-                    label: "+",
-                  },
-                }}
-              />
-            </div>
+            {!draft.opening ? (
+              <div className="space-y-1">
+                <div className="form-label">{isCashIn ? t("insuranceEntryEdit.arrivalAccount") : t("insuranceEntryEdit.sourceAccount")}</div>
+                <SmartSelect
+                  mode="single"
+                  value={draft.cashAccountId}
+                  onChange={(id) => setDraft({ ...draft, cashAccountId: id })}
+                  options={cashOptions}
+                  placeholder={t("insuranceEntryEdit.selectAccount")}
+                  behavior={{
+                    hierarchy: false,
+                    search: "auto",
+                    clearable: false,
+                    create: {
+                      type: "button",
+                      onClick: () => setNestedEntityType("cash-account"),
+                      label: "+",
+                    },
+                  }}
+                />
+              </div>
+            ) : null}
 
             {!isCashIn ? (
               <div className="space-y-1">

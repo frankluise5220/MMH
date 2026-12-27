@@ -1,6 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  readStoredTableRowsPreference,
+  writeStoredTableRowsPreference,
+} from "@/lib/detail-pagination-preference";
 
 /**
  * 明细表格的「每页行数 / 页码 / 全部」——**唯一**的状态点。
@@ -80,8 +84,23 @@ type DetailPaginationOptions = {
    * 状态每次变化后调用一次：宿主在这里写 URL / cookie，别处不要再写。
    * 第二个参数是已经按总行数收敛过的页码，写 URL 时直接用它，不要在宿主里再
    * 算一遍 clamp（那又会变成第二处页码口径）。
+   * 第三个参数是推动这次变化的提交原因：宿主必须跳过 `reset` —— 它是「换账户 /
+   * 整页刷新重挂」按外部来源整份替换的落地，不是用户在这个作用域里调了页大小。
+   * 把它照写进偏好，会把服务端兜底的默认行数当成用户设定覆盖掉原来的
+   * 「全部 / 80 行」（批量编辑触发刷新后行数被打回，就是这条路径写坏的）。
    */
-  onPersist?: (state: DetailPaginationState, safePage: number) => void;
+  onPersist?: (state: DetailPaginationState, safePage: number, reason: DetailPaginationCommitReason) => void;
+  /**
+   * 这张表自己的行数偏好作用域（例如 `${accountId}:deposit:entries`）。
+   *
+   * 给了就在挂载 / 换作用域时读回上次的行数来源（自适应 / 手选 / 全部）与大小，
+   * 用户改动时写回 —— 每张表各记各的，换账户、刷新页面、编辑保存都不会被打回默认。
+   * 只写 localStorage（见 `readStoredTableRowsPreference`），不进明细面板的 cookie。
+   *
+   * 与 `onPersist` 的分工：`onPersist` 是明细面板自己管 URL + cookie 的落盘；
+   * `persistScope` 是 hook 代管的轻量「只记行数」偏好，两者可以同时给。
+   */
+  persistScope?: string;
   /**
    * 进入「全部」之前的时机：宿主想记住「此刻视口中心是哪一天」，等全部渲染完
    * 再滚回去。hook 不碰 DOM，只提供这个点。
@@ -101,6 +120,7 @@ export function useDetailPagination({
   isBusy,
   onCommit,
   onPersist,
+  persistScope,
   onBeforeShowAll,
 }: DetailPaginationOptions) {
   const [state, setState] = useState<DetailPaginationState>(() => ({
@@ -117,8 +137,10 @@ export function useDetailPagination({
    */
   const stateRef = useRef(state);
   stateRef.current = state;
-  const optionsRef = useRef({ rowCount, serverPaged, isBusy, onCommit, onPersist, onBeforeShowAll });
-  optionsRef.current = { rowCount, serverPaged, isBusy, onCommit, onPersist, onBeforeShowAll };
+  /** 最近一次 commit 的原因：持久化用它区分「用户动作」和「宿主整份替换」。 */
+  const lastCommitReasonRef = useRef<DetailPaginationCommitReason>("reset");
+  const optionsRef = useRef({ rowCount, serverPaged, isBusy, onCommit, onPersist, persistScope, onBeforeShowAll });
+  optionsRef.current = { rowCount, serverPaged, isBusy, onCommit, onPersist, persistScope, onBeforeShowAll };
 
   const commit = useCallback((next: DetailPaginationState, reason: DetailPaginationCommitReason) => {
     const previous = stateRef.current;
@@ -131,6 +153,7 @@ export function useDetailPagination({
     ) {
       return;
     }
+    lastCommitReasonRef.current = reason;
     if (optionsRef.current.onCommit?.(next, previous, reason)) return;
     // 立刻同步 ref：同一帧里可能连着来几个事件（测量 + 用户点击），
     // 只等 setState 生效的话第二个事件会读到旧状态。
@@ -275,11 +298,71 @@ export function useDetailPagination({
     commit({ ...previous, page: next }, "fit");
   }, [commit]);
 
+  /**
+   * 这张表已经对齐过落地偏好的作用域；`null` = 还没对齐（挂载首帧）。
+   * 对齐之前不落盘：挂载首帧表格量出容量（reason `fit`）发生在父层 effect 之前，
+   * 若照写会把用户上次手选的「全部 / 80 行」覆盖成自适应容量。
+   */
+  const restoredPersistScopeRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!optionsRef.current.onPersist) return;
+    const scope = persistScope?.trim() ?? "";
+    if (!scope) {
+      restoredPersistScopeRef.current = null;
+      return;
+    }
+    if (restoredPersistScopeRef.current === scope) return;
+    const isFirstRestore = restoredPersistScopeRef.current === null;
+    restoredPersistScopeRef.current = scope;
+    const stored = readStoredTableRowsPreference(scope);
+    if (stored) {
+      replace({
+        mode: stored.detailAll ? "all" : stored.autoFit ? "fit" : "manual",
+        rows: stored.pageSize,
+        page: 1,
+      }, "reset");
+      return;
+    }
+    // 这张表还没存过偏好（新账户 / 清过站点数据）：回到默认的自适应，不沿用上一张表
+    // 的选择。首次挂载的默认状态本来就是自适应，不用整份替换；之后换作用域时复用
+    // 同一窗口最近一次量到的容量，免得先闪一屏 40 行。
+    if (!isFirstRestore) {
+      replace({
+        mode: "fit",
+        rows: stateRef.current.fitRows ?? DEFAULT_DETAIL_PAGE_ROWS,
+        page: 1,
+      }, "reset");
+    }
+  }, [persistScope, replace]);
+
+  const lastPersistRef = useRef<DetailPaginationState | null>(null);
+  const persistInitializedRef = useRef(false);
+  useEffect(() => {
+    const { onPersist: persist, persistScope: scope } = optionsRef.current;
+    if (!persist && !scope) return;
+    // 首帧（initial 就是这一帧的 state）不落盘：初值来自服务端 props / URL，可能只是
+    // 兜底默认（cookie 里没有该作用域落地值时的 40 行），把它照写进偏好会把用户
+    // 原来存的「全部 / 80 行」覆盖掉 —— 批量编辑触发整页刷新、面板重挂后被打回
+    // 默认行数，正是这条路径写坏的。
+    if (!persistInitializedRef.current) {
+      persistInitializedRef.current = true;
+      lastPersistRef.current = state;
+      return;
+    }
+    if (lastPersistRef.current === state) return;
+    lastPersistRef.current = state;
+    // `reset` = 宿主按外部来源整份替换（换账户 / 重挂恢复），不是用户在这个作用域
+    // 里调了页大小，同样不落盘；其余（fit / select / all / restore / locate）照写。
+    if (lastCommitReasonRef.current === "reset") return;
     const rowCount = optionsRef.current.rowCount;
     const total = state.mode === "all" ? 1 : Math.max(1, Math.ceil(rowCount / Math.max(1, state.rows)));
-    optionsRef.current.onPersist(state, state.mode === "all" ? 1 : clampPage(state.page, total));
+    persist?.(state, state.mode === "all" ? 1 : clampPage(state.page, total), lastCommitReasonRef.current);
+    if (scope) {
+      writeStoredTableRowsPreference(scope, {
+        pageSize: state.rows,
+        detailAll: state.mode === "all",
+        autoFit: state.mode === "fit",
+      });
+    }
   }, [state]);
 
   const all = state.mode === "all";

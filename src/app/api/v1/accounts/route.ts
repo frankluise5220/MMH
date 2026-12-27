@@ -20,6 +20,7 @@ import {
   normalizeCreditBillMode,
   normalizeCreditBillingDayTxPeriod,
   syncCreditCardInstitutionSettings,
+  unifyConsolidatedBillModeForAccount,
 } from "@/lib/server/credit-card-institution-settings";
 import { invalidateCreditCardCycleCacheForAccountIds } from "@/lib/server/credit-card-cycle-cache";
 import {
@@ -72,8 +73,11 @@ import { normalizeLiabilityDirection } from "@/lib/liability";
 import { normalizeLoanType } from "@/lib/loan-type";
 import { getHouseholdBaseCurrency } from "@/lib/server/fx-rates";
 import {
+  discardCreditBillStorageArtifacts,
   ensureInitialCreditCardBillingDayRules,
   loadCreditCardBillingRuleState,
+  loadExistingCreditBillGroupSettings,
+  migrateCreditBillStorageAccount,
   recordCreditCardBillingDayChange,
   seedCreditCardRepaymentIntoRules,
   syncCreditCardBillingDaysFromRules,
@@ -499,6 +503,17 @@ export async function POST(req: NextRequest) {
         ? normalizeCreditBillingDayTxPeriod(body.billingDayTxPeriod)
         : creditDefaults?.billingDayTxPeriod ?? normalizeCreditBillingDayTxPeriod(null)
       : normalizeCreditBillingDayTxPeriod(null);
+    // 合并账单：新卡并入同机构同所有人的已有账单组时，账单日 / 还款日 / 交易归属期
+    // 一律沿用组里已有账单的那一份——后合并进来的卡不能改掉已合并卡的账单日。
+    const billGroupMergeTarget =
+      isCreditLike && creditBillMode === "consolidated" && cardRole !== "supplementary"
+        ? await loadExistingCreditBillGroupSettings(prisma, {
+            householdId,
+            institutionId: institution?.id ?? null,
+            groupId: ensuredGroup.id,
+            currency,
+          })
+        : null;
     const supplementaryFields = await resolveSupplementaryCardFields({
       writer: prisma,
       householdId,
@@ -511,12 +526,21 @@ export async function POST(req: NextRequest) {
     // 附属卡沿用主卡的账单日 / 还款日 / 交易归属期（账单本来就并进主卡）。
     // 额度是例外：总览按账单组求和额度，附属卡再记一份会重复计算，所以恒为 null。
     const inheritedCredit = cardRole === "supplementary" ? supplementaryFields.primary : null;
-    const effectiveBillingDay = inheritedCredit ? inheritedCredit.billingDay : billingDay;
-    const effectiveRepaymentDay = inheritedCredit ? inheritedCredit.repaymentDay : repaymentDay;
-    const effectiveRepaymentOffsetDays = inheritedCredit ? inheritedCredit.repaymentOffsetDays : repaymentOffsetDays;
-    const effectiveBillingDayTxPeriod = inheritedCredit
+    let effectiveBillingDay = inheritedCredit ? inheritedCredit.billingDay : billingDay;
+    let effectiveRepaymentDay = inheritedCredit ? inheritedCredit.repaymentDay : repaymentDay;
+    let effectiveRepaymentOffsetDays = inheritedCredit ? inheritedCredit.repaymentOffsetDays : repaymentOffsetDays;
+    let effectiveBillingDayTxPeriod = inheritedCredit
       ? normalizeCreditBillingDayTxPeriod(inheritedCredit.billingDayTxPeriod)
       : billingDayTxPeriod;
+    if (billGroupMergeTarget) {
+      // 已有账单有账单日时必须沿用；组里还没有账单日时，新卡填的账单日可以作为整组的初始值。
+      if (billGroupMergeTarget.billingDay != null) effectiveBillingDay = billGroupMergeTarget.billingDay;
+      effectiveRepaymentDay = billGroupMergeTarget.repaymentDay;
+      effectiveRepaymentOffsetDays = billGroupMergeTarget.repaymentOffsetDays;
+      if (billGroupMergeTarget.billingDayTxPeriod) {
+        effectiveBillingDayTxPeriod = normalizeCreditBillingDayTxPeriod(billGroupMergeTarget.billingDayTxPeriod);
+      }
+    }
     const effectiveCreditLimit = cardRole === "supplementary" ? null : creditLimit;
     const numberMasked = accountSupportsNumberMasked(kind)
       ? String(body.numberMasked ?? "").trim() || null
@@ -609,6 +633,30 @@ export async function POST(req: NextRequest) {
         },
       });
 
+      if (createdAccount.kind === AccountKind.bank_credit && createdAccount.creditBillMode === "consolidated") {
+        // 新建卡选了合并账单：同机构同所有人的既有卡一起转为合并账单，否则新卡仍是自己一组。
+        const convertedPeerIds = await unifyConsolidatedBillModeForAccount(tx, createdAccount);
+        if (billGroupMergeTarget) {
+          // 已有账单组的规则 / 周期留在原账单主账户；解析器若改选了新卡或更早的卡当组内第一个，
+          // 把原账单组的数据整套搬过去，并丢掉被并入卡原先作为独立账单的规则。
+          const mergedBillIds = await getCreditBillAccountIds(tx, createdAccount);
+          const mergedStorageId = mergedBillIds[0] ?? createdAccount.id;
+          const ownerStorageId = billGroupMergeTarget.ownerStorageAccountId;
+          if (mergedStorageId !== ownerStorageId) {
+            await migrateCreditBillStorageAccount(tx, {
+              fromAccountId: ownerStorageId,
+              toAccountId: mergedStorageId,
+            });
+          }
+          await discardCreditBillStorageArtifacts(
+            tx,
+            [createdAccount.id, ...convertedPeerIds].filter(
+              (id) => id !== ownerStorageId && id !== mergedStorageId,
+            ),
+          );
+        }
+      }
+
       if (shouldCreateInitialBalance && initialBalanceDate) {
         const initialBalanceValue = initialBalance ?? 0;
         const isLiability = kind === "bank_credit" || kind === "loan" || kind === "settlement";
@@ -668,6 +716,7 @@ export async function POST(req: NextRequest) {
     }
     if (isCreditLike) {
       // 只同步新卡所属的账单组（独立账单=新卡自己）：同机构其他独立卡各有各的账单周期。
+      // 新卡选合并账单时，同组既有主卡已在建卡事务里一并转为合并账单。
       const billAccountIds = await getCreditBillAccountIds(prisma, account);
       await syncCreditCardInstitutionSettings(prisma, {
         householdId,
@@ -701,23 +750,29 @@ export async function POST(req: NextRequest) {
         body.repaymentDayMode !== undefined;
       await prisma.$transaction(async (tx) => {
         // 每张卡各自补 1900 基线：沿用自己账户当前的账单日 / 还款日，不拿新卡的值覆盖别的卡。
+        // 并入已有合并账单组时整组只认组里已有的账单日 / 还款日。
         for (const card of billCards) {
           await ensureInitialCreditCardBillingDayRules(tx, {
             accountIds: [card.id],
-            billingDay: card.billingDay,
-            repaymentDay: card.repaymentDay,
-            repaymentOffsetDays: card.repaymentOffsetDays,
+            billingDay: billGroupMergeTarget ? (billGroupMergeTarget.billingDay ?? account.billingDay) : card.billingDay,
+            repaymentDay: billGroupMergeTarget ? billGroupMergeTarget.repaymentDay : card.repaymentDay,
+            repaymentOffsetDays: billGroupMergeTarget
+              ? billGroupMergeTarget.repaymentOffsetDays
+              : card.repaymentOffsetDays,
           });
           await seedCreditCardRepaymentIntoRules(tx, {
             accountIds: [card.id],
-            repaymentDay: card.repaymentDay,
-            repaymentOffsetDays: card.repaymentOffsetDays,
+            repaymentDay: billGroupMergeTarget ? billGroupMergeTarget.repaymentDay : card.repaymentDay,
+            repaymentOffsetDays: billGroupMergeTarget
+              ? billGroupMergeTarget.repaymentOffsetDays
+              : card.repaymentOffsetDays,
           });
         }
+        // 并入已有合并账单组时，新卡提交的账单日 / 还款日不能反过来改写组里已有账单。
         const changeTargetIds = body.billingDay !== undefined
           ? billCardIds
           : billCardIds.filter((id) => id !== account.id);
-        if (body.billingDay !== undefined && account.billingDay != null && changeTargetIds.length > 0) {
+        if (!billGroupMergeTarget && body.billingDay !== undefined && account.billingDay != null && changeTargetIds.length > 0) {
           await recordCreditCardBillingDayChange(tx, {
             accountIds: changeTargetIds,
             billingDay: account.billingDay,
@@ -726,7 +781,7 @@ export async function POST(req: NextRequest) {
               ? { repaymentDay: account.repaymentDay, repaymentOffsetDays: account.repaymentOffsetDays }
               : {}),
           });
-        } else if (creditRepaymentSubmitted && changeTargetIds.length > 0) {
+        } else if (!billGroupMergeTarget && creditRepaymentSubmitted && changeTargetIds.length > 0) {
           // 只改了还款日：各卡保留自己的账单日，只把还款日写进各自账单的规则。
           const storageIds = new Set<string>();
           for (const card of billCards) {
@@ -750,7 +805,7 @@ export async function POST(req: NextRequest) {
           accountIds: billCardIds,
         });
       });
-      await invalidateCreditCardCycleCacheForAccountIds(billCardIds, { deleteManualCycles: true });
+      await invalidateCreditCardCycleCacheForAccountIds(billCardIds, { deleteManualCycles: !billGroupMergeTarget });
     }
     revalidateAfterSettingsChange();
     // Client-side handles page refresh
@@ -1186,6 +1241,34 @@ export async function PUT(req: NextRequest) {
       );
     }
 
+    // 合并账单：独立卡改成合并账单、并入同机构同所有人的已有账单组时，账单日 / 还款日 /
+    // 交易归属期一律沿用组里已有账单的那一份——后合并进来的卡不能改掉已合并卡的账单日。
+    const nextBillModeForMerge = (data.creditBillMode ?? existing.creditBillMode) as ReturnType<typeof normalizeCreditBillMode>;
+    const isMergingIntoCreditBillGroup =
+      nextKind === "bank_credit" &&
+      nextBillModeForMerge === "consolidated" &&
+      nextCardRoleForSupplementary !== "supplementary" &&
+      String(existing.creditBillMode ?? "") !== "consolidated";
+    const billGroupMergeTarget = isMergingIntoCreditBillGroup
+      ? await loadExistingCreditBillGroupSettings(prisma, {
+          householdId,
+          institutionId: nextInstitutionId,
+          groupId: nextGroupId,
+          currency: String(data.currency ?? existing.currency ?? ""),
+          excludeAccountId: existing.id,
+        })
+      : null;
+    if (billGroupMergeTarget) {
+      data.repaymentDay = billGroupMergeTarget.repaymentDay;
+      data.repaymentOffsetDays = billGroupMergeTarget.repaymentOffsetDays;
+      if (billGroupMergeTarget.billingDayTxPeriod) {
+        data.billingDayTxPeriod = normalizeCreditBillingDayTxPeriod(billGroupMergeTarget.billingDayTxPeriod);
+      }
+      if (billGroupMergeTarget.billingDay != null) {
+        nextCreditBillingDay = billGroupMergeTarget.billingDay;
+      }
+    }
+
     const creditCycleRuleChanged =
       nextKind === "bank_credit" &&
       (
@@ -1201,6 +1284,7 @@ export async function PUT(req: NextRequest) {
       );
     const creditRepaymentSubmitted =
       nextKind === "bank_credit" &&
+      !billGroupMergeTarget &&
       (body.repaymentDay !== undefined || body.repaymentOffsetDays !== undefined || body.repaymentDayMode !== undefined);
     const creditRepaymentChanged =
       creditRepaymentSubmitted &&
@@ -1270,6 +1354,29 @@ export async function PUT(req: NextRequest) {
 
     const updated = await prisma.$transaction(async (tx) => {
       const next = await tx.account.update({ where: { id }, data });
+      if (body.creditBillMode !== undefined && next.kind === AccountKind.bank_credit && next.creditBillMode === "consolidated") {
+        // 设为合并账单：同机构同所有人的其他信用卡一起转为合并账单（只改自己会独自成组）。
+        const convertedPeerIds = await unifyConsolidatedBillModeForAccount(tx, next);
+        if (billGroupMergeTarget) {
+          // 已有账单组的规则 / 周期留在原账单主账户；解析器若改选了这张卡或更早的卡当组内
+          // 第一个，把原账单组的数据整套搬过去，并丢掉被并入卡原先作为独立账单的规则。
+          const mergedBillIds = await getCreditBillAccountIds(tx, next);
+          const mergedStorageId = mergedBillIds[0] ?? next.id;
+          const ownerStorageId = billGroupMergeTarget.ownerStorageAccountId;
+          if (mergedStorageId !== ownerStorageId) {
+            await migrateCreditBillStorageAccount(tx, {
+              fromAccountId: ownerStorageId,
+              toAccountId: mergedStorageId,
+            });
+          }
+          await discardCreditBillStorageArtifacts(
+            tx,
+            [next.id, ...convertedPeerIds].filter(
+              (accountId) => accountId !== ownerStorageId && accountId !== mergedStorageId,
+            ),
+          );
+        }
+      }
       // 多币种开关是账户级属性：父账户与所有币种子户一起改，避免子户仍停在旧值。
       if (nextSupportsMultiCurrency && allowForeignCurrencySubmitted) {
         await tx.account.updateMany({
@@ -1337,7 +1444,8 @@ export async function PUT(req: NextRequest) {
           ? existing.billingDay
           : affectedCreditAccounts.find((account) => account.id === accountId)?.billingDay ?? null,
       }));
-      // 只同步本次保存后所属的账单组：同机构其他独立卡不受影响。
+      // 只同步本次保存后所属的账单组：同机构其他独立卡不受影响（设为合并账单时同组
+      // 其他主卡已在更新事务里一并转为合并账单，这里同步到的就是整个合并组）。
       await syncCreditCardInstitutionSettings(prisma, {
         householdId: updated.householdId,
         accountIds: nextBillAccountIds,
@@ -1348,15 +1456,34 @@ export async function PUT(req: NextRequest) {
         billingDayTxPeriod: updated.billingDayTxPeriod,
       });
       await prisma.$transaction(async (tx) => {
-        for (const [billingDay, accountIds] of groupCreditCardIdsByBillingDay(priorBillingDayRows)) {
-          await ensureInitialCreditCardBillingDayRules(tx, { accountIds, billingDay });
+        if (billGroupMergeTarget) {
+          // 并入已有合并账单组：整组基线只认组里已有的账单日 / 还款日，
+          // 不能用这张卡原先作为独立账单时的旧值补基线。
+          const mergedIds = await getCreditBillAccountIds(tx, updated);
+          if (billGroupMergeTarget.billingDay != null) {
+            await ensureInitialCreditCardBillingDayRules(tx, {
+              accountIds: mergedIds,
+              billingDay: billGroupMergeTarget.billingDay,
+              repaymentDay: billGroupMergeTarget.repaymentDay,
+              repaymentOffsetDays: billGroupMergeTarget.repaymentOffsetDays,
+            });
+          }
+          await seedCreditCardRepaymentIntoRules(tx, {
+            accountIds: mergedIds,
+            repaymentDay: billGroupMergeTarget.repaymentDay,
+            repaymentOffsetDays: billGroupMergeTarget.repaymentOffsetDays,
+          });
+        } else {
+          for (const [billingDay, accountIds] of groupCreditCardIdsByBillingDay(priorBillingDayRows)) {
+            await ensureInitialCreditCardBillingDayRules(tx, { accountIds, billingDay });
+          }
+          // 老数据还款日只在账户列里：先迁进规则表，后续改动才不会被规则同步覆盖。
+          await seedCreditCardRepaymentIntoRules(tx, {
+            accountIds: affectedCreditAccountIds,
+            repaymentDay: existing.repaymentDay,
+            repaymentOffsetDays: existing.repaymentOffsetDays,
+          });
         }
-        // 老数据还款日只在账户列里：先迁进规则表，后续改动才不会被规则同步覆盖。
-        await seedCreditCardRepaymentIntoRules(tx, {
-          accountIds: affectedCreditAccountIds,
-          repaymentDay: existing.repaymentDay,
-          repaymentOffsetDays: existing.repaymentOffsetDays,
-        });
         if (
           inheritedSupplementaryCredit?.billingDay != null &&
           inheritedSupplementaryCredit.billingDay !== existing.billingDay
@@ -1375,7 +1502,8 @@ export async function PUT(req: NextRequest) {
           nextCreditBillingDay !== existing.billingDay &&
           nextCreditBillingDay != null;
         const ruleChangeBillingDay = nextCreditBillingDay ?? existing.billingDay;
-        if ((billingDayChanged || creditRepaymentChanged) && ruleChangeBillingDay != null) {
+        // 并入已有合并账单组时，新卡提交的账单日 / 还款日不能反过来改写组里已有账单。
+        if (!billGroupMergeTarget && (billingDayChanged || creditRepaymentChanged) && ruleChangeBillingDay != null) {
           await recordCreditCardBillingDayChange(tx, {
             accountIds: nextBillAccountIds,
             billingDay: ruleChangeBillingDay,
@@ -1421,7 +1549,8 @@ export async function PUT(req: NextRequest) {
       });
       await invalidateCreditCardCycleCacheForAccountIds(
         affectedCreditAccountIds,
-        { deleteManualCycles: creditCycleRuleChanged },
+        // 并入已有合并账单组不改整组账单日，不能顺手清掉已合并卡的手工账期锁。
+        { deleteManualCycles: creditCycleRuleChanged && !billGroupMergeTarget },
       );
     }
     // 归属变化后两个父账户的折合余额都要重算：旧父少了一个子户、新父多了一个。

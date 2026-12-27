@@ -562,6 +562,8 @@ function applyRuntimeMigrations(db) {
   // 首屏/侧边栏抛 "no such column"。与 prisma/migrations/20261225_add_detail_select_on_row_click
   // 及 build-fnos-package.cjs 的 MIGRATIONS 同义。默认开，保持既有行为。
   addColumnIfMissing(db, "HouseholdPreference", "detailSelectOnRowClick", "BOOLEAN NOT NULL DEFAULT 1");
+  // 2026-12-25 「期初建账」按钮显示开关（默认显示，个性化里可关）。
+  addColumnIfMissing(db, "HouseholdPreference", "showOpeningSetupButton", "BOOLEAN NOT NULL DEFAULT 1");
   // 2026-11-22 附属卡：卡片所有人（用户自定义填写）与所属主卡。
   // 与 prisma/migrations/20261122_add_supplementary_card 及
   // build-fnos-package.cjs 的 MIGRATIONS 同义。漏掉这段：升级后的桌面库

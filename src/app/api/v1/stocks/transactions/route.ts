@@ -262,8 +262,9 @@ export async function POST(req: NextRequest) {
     if (!stockAccountId) return NextResponse.json({ ok: false, code: "STOCK_ACCOUNT_REQUIRED", error: "Stock account is required" }, { status: 400, headers: corsHeaders() });
     const stockAccount = await assertStockAccount(stockAccountId, householdId);
     const action = normalizeStockAction(body.action);
+    const isOpeningEntry = String(body.source ?? "").trim() === "opening";
     const cashAccountIdRaw = String(body.cashAccountId ?? "").trim();
-    const ensuredCashAccount = cashAccountIdRaw ? null : await ensureBrokerageCashAccountForStockAccount(prisma, stockAccount);
+    const ensuredCashAccount = cashAccountIdRaw || isOpeningEntry ? null : await ensureBrokerageCashAccountForStockAccount(prisma, stockAccount);
     const cashAccountId = cashAccountIdRaw || ensuredCashAccount?.id || "";
     const cashAccount = await findCashAccount(cashAccountId || null, householdId);
     const tradeDate = parseDateOnly(body.tradeDate);
@@ -296,7 +297,7 @@ export async function POST(req: NextRequest) {
     if ((action === StockTransactionAction.bonus_share || action === StockTransactionAction.split_share || action === StockTransactionAction.merge_share) && !quantity) {
       return NextResponse.json({ ok: false, code: "QUANTITY_REQUIRED", error: "Quantity is required for this stock transaction" }, { status: 400, headers: corsHeaders() });
     }
-    if ((action === StockTransactionAction.buy || action === StockTransactionAction.sell || action === StockTransactionAction.dividend || action === StockTransactionAction.fee_adjustment || action === StockTransactionAction.tax_adjustment || action === StockTransactionAction.tax_refund) && !cashAccount) {
+    if (!isOpeningEntry && (action === StockTransactionAction.buy || action === StockTransactionAction.sell || action === StockTransactionAction.dividend || action === StockTransactionAction.fee_adjustment || action === StockTransactionAction.tax_adjustment || action === StockTransactionAction.tax_refund) && !cashAccount) {
       return NextResponse.json({ ok: false, code: "CASH_ACCOUNT_UNDETERMINED", error: "Funding account could not be resolved" }, { status: 400, headers: corsHeaders() });
     }
 
@@ -363,36 +364,39 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const fees = buySellAction
-      ? await (async () => {
-          return calculateStockTransactionFeesByDate({
-            accountId: stockAccountId,
-            tradeDate,
-            grossAmount,
-            direction: action,
-            securityId: security.id,
-            market: security.market,
-            stockCode: security.stockCode,
-            overrides: {
-              fee,
-              commission,
-              stampTax,
-              transferFee,
-              exchangeFee,
-              regulatoryFee,
-              otherFee,
-            },
-          });
-        })()
-      : {
-          fee,
-          commission,
-          stampTax,
-          transferFee,
-          exchangeFee,
-          regulatoryFee,
-          otherFee,
-        };
+    // 期初建账只记持仓数量与成本，不估算也不带交易费用。
+    const fees = isOpeningEntry
+      ? { fee: 0, commission: 0, stampTax: 0, transferFee: 0, exchangeFee: 0, regulatoryFee: 0, otherFee: 0 }
+      : buySellAction
+        ? await (async () => {
+            return calculateStockTransactionFeesByDate({
+              accountId: stockAccountId,
+              tradeDate,
+              grossAmount,
+              direction: action,
+              securityId: security.id,
+              market: security.market,
+              stockCode: security.stockCode,
+              overrides: {
+                fee,
+                commission,
+                stampTax,
+                transferFee,
+                exchangeFee,
+                regulatoryFee,
+                otherFee,
+              },
+            });
+          })()
+        : {
+            fee,
+            commission,
+            stampTax,
+            transferFee,
+            exchangeFee,
+            regulatoryFee,
+            otherFee,
+          };
 
     const created = await prisma.$transaction(async (tx) => {
       const row = await tx.stockTransaction.create({
@@ -509,6 +513,8 @@ export async function PATCH(req: NextRequest) {
     const stockAccountId = String(body.stockAccountId ?? body.accountId ?? existing.stockAccountId).trim();
     const stockAccount = await assertStockAccount(stockAccountId, householdId);
     const action = normalizeStockAction(body.action ?? existing.action);
+    const effectiveSource = String(body.source ?? existing.source ?? TRANSACTION_SOURCE_MANUAL).trim() || TRANSACTION_SOURCE_MANUAL;
+    const isOpeningEntry = effectiveSource === "opening";
     const cashAccountIdRaw = String(body.cashAccountId ?? existing.cashAccountId ?? "").trim();
     const cashAccount = await findCashAccount(cashAccountIdRaw || null, householdId, stockAccountId);
     const tradeDate = parseDateOnly(body.tradeDate ?? formatDateUtc(existing.tradeDate));
@@ -549,7 +555,7 @@ export async function PATCH(req: NextRequest) {
     if ((action === StockTransactionAction.bonus_share || action === StockTransactionAction.split_share || action === StockTransactionAction.merge_share) && !quantity) {
       return NextResponse.json({ ok: false, code: "QUANTITY_REQUIRED", error: "Quantity is required for this stock transaction" }, { status: 400, headers: corsHeaders() });
     }
-    if ((action === StockTransactionAction.buy || action === StockTransactionAction.sell || action === StockTransactionAction.dividend || action === StockTransactionAction.fee_adjustment || action === StockTransactionAction.tax_adjustment || action === StockTransactionAction.tax_refund) && !cashAccount) {
+    if (!isOpeningEntry && (action === StockTransactionAction.buy || action === StockTransactionAction.sell || action === StockTransactionAction.dividend || action === StockTransactionAction.fee_adjustment || action === StockTransactionAction.tax_adjustment || action === StockTransactionAction.tax_refund) && !cashAccount) {
       return NextResponse.json({ ok: false, code: "CASH_ACCOUNT_UNDETERMINED", error: "Funding account could not be resolved" }, { status: 400, headers: corsHeaders() });
     }
 
@@ -607,20 +613,22 @@ export async function PATCH(req: NextRequest) {
       }
     }
 
-    const fees = buySellAction
-      ? await (async () => {
-          return calculateStockTransactionFeesByDate({
-            accountId: stockAccountId,
-            tradeDate,
-            grossAmount,
-            direction: action,
-            securityId: security.id,
-            market: security.market,
-            stockCode: security.stockCode,
-            overrides: { fee, commission, stampTax, transferFee, exchangeFee, regulatoryFee, otherFee },
-          });
-        })()
-      : { fee, commission, stampTax, transferFee, exchangeFee, regulatoryFee, otherFee };
+    const fees = isOpeningEntry
+      ? { fee: 0, commission: 0, stampTax: 0, transferFee: 0, exchangeFee: 0, regulatoryFee: 0, otherFee: 0 }
+      : buySellAction
+        ? await (async () => {
+            return calculateStockTransactionFeesByDate({
+              accountId: stockAccountId,
+              tradeDate,
+              grossAmount,
+              direction: action,
+              securityId: security.id,
+              market: security.market,
+              stockCode: security.stockCode,
+              overrides: { fee, commission, stampTax, transferFee, exchangeFee, regulatoryFee, otherFee },
+            });
+          })()
+        : { fee, commission, stampTax, transferFee, exchangeFee, regulatoryFee, otherFee };
 
     // 股票侧备注：用户改过就保留；仍为空或仍是系统自动写的「资金来源 旧账户」时，
     // 按新的资金账户重算，免得换了资金账户后备注还停在旧账户上。
@@ -642,7 +650,7 @@ export async function PATCH(req: NextRequest) {
           stockCode: security.stockCode,
           stockName: normalizeUsableStockName(body.stockName ?? existing.stockName, security.stockCode) ?? security.stockName,
           action,
-          source: String(body.source ?? existing.source ?? TRANSACTION_SOURCE_MANUAL).trim() || TRANSACTION_SOURCE_MANUAL,
+          source: effectiveSource,
           entryOrigin: body.entryOrigin ? String(body.entryOrigin).trim() : (existing.entryOrigin ?? ENTRY_ORIGIN_MANUAL),
           tradeDate,
           settleDate,

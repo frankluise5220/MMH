@@ -118,6 +118,7 @@ function buildStockCashFlowNote(row: StockCashFlowRow, cashAccountName?: string 
   const customNote = isAutoInvestmentSourceNote(row.note, cashAccountName) ? "" : row.note?.trim();
   if (customNote) return customNote;
   const target = investmentTargetText(row.stockCode, row.stockName);
+  if (row.source === "opening") return target ? `期初建账 ${target}` : "期初建账";
   return target ? `${label} ${target}` : label;
 }
 
@@ -133,8 +134,72 @@ export async function ensureStockTransactionCashFlow(
 ) {
   const direction = stockCashFlowDirection(params.row.action);
   const cashAmount = stockCashAmount(params.row);
+  const isOpeningEntry = params.row.source === "opening";
+  // 期初建账：没有资金账户，单边挂在证券账户上（金额为正、无对向账户）。
+  const shouldCreateOpeningEntry = isOpeningEntry && direction !== "none" && cashAmount > 0 && !params.cashAccount;
   const shouldCreateCashEntry = direction !== "none" && cashAmount > 0 && params.row.cashAccountId && params.cashAccount;
   let cashEntryId: string | null = params.row.cashEntryId ?? null;
+
+  if (shouldCreateOpeningEntry) {
+    const openingAmount = Math.abs(toNumber(params.row.grossAmount));
+    const categoryName = getStockInvestmentCategoryName(params.row.action);
+    const category = await resolveCategorySnapshot(client, params.householdId, {
+      categoryName,
+      type: "investment",
+    });
+    const openingEntryData = {
+      householdId: params.householdId,
+      date: params.row.tradeDate,
+      type: TransactionType.investment,
+      accountId: params.stockAccount.id,
+      accountName: params.stockAccount.name,
+      toAccountId: null,
+      toAccountName: null,
+      amount: openingAmount,
+      categoryId: category?.id ?? null,
+      categoryName: category?.name ?? categoryName,
+      currency: params.stockAccount.currency ?? "CNY",
+      source: "opening",
+      entryOrigin: params.row.entryOrigin ?? ENTRY_ORIGIN_MANUAL,
+      note: buildStockCashFlowNote(params.row),
+      fundCode: null,
+      fundProductType: null,
+      fundSubtype: null,
+      fundName: null,
+      wealthProductId: null,
+      metalTypeId: null,
+      metalTypeName: null,
+      metalUnitId: null,
+      metalUnitName: null,
+      metalQuantity: null,
+      metalUnitPrice: null,
+      metalFee: null,
+      insuranceProductId: null,
+      insuranceAction: null,
+      insuranceProductName: null,
+      fundUnits: null,
+      fundNav: null,
+      fundFee: null,
+      fundConfirmDate: null,
+      fundArrivalDate: null,
+      fundArrivalAmount: null,
+      depositAnnualRate: null,
+      depositInterest: null,
+      realizedProfit: null,
+      deletedAt: null,
+    };
+    const existingOpening = cashEntryId
+      ? await client.txRecord.findUnique({ where: { id: cashEntryId } })
+      : null;
+    const openingEntry = existingOpening
+      ? await client.txRecord.update({ where: { id: existingOpening.id }, data: openingEntryData })
+      : await client.txRecord.create({ data: openingEntryData });
+    cashEntryId = openingEntry.id;
+    await client.stockTransaction.update({
+      where: { id: params.row.id },
+      data: { cashEntryId, cashAccountId: null },
+    });
+  }
 
   if (shouldCreateCashEntry && params.cashAccount) {
     const isCashIn = direction === "inflow";
@@ -211,13 +276,14 @@ export async function ensureStockTransactionCashFlow(
     });
   }
 
+  const linkDirection: EntryCashFlowDirection = shouldCreateOpeningEntry ? "none" : direction;
   const linkId = await upsertEntryBusinessCashFlowLink(client, {
     householdId: params.householdId,
     cashEntryId,
     businessEntryId: null,
     stockTransactionId: params.row.id,
     businessType: "stock",
-    cashFlowDirection: direction,
+    cashFlowDirection: linkDirection,
     source: params.row.source ?? "manual",
     note: "Linked cash flow to stock transaction",
     metadata: {
@@ -230,7 +296,7 @@ export async function ensureStockTransactionCashFlow(
   return {
     cashEntryId,
     linkId: linkId ?? null,
-    cashFlowDirection: direction,
-    cashAmount: direction === "outflow" ? -Math.abs(cashAmount) : Math.abs(cashAmount),
+    cashFlowDirection: linkDirection,
+    cashAmount: shouldCreateOpeningEntry ? Math.abs(toNumber(params.row.grossAmount)) : direction === "outflow" ? -Math.abs(cashAmount) : Math.abs(cashAmount),
   };
 }

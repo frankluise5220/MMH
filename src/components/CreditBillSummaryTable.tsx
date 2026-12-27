@@ -23,6 +23,7 @@ import {
   type CreditCardInstallmentRateType,
 } from "@/lib/credit/installment";
 import { creditBillUnpaidAmount, isCreditBillSettled, type BillingDayTxPeriod } from "@/lib/credit/billing";
+import { detailExportHeader } from "@/lib/detail-export-rows";
 import {
   setCreditBillHideSettledPreference,
   setCreditBillHideZeroPreference,
@@ -143,6 +144,8 @@ function currencyShortLabel(currency: string, t: (key: string, params?: Record<s
 type CreditBillSummaryTableProps = {
   accountId: string;
   accountName: string;
+  /** 导出/导入模板里的账户写法（所有人·机构·尾号/名称·类型）。 */
+  accountExportLabel?: string;
   billingDayTxPeriod?: BillingDayTxPeriod | null;
   billingDayRules?: CreditBillingDayRuleView[];
   rows: CreditBillSummaryRow[];
@@ -196,6 +199,7 @@ function creditBillStatusLabel(row: CreditBillSummaryRow, t: (key: string, param
 export function CreditBillSummaryTable({
   accountId,
   accountName,
+  accountExportLabel,
   billingDayTxPeriod,
   billingDayRules,
   rows,
@@ -213,6 +217,7 @@ export function CreditBillSummaryTable({
   const { t } = useI18n();
   const [localRows, setLocalRows] = useState(rows);
   const [localSelectedBillMonth, setLocalSelectedBillMonth] = useState(selectedBillMonth);
+  const [localSelectedBillCurrency, setLocalSelectedBillCurrency] = useState("");
   const [expandedMonth, setExpandedMonth] = useState("");
   const lastExpandedMonthRef = useRef("");
   const [billingDaySettingsOpen, setBillingDaySettingsOpen] = useState(false);
@@ -277,6 +282,7 @@ export function CreditBillSummaryTable({
 
   useEffect(() => {
     setLocalSelectedBillMonth(selectedBillMonth);
+    setLocalSelectedBillCurrency("");
   }, [selectedBillMonth]);
 
   useEffect(() => {
@@ -459,6 +465,11 @@ export function CreditBillSummaryTable({
     () => localRows.find((row) => row.month === localSelectedBillMonth && !row.isCurrentCycle) ?? null,
     [localRows, localSelectedBillMonth],
   );
+  /** 明细导出「当前账单」作用域：取光标选中（或当前默认）的那一期账单。 */
+  const detailExportBillRow = useMemo(
+    () => localRows.find((row) => row.month === (localSelectedBillMonth || activeStatementMonth)) ?? selectedBillRow ?? null,
+    [activeStatementMonth, localRows, localSelectedBillMonth, selectedBillRow],
+  );
   const defaultInstallmentRow = useMemo(
     () => selectedBillRow
       ?? localRows.find((row) => !row.isCurrentCycle && creditBillUnpaidAmount(row) > 0)
@@ -621,6 +632,7 @@ export function CreditBillSummaryTable({
       q.set("billPage", String(safePage));
     });
     if (localSelectedBillMonth !== month) setLocalSelectedBillMonth(month);
+    setLocalSelectedBillCurrency((currency ?? "").toUpperCase());
     replaceCurrentRouteUrl(href);
     window.dispatchEvent(
       new CustomEvent(CREDIT_BILL_DETAIL_SELECTION_EVENT, {
@@ -1358,15 +1370,72 @@ export function CreditBillSummaryTable({
                 className={HANDSET_HIDDEN_CLASS}
                 kind="normal"
                 accountId={accountId}
+                accountKind="bank_credit"
                 accountName={accountName}
+                accountExportLabel={accountExportLabel}
                 mailImport={{
                   accountId,
                   accountName,
                 }}
                 exportItems={[{
-                  label: t("viewImport.exportExcel"),
+                  label: t("creditBillSummary.exportList"),
                   onClick: openExportDialog,
                 }]}
+                excelExport={{
+                  label: t("creditBillSummary.exportDetailExcel"),
+                  rows: [detailExportHeader(t)],
+                  filename: t("sidebar.export.filename", {
+                    name: accountName || t("creditBillSummary.defaultFileAccount"),
+                  }),
+                  sheetName: t("basicDetail.entriesTitle"),
+                  title: t("creditBillSummary.exportDetailTitle"),
+                  description: t("basicDetail.exportCreditDesc"),
+                  dateColumnIndex: 0,
+                  defaultScope: detailExportBillRow ? "current" : "all",
+                  scopeOptions: [
+                    ...(detailExportBillRow ? [{
+                      key: "current",
+                      label: t("creditBillSummary.exportScopeCurrentBill", { month: detailExportBillRow.month }),
+                      fixedDateRange: { start: detailExportBillRow.periodStart, end: detailExportBillRow.periodEnd },
+                      rows: [detailExportHeader(t)],
+                      loadRows: async () => {
+                        const params = new URLSearchParams({ accountId, billMonth: detailExportBillRow.month, export: "1" });
+                        if (localSelectedBillCurrency) params.set("currency", localSelectedBillCurrency);
+                        const response = await fetch(`/api/v1/bill/details?${params.toString()}`, { cache: "no-store" });
+                        const payload = await response.json().catch(() => null);
+                        if (!response.ok || !payload?.ok) {
+                          throw new Error(payload?.error ?? t("basicDetail.loadFailed"));
+                        }
+                        return Array.isArray(payload.data?.rows) ? (payload.data.rows as string[][]) : [];
+                      },
+                    }] : []),
+                    {
+                      key: "all",
+                      label: t("creditBillSummary.exportScopeAll"),
+                      rows: [detailExportHeader(t)],
+                      loadDefaultDateRange: async () => {
+                        const params = new URLSearchParams({ accountId, bounds: "1" });
+                        const response = await fetch(`/api/v1/transactions/detail?${params.toString()}`, { cache: "no-store" });
+                        const payload = await response.json().catch(() => null);
+                        const bounds = payload?.data?.dateBounds;
+                        if (!response.ok || !payload?.ok || typeof bounds?.min !== "string" || typeof bounds?.max !== "string") {
+                          return null;
+                        }
+                        return { start: bounds.min, end: bounds.max };
+                      },
+                      loadRows: async ({ start, end }) => {
+                        const params = new URLSearchParams({ accountId, export: "1" });
+                        if (start || end) params.set("range", `${start}~${end}`);
+                        const response = await fetch(`/api/v1/transactions/detail?${params.toString()}`, { cache: "no-store" });
+                        const payload = await response.json().catch(() => null);
+                        if (!response.ok || !payload?.ok) {
+                          throw new Error(payload?.error ?? t("basicDetail.loadFailed"));
+                        }
+                        return Array.isArray(payload.data?.rows) ? (payload.data.rows as string[][]) : [];
+                      },
+                    },
+                  ],
+                }}
               />
               <button
                 type="button"

@@ -105,6 +105,7 @@ type StockTransaction = {
   tradeDate: string;
   settleDate?: string | null;
   action: string;
+  source?: string | null;
   quantity?: number | null;
   price?: number | null;
   grossAmount?: number | null;
@@ -257,6 +258,7 @@ function mapApiHolding(item: RefreshPriceHolding): StockPosition {
 export function StockHoldingsPanel({
   accountId,
   accountLabel,
+  accountExportLabel,
   currency,
   positions: initialPositions,
   clearedPositions: initialClearedPositions = [],
@@ -275,6 +277,8 @@ export function StockHoldingsPanel({
 }: {
   accountId: string;
   accountLabel: string;
+  /** 导出/导入模板里的账户写法（所有人·机构·尾号/名称·类型）。 */
+  accountExportLabel?: string;
   currency: string;
   positions: StockPosition[];
   clearedPositions?: StockPosition[];
@@ -650,64 +654,135 @@ export function StockHoldingsPanel({
     return t("stockPanel.updatedCount", { count: data.data?.updatedCount ?? ids.length });
   }
 
-  async function exportStockTransactions() {
-    setRefreshMessage(t("viewImport.exporting"));
-    try {
-      const res = await fetch(`/api/v1/stocks/transactions?accountId=${encodeURIComponent(accountId)}&limit=500`, { cache: "no-store" });
-      const data = await res.json().catch(() => null) as StockTransactionsResponse | null;
-      if (!res.ok || !data?.ok) throw new Error(data?.error ?? t("stockPanel.error.transactionsLoadFailed"));
-      const rows = data.data?.transactions ?? [];
-      if (rows.length === 0) throw new Error(t("viewImport.noRowsInRange"));
-      await exportRowsToXlsx([
-        [
-          t("detail.column.date"),
-          t("stockTx.settleDateLabel"),
-          t("depositShell.colAction"),
-          t("viewImport.stockAccount"),
-          t("viewImport.cashAccount"),
-          t("reports.stock.market"),
+  async function fetchStockTransactionsForExport(scope: "current" | "all") {
+    const params = new URLSearchParams({ accountId, limit: "500" });
+    if (scope === "current" && selectedPosition) {
+      if (selectedPosition.securityId) {
+        params.set("securityId", selectedPosition.securityId);
+      } else {
+        params.set("stockCode", selectedPosition.stockCode);
+        if (selectedPosition.market) params.set("market", selectedPosition.market);
+      }
+    }
+    const res = await fetch(`/api/v1/stocks/transactions?${params.toString()}`, { cache: "no-store" });
+    const data = await res.json().catch(() => null) as StockTransactionsResponse | null;
+    if (!res.ok || !data?.ok) throw new Error(data?.error ?? t("stockPanel.error.transactionsLoadFailed"));
+    return data.data?.transactions ?? [];
+  }
+
+  async function buildStockTransactionExportRows(scope: "current" | "all") {
+    const rows = await fetchStockTransactionsForExport(scope);
+    if (rows.length === 0) throw new Error(t("viewImport.noRowsInRange"));
+    return [
+      [
+        t("detail.column.date"),
+        t("stockTx.settleDateLabel"),
+        t("depositShell.colAction"),
+        t("viewImport.stockAccount"),
+        t("viewImport.cashAccount"),
+        t("reports.stock.market"),
+        t("stockTx.stockCodeLabel"),
+        t("stockTx.stockNameLabel"),
+        t("stockHoldingReport.colQuantity"),
+        t("stockPanel.colPrice"),
+        t("stockPanel.colGrossAmount"),
+        t("stockTx.netAmountLabel"),
+        t("stockPanel.colFee"),
+        t("stockFee.feeType.commission"),
+        t("stockFee.feeType.stamp_tax"),
+        t("stockFee.feeType.transfer_fee"),
+        t("stockFee.feeType.exchange_fee"),
+        t("stockFee.feeType.regulatory_fee"),
+        t("stockFee.feeType.other"),
+        t("detail.column.remark"),
+      ],
+      ...rows.map((tx) => [
+        tx.tradeDate,
+        tx.settleDate ?? "",
+        actionLabel(t, tx.action),
+        tx.stockAccountName ?? accountLabel,
+        tx.cashAccountName ?? "",
+        tx.market ?? "",
+        tx.stockCode,
+        tx.stockName ?? "",
+        stockQuantityExportValue(tx.quantity, tx.market, tx.stockCode),
+        tx.price ?? "",
+        tx.grossAmount ?? "",
+        tx.netAmount ?? "",
+        totalFee(tx),
+        tx.commission ?? "",
+        tx.stampTax ?? "",
+        tx.transferFee ?? "",
+        tx.exchangeFee ?? "",
+        tx.regulatoryFee ?? "",
+        tx.otherFee ?? "",
+        tx.note ?? "",
+      ]),
+    ];
+  }
+
+  async function loadStockExportDateBounds(scope: "current" | "all") {
+    const rows = await fetchStockTransactionsForExport(scope).catch(() => [] as StockTransaction[]);
+    const dates = rows.map((tx) => tx.tradeDate).filter(Boolean).sort();
+    return dates.length > 0 ? { start: dates[0], end: dates[dates.length - 1] } : null;
+  }
+
+  async function exportHoldings() {
+    const rows = displayPositions as any[];
+    if (rows.length === 0) return;
+    const header = showCleared
+      ? [
           t("stockTx.stockCodeLabel"),
           t("stockTx.stockNameLabel"),
+          t("reports.stock.market"),
+          t("stockPanel.colFirstBuy"),
+          t("stockPanel.colClearedDate"),
+          t("stockPanel.colBuyAmount"),
+          t("stockPanel.colRedeemAmount"),
+          t("stockPanel.colHistoricalProfit"),
+          t("stockPanel.colReturnRate"),
+        ]
+      : [
+          t("stockTx.stockCodeLabel"),
+          t("stockTx.stockNameLabel"),
+          t("reports.stock.market"),
           t("stockHoldingReport.colQuantity"),
-          t("stockPanel.colPrice"),
-          t("stockPanel.colGrossAmount"),
-          t("stockTx.netAmountLabel"),
-          t("stockPanel.colFee"),
-          t("stockFee.feeType.commission"),
-          t("stockFee.feeType.stamp_tax"),
-          t("stockFee.feeType.transfer_fee"),
-          t("stockFee.feeType.exchange_fee"),
-          t("stockFee.feeType.regulatory_fee"),
-          t("stockFee.feeType.other"),
-          t("detail.column.remark"),
-        ],
-        ...rows.map((tx) => [
-          tx.tradeDate,
-          tx.settleDate ?? "",
-          actionLabel(t, tx.action),
-          tx.stockAccountName ?? accountLabel,
-          tx.cashAccountName ?? "",
-          tx.market ?? "",
-          tx.stockCode,
-          tx.stockName ?? "",
-          stockQuantityExportValue(tx.quantity, tx.market, tx.stockCode),
-          tx.price ?? "",
-          tx.grossAmount ?? "",
-          tx.netAmount ?? "",
-          totalFee(tx),
-          tx.commission ?? "",
-          tx.stampTax ?? "",
-          tx.transferFee ?? "",
-          tx.exchangeFee ?? "",
-          tx.regulatoryFee ?? "",
-          tx.otherFee ?? "",
-          tx.note ?? "",
-        ]),
-      ], `${t("viewImport.sheetStockTransactions")}_${accountLabel}_${todayDateLocalYmd()}.xlsx`, t("viewImport.sheetStockTransactions"));
-      setRefreshMessage(t("viewImport.exportedCount", { count: rows.length }));
-    } catch (error) {
-      setRefreshMessage(error instanceof Error ? error.message : String(error));
-    }
+          t("stockHoldingReport.colAvgCost"),
+          t("stockHoldingReport.colCost"),
+          t("stockHoldingReport.colClosePrice"),
+          t("stockHoldingReport.colMarketValue"),
+          t("stockHoldingReport.colFloatingPnL"),
+          t("stockHoldingReport.colFloatingPnLRate"),
+          t("stockPanel.colHistoricalProfit"),
+        ];
+    const body: Array<Array<string | number>> = showCleared
+      ? rows.map((p: any) => [
+          p.stockCode ?? "",
+          p.name ?? "",
+          p.market ?? "",
+          p.firstBuyDate ?? "",
+          p.clearedDate ?? "",
+          Number(p.totalBuyAmount ?? 0),
+          Number(p.totalRedeemAmount ?? 0),
+          Number(p.historicalProfit ?? 0),
+          Number((Number(p.returnRate ?? 0) * 100).toFixed(2)),
+        ])
+      : rows.map((p) => [
+          p.stockCode,
+          p.name,
+          p.market ?? "",
+          stockQuantityExportValue(p.units, p.market, p.stockCode),
+          p.avgCost,
+          p.cost,
+          p.nav ?? "",
+          p.marketValue,
+          p.floatingPnL,
+          Number((p.floatingPnLRate * 100).toFixed(2)),
+          p.historicalProfit ?? 0,
+        ]);
+    const sheetName = showCleared ? t("stockPanel.sheetCleared") : t("stockPanel.sheetHoldings");
+    const safeAccount = accountLabel.replace(/[\\/:*?"<>|]/g, "_");
+    await exportRowsToXlsx([header, ...body], `${sheetName}_${safeAccount}_${todayDateLocalYmd()}.xlsx`, sheetName);
   }
 
   // 页码 / 每页行数 / 全部只有这一个状态点。「全部」以前用
@@ -716,6 +791,8 @@ export function StockHoldingsPanel({
     scopeKey: selectedPosition?.stockCode ?? "",
     // 手机端没有表格回报容量，直接按明细条数给页码上限。
     rowCount: isMobileDevice ? transactions.length : detailTableRowCount,
+    // 这张表自己记住行数（按账户），刷新 / 编辑保存后不被默认值覆盖。
+    persistScope: `${accountId}:stock:transactions`,
   });
   goDetailPageRef.current = detailPager.goPage;
 
@@ -1564,6 +1641,7 @@ export function StockHoldingsPanel({
           stockCode: tx.stockCode,
           stockName: tx.stockName ?? null,
           action: tx.action,
+          source: tx.source ?? null,
           tradeDate: tx.tradeDate,
           settleDate: tx.settleDate ?? null,
           grossAmount: tx.grossAmount == null ? null : Number(tx.grossAmount),
@@ -1714,10 +1792,35 @@ export function StockHoldingsPanel({
               kind="stock"
               accountId={accountId}
               stockAccountName={accountLabel}
+              stockAccountExportLabel={accountExportLabel}
               exportItems={[{
-                label: t("viewImport.exportExcel"),
-                onClick: () => void exportStockTransactions(),
+                label: showCleared ? t("stockPanel.export.cleared") : t("stockPanel.export.holdings"),
+                disabled: displayPositions.length === 0,
+                onClick: () => void exportHoldings(),
               }]}
+              excelExport={{
+                label: t("stockPanel.export.detail"),
+                rows: [],
+                filename: `${t("viewImport.sheetStockTransactions")}_${accountLabel.replace(/[\\/:*?"<>|]/g, "_")}.xlsx`,
+                sheetName: t("viewImport.sheetStockTransactions"),
+                title: t("stockPanel.export.detailTitle"),
+                description: t("viewImport.exportDescription"),
+                defaultScope: selectedPosition ? "current" : "all",
+                scopeOptions: [
+                  ...(selectedPosition ? [{
+                    key: "current",
+                    label: t("stockPanel.export.scopeCurrent", { name: selectedPosition.name }),
+                    loadDefaultDateRange: async () => loadStockExportDateBounds("current"),
+                    loadRows: async () => buildStockTransactionExportRows("current"),
+                  }] : []),
+                  {
+                    key: "all",
+                    label: t("stockPanel.export.scopeAll"),
+                    loadDefaultDateRange: async () => loadStockExportDateBounds("all"),
+                    loadRows: async () => buildStockTransactionExportRows("all"),
+                  },
+                ],
+              }}
             />
             <StockFeeRuleSettingsButton accountId={accountId} accountLabel={accountLabel} currency={currency} />
             <button

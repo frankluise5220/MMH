@@ -70,6 +70,7 @@ import { DetailTablePaginationControls } from "@/components/DetailTablePaginatio
 
 
 import { subtypeDisplay } from "@/lib/investment-config";
+import { exportAccountLabel } from "@/lib/account-display";
 import { isFundLikeInvestmentAccount } from "@/lib/account-kind-utils";
 import { institutionFullName } from "@/lib/institution-display";
 import { resolveQuantityDecimals } from "@/lib/fund/unit-precision-core";
@@ -802,6 +803,8 @@ export function FundShell(props: Props) {
     : isWealthAccount
       ? t("fundShell.account.wealth")
       : t("viewImport.fundAccount");
+  // 导出/导入模板里的账户写法：带所有人、机构、尾号/名称与类型，避免同名账户匹配不上。
+  const fundAccountExportLabel = exportAccountLabel(selectedAccount) || selectedAccount?.name || "";
   // 账户候选必须与当前视图同类：货基看每万份收益、开放式基金看净值，两套口径不能互串。
   // `investProductType` 为空的历史账户仍放行，否则老数据会从下拉里消失。
   const fundAccountOptions = useMemo(() => {
@@ -1259,7 +1262,7 @@ export function FundShell(props: Props) {
 
 
 
-  async function exportXlsx(scope?: "current" | "all" | "selectedFunds") {
+  function buildFundExportRows(scope: "current" | "all" | "selectedFunds"): Array<Array<string | number>> {
 
     const rows = (scope === "current"
       ? filtered
@@ -1275,17 +1278,13 @@ export function FundShell(props: Props) {
           })
         : (allEntries || [])) as any[];
 
-    const label = (scope === "current"
-      ? fundCode || "current"
-      : scope === "selectedFunds"
-        ? (Array.from(selectedFundCodes).slice(0, 6).join("-") || "selected")
-        : "all").replace(/[\\/:*?"<>|]/g, "_");
-
     const header = [
       t("fundShell.col.applyDate"),
       t("fundShell.col.confirmDate"),
       t("fundShell.col.arrivalDate"),
       t("txForm.cashAccount"),
+      // 导出明细要能直接当导入模板用：缺这一列，回导时只能靠页面上下文猜是哪个账户。
+      investmentAccountLabel,
       isWealthAccount ? t("fundShell.export.wealthProductId") : t("viewImport.fundCode"),
       isWealthAccount ? t("fundShell.export.wealthName") : t("viewImport.fundName"),
       navColumnLabel,
@@ -1301,7 +1300,8 @@ export function FundShell(props: Props) {
 
     for (const a of accountOptions as any[]) {
 
-      if (a?.id) accountLabelByIdLocal.set(String(a.id), String(a.label ?? ""));
+      // 明细导出的账户列与模板示例行同一写法（所有人·机构·尾号/名称·类型），复制出来就能回导。
+      if (a?.id) accountLabelByIdLocal.set(String(a.id), String(a.exportLabel ?? a.label ?? ""));
 
     }
 
@@ -1362,6 +1362,8 @@ export function FundShell(props: Props) {
 
         cashAccName,
 
+        fundAccountExportLabel,
+
         isWealthAccount ? e.wealthProductId || "" : e.fundCode || "",
 
         displayFundName(e),
@@ -1384,12 +1386,87 @@ export function FundShell(props: Props) {
 
     }
 
-    await exportRowsToXlsx(
-      exportRows,
-      `${t("fundShell.entriesTitle")}_${label}_${todayDateLocalYmd()}.xlsx`,
-      t("fundShell.entriesTitle"),
-    );
+    return exportRows;
 
+  }
+
+  function fundExportDateBounds(scope: "current" | "all" | "selectedFunds") {
+    const rows = buildFundExportRows(scope);
+    const dates = rows.slice(1).map((row) => String(row[0] ?? "")).filter(Boolean).sort();
+    return { start: dates[0] ?? "", end: dates[dates.length - 1] ?? "" };
+  }
+
+  async function exportHoldingsXlsx() {
+    const cleared = showCleared;
+    const rows = (cleared ? sortedClearedPositions : sortedPositions) as any[];
+    if (rows.length === 0) return;
+    const header: string[] = cleared
+      ? [
+          ...(hideAssetCode ? [] : [t("viewImport.fundCode")]),
+          assetNameLabel,
+          t("fundShell.col.firstBuy"),
+          t("fundShell.col.clearedDate"),
+          t("fundShell.col.buyAmount"),
+          t("fundShell.col.redeemAmount"),
+          t("fundShell.col.clearedProfit"),
+          t("stats.rate"),
+          ...(isWealthAccount ? [t("fundShell.col.actualAnnualized")] : []),
+        ]
+      : [
+          ...(hideAssetCode ? [] : [t("viewImport.fundCode")]),
+          assetNameLabel,
+          ...(isWealthAccount ? [t("fundShell.col.holdingDate")] : []),
+          isMetalAccount ? t("fundShell.col.quantity") : t("viewImport.units"),
+          t("fundShell.col.avgCost"),
+          navColumnLabel,
+          t("overview.holdingCost"),
+          t("propertyShell.column.marketValue"),
+          ...(isMetalAccount ? [] : [t("fundShell.col.pending")]),
+          ...(isMoneyAccount ? [] : [
+            t("fundShell.col.floatingPnL"),
+            isWealthAccount ? t("fundShell.col.agreedAnnualRate") : t("overview.floatingRate"),
+          ]),
+          t("stockPanel.colHistoricalProfit"),
+        ];
+    const body: Array<Array<string | number>> = cleared
+      ? rows.map((c: any) => {
+          const rate = toNumber(c.returnRate);
+          const annualized = isWealthAccount ? clearedDisplayAnnualizedRate(c) : null;
+          return [
+            ...(hideAssetCode ? [] : [c.fundCode ?? ""]),
+            c.name ?? "",
+            c.firstBuyDate ?? "",
+            c.clearedDate ?? "",
+            toNumber(c.totalBuyAmount),
+            toNumber(c.totalRedeemAmount),
+            toNumber(c.historicalProfit),
+            Number.isFinite(rate) ? Number((rate * 100).toFixed(2)) : "",
+            ...(isWealthAccount ? [annualized != null ? Number(annualized.toFixed(2)) : ""] : []),
+          ];
+        })
+      : rows.map((p: any) => {
+          const metrics = positionDisplayMetrics(p);
+          const hideUnits = isWealthAccount && !p.hasUnits;
+          return [
+            ...(hideAssetCode ? [] : [p.fundCode ?? ""]),
+            p.name ?? "",
+            ...(isWealthAccount ? [p.holdingDate ?? ""] : []),
+            hideUnits ? "" : toNumber(p.units),
+            hideUnits ? "" : toNumber(p.avgCost),
+            metrics.displayNav != null ? toNumber(metrics.displayNav) : "",
+            toNumber(p.cost),
+            metrics.displayMV != null ? toNumber(metrics.displayMV) : "",
+            ...(isMetalAccount ? [] : [toNumber(p.pendingCost)]),
+            ...(isMoneyAccount ? [] : [
+              metrics.displayPnL != null ? toNumber(metrics.displayPnL) : "",
+              metrics.displayAnnualizedRate != null ? Number(toNumber(metrics.displayAnnualizedRate).toFixed(2)) : "",
+            ]),
+            toNumber(p.historicalProfit),
+          ];
+        });
+    const label = cleared ? clearedTabLabel : holdingTabLabel;
+    const accountLabel = (selectedAccount?.name ?? t("viewImport.fundAccount")).replace(/[\\/:*?"<>|]/g, "_");
+    await exportRowsToXlsx([header, ...body], `${label}_${accountLabel}_${todayDateLocalYmd()}.xlsx`, label);
   }
 
 
@@ -2703,6 +2780,8 @@ export function FundShell(props: Props) {
   const fundPager = useDetailPagination({
     scopeKey: `${accountId}|${fundCode}|${showAllRecords}|${showCleared}`,
     rowCount: effectiveFundRowCount,
+    // 这张表自己记住行数（按账户 + 视图），刷新 / 编辑保存后不被默认值覆盖。
+    persistScope: `${accountId}:${String(view ?? "fund")}:fund-entries`,
   });
 
   goFundPageRef.current = fundPager.goPage;
@@ -3822,30 +3901,56 @@ export function FundShell(props: Props) {
               </button>
             ) : null}
 
-            {!isMetalAccount && !isWealthAccount ? (
+            {!isMetalAccount ? (
               <ViewExcelImportMenuButton
                 className={HANDSET_HIDDEN_CLASS}
                 kind="fund"
                 accountId={accountId}
                 fundAccountName={selectedAccount?.name ?? t("viewImport.fundAccount")}
+                fundAccountExportLabel={fundAccountExportLabel}
+                fundProductType={accountProductType}
                 exportItems={[
                   {
-                    label: t("fundShell.export.currentDetail", { kind: t("txForm.fund") }),
-                    disabled: !fundCode,
-                    onClick: () => void exportXlsx("current"),
-                  },
-                  {
-                    label: selectedFundCodes.size > 0
-                      ? t("fundShell.export.selectedDetail", { kind: t("txForm.fund"), count: selectedFundCodes.size })
-                      : t("fundShell.export.selected", { kind: t("txForm.fund") }),
-                    disabled: selectedFundCodes.size === 0,
-                    onClick: () => void exportXlsx("selectedFunds"),
-                  },
-                  {
-                    label: t("fundShell.export.all"),
-                    onClick: () => void exportXlsx("all"),
+                    label: showCleared ? t("fundShell.export.cleared") : t("fundShell.export.holdings"),
+                    disabled: (showCleared ? sortedClearedPositions : sortedPositions).length === 0,
+                    onClick: () => void exportHoldingsXlsx(),
                   },
                 ]}
+                excelExport={{
+                  label: t("fundShell.export.detail"),
+                  rows: [],
+                  filename: `${t("fundShell.entriesTitle")}_${(selectedAccount?.name ?? t("viewImport.fundAccount")).replace(/[\\/:*?"<>|]/g, "_")}.xlsx`,
+                  sheetName: t("fundShell.entriesTitle"),
+                  title: t("fundShell.export.detailTitle", { kind: isWealthAccount ? t("txForm.wealth") : t("txForm.fund") }),
+                  description: t("viewImport.exportDescription"),
+                  defaultScope: fundCode ? "current" : "all",
+                  scopeOptions: [
+                    ...(fundCode ? [{
+                      key: "current",
+                      label: isWealthAccount
+                        ? t("fundShell.export.scopeCurrentWealth", {
+                          name: String((d.positions as any[]).find((p: any) => String(p.wealthProductId ?? "") === fundCode)?.name ?? fundCode),
+                        })
+                        : t("fundShell.export.scopeCurrent", { code: fundCode }),
+                      loadDefaultDateRange: async () => fundExportDateBounds("current"),
+                      loadRows: async () => buildFundExportRows("current"),
+                    }] : []),
+                    ...(selectedFundCodes.size > 0 ? [{
+                      key: "selected",
+                      label: isWealthAccount
+                        ? t("fundShell.export.scopeSelectedWealth", { count: selectedFundCodes.size })
+                        : t("fundShell.export.scopeSelected", { count: selectedFundCodes.size }),
+                      loadDefaultDateRange: async () => fundExportDateBounds("selectedFunds"),
+                      loadRows: async () => buildFundExportRows("selectedFunds"),
+                    }] : []),
+                    {
+                      key: "all",
+                      label: isWealthAccount ? t("fundShell.export.scopeAllWealth") : t("fundShell.export.scopeAll"),
+                      loadDefaultDateRange: async () => fundExportDateBounds("all"),
+                      loadRows: async () => buildFundExportRows("all"),
+                    },
+                  ],
+                }}
               />
             ) : null}
 

@@ -12,7 +12,12 @@ import {
   type CreditCardBillingDayRule,
 } from "@/lib/credit/billing";
 import { partitionCreditCycles } from "@/lib/server/credit-cycles";
-import { createCreditBillAccountResolver } from "@/lib/server/credit-card-institution-settings";
+import {
+  createCreditBillAccountResolver,
+  creditBillGroupKey,
+  isAggregateBillAccount,
+  isSupplementaryBillAccount,
+} from "@/lib/server/credit-card-institution-settings";
 
 const MIN_BILLING_DAY = 1;
 const MAX_BILLING_DAY = 31;
@@ -140,6 +145,125 @@ async function resolveBillStorageAccountIds(
   const ids = uniqueAccountIds(accountIds);
   const memberships = await resolveCreditBillGroupMemberships(writer, ids);
   return uniqueAccountIds(ids.map((id) => memberships.get(id)?.storageAccountId ?? id));
+}
+
+export type ExistingCreditBillGroupSettings = {
+  ownerStorageAccountId: string;
+  billingDay: number | null;
+  repaymentDay: number | null;
+  repaymentOffsetDays: number | null;
+  billingDayTxPeriod: string | null;
+};
+
+/**
+ * 查同一账单组键（同账簿 + 同机构 + 同所有人 + 同币种）里已经在组的账单主账户，
+ * 以及它当前生效的账单日 / 还款日 / 交易归属期。
+ *
+ * 账单日属于整张账单：后合并进来的卡（新建时选合并账单，或把独立卡改成合并账单）
+ * 只能沿用已有账单的这份设置，不能反过来把组里已合并卡的账单日改掉。
+ * 组内已有合并账单卡时以它们（按 id 升序的第一个，即账单存储账户）为准；
+ * 否则以同组既有独立卡（同样按 id 升序第一个）为准。
+ */
+export async function loadExistingCreditBillGroupSettings(
+  writer: Pick<Prisma.TransactionClient, "account" | "creditCardBillingDay">,
+  input: {
+    householdId: string;
+    institutionId: string | null;
+    groupId: string | null;
+    currency: string | null | undefined;
+    excludeAccountId?: string | null;
+  },
+): Promise<ExistingCreditBillGroupSettings | null> {
+  if (!input.institutionId || !input.groupId) return null;
+  const groupKey = creditBillGroupKey({
+    householdId: input.householdId,
+    institutionId: input.institutionId,
+    groupId: input.groupId,
+    currency: input.currency,
+  });
+  if (!groupKey) return null;
+  const accounts = await writer.account.findMany({
+    where: { householdId: input.householdId, kind: AccountKind.bank_credit },
+    select: {
+      id: true,
+      householdId: true,
+      institutionId: true,
+      groupId: true,
+      kind: true,
+      creditBillMode: true,
+      cardRole: true,
+      primaryCardId: true,
+      currency: true,
+      isAggregate: true,
+      parentId: true,
+      createdAt: true,
+      billingDay: true,
+      repaymentDay: true,
+      repaymentOffsetDays: true,
+      billingDayTxPeriod: true,
+    },
+  });
+  const peers = accounts.filter((row) =>
+    row.id !== input.excludeAccountId
+    && !isAggregateBillAccount(row)
+    && !isSupplementaryBillAccount(row)
+    && creditBillGroupKey(row) === groupKey,
+  );
+  if (peers.length === 0) return null;
+  const consolidatedPeers = peers.filter((row) => row.creditBillMode === "consolidated");
+  const pool = consolidatedPeers.length > 0 ? consolidatedPeers : peers;
+  const owner = pool.slice().sort((a, b) => a.id.localeCompare(b.id))[0]!;
+  const state = await loadCreditCardBillingRuleState(writer, owner.id);
+  return {
+    ownerStorageAccountId: owner.id,
+    billingDay: state.billingDay ?? normalizeCreditCardBillingDay(owner.billingDay),
+    repaymentDay: state.repaymentDay ?? owner.repaymentDay ?? null,
+    repaymentOffsetDays: state.repaymentOffsetDays ?? owner.repaymentOffsetDays ?? null,
+    billingDayTxPeriod: owner.billingDayTxPeriod ?? null,
+  };
+}
+
+/**
+ * 账单存储账户变更（后合并进来的卡 id 更小、解析器选了它当组内第一个）时，
+ * 把原账单组的规则历史 / 账单周期 / 覆盖记录整套搬过去；
+ * 目标卡原先作为独立账单的旧数据先清掉，不能反过来盖掉已有账单组。
+ */
+export async function migrateCreditBillStorageAccount(
+  writer: Pick<Prisma.TransactionClient, "creditCardBillingDay" | "creditCardCycle" | "billOverride">,
+  input: { fromAccountId: string; toAccountId: string },
+) {
+  const { fromAccountId, toAccountId } = input;
+  if (!fromAccountId || !toAccountId || fromAccountId === toAccountId) return;
+  await writer.creditCardBillingDay.deleteMany({ where: { accountId: toAccountId } });
+  await writer.creditCardCycle.deleteMany({ where: { accountId: toAccountId } });
+  await writer.billOverride.deleteMany({ where: { accountId: toAccountId } });
+  await writer.creditCardBillingDay.updateMany({
+    where: { accountId: fromAccountId },
+    data: { accountId: toAccountId },
+  });
+  await writer.creditCardCycle.updateMany({
+    where: { accountId: fromAccountId },
+    data: { accountId: toAccountId },
+  });
+  await writer.billOverride.updateMany({
+    where: { accountId: fromAccountId },
+    data: { accountId: toAccountId },
+  });
+}
+
+/**
+ * 丢弃被并入已有账单组的卡原先作为独立账单时留下的规则 / 周期 / 覆盖记录，
+ * 避免对账逻辑把它的历史日期并进已有账单，或让旧账期盖掉整组账单。
+ */
+export async function discardCreditBillStorageArtifacts(
+  writer: Pick<Prisma.TransactionClient, "creditCardBillingDay" | "creditCardCycle" | "billOverride">,
+  accountIds: readonly string[],
+) {
+  const ids = uniqueAccountIds(accountIds);
+  if (ids.length === 0) return;
+  await writer.creditCardBillingDay.deleteMany({ where: { accountId: { in: ids } } });
+  await writer.creditCardCycle.deleteMany({ where: { accountId: { in: ids } } });
+  await writer.billOverride.deleteMany({ where: { accountId: { in: ids } } });
 }
 
 /**
@@ -713,26 +837,10 @@ export async function reconcileCreditCardBillingDayRulesFromAccounts(
         });
         repairedRules += 1;
       }
-    } else if (ownerRows.length > 0 && otherRows.length > 0) {
-      // 主账户已有历史时保留主账户口径，其它卡独有的日期补进来，避免丢历史。
-      const ownerDates = new Set(ownerRows.map((row) => startOfDayUtc(row.effectiveDate).getTime()));
-      for (const row of otherRows) {
-        const time = startOfDayUtc(row.effectiveDate).getTime();
-        if (ownerDates.has(time)) continue;
-        ownerDates.add(time);
-        await writer.creditCardBillingDay.create({
-          data: {
-            accountId: storageId,
-            effectiveDate: row.effectiveDate,
-            billingDay: row.billingDay,
-            repaymentDay: row.repaymentDay,
-            repaymentOffsetDays: row.repaymentOffsetDays,
-          },
-        });
-        repairedRules += 1;
-      }
     }
     if (otherRows.length > 0) {
+      // 账单主账户已有规则时，其它卡（后并入合并账单组的卡）残留的规则直接丢弃：
+      // 后合并进来的卡不能改写已有账单的账单日历史，也不能靠独有生效日盖掉主账户口径。
       await writer.creditCardBillingDay.deleteMany({
         where: { accountId: { in: memberIds.filter((id) => id !== storageId) } },
       });

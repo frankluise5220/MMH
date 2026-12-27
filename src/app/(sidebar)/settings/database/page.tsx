@@ -74,19 +74,6 @@ type SaveFilePickerHandle = {
   }>;
 };
 
-type OpenFilePickerHandle = {
-  getFile: () => Promise<File>;
-};
-
-const RESTORE_FILE_PICKER_TYPES = (t: I18nT) => [
-  {
-    description: t("settings.database.backupFilePickerDesc"),
-    accept: {
-      "application/json": [".mmh-backup", ".mmhbackup"],
-    },
-  },
-];
-
 type WindowWithFilePickers = Window & {
   showSaveFilePicker?: (options: {
     suggestedName?: string;
@@ -95,14 +82,6 @@ type WindowWithFilePickers = Window & {
       accept: Record<string, string[]>;
     }>;
   }) => Promise<SaveFilePickerHandle>;
-  showOpenFilePicker?: (options: {
-    multiple?: boolean;
-    excludeAcceptAllOption?: boolean;
-    types?: Array<{
-      description: string;
-      accept: Record<string, string[]>;
-    }>;
-  }) => Promise<OpenFilePickerHandle[]>;
 };
 
 type BackupSaveResult = {
@@ -355,17 +334,16 @@ async function saveDataBackup(options: BackupOptions, t: I18nT): Promise<BackupS
   const savePicker = (window as WindowWithFilePickers).showSaveFilePicker;
   if (savePicker) {
     try {
-      const handle = await savePicker({
-        suggestedName: fileName,
-        types: [{ description: t("settings.database.backupFileDesc"), accept: { "application/json": [".mmh-backup"] } }],
-      });
+      // File System Access API 只接受「点 + 纯字母数字」的扩展名（.mmh-backup 会抛 InvalidStateError），
+      // 所以这里不传 types 过滤器，保持 suggestedName 里的 .mmh-backup 原样。
+      const handle = await savePicker({ suggestedName: fileName });
       const writable = await handle.createWritable();
       await writable.write(blob);
       await writable.close();
       return { fileName: handle.name || fileName, pickedLocation: true, container };
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") return null;
-      throw error;
+      // 选择器不可用/参数不被接受时退回浏览器下载，不让导出直接失败
     }
   }
 
@@ -1451,23 +1429,12 @@ export default function DatabaseSettingsPage() {
   }
 
   async function pickRestoreFile() {
-    const openPicker = (window as WindowWithFilePickers).showOpenFilePicker;
-    if (!openPicker) {
-      restoreFileInputRef.current?.click();
-      return;
-    }
-
-    try {
-      const [handle] = await openPicker({
-        multiple: false,
-        types: RESTORE_FILE_PICKER_TYPES(t),
-      });
-      if (!handle) return;
-      void applyRestoreFile(await handle.getFile());
-    } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError") return;
-      setRestoreError(error instanceof Error ? error.message : t("settings.database.selectBackupFailed"));
-    }
+    // showOpenFilePicker 的 accept 扩展名不允许连字符（.mmh-backup 会直接抛 InvalidStateError），
+    // 恢复统一走隐藏的 <input type="file" accept=".mmh-backup,.mmhbackup">，过滤器才能同时放行两种后缀。
+    const input = restoreFileInputRef.current;
+    if (!input) return;
+    input.value = "";
+    input.click();
   }
 
   function openRestoreOptionsDialog(file?: File | null) {

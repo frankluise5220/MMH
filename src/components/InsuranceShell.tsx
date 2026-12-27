@@ -246,16 +246,18 @@ function buildInsuranceEntries(
   accountTableLabelLookup?: AccountTableLabelLookup | null,
 ): InsuranceEntry[] {
   return detailEntries
-    .filter((entry) => entry.source === "insurance")
+    .filter((entry) => entry.source === "insurance" || (entry.source === "opening" && entry.insuranceProductId))
     .map((entry) => {
+      const isOpening = entry.source === "opening";
       const insuranceAction = getInsuranceAction({
         source: "insurance",
         insuranceAction: typeof entry.insuranceAction === "string" ? entry.insuranceAction : null,
         fundSubtype: typeof entry.fundSubtype === "string" ? entry.fundSubtype : null,
       });
       const isCashInEntry = isInsuranceCashInAction(insuranceAction);
-      const typeLabel =
-        insuranceAction === "refund"
+      const typeLabel = isOpening
+        ? t("openingSetup.button")
+        : insuranceAction === "refund"
           ? t("insuranceShell.entryType.refund")
           : insuranceAction === "dividend"
             ? t("insuranceShell.entryType.dividend")
@@ -267,7 +269,7 @@ function buildInsuranceEntries(
                   ? t("insuranceShell.entryType.additionalPremium")
                   : t("insuranceShell.renewal");
       const rawAmount = Number(entry.amount ?? 0);
-      const amount = isCashInEntry ? Math.abs(rawAmount) : -Math.abs(rawAmount);
+      const amount = isOpening || isCashInEntry ? Math.abs(rawAmount) : -Math.abs(rawAmount);
       const productName = getInsuranceProductName({
         source: "insurance",
         insuranceProductName:
@@ -275,15 +277,19 @@ function buildInsuranceEntries(
         fundName: typeof entry.fundName === "string" ? entry.fundName : null,
       });
 
-      const cashAccountId = isCashInEntry
-        ? (entry.toAccountId ? String(entry.toAccountId) : null)
-        : (entry.accountId ? String(entry.accountId) : null);
+      const cashAccountId = isOpening
+        ? (entry.accountId ? String(entry.accountId) : null)
+        : isCashInEntry
+          ? (entry.toAccountId ? String(entry.toAccountId) : null)
+          : (entry.accountId ? String(entry.accountId) : null);
 
       // 现金账户列按「系统设置 - 显示 - 账户显示格式」渲染：标签和 hover 都来自
       // 服务端预渲染好的映射，查不到才退回原始账户名；不要在这里手拼机构名。
-      const rawAccountName = isCashInEntry
-        ? String(entry.toAccountName ?? "")
-        : String(entry.accountName ?? "");
+      const rawAccountName = isOpening
+        ? String(entry.accountName ?? "")
+        : isCashInEntry
+          ? String(entry.toAccountName ?? "")
+          : String(entry.accountName ?? "");
       const { label: cashAccountLabel, title: cashAccountTitle } = resolveAccountTableLabel(
         cashAccountId,
         rawAccountName,
@@ -315,17 +321,21 @@ function buildInsuranceEntries(
           amount: Math.abs(rawAmount),
           note: String(entry.note ?? ""),
           fundArrivalDate: entry.fundArrivalDate == null ? null : String(entry.fundArrivalDate).slice(0, 10),
-          accountId: isCashInEntry
+          accountId: isOpening
             ? String(entry.accountId ?? "")
-            : String(entry.toAccountId ?? ""),
-          cashAccountId: isCashInEntry
-            ? String(entry.toAccountId ?? "")
-            : String(entry.accountId ?? ""),
+            : isCashInEntry
+              ? String(entry.accountId ?? "")
+              : String(entry.toAccountId ?? ""),
+          cashAccountId: isOpening
+            ? ""
+            : isCashInEntry
+              ? String(entry.toAccountId ?? "")
+              : String(entry.accountId ?? ""),
           insuranceProductId:
             entry.insuranceProductId == null ? null : String(entry.insuranceProductId),
           insuranceAction,
           insuranceProductName: productName,
-          source: "insurance",
+          source: isOpening ? "opening" : "insurance",
         },
       };
     });
@@ -715,6 +725,7 @@ export function InsuranceShell({
           (sourceEntry.amount > 0 ? "refund" : "premium"),
         insuranceProductId: detail.insuranceProductId ? String(detail.insuranceProductId) : "",
         insuranceProductName: detail.insuranceProductName ?? sourceEntry.productName,
+        opening: detail.source === "opening",
       });
     }
 

@@ -325,7 +325,7 @@ function eventsFromEntry(
   entry: InvestmentStatisticEntryLike & { date: Date; source?: string | null },
   kindOverride?: InvestmentProfitKind,
 ) {
-  if (entry.source === "insurance") return [];
+  if (entry.source === "insurance" || entry.source === "opening") return [];
   const kind = kindOverride ?? productKindOf(entry);
   return getInvestmentStatisticItems(entry).map((item): ProfitEvent => ({
     date: entry.date,

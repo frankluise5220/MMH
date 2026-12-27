@@ -386,6 +386,9 @@ export function parseStatementTemplateRows(
       : -1;
   const accountIndex = plainAccountIndex >= 0 ? plainAccountIndex : legacyCardIndex;
   const legacyCardAccountMode = plainAccountIndex < 0 && legacyCardIndex >= 0;
+  // 信用卡模板同时有「账户」与「卡号末四位」两列时：账户列照常读，卡号列取尾号写进
+  // _meta.cardNumberMasked，预览匹配时先按账户名、账户名不够明确再按尾号收口。
+  const explicitCardTailIndex = plainAccountIndex >= 0 && legacyCardIndex >= 0 ? legacyCardIndex : -1;
   // 微信模板在归一化行末尾追加了原文「交易类型」「交易对方」，其它账单没有这两列（返回 null）。
   const wechatMetaIndexes = wechatMetaHeaderIndexes(headers);
 
@@ -474,10 +477,18 @@ export function parseStatementTemplateRows(
     const signedDirection = hasExplicitFlow ? explicitDirection : signedAmountDirection(amountSigned, signedAmountInflowSign);
     const rawAccountValue = accountIndex >= 0 ? String(row[accountIndex] ?? "").trim() : defaultAccountName;
     const contextAccount = accountIndex < 0 ? defaultAccountName : "";
-    const cardLast4 = legacyCardAccountMode ? rawAccountValue.match(/\d{4}(?!\d)/)?.[0] ?? "" : "";
+    const explicitCardTailRaw = explicitCardTailIndex >= 0 ? String(row[explicitCardTailIndex] ?? "").trim() : "";
+    const explicitCardTail = explicitCardTailRaw.match(/\d{4}(?!\d)/g)?.pop() ?? "";
+    const cardLast4 = legacyCardAccountMode
+      ? rawAccountValue.match(/\d{4}(?!\d)/)?.[0] ?? ""
+      : explicitCardTail;
     const accountValue = legacyCardAccountMode
       ? cardAccountHint(knownInstitutionName, defaultAccountName, cardLast4)
-      : rawAccountValue;
+      : explicitCardTail && rawAccountValue && !rawAccountValue.includes(explicitCardTail)
+        // 卡号末四位填了就以尾号为准：拼成「账户名(尾号)」交给匹配器按尾号收口，
+        // 账户名写得笼统或重名时也不会落错卡。
+        ? `${rawAccountValue}(${explicitCardTail})`
+        : rawAccountValue || (explicitCardTail ? cardAccountHint(knownInstitutionName, "", explicitCardTail) : "");
     const category = String(row[categoryIndex] ?? "").trim();
     const institution = cleanStatementCounterparty(String(row[merchantIndex] ?? "").trim());
     const tags = tagsIndex >= 0 ? String(row[tagsIndex] ?? "").trim() : "";

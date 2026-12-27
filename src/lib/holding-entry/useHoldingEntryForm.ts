@@ -144,6 +144,8 @@ export function useHoldingEntryForm(options: UseHoldingEntryFormOptions) {
   const [subtype, setSubtype] = useState<HoldingEntrySubtype>(
     initIsDividend ? "dividend_cash" : initIsWriteOff ? "write_off" : initIsRedeem ? "redeem" : "buy",
   );
+  /** 期初建账：无资金来源、不生成现金分录（source 记 opening）。 */
+  const [openingMode, setOpeningMode] = useState(false);
   const [date, setDate] = useState(initDate);
   const [holdingFilterDate, setHoldingFilterDate] = useState(initDate);
   const [arrivalDate, setArrivalDate] = useState(initArrivalDate);
@@ -566,9 +568,13 @@ export function useHoldingEntryForm(options: UseHoldingEntryFormOptions) {
     setInterestEdited(false);
     setArrivalEdited(false);
     setMemo(source.note ?? "");
+    const isOpeningEntry = source.source === "opening";
+    setOpeningMode(isOpeningEntry);
     const outgoing = opts.nextSubtype === "redeem" || opts.nextSubtype === "dividend_cash" || opts.nextSubtype === "write_off";
-    setCashAccountId(opts.nextSubtype === "write_off" ? "" : outgoing ? (source.toAccountId ?? "") : (source.accountId ?? ""));
-    const nextAccountId = outgoing ? (source.accountId ?? defaultAccountId) : (source.toAccountId ?? defaultAccountId);
+    setCashAccountId(opts.nextSubtype === "write_off" || isOpeningEntry ? "" : outgoing ? (source.toAccountId ?? "") : (source.accountId ?? ""));
+    const nextAccountId = isOpeningEntry
+      ? (source.accountId ?? defaultAccountId)
+      : outgoing ? (source.accountId ?? defaultAccountId) : (source.toAccountId ?? defaultAccountId);
     setToAccountId(
       opts.eventPath
         ? (accountIds.has(nextAccountId) ? nextAccountId : (accountList[0]?.id ?? ""))
@@ -686,16 +692,19 @@ export function useHoldingEntryForm(options: UseHoldingEntryFormOptions) {
         defaultSubtype?: "buy" | "redeem";
       }>).detail;
       const nextDate = detail?.defaultDate || today;
-      const nextCashAccountId = detail?.defaultCashAccountId ?? "";
+      const isOpening = Boolean(detail?.opening);
+      const nextCashAccountId = isOpening ? "" : detail?.defaultCashAccountId ?? "";
       reset();
+      setOpeningMode(isOpening);
       setRequestId(detail?.requestId ?? null);
       setConversionEntry(isEntryConversionRequest(detail?.requestId));
       setCashAccountId(nextCashAccountId);
+      if (isOpening) setSubtype("buy");
       setDate(nextDate);
       setHoldingFilterDate(nextDate);
       setArrivalDate(nextDate);
       arrivalDateTouchedRef.current = false;
-      if (detail?.defaultSubtype === "redeem") setSubtype("redeem");
+      if (!isOpening && detail?.defaultSubtype === "redeem") setSubtype("redeem");
       if (typeof detail?.defaultAmount === "number" && detail.defaultAmount > 0) {
         // 转换带过来的金额是这笔交易的金额，不能被赎回页签的「持仓剩余本金」自动带出覆盖。
         amountEditedRef.current = true;
@@ -703,10 +712,12 @@ export function useHoldingEntryForm(options: UseHoldingEntryFormOptions) {
       }
       const explicitAccountId = detail?.[defaultAccountKey];
       setToAccountId(
-        resolveAccountForCashAccount(
-          nextCashAccountId,
-          typeof explicitAccountId === "string" ? explicitAccountId : undefined,
-        ),
+        isOpening
+          ? (typeof explicitAccountId === "string" ? explicitAccountId : "")
+          : resolveAccountForCashAccount(
+              nextCashAccountId,
+              typeof explicitAccountId === "string" ? explicitAccountId : undefined,
+            ),
       );
       setOpen(true);
     }
@@ -881,6 +892,7 @@ export function useHoldingEntryForm(options: UseHoldingEntryFormOptions) {
     isRedeem,
     isDividend,
     isWriteOff,
+    openingMode,
     isHoldingAction,
     effectiveHoldingOptions,
     filteredHoldingOptions,

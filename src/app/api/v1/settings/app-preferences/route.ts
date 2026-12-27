@@ -109,6 +109,7 @@ export async function PUT(req: NextRequest) {
     }
     if (has("detailDateBackground")) patch.detailDateBackground = normalizeBoolean(body.detailDateBackground, false);
     if (has("detailSelectOnRowClick")) patch.detailSelectOnRowClick = normalizeBoolean(body.detailSelectOnRowClick, true);
+    if (has("showOpeningSetupButton")) patch.showOpeningSetupButton = normalizeBoolean(body.showOpeningSetupButton, true);
     if (has("detailWindowYears")) patch.detailWindowYears = normalizeDetailWindowYears(body.detailWindowYears);
     if (has("rowHeightMode")) patch.rowHeightMode = normalizeRowHeightMode(body.rowHeightMode);
     if (has("accountLabelFields")) {

@@ -250,6 +250,9 @@ const ACCOUNT_KIND_ALIASES: Array<{ kind: ImportAccountKind; aliases: string[] }
   { kind: "ewallet", aliases: ["\u7535\u5b50\u94b1\u5305", "\u94b1\u5305", "\u96f6\u94b1\u8d26\u6237", "\u4eac\u4e1c\u5c0f\u91d1\u5e93", "\u5c0f\u91d1\u5e93"] },
   { kind: "cash", aliases: ["现金", "现金账户"] },
   { kind: "investment", aliases: ["投资账户", "投资", "基金", "基金账户", "货币基金", "货币基金账户", "理财", "理财账户"] },
+  { kind: "deposit", aliases: ["存款", "定期存款"] },
+  { kind: "insurance", aliases: ["保险"] },
+  { kind: "loan", aliases: ["贷款"] },
   // 往来对象账户的统一识别词：往来款、应收款/应付款（含「普通应收款/普通应付款」变体）
   // 与旧软件写法「往来帐/往来账」，见 SETTLEMENT_ACCOUNT_NAME_RE。
   { kind: "settlement", aliases: ["往来款", "往来帐", "往来账", "应收款", "应付款"] },
@@ -1479,8 +1482,15 @@ function expandImportAccountName(value: string) {
     kinds.add("钱包");
   }
   if (kind === "cash") kinds.add("现金");
-  if (kind === "investment") kinds.add("投资账户");
-  if (kind === "loan" || kind === "settlement") {}
+  if (kind === "investment") {
+    kinds.add("投资账户");
+    // 导出/模板身份串的尾缀是 kindLabel("investment") = 「投资」，必须一并剥掉。
+    kinds.add("投资");
+  }
+  if (kind === "deposit") kinds.add("存款");
+  if (kind === "insurance") kinds.add("保险");
+  if (kind === "loan") kinds.add("贷款");
+  if (kind === "settlement") kinds.add("往来款");
 
   for (const kindName of kinds) {
     const normalizedKindName = normalizeImportAccountMatchKey(kindName);

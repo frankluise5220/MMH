@@ -371,6 +371,7 @@ export function InsuranceFormModal({
   const arrivalDateTouchedRef = useRef(mode === "edit");
   const [amount, setAmount] = useState(initAmount);
   const [cashAccountId, setCashAccountId] = useState(initCashAccountId);
+  const [openingMode, setOpeningMode] = useState(false);
   const [memo, setMemo] = useState(initMemo);
   const [requestId, setRequestId] = useState<string | null>(null);
   /** 本次新建来自「转换交易」：保存后要删原记录，因此不提供「保存并再记一笔」。 */
@@ -727,11 +728,15 @@ export function InsuranceFormModal({
     defaultInsuranceProductId?: string;
     defaultDate?: string;
     defaultAmount?: string;
+    opening?: boolean;
   }) {
     const presetDate = defaults?.defaultDate && /^\d{4}-\d{2}-\d{2}$/.test(defaults.defaultDate) ? defaults.defaultDate : today;
+    const isOpening = Boolean(defaults?.opening);
+    setOpeningMode(isOpening);
     // 转换「流入交易」：同一笔钱进来对应的是退保页签，不是缴费。
-    const requestedSubtype =
-      defaults?.defaultSubtype === "redeem" ? "refund" : defaults?.defaultSubtype;
+    const requestedSubtype = isOpening
+      ? "buy"
+      : defaults?.defaultSubtype === "redeem" ? "refund" : defaults?.defaultSubtype;
     const nextSubtype = ALL_INSURANCE_FORM_SUBTYPES.includes(requestedSubtype as InsuranceFormSubtype)
       ? (requestedSubtype as InsuranceFormSubtype)
       : "buy";
@@ -740,7 +745,7 @@ export function InsuranceFormModal({
     setArrivalDate(presetDate);
     arrivalDateTouchedRef.current = false;
     setAmount(defaults?.defaultAmount ?? "");
-    setCashAccountId(defaults?.defaultCashAccountId ?? "");
+    setCashAccountId(isOpening ? "" : (defaults?.defaultCashAccountId ?? ""));
     setMemo("");
     setRequestId(defaults?.requestId ?? null);
     setConversionEntry(isEntryConversionRequest(defaults?.requestId));
@@ -904,6 +909,7 @@ export function InsuranceFormModal({
     function onCreate(ev: Event) {
       const detail = (ev as CustomEvent<{
         requestId: string;
+        opening?: boolean;
         defaultSubtype?: string;
         defaultCashAccountId?: string;
         defaultInsuranceAccountId?: string;
@@ -913,6 +919,7 @@ export function InsuranceFormModal({
       }>).detail;
       resetForm({
         requestId: detail?.requestId ?? null,
+        opening: Boolean(detail?.opening),
         defaultSubtype: detail?.defaultSubtype,
         defaultCashAccountId: detail?.defaultCashAccountId,
         defaultInsuranceAccountId: detail?.defaultInsuranceAccountId ?? defaultAccountId,
@@ -942,7 +949,7 @@ export function InsuranceFormModal({
       window.alert(t("insuranceFormModal.alert.selectPolicy"));
       return;
     }
-    if (!cashAccountId) {
+    if (!openingMode && !cashAccountId) {
       window.alert(t("investForm.selectCashAccount"));
       return;
     }
@@ -966,7 +973,7 @@ export function InsuranceFormModal({
         date: submitDate,
         amount: amountValue,
         note: memo,
-        cashAccountId,
+        cashAccountId: openingMode ? undefined : cashAccountId,
         accountId: selectedInsuranceProduct.accountId || undefined,
         fundName: selectedInsuranceProduct.label || undefined,
         insuranceProductId: selectedInsuranceProduct.isMaster ? undefined : selectedInsuranceProduct.id,
@@ -992,10 +999,10 @@ export function InsuranceFormModal({
         cashValueEnabled: true,
         fundSubtype: isCashIn ? "redeem" : "buy",
         fundArrivalDate: isCashIn ? (arrivalDate || submitDate) : undefined,
-        source: "insurance",
+        source: openingMode ? "opening" : "insurance",
         insuranceAction,
-        createInsurancePremiumPlan: isBuyTab ? options.createPremiumPlan : false,
-        insurancePremiumBackfillPastRecords: isBuyTab ? options.backfillPastRecords : false,
+        createInsurancePremiumPlan: !openingMode && isBuyTab ? options.createPremiumPlan : false,
+        insurancePremiumBackfillPastRecords: !openingMode && isBuyTab ? options.backfillPastRecords : false,
       };
 
       const keepOpen = keepAdding && !isEdit;
@@ -1059,7 +1066,7 @@ export function InsuranceFormModal({
     event.preventDefault();
     if (submitting) return;
 
-    const shouldAskPremiumActions = mode !== "edit" && !editEntryId && subtype === "buy";
+    const shouldAskPremiumActions = !openingMode && mode !== "edit" && !editEntryId && subtype === "buy";
     const preview = shouldAskPremiumActions ? getPremiumPlanPreview() : null;
     if (preview) {
       setPendingPlanData(preview);
@@ -1173,12 +1180,13 @@ export function InsuranceFormModal({
           />
         )}
         onSubmit={onSubmit}
-        tabs={INSURANCE_FORM_TABS.filter((tab) => allowedSubtypes.includes(tab.id)).map((tab) => ({
+        tabs={INSURANCE_FORM_TABS.filter((tab) => allowedSubtypes.includes(tab.id) && (!openingMode || tab.id === "buy")).map((tab) => ({
           id: tab.id,
           label: t(tab.labelKey),
         }))}
         activeTabId={subtype}
         onTabChange={(id) => {
+          if (openingMode) return;
           const next = id as InsuranceFormSubtype;
           if (next !== subtype) {
             const currentOption = insuranceProductOptions.find(
@@ -1488,6 +1496,7 @@ export function InsuranceFormModal({
                     />
                   </div>
 
+                  {!openingMode ? (
                   <div className="space-y-1">
                     <div className="form-label">{cashAccountLabel}</div>
                     <SmartSelect
@@ -1509,6 +1518,7 @@ export function InsuranceFormModal({
                       }}
                     />
                   </div>
+                  ) : null}
 
                   {isCashIn ? (
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -1594,6 +1604,7 @@ export function InsuranceFormModal({
                         }}
                       />
                     </div>
+                    {!openingMode ? (
                     <div className="space-y-1">
                       <div className="form-label">{t("insuranceFormModal.cashSourceAccount")}</div>
                       <SmartSelect
@@ -1615,6 +1626,7 @@ export function InsuranceFormModal({
                         }}
                       />
                     </div>
+                    ) : null}
                   </div>
 
                   {/* 3. Insurance product */}

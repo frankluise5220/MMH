@@ -86,6 +86,7 @@ export async function loadInsuranceTransactionDetailLike(params: {
   return rows.map((row) => {
     const action = row.action || "premium";
     const isCashIn = action === "refund" || action === "dividend" || action === "maturity";
+    const isOpening = row.source === "opening";
     const amount = Math.abs(toNumber(row.amount));
     const cashAccountName = row.CashAccount?.name ?? "";
     const businessAccountName = row.Account?.name ?? "";
@@ -97,15 +98,19 @@ export async function loadInsuranceTransactionDetailLike(params: {
       postedAt: ymd(row.postedAt),
       createdAt: iso(row.createdAt),
       fundArrivalDate: ymd(row.arrivalDate),
-      amount: isCashIn ? amount : -amount,
+      amount: isOpening ? amount : isCashIn ? amount : -amount,
       type: "investment",
-      source: "insurance",
-      accountId: isCashIn ? row.accountId : row.cashAccountId,
-      accountName: isCashIn ? businessAccountName : cashAccountName,
-      accountInstitutionName: isCashIn ? row.Account.Institution?.shortName ?? row.Account.Institution?.name ?? "" : row.CashAccount?.Institution?.shortName ?? row.CashAccount?.Institution?.name ?? "",
-      toAccountId: isCashIn ? row.cashAccountId : row.accountId,
-      toAccountName: isCashIn ? cashAccountName : businessAccountName,
-      toAccountInstitutionName: isCashIn ? row.CashAccount?.Institution?.shortName ?? row.CashAccount?.Institution?.name ?? "" : row.Account.Institution?.shortName ?? row.Account.Institution?.name ?? "",
+      source: row.source ?? "insurance",
+      accountId: isOpening ? row.accountId : isCashIn ? row.accountId : row.cashAccountId,
+      accountName: isOpening ? businessAccountName : isCashIn ? businessAccountName : cashAccountName,
+      accountInstitutionName: isOpening
+        ? row.Account.Institution?.shortName ?? row.Account.Institution?.name ?? ""
+        : isCashIn ? row.Account.Institution?.shortName ?? row.Account.Institution?.name ?? "" : row.CashAccount?.Institution?.shortName ?? row.CashAccount?.Institution?.name ?? "",
+      toAccountId: isOpening ? null : isCashIn ? row.cashAccountId : row.accountId,
+      toAccountName: isOpening ? "" : isCashIn ? cashAccountName : businessAccountName,
+      toAccountInstitutionName: isOpening
+        ? ""
+        : isCashIn ? row.CashAccount?.Institution?.shortName ?? row.CashAccount?.Institution?.name ?? "" : row.Account.Institution?.shortName ?? row.Account.Institution?.name ?? "",
       fundSubtype: isCashIn ? FundSubtype.redeem : FundSubtype.buy,
       fundProductType: null,
       fundName: row.InsuranceProduct?.name ?? "",
@@ -316,6 +321,7 @@ export async function loadWealthTransactionEntryLike(params: {
   const projectedRows = rows.map((row) => {
     const isCashIn = isCashInAction(row.action);
     const isDividend = row.action === FundSubtype.dividend_cash;
+    const isOpening = row.source === "opening";
     const grossAmount = Math.abs(toNumber(row.grossAmount));
     const arrivalAmount = row.arrivalAmount == null ? null : Math.abs(toNumber(row.arrivalAmount));
     const displayNav = inferWealthUnitNav({
@@ -337,11 +343,11 @@ export async function loadWealthTransactionEntryLike(params: {
       date: row.tradeDate,
       createdAt: row.createdAt,
       deletedAt: row.deletedAt,
-      accountId: isCashIn ? row.accountId : row.cashAccountId,
-      accountName: isCashIn ? row.Account.name : row.CashAccount?.name ?? "",
-      toAccountId: isCashIn ? row.cashAccountId : row.accountId,
-      toAccountName: isCashIn ? row.CashAccount?.name ?? "" : row.Account.name,
-      amount: isCashIn ? arrivalAmount ?? grossAmount : -grossAmount,
+      accountId: isOpening ? row.accountId : isCashIn ? row.accountId : row.cashAccountId,
+      accountName: isOpening ? row.Account.name : isCashIn ? row.Account.name : row.CashAccount?.name ?? "",
+      toAccountId: isOpening ? null : isCashIn ? row.cashAccountId : row.accountId,
+      toAccountName: isOpening ? "" : isCashIn ? row.CashAccount?.name ?? "" : row.Account.name,
+      amount: isOpening ? grossAmount : isCashIn ? arrivalAmount ?? grossAmount : -grossAmount,
       wealthPrincipalAmount: grossAmount,
       fundCode: null,
       fundName: row.WealthProduct?.name ?? row.productName ?? "",

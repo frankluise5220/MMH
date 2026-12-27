@@ -570,6 +570,8 @@ async function createSplitWealthTransactionFromBody(body: Record<string, unknown
   const isWriteOff = subtype === FundSubtype.write_off;
   const isCashIn = isWealthCashInSubtype(subtype);
   const isDividend = subtype === FundSubtype.dividend_cash;
+  const wealthSourceValue = String(body.source ?? "").trim() || "manual";
+  const isOpeningEntry = wealthSourceValue === "opening";
   const amountAbs = Math.abs(parseMoney(body.amount));
   if (!amountAbs) throw new Error("金额不正确");
 
@@ -607,16 +609,16 @@ async function createSplitWealthTransactionFromBody(body: Record<string, unknown
 
   const touchedAccountIds = new Set<string>();
   const result = await prisma.$transaction(async (tx) => {
-    // 核销无现金流动：不需要资金账户，理财账户必须显式给出。
-    const cashAcc = isWriteOff
+    // 核销 / 期初建账无现金流动：不需要资金账户，理财账户必须显式给出。
+    const cashAcc = isWriteOff || isOpeningEntry
       ? null
       : await tx.account.findUnique({
           where: { id: cashAccountId },
           select: { id: true, name: true, currency: true },
         });
-    if (!cashAcc && !isWriteOff) throw new Error(isCashIn ? "请选择到账账户" : "请选择资金来源账户");
+    if (!cashAcc && !isWriteOff && !isOpeningEntry) throw new Error(isCashIn ? "请选择到账账户" : "请选择资金来源账户");
 
-    const wealthAcc = isWriteOff || isCashIn
+    const wealthAcc = isWriteOff || isCashIn || isOpeningEntry
       ? await tx.account.findUnique({
           where: { id: requestedWealthAccountId },
           select: { id: true, name: true, institutionId: true, currency: true },
@@ -643,7 +645,7 @@ async function createSplitWealthTransactionFromBody(body: Record<string, unknown
     });
     if (!wealthProduct) throw new Error("请选择或新增理财产品");
     if (cashAcc) assertSameWealthCurrency(cashAcc, wealthAcc);
-    if (!isCashIn && !isDividend && !isWriteOff) {
+    if (!isCashIn && !isDividend && !isWriteOff && !isOpeningEntry) {
       await assertWealthUnitsWhenRequiredInTx(tx, {
         householdId,
         accountId: wealthAcc.id,
@@ -660,8 +662,10 @@ async function createSplitWealthTransactionFromBody(body: Record<string, unknown
     const investmentCategory = investmentCategoryName
       ? await resolveCategorySnapshot(tx, householdId, { categoryName: investmentCategoryName, type: "investment" })
       : null;
-    // 核销：单边记录（无对向账户），理财账户余额直接扣减核销额。
-    const signedCashAmount = isWriteOff ? -amountAbs : isCashIn ? Math.abs(arrivalAmount ?? amountAbs) : -amountAbs;
+    // 核销 / 期初建账：单边记录（无对向账户），理财账户余额直接增加/扣减。
+    const signedCashAmount = isOpeningEntry
+      ? amountAbs
+      : isWriteOff ? -amountAbs : isCashIn ? Math.abs(arrivalAmount ?? amountAbs) : -amountAbs;
     const cashNote = buildWealthCashFlowNote({
       action: subtype,
       productName: wealthProduct.name,
@@ -674,15 +678,15 @@ async function createSplitWealthTransactionFromBody(body: Record<string, unknown
         householdId,
         date: isCashIn ? (arrivalDate ?? date) : date,
         type: TransactionType.investment,
-        accountId: isCashIn || isWriteOff ? wealthAcc.id : cashAcc!.id,
-        accountName: isCashIn || isWriteOff ? wealthAcc.name : cashAcc!.name,
-        toAccountId: isCashIn ? cashAcc!.id : isWriteOff ? null : wealthAcc.id,
-        toAccountName: isCashIn ? cashAcc!.name : isWriteOff ? null : wealthAcc.name,
+        accountId: isOpeningEntry || isCashIn || isWriteOff ? wealthAcc.id : cashAcc!.id,
+        accountName: isOpeningEntry || isCashIn || isWriteOff ? wealthAcc.name : cashAcc!.name,
+        toAccountId: isOpeningEntry ? null : isCashIn ? cashAcc!.id : isWriteOff ? null : wealthAcc.id,
+        toAccountName: isOpeningEntry ? null : isCashIn ? cashAcc!.name : isWriteOff ? null : wealthAcc.name,
         amount: signedCashAmount,
         categoryId: investmentCategory?.id ?? null,
         categoryName: investmentCategory?.name ?? investmentCategoryName ?? null,
         currency: cashAcc?.currency ?? wealthAcc.currency ?? "CNY",
-        source: "manual",
+        source: wealthSourceValue,
         note: cashNote,
       },
     });
@@ -696,7 +700,7 @@ async function createSplitWealthTransactionFromBody(body: Record<string, unknown
         wealthProductId: wealthProduct.id,
         productName: wealthProduct.name,
         action: subtype,
-        source: "manual",
+        source: wealthSourceValue,
         tradeDate: date,
         confirmDate: date,
         arrivalDate,
@@ -725,8 +729,8 @@ async function createSplitWealthTransactionFromBody(body: Record<string, unknown
       businessEntryId: null,
       wealthTransactionId: wealthTransaction.id,
       businessType: "wealth",
-      cashFlowDirection: signedCashAmount < 0 ? "outflow" : signedCashAmount > 0 ? "inflow" : "none",
-      source: "manual",
+      cashFlowDirection: isOpeningEntry ? "none" : signedCashAmount < 0 ? "outflow" : signedCashAmount > 0 ? "inflow" : "none",
+      source: isOpeningEntry ? "opening" : "manual",
       note: "Linked cash flow to wealth transaction",
       metadata: { splitRecord: true, independentBusinessTransaction: true },
     });
@@ -758,6 +762,7 @@ async function editSplitWealthTransactionFromBody(body: Record<string, unknown>,
   const isWriteOff = subtype === FundSubtype.write_off;
   const isCashIn = isWealthCashInSubtype(subtype);
   const isDividend = subtype === FundSubtype.dividend_cash;
+  const wealthEditSourceValue = String(body.source ?? "").trim();
   const amountAbs = Math.abs(parseMoney(body.amount));
   if (!amountAbs) throw new Error("金额不正确");
 
@@ -829,6 +834,7 @@ async function editSplitWealthTransactionFromBody(body: Record<string, unknown>,
       wealthRow = await tx.wealthTransaction.findFirst({ where: { householdId, OR: [{ id: legacy.id }, { cashEntryId: legacy.id }] } });
     }
     if (!wealthRow) throw new Error("理财记录不存在");
+    const isOpeningEntry = wealthEditSourceValue === "opening" || wealthRow.source === "opening";
 
     const oldCashEntry = wealthRow.cashEntryId
       ? await tx.txRecord.findUnique({
@@ -845,15 +851,15 @@ async function editSplitWealthTransactionFromBody(body: Record<string, unknown>,
     if (wealthRow.cashAccountId) touchedAccountIds.add(wealthRow.cashAccountId);
 
     const fallbackCashAccountId = cashAccountIdInput || wealthRow.cashAccountId || (isCashIn ? oldCashEntry?.toAccountId : oldCashEntry?.accountId) || "";
-    const cashAcc = isWriteOff
+    const cashAcc = isWriteOff || isOpeningEntry
       ? null
       : await tx.account.findUnique({
           where: { id: fallbackCashAccountId },
           select: { id: true, name: true, currency: true },
         });
-    if (!cashAcc && !isWriteOff) throw new Error(isCashIn ? "请选择到账账户" : "请选择资金来源账户");
+    if (!cashAcc && !isWriteOff && !isOpeningEntry) throw new Error(isCashIn ? "请选择到账账户" : "请选择资金来源账户");
 
-    const wealthAcc = isWriteOff || isCashIn
+    const wealthAcc = isWriteOff || isCashIn || isOpeningEntry
       ? await tx.account.findUnique({
           where: { id: requestedWealthAccountId || wealthRow.accountId },
           select: { id: true, name: true, institutionId: true, currency: true },
@@ -880,7 +886,7 @@ async function editSplitWealthTransactionFromBody(body: Record<string, unknown>,
     });
     if (!wealthProduct) throw new Error("请选择或新增理财产品");
     if (cashAcc) assertSameWealthCurrency(cashAcc, wealthAcc);
-    if (!isCashIn && !isDividend && !isWriteOff) {
+    if (!isCashIn && !isDividend && !isWriteOff && !isOpeningEntry) {
       await assertWealthUnitsWhenRequiredInTx(tx, {
         householdId,
         accountId: wealthAcc.id,
@@ -890,7 +896,9 @@ async function editSplitWealthTransactionFromBody(body: Record<string, unknown>,
       });
     }
 
-    const signedCashAmount = isWriteOff ? -amountAbs : isCashIn ? Math.abs(arrivalAmount ?? amountAbs) : -amountAbs;
+    const signedCashAmount = isOpeningEntry
+      ? amountAbs
+      : isWriteOff ? -amountAbs : isCashIn ? Math.abs(arrivalAmount ?? amountAbs) : -amountAbs;
     const investmentCategoryName = getInvestmentCategoryName({
       fundProductType: editFundProductType === "advisor" ? "advisor" : "wealth",
       fundSubtype: subtype,
@@ -909,15 +917,15 @@ async function editSplitWealthTransactionFromBody(body: Record<string, unknown>,
       householdId,
       date: isCashIn ? (arrivalDate ?? date) : date,
       type: TransactionType.investment,
-      accountId: isCashIn || isWriteOff ? wealthAcc.id : cashAcc!.id,
-      accountName: isCashIn || isWriteOff ? wealthAcc.name : cashAcc!.name,
-      toAccountId: isCashIn ? cashAcc!.id : isWriteOff ? null : wealthAcc.id,
-      toAccountName: isCashIn ? cashAcc!.name : isWriteOff ? null : wealthAcc.name,
+      accountId: isOpeningEntry || isCashIn || isWriteOff ? wealthAcc.id : cashAcc!.id,
+      accountName: isOpeningEntry || isCashIn || isWriteOff ? wealthAcc.name : cashAcc!.name,
+      toAccountId: isOpeningEntry ? null : isCashIn ? cashAcc!.id : isWriteOff ? null : wealthAcc.id,
+      toAccountName: isOpeningEntry ? null : isCashIn ? cashAcc!.name : isWriteOff ? null : wealthAcc.name,
       amount: signedCashAmount,
       categoryId: investmentCategory?.id ?? null,
       categoryName: investmentCategory?.name ?? investmentCategoryName ?? null,
       currency: cashAcc?.currency ?? wealthAcc.currency ?? "CNY",
-      source: "manual",
+      source: isOpeningEntry ? "opening" : (wealthEditSourceValue || "manual"),
       note: cashNote,
       fundCode: null,
       fundProductType: null,
@@ -948,7 +956,7 @@ async function editSplitWealthTransactionFromBody(body: Record<string, unknown>,
         wealthProductId: wealthProduct.id,
         productName: wealthProduct.name,
         action: subtype,
-        source: "manual",
+        source: isOpeningEntry ? "opening" : (wealthEditSourceValue || "manual"),
         tradeDate: date,
         confirmDate: date,
         arrivalDate,
@@ -987,8 +995,8 @@ async function editSplitWealthTransactionFromBody(body: Record<string, unknown>,
       businessEntryId: null,
       wealthTransactionId: wealthRow.id,
       businessType: "wealth",
-      cashFlowDirection: signedCashAmount < 0 ? "outflow" : signedCashAmount > 0 ? "inflow" : "none",
-      source: "manual",
+      cashFlowDirection: isOpeningEntry ? "none" : signedCashAmount < 0 ? "outflow" : signedCashAmount > 0 ? "inflow" : "none",
+      source: isOpeningEntry ? "opening" : "manual",
       note: "Linked cash flow to wealth transaction",
       metadata: { splitRecord: true, independentBusinessTransaction: true },
     });
@@ -1352,6 +1360,7 @@ function linkedStockDetailFields(stockRow: any) {
       // 名字只认 StockSecurity；交易行的 stockName 是历史快照。
       stockName: stockRow.StockSecurity?.stockName ?? stockRow.stockName ?? null,
       action: stockRow.action,
+      source: stockRow.source ?? null,
       tradeDate: stockRow.tradeDate ? formatDateUtc(stockRow.tradeDate) : "",
       settleDate: stockRow.settleDate ? formatDateUtc(stockRow.settleDate) : null,
       grossAmount: stockRow.grossAmount == null ? null : toNumber(stockRow.grossAmount),
@@ -1402,6 +1411,7 @@ function linkedExchangeFundDetailFields(row: any) {
 function linkedWealthDetailFields(record: any, wealthRow: any) {
   const action = normalizeFundSubtype(wealthRow.action);
   const isCashIn = isWealthCashInSubtype(action);
+  const isOpening = wealthRow.source === "opening";
   const principalAmount = Math.abs(toNumber(wealthRow.grossAmount));
   const arrivalAmount = wealthRow.arrivalAmount == null ? null : Math.abs(toNumber(wealthRow.arrivalAmount));
   const cashAccount = wealthRow.CashAccount;
@@ -1409,19 +1419,27 @@ function linkedWealthDetailFields(record: any, wealthRow: any) {
   return {
     cashEntryId: wealthRow.cashEntryId ?? record.id,
     businessTransactionId: wealthRow.id,
-    amount: isCashIn ? principalAmount : -principalAmount,
-    accountId: isCashIn ? wealthRow.accountId : wealthRow.cashAccountId,
-    accountName: isCashIn ? wealthAccount?.name ?? record.accountName : cashAccount?.name ?? record.accountName,
-    accountKind: isCashIn ? wealthAccount?.kind ?? record.accountKind : cashAccount?.kind ?? record.accountKind,
-    accountInstitutionName: isCashIn
+    amount: isOpening || isCashIn ? principalAmount : -principalAmount,
+    accountId: isOpening ? wealthRow.accountId : isCashIn ? wealthRow.accountId : wealthRow.cashAccountId,
+    accountName: isOpening
+      ? wealthAccount?.name ?? record.accountName
+      : isCashIn ? wealthAccount?.name ?? record.accountName : cashAccount?.name ?? record.accountName,
+    accountKind: isOpening
+      ? wealthAccount?.kind ?? record.accountKind
+      : isCashIn ? wealthAccount?.kind ?? record.accountKind : cashAccount?.kind ?? record.accountKind,
+    accountInstitutionName: isOpening
       ? wealthAccount?.Institution?.name ?? record.accountInstitutionName ?? ""
-      : cashAccount?.Institution?.name ?? record.accountInstitutionName ?? "",
-    toAccountId: isCashIn ? wealthRow.cashAccountId : wealthRow.accountId,
-    toAccountName: isCashIn ? cashAccount?.name ?? record.toAccountName : wealthAccount?.name ?? record.toAccountName,
-    toAccountKind: isCashIn ? cashAccount?.kind ?? record.toAccountKind : wealthAccount?.kind ?? record.toAccountKind,
-    toAccountInstitutionName: isCashIn
-      ? cashAccount?.Institution?.name ?? record.toAccountInstitutionName ?? ""
-      : wealthAccount?.Institution?.name ?? record.toAccountInstitutionName ?? "",
+      : isCashIn
+        ? wealthAccount?.Institution?.name ?? record.accountInstitutionName ?? ""
+        : cashAccount?.Institution?.name ?? record.accountInstitutionName ?? "",
+    toAccountId: isOpening ? null : isCashIn ? wealthRow.cashAccountId : wealthRow.accountId,
+    toAccountName: isOpening ? null : isCashIn ? cashAccount?.name ?? record.toAccountName : wealthAccount?.name ?? record.toAccountName,
+    toAccountKind: isOpening ? null : isCashIn ? cashAccount?.kind ?? record.toAccountKind : wealthAccount?.kind ?? record.toAccountKind,
+    toAccountInstitutionName: isOpening
+      ? ""
+      : isCashIn
+        ? cashAccount?.Institution?.name ?? record.toAccountInstitutionName ?? ""
+        : wealthAccount?.Institution?.name ?? record.toAccountInstitutionName ?? "",
     fundSubtype: action,
     fundCode: null,
     fundName: wealthRow.WealthProduct?.name ?? wealthRow.productName ?? record.fundName,
@@ -2100,6 +2118,7 @@ export async function GET(req: Request) {
           })
         : null;
       const linkedFundCashReceipt = linkedFundTransaction ? isFundCashReceiptSubtype(linkedFundTransaction.fundSubtype) : false;
+      const linkedFundIsOpening = linkedFundTransaction?.source === "opening";
       const linkedFundCashAccountId = linkedFundTransaction?.cashAccountId ?? record.accountId;
       const linkedFundCandidateSeed = linkedFundTransaction
         ? {
@@ -2108,12 +2127,16 @@ export async function GET(req: Request) {
             fundCode: linkedFundTransaction.fundCode,
             fundSubtype: linkedFundTransaction.fundSubtype,
             source: linkedFundTransaction.source,
-            accountId: linkedFundCashReceipt
+            accountId: linkedFundIsOpening
               ? linkedFundTransaction.fundAccountId
-              : (linkedFundTransaction.cashAccountId ?? record.accountId),
-            toAccountId: linkedFundCashReceipt
-              ? (linkedFundTransaction.cashAccountId ?? record.accountId)
-              : linkedFundTransaction.fundAccountId,
+              : linkedFundCashReceipt
+                ? linkedFundTransaction.fundAccountId
+                : (linkedFundTransaction.cashAccountId ?? record.accountId),
+            toAccountId: linkedFundIsOpening
+              ? null
+              : linkedFundCashReceipt
+                ? (linkedFundTransaction.cashAccountId ?? record.accountId)
+                : linkedFundTransaction.fundAccountId,
           }
         : null;
       const fundFeeRate = linkedFundTransaction
@@ -2229,20 +2252,32 @@ export async function GET(req: Request) {
         ...bondContext,
         ...(linkedFundTransaction ? {
           date: formatDateUtc(linkedFundTransaction.applyDate),
-          amount: signedFundTransactionAmount(linkedFundTransaction),
+          amount: linkedFundIsOpening
+            ? Math.abs(toNumber(linkedFundTransaction.grossAmount))
+            : signedFundTransactionAmount(linkedFundTransaction),
           businessTransactionId: linkedFundTransaction.id,
           fundTransactionId: linkedFundTransaction.id,
-          cashAccountId: linkedFundCashAccountId,
-          accountId: linkedFundCashReceipt ? linkedFundTransaction.fundAccountId : linkedFundCashAccountId,
-          accountName: linkedFundCashReceipt
+          cashAccountId: linkedFundIsOpening ? null : linkedFundCashAccountId,
+          accountId: linkedFundIsOpening
+            ? linkedFundTransaction.fundAccountId
+            : linkedFundCashReceipt
+              ? linkedFundTransaction.fundAccountId
+              : linkedFundCashAccountId,
+          accountName: linkedFundIsOpening
             ? (linkedFundAccount?.name ?? linkedFundTransaction.fundAccountId)
-            : (linkedFundCashAccount?.name ?? accountDisplayName(record.account, record.accountName)),
-          toAccountId: linkedFundCashReceipt
-            ? linkedFundCashAccountId
-            : linkedFundTransaction.fundAccountId,
-          toAccountName: linkedFundCashReceipt
-            ? (linkedFundCashAccount?.name ?? accountDisplayName(record.account, record.accountName))
-            : (linkedFundAccount?.name ?? linkedFundTransaction.fundAccountId),
+            : linkedFundCashReceipt
+              ? (linkedFundAccount?.name ?? linkedFundTransaction.fundAccountId)
+              : (linkedFundCashAccount?.name ?? accountDisplayName(record.account, record.accountName)),
+          toAccountId: linkedFundIsOpening
+            ? null
+            : linkedFundCashReceipt
+              ? linkedFundCashAccountId
+              : linkedFundTransaction.fundAccountId,
+          toAccountName: linkedFundIsOpening
+            ? null
+            : linkedFundCashReceipt
+              ? (linkedFundCashAccount?.name ?? accountDisplayName(record.account, record.accountName))
+              : (linkedFundAccount?.name ?? linkedFundTransaction.fundAccountId),
           fundSubtype: linkedFundTransaction.fundSubtype,
           fundCode: linkedFundTransaction.fundCode,
           fundName: linkedFundTransaction.fundName,
@@ -3318,13 +3353,17 @@ export async function POST(req: Request) {
       let insuranceProductId = String(body.insuranceProductId ?? "").trim() || null;
       const insuranceProductMasterId = String(body.insuranceProductMasterId ?? "").trim() || null;
       const ownerGroupId = String(body.ownerGroupId ?? "").trim() || null;
+      const openingSourceRequested = String(body.source ?? "").trim() === "opening";
       const createInsurancePremiumPlan =
+        !openingSourceRequested &&
         body.createInsurancePremiumPlan !== false &&
         body.createPremiumPlan !== false &&
         body.skipPlanCreation !== true;
       const backfillInsurancePremiumRecords =
-        body.insurancePremiumBackfillPastRecords === true ||
-        body.backfillPastInsurancePremiumRecords === true;
+        !openingSourceRequested && (
+          body.insurancePremiumBackfillPastRecords === true ||
+          body.backfillPastInsurancePremiumRecords === true
+        );
       const skipDuplicateInsurancePremiumDate = body.skipDuplicateInsurancePremiumDate === true;
 
       const redeemLike = subtype === "redeem" || subtype === "switch_out";
@@ -3343,7 +3382,11 @@ export async function POST(req: Request) {
             ? "dividend"
             : (String(body.source ?? "manual").trim() || "manual");
       let finalFundSubtype: FundSubtype = isDividendReinvest ? FundSubtype.buy : fundSubtypeValue;
-      const isInsurance = sourceValue === "insurance";
+      const isOpeningEntry = sourceValue === "opening";
+      const isInsurance = sourceValue === "insurance" || (
+        isOpeningEntry &&
+        (Boolean(body.insuranceAction) || Boolean(insuranceProductId) || Boolean(insuranceProductMasterId))
+      );
       const insuranceActionForEntry = isInsurance
         ? normalizeInsuranceAction(body.insuranceAction, redeemLike ? "refund" : "premium")
         : null;
@@ -3719,7 +3762,11 @@ export async function POST(req: Request) {
         let cashFlowDate = date;
         let signedAmount: number;
 
-        if (redeemLike || insuranceCashInAction) {
+        if (isOpeningEntry) {
+          // 期初建账：无资金腿，单边挂在资产账户上（资产增加记正数）。
+          signedAmount = amountAbs;
+          cashFlowAmount = 0;
+        } else if (redeemLike || insuranceCashInAction) {
           signedAmount = fundArrivalAmount ?? Math.max(0, amountAbs + (depositInterest ?? 0) - (fundFee ?? 0));
           cashFlowAmount = signedAmount;
           cashFlowDate = fundArrivalDate ?? date;
@@ -4520,9 +4567,13 @@ export async function PUT(req: Request) {
     const refundDate = refundDateStr ? dateFromYmd(refundDateStr) : null;
     const redeemLike = fundSubtypeValue === FundSubtype.redeem || fundSubtypeValue === FundSubtype.switch_out;
     const sourceValue = isDividendReinvest ? "dividend" : String(body.source ?? entry.source ?? "manual").trim();
+    const isOpeningEdit = sourceValue === "opening";
     const isBuyFailedRefund = fundSubtypeValue === FundSubtype.buy_failed && sourceValue === "regular_invest_refund";
     const cashReceivingLike = redeemLike || isDividendCash || isBuyFailedRefund;
-    const isInsuranceEdit = sourceValue === "insurance";
+    const isInsuranceEdit = sourceValue === "insurance" || (
+      sourceValue === "opening" &&
+      (Boolean(body.insuranceAction) || Boolean(insuranceProductId) || Boolean(entry.insuranceAction))
+    );
     const insuranceActionForEdit = isInsuranceEdit
       ? normalizeInsuranceAction(
           body.insuranceAction,
@@ -4575,7 +4626,7 @@ export async function PUT(req: Request) {
       }
     }
 
-    if ((productType === "wealth" || productType === "advisor") && !cashReceivingLike) {
+    if ((productType === "wealth" || productType === "advisor") && !cashReceivingLike && !isOpeningEdit) {
       const requestedCashAccountId = cashAccountIdFormData || (entry.accountId !== investAcc?.id ? entry.accountId : "");
       investAcc = await resolveOrCreateWealthAccount(tx, {
         householdId,
@@ -4662,7 +4713,7 @@ export async function PUT(req: Request) {
           const cashAcc = await tx.account.findUnique({ where: { id: cashAccountIdFormData } });
           if (cashAcc) { cashAccId = cashAcc.id; cashAccName = cashAcc.name; cashAccCurrency = cashAcc.currency; }
         }
-        if (!cashAccId && !isDividendReinvest) {
+        if (!cashAccId && !isDividendReinvest && !isOpeningEdit) {
           if (isInsuranceEdit) {
             // 保险 TxRecord 口径：accountId = 资金账户，toAccountId = 保险账户；
             // 兼容历史上方向相反的旧行：挑不是保险账户的那一侧当资金账户。
@@ -4683,15 +4734,15 @@ export async function PUT(req: Request) {
             }
           }
         }
-        if (isWealthLikeProduct && wealthProduct) {
+        if (isWealthLikeProduct && wealthProduct && !isOpeningEdit) {
           if (!cashAccId) throw new Error("请选择理财资金账户");
           assertSameWealthCurrency({ name: cashAccName, currency: cashAccCurrency }, investAcc);
         }
 
         let recordAccountId: string;
         let recordAccountName: string;
-        let recordToAccountId: string;
-        let recordToAccountName: string;
+        let recordToAccountId: string | null;
+        let recordToAccountName: string | null;
         let signedAmount: number;
 
         const hasFundFee = Object.prototype.hasOwnProperty.call(body, "fundFee");
@@ -4700,12 +4751,28 @@ export async function PUT(req: Request) {
         const fundFee = hasFundFee ? parseMoney(body.fundFee) : toNumber(entry.fundFee);
 
         if (isInsuranceEdit) {
-          // 保险 TxRecord 统一：accountId = 资金账户，toAccountId = 保险账户。
-          recordAccountId = cashAccId ?? investAcc.id;
-          recordAccountName = cashAccName ?? investAcc.name;
-          recordToAccountId = investAcc.id;
-          recordToAccountName = investAcc.name;
-          signedAmount = insuranceCashInEdit ? amountAbs : -amountAbs;
+          if (sourceValue === "opening") {
+            // 期初建账单边分录：挂在保险账户上、金额为正。
+            recordAccountId = investAcc.id;
+            recordAccountName = investAcc.name;
+            recordToAccountId = null;
+            recordToAccountName = null;
+            signedAmount = insuranceCashInEdit ? -amountAbs : amountAbs;
+          } else {
+            // 保险 TxRecord 统一：accountId = 资金账户，toAccountId = 保险账户。
+            recordAccountId = cashAccId ?? investAcc.id;
+            recordAccountName = cashAccName ?? investAcc.name;
+            recordToAccountId = investAcc.id;
+            recordToAccountName = investAcc.name;
+            signedAmount = insuranceCashInEdit ? amountAbs : -amountAbs;
+          }
+        } else if (isOpeningEdit) {
+          // 期初建账：单边挂在投资账户上，无对向账户、金额为正。
+          recordAccountId = investAcc.id;
+          recordAccountName = investAcc.name;
+          recordToAccountId = null;
+          recordToAccountName = null;
+          signedAmount = amountAbs;
         } else if (cashReceivingLike) {
           recordAccountId = investAcc.id;
           recordAccountName = investAcc.name;

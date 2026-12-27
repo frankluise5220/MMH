@@ -269,6 +269,13 @@ export async function GET(req: NextRequest) {
           toAccountName: repairedAccount.name,
         },
       });
+      await prisma.txRecord.updateMany({
+        where: { insuranceProductId: item.id, source: "opening" },
+        data: {
+          accountId: repairedAccount.id,
+          accountName: repairedAccount.name,
+        },
+      });
       await prisma.insuranceTransaction.updateMany({
         where: { insuranceProductId: item.id },
         data: { accountId: repairedAccount.id },

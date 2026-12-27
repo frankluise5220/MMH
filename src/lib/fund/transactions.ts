@@ -253,7 +253,7 @@ export async function createFundTransactionWithCashFlows(
     createdCashEntries.push({ entry, flow });
   }
 
-  const primaryCashEntry = createdCashEntries[0]?.entry ?? null;
+  let primaryCashEntry = createdCashEntries[0]?.entry ?? null;
   const refundAmount = params.refundAmount ?? cashFlows
     .filter((flow) => flow.kind === FundCashFlowKind.refund_in)
     .reduce((sum, flow) => sum + Math.abs(flow.amount), 0);
@@ -287,6 +287,64 @@ export async function createFundTransactionWithCashFlows(
     },
   });
 
+  // 期初建账：无资金腿，单边挂在基金账户上（资产增加记正数），仍要有一条 TxRecord 才能在明细里出现。
+  let openingEntry: Awaited<ReturnType<Tx["txRecord"]["create"]>> | null = null;
+  if (params.source === "opening" && createdCashEntries.length === 0) {
+    const openingAmount = Math.abs(toNumber(params.grossAmount || params.arrivalAmount || 0));
+    if (openingAmount > 0) {
+      const fundAccount = await client.account.findUnique({
+        where: { id: params.fundAccountId },
+        select: { name: true, currency: true },
+      });
+      const openingCategoryName = getInvestmentCategoryName({
+        fundProductType: params.fundProductType,
+        fundSubtype: params.fundSubtype,
+        source: "opening",
+      });
+      const openingCategory = openingCategoryName
+        ? await resolveCategorySnapshot(client, params.householdId, { categoryName: openingCategoryName, type: "investment" })
+        : null;
+      openingEntry = await client.txRecord.create({
+        data: {
+          householdId: params.householdId,
+          type: TransactionType.investment,
+          date: params.applyDate,
+          accountId: params.fundAccountId,
+          accountName: fundAccount?.name ?? "",
+          toAccountId: null,
+          toAccountName: null,
+          amount: openingAmount,
+          currency: fundAccount?.currency ?? "CNY",
+          source: "opening",
+          entryOrigin: params.entryOrigin ?? ENTRY_ORIGIN_MANUAL,
+          categoryId: openingCategory?.id ?? null,
+          categoryName: openingCategory?.name ?? openingCategoryName ?? null,
+          regularInvestPlanId: params.regularInvestPlanId ?? null,
+          note: params.note ?? undefined,
+          fundName: params.fundName ?? null,
+        },
+      });
+      await client.fundTransaction.update({
+        where: { id: fundTransaction.id },
+        data: { cashEntryId: openingEntry.id },
+      });
+      await upsertEntryBusinessCashFlowLink(client, {
+        householdId: params.householdId,
+        cashEntryId: openingEntry.id,
+        fundTransactionId: fundTransaction.id,
+        businessType: "fund",
+        cashFlowDirection: "none",
+        source: "opening",
+        note: "Linked fund transaction without cash flow",
+        metadata: {
+          splitRecord: true,
+          independentBusinessTransaction: true,
+        },
+      });
+      if (!primaryCashEntry) primaryCashEntry = openingEntry;
+    }
+  }
+
   for (const { entry, flow } of createdCashEntries) {
     await client.fundTransactionCashFlow.create({
       data: {
@@ -314,7 +372,7 @@ export async function createFundTransactionWithCashFlows(
     });
   }
 
-  if (createdCashEntries.length === 0) {
+  if (createdCashEntries.length === 0 && !openingEntry) {
     await upsertEntryBusinessCashFlowLink(client, {
       householdId: params.householdId,
       cashEntryId: null,
@@ -332,7 +390,10 @@ export async function createFundTransactionWithCashFlows(
 
   return {
     fundTransaction,
-    cashEntries: createdCashEntries.map(({ entry }) => entry),
+    cashEntries: [
+      ...createdCashEntries.map(({ entry }) => entry),
+      ...(openingEntry ? [openingEntry] : []),
+    ],
     cashEntry: primaryCashEntry,
   };
 }
@@ -878,10 +939,14 @@ export async function loadFundTransactionEntryLike(params: {
       fundTransactionId: row.id,
       date: row.applyDate,
       createdAt: row.createdAt,
-      amount: signedFundAmount(row),
-      accountId: isCashReceiptSubtype(row.fundSubtype) ? row.fundAccountId : row.cashAccountId,
+      amount: row.source === "opening" ? Math.abs(toNumber(row.grossAmount)) : signedFundAmount(row),
+      accountId: row.source === "opening"
+        ? row.fundAccountId
+        : isCashReceiptSubtype(row.fundSubtype) ? row.fundAccountId : row.cashAccountId,
       accountName: null,
-      toAccountId: isCashReceiptSubtype(row.fundSubtype) ? row.cashAccountId : row.fundAccountId,
+      toAccountId: row.source === "opening"
+        ? null
+        : isCashReceiptSubtype(row.fundSubtype) ? row.cashAccountId : row.fundAccountId,
       toAccountName: null,
       fundCode: row.fundCode,
       fundName: displayFundName,

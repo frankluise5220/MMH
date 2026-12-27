@@ -22,6 +22,8 @@ export type HoldingEntryEntry = {
   wealthProductId?: string | null;
   fundProductType?: string | null;
   fundSubtype?: string | null;
+  /** 记录来源；期初建账为 opening。 */
+  source?: string | null;
   /** 品种特有的「来源单 id」（债券存单等）。 */
   sourceLotId?: string | null;
   fundUnits?: number | null;

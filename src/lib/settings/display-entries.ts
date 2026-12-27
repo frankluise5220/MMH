@@ -30,6 +30,7 @@ export const DISPLAY_SETTING_SEARCH_ENTRIES: DisplaySettingSearchEntry[] = [
   { id: "colorScheme", titleKey: "settings.display.colorScheme", descKey: "settings.display.colorSchemeDesc" },
   { id: "detailDateBackground", titleKey: "settings.display.detailDateBackground", descKey: "settings.display.detailDateBackgroundDesc" },
   { id: "detailSelectOnRowClick", titleKey: "settings.display.detailSelectOnRowClick", descKey: "settings.display.detailSelectOnRowClickDesc" },
+  { id: "showOpeningSetupButton", titleKey: "settings.display.showOpeningSetupButton", descKey: "settings.display.showOpeningSetupButtonDesc" },
   { id: "detailWindow", titleKey: "settings.display.detailWindow", descKey: "settings.display.detailWindowDesc" },
   { id: "rowHeight", titleKey: "settings.display.rowHeight", descKey: "settings.display.rowHeightDesc" },
   { id: "baseCurrency", titleKey: "settings.display.baseCurrency", descKey: "settings.display.baseCurrencyDesc" },

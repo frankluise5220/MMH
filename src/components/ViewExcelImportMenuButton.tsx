@@ -66,13 +66,32 @@ type ViewExcelImportMailImportSpec = {
   accountName: string;
 };
 
+type ViewExcelRangeExportScope = {
+  key: string;
+  label: string;
+  /** 该范围固定的日期区间（如当前账单周期）；设置后弹层日期不可改。 */
+  fixedDateRange?: { start: string; end: string };
+  defaultDateRange?: { start: string; end: string };
+  loadDefaultDateRange?: () => Promise<{ start: string; end: string } | null>;
+  rows?: ExportCellValue[][];
+  filename?: string;
+  loadRows?: (range: { start: string; end: string }) => Promise<ExportCellValue[][]>;
+};
+
 type ViewExcelRangeExportSpec = {
   rows: ExportCellValue[][];
+  /** 菜单项文案；缺省为「导出 EXCEL 表」。 */
+  label?: string;
   filename: string;
   sheetName?: string;
   title?: string;
   description?: string;
   dateColumnIndex?: number;
+  /** 导出范围选项（如「当前账单 / 全部」）；提供时弹层显示范围选择。 */
+  scopeOptions?: ViewExcelRangeExportScope[];
+  defaultScope?: string;
+  /** 是否在弹层显示日期范围（默认 true）；仅按范围导出的场景可关掉。 */
+  showDateRange?: boolean;
   /**
    * 弹窗里交易日期范围的初值。
    *
@@ -101,6 +120,8 @@ type ViewExcelImportMenuButtonBaseProps = {
   dataBasicDetailImport?: boolean;
   mailImport?: ViewExcelImportMailImportSpec;
   excelExport?: ViewExcelRangeExportSpec;
+  /** 当前视图账户类型（用于区分信用卡模板，账户名不含「信用卡」时也能识别）。 */
+  accountKind?: string | null;
 };
 
 type ViewExcelImportMenuButtonProps =
@@ -108,18 +129,27 @@ type ViewExcelImportMenuButtonProps =
       kind: "normal";
       accountId: string;
       accountName: string;
+      /**
+       * 模板示例行里的账户写法（所有人·机构·尾号/名称·类型）。
+       * 导入匹配器按这几段展开候选，只写裸名时同名账户（不同人 / 不同机构）会匹配不上。
+       */
+      accountExportLabel?: string;
     } & ViewExcelImportMenuButtonBaseProps)
   | ({
       kind: "fund";
       accountId: string;
       fundAccountName: string;
+      fundAccountExportLabel?: string;
       fundCode?: string;
       fundName?: string;
+      /** 当前投资账户的产品类型（wealth/advisor 走理财模板，其余走基金模板）。 */
+      fundProductType?: string | null;
     } & ViewExcelImportMenuButtonBaseProps)
   | ({
       kind: "stock";
       accountId: string;
       stockAccountName: string;
+      stockAccountExportLabel?: string;
     } & ViewExcelImportMenuButtonBaseProps);
 
 type TranslateFn = (key: string, params?: Record<string, string | number>) => string;
@@ -186,6 +216,22 @@ const FUND_HEADER_KEYS = [
   "detail.column.tags",
   "detail.column.remark",
 ] as const;
+const WEALTH_HEADER_KEYS = [
+  "detail.column.date",
+  "viewImport.wealthSubtype",
+  "viewImport.cashAccount",
+  "viewImport.wealthAccount",
+  "viewImport.wealthProductName",
+  "viewImport.amount",
+  "viewImport.feeRate",
+  "viewImport.fee",
+  "viewImport.wealthNav",
+  "viewImport.units",
+  "viewImport.wealthNavDate",
+  "detail.column.postedAt",
+  "detail.column.tags",
+  "detail.column.remark",
+] as const;
 const STOCK_HEADER_KEYS = [
   "detail.column.date",
   "stockTx.settleDateLabel",
@@ -221,25 +267,22 @@ function localizedHeaders(keys: readonly string[], t: TranslateFn) {
   return keys.map((key) => t(key));
 }
 
-function safeFileNamePart(value: string, fallback: string) {
-  return value.replace(/[\\/:*?"<>|]+/g, "_").trim() || fallback;
-}
-
 function templateFor(props: ViewExcelImportMenuButtonProps, t: TranslateFn): TemplateSpec {
   if (props.kind === "stock") {
-    const stockAccountName = props.stockAccountName || t("stockPanel.stockAccountTitle");
+    // 模板是通用教学样板，示例行一律用虚构账户（张三…），不输出当前真实账户/所有人/机构等敏感信息。
+    const stockAccountSample = t("viewImport.sampleAccountStock");
     return {
-      filename: `${t("viewImport.stockTemplateFile", { name: safeFileNamePart(stockAccountName, t("viewImport.import")) })}.xlsx`,
+      filename: `${t("viewImport.stockTemplateFile")}.xlsx`,
       sheetName: t("viewImport.sheetStockTransactions"),
       headers: localizedHeaders(STOCK_HEADER_KEYS, t),
       requiredHeaderIndexes: [0, 2, 3, 5, 6],
       highlightHeaderIndexes: [6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17],
       introNotes: [t("viewImport.notesIntroStock"), t("viewImport.notesRecognitionStock")],
       sampleRows: [
-        ["2026-06-08", "2026-06-08", stockAccountName, t("stockPanel.action.buy"), "CN_SH", "600519", "100", "1580.00", "", "", "", "5.00", "3.00", "", "1.00", "0.50", "0.50", "", t("viewImport.sampleTagInvest"), t("viewImport.sampleRemarkStockBuy")],
-        ["2026-06-20", "2026-06-20", stockAccountName, t("stockPanel.action.sell"), "CN_SZ", "000001", "50", "12.00", "", "", "", "10.00", "3.00", "", "1.00", "0.50", "0.50", "5.00", "", t("viewImport.sampleRemarkStockSell")],
-        ["2026-06-25", "2026-06-25", stockAccountName, t("viewImport.stockActionBankTransfer"), "", "", "", "", "10000.00", "", t("viewImport.sampleStockBankAccount"), "", "", "", "", "", "", "", "", t("viewImport.sampleRemarkStockTransferIn")],
-        ["2026-06-30", "2026-06-30", stockAccountName, t("stockPanel.action.dividend"), "CN_SH", "600519", "", "", "300.00", "300.00", "", "", "", "", "", "", "", "", "", t("viewImport.sampleRemarkStockDividend")],
+        ["2026-06-08", "2026-06-08", stockAccountSample, t("stockPanel.action.buy"), "CN_SH", "600519", "100", "1580.00", "", "", "", "5.00", "3.00", "", "1.00", "0.50", "0.50", "", t("viewImport.sampleTagInvest"), t("viewImport.sampleRemarkStockBuy")],
+        ["2026-06-20", "2026-06-20", stockAccountSample, t("stockPanel.action.sell"), "CN_SZ", "000001", "50", "12.00", "", "", "", "10.00", "3.00", "", "1.00", "0.50", "0.50", "5.00", "", t("viewImport.sampleRemarkStockSell")],
+        ["2026-06-25", "2026-06-25", stockAccountSample, t("viewImport.stockActionBankTransfer"), "", "", "", "", "10000.00", "", t("viewImport.sampleStockBankAccount"), "", "", "", "", "", "", "", "", t("viewImport.sampleRemarkStockTransferIn")],
+        ["2026-06-30", "2026-06-30", stockAccountSample, t("stockPanel.action.dividend"), "CN_SH", "600519", "", "", "300.00", "300.00", "", "", "", "", "", "", "", "", "", t("viewImport.sampleRemarkStockDividend")],
       ],
       guideRows: [
         { label: t("detail.column.date"), note: t("viewImport.notesDate"), required: true },
@@ -294,19 +337,64 @@ function templateFor(props: ViewExcelImportMenuButtonProps, t: TranslateFn): Tem
   }
 
   if (props.kind === "fund") {
-    const fundAccountName = props.fundAccountName || t("viewImport.fundAccount");
-    const fundCode = props.fundCode || "000001";
+    // 模板是通用教学样板，示例行一律用虚构账户/示例基金代码，不输出当前真实账户与持仓信息。
+    const fundAccountSample = props.fundProductType === "wealth" || props.fundProductType === "advisor"
+      ? t("viewImport.sampleAccountWealth")
+      : t("viewImport.sampleAccountFund");
+    const fundCode = "000001";
+    const isWealthTemplate = props.fundProductType === "wealth" || props.fundProductType === "advisor";
+    if (isWealthTemplate) {
+      return {
+        filename: `${t("viewImport.wealthTemplateFile")}.xlsx`,
+        sheetName: t("viewImport.sheetWealthTransactions"),
+        headers: localizedHeaders(WEALTH_HEADER_KEYS, t),
+        requiredHeaderIndexes: [0, 1, 2, 3, 4, 5],
+        introNotes: [t("viewImport.notesIntroWealth"), t("viewImport.notesRecognitionWealth")],
+        sampleRows: [
+          ["2026-06-03", t("viewImport.fundActionBuy"), t("viewImport.sampleAccountDebit"), fundAccountSample, t("viewImport.sampleFund"), "1000.00", "1", "", "1.0000", "1000.00", "2026-06-04", "2026-06-04", t("viewImport.sampleTagInvest"), ""],
+          ["2026-06-10", t("viewImport.fundActionRedeem"), t("viewImport.sampleAccountDebit"), fundAccountSample, t("viewImport.sampleFund"), "500.00", "", "0.50", "1.0500", "476.19", "2026-06-11", "2026-06-12", "", ""],
+          ["2026-06-15", t("viewImport.fundActionDividendCash"), t("viewImport.sampleAccountDebit"), fundAccountSample, t("viewImport.sampleFund"), "30.00", "", "", "", "", "", "2026-06-16", "", ""],
+          ["2026-06-20", t("viewImport.fundActionWriteOff"), "", fundAccountSample, t("viewImport.sampleFund"), "200.00", "", "", "", "", "", "", "", ""],
+        ],
+        guideRows: [
+          { label: t("detail.column.date"), note: t("viewImport.notesDate"), required: true },
+          {
+            label: t("viewImport.wealthSubtype"),
+            note: t("viewImport.notesWealthSubtype"),
+            required: true,
+            values: [
+              { value: t("viewImport.fundActionBuy") },
+              { value: t("viewImport.fundActionRedeem") },
+              { value: t("viewImport.fundActionDividendCash") },
+              { value: t("viewImport.fundActionWriteOff") },
+            ],
+          },
+          { label: t("viewImport.cashAccount"), note: t("viewImport.notesCashAccount"), required: true },
+          { label: t("viewImport.wealthAccount"), note: t("viewImport.notesWealthAccount"), required: true },
+          { label: t("viewImport.wealthProductName"), note: t("viewImport.notesWealthProduct"), required: true },
+          { label: t("viewImport.amount"), note: t("viewImport.notesWealthAmount"), required: true },
+          { label: t("viewImport.feeRate"), note: t("viewImport.notesFundFeeRate") },
+          { label: t("viewImport.fee"), note: t("viewImport.notesFundFee") },
+          { label: t("viewImport.wealthNav"), note: t("viewImport.notesWealthNav") },
+          { label: t("viewImport.units"), note: t("viewImport.notesWealthUnits") },
+          { label: t("viewImport.wealthNavDate"), note: t("viewImport.notesFundConfirmDate") },
+          { label: t("detail.column.postedAt"), note: t("viewImport.notesWealthArrivalDate") },
+          { label: t("detail.column.tags"), note: t("viewImport.notesTags") },
+          { label: t("detail.column.remark"), note: t("viewImport.notesRemark") },
+        ],
+      };
+    }
     return {
-      filename: `${t("viewImport.fundTemplateFile", { name: safeFileNamePart(fundAccountName, t("viewImport.import")) })}.xlsx`,
+      filename: `${t("viewImport.fundTemplateFile")}.xlsx`,
       sheetName: t("viewImport.sheetFundTransactions"),
       headers: localizedHeaders(FUND_HEADER_KEYS, t),
       requiredHeaderIndexes: [0, 1, 2, 3, 4, 5],
       introNotes: [t("viewImport.notesIntroFund"), t("viewImport.notesRecognitionFund")],
       sampleRows: [
-        ["2026-06-03", t("viewImport.fundActionBuy"), t("viewImport.sampleAccountDebit"), fundAccountName, fundCode, "1000.00", "1", "", "1.3521", "738.99", "2026-06-04", "2026-06-04", t("viewImport.sampleTagInvest"), ""],
-        ["2026-06-10", t("viewImport.fundActionRedeem"), t("viewImport.sampleAccountDebit"), fundAccountName, fundCode, "500.00", "", "0.50", "1.3889", "360.00", "2026-06-11", "2026-06-12", "", ""],
-        ["2026-06-15", t("viewImport.fundActionDividendCash"), t("viewImport.sampleAccountDebit"), fundAccountName, fundCode, "300.00", "", "", "", "", "", "2026-06-16", "", ""],
-        ["2026-06-18", t("viewImport.fundActionDividendReinvest"), "", fundAccountName, fundCode, "", "", "", "1.4200", "210.00", "2026-06-18", "", "", ""],
+        ["2026-06-03", t("viewImport.fundActionBuy"), t("viewImport.sampleAccountDebit"), fundAccountSample, fundCode, "1000.00", "1", "", "1.3521", "738.99", "2026-06-04", "2026-06-04", t("viewImport.sampleTagInvest"), ""],
+        ["2026-06-10", t("viewImport.fundActionRedeem"), t("viewImport.sampleAccountDebit"), fundAccountSample, fundCode, "500.00", "", "0.50", "1.3889", "360.00", "2026-06-11", "2026-06-12", "", ""],
+        ["2026-06-15", t("viewImport.fundActionDividendCash"), t("viewImport.sampleAccountDebit"), fundAccountSample, fundCode, "300.00", "", "", "", "", "", "2026-06-16", "", ""],
+        ["2026-06-18", t("viewImport.fundActionDividendReinvest"), "", fundAccountSample, fundCode, "", "", "", "1.4200", "210.00", "2026-06-18", "", "", ""],
       ],
       guideRows: [
         { label: t("detail.column.date"), note: t("viewImport.notesDate"), required: true },
@@ -340,23 +428,37 @@ function templateFor(props: ViewExcelImportMenuButtonProps, t: TranslateFn): Tem
 
   const accountName = props.accountName || t("viewImport.currentAccount");
   const creditCardAliases = splitImportAliases(t("viewImport.creditCardAccountAliases"));
-  const isCreditCardTemplate = creditCardAliases.some((alias) => accountName.toLowerCase().includes(alias.toLowerCase()));
+  const isCreditCardTemplate = props.accountKind === "bank_credit"
+    || creditCardAliases.some((alias) => accountName.toLowerCase().includes(alias.toLowerCase()));
+  // 模板是通用教学样板，示例行一律用虚构账户（张三…），不输出当前真实账户/所有人/机构/尾号等敏感信息。
+  const accountSample = isCreditCardTemplate
+    ? t("viewImport.sampleAccountCreditCard")
+    : t("viewImport.sampleAccountDebit");
+  // 信用卡模板在「账户」后多一列「卡号末四位」（选填）：账单上通常只有卡号尾号，
+  // 导入时按 Account.numberMasked 尾号匹配，比写账户名更可靠，也能区分同银行多张卡。
+  const cardNumberColumnIndex = isCreditCardTemplate ? NORMAL_HEADER_KEYS.indexOf("viewImport.account") + 1 : -1;
+  const headers = localizedHeaders(NORMAL_HEADER_KEYS, t);
+  if (cardNumberColumnIndex >= 0) headers.splice(cardNumberColumnIndex, 0, t("viewImport.cardNumber"));
+  const withCardNumber = (row: string[]) => cardNumberColumnIndex < 0
+    ? row
+    : [...row.slice(0, cardNumberColumnIndex), "1234", ...row.slice(cardNumberColumnIndex)];
   return {
-    filename: `${t("viewImport.billTemplateFile", { name: safeFileNamePart(accountName, t("viewImport.import")) })}.xlsx`,
+    filename: `${t("viewImport.billTemplateFile")}.xlsx`,
     sheetName: t("viewImport.sheetBillRecords"),
-    headers: localizedHeaders(NORMAL_HEADER_KEYS, t),
+    headers,
     requiredHeaderIndexes: [0, 2, 3, 4, 5],
-    introNotes: [t("viewImport.notesIntroNormal"), t("viewImport.notesRecognitionNormal")],
+    // 账单模板不再带「说明 / 识别原则」两行说明（用户 2026-12-27 要求删除）。
+    introNotes: [],
     sampleRows: isCreditCardTemplate
       ? [
-        ["2026-06-08", "2026-06-09", t("transaction.type.expense"), "32.50", "", accountName, "", t("viewImport.sampleCategoryDining"), t("viewImport.sampleMerchantFastFood"), t("viewImport.sampleTagLunch"), t("viewImport.sampleRemarkCreditCardSpend")],
-        ["2026-06-05", "2026-06-06", t("transaction.type.expense"), "", "20.00", accountName, "", t("viewImport.sampleCategoryDining"), t("viewImport.sampleMerchantRestaurant"), "", t("viewImport.sampleRemarkCreditCardRefund")],
-        ["2026-06-20", "2026-06-20", t("transaction.type.transfer"), "", "108.00", accountName, t("viewImport.sampleAccountDebit"), "", "", "", t("viewImport.sampleRemarkCreditCardRepayment")],
+        withCardNumber(["2026-06-08", "2026-06-09", t("transaction.type.expense"), "32.50", "", accountSample, "", t("viewImport.sampleCategoryDining"), t("viewImport.sampleMerchantFastFood"), t("viewImport.sampleTagLunch"), t("viewImport.sampleRemarkCreditCardSpend")]),
+        withCardNumber(["2026-06-05", "2026-06-06", t("transaction.type.expense"), "", "20.00", accountSample, "", t("viewImport.sampleCategoryDining"), t("viewImport.sampleMerchantRestaurant"), "", t("viewImport.sampleRemarkCreditCardRefund")]),
+        withCardNumber(["2026-06-20", "2026-06-20", t("transaction.type.transfer"), "", "108.00", accountSample, t("viewImport.sampleAccountDebit"), "", "", "", t("viewImport.sampleRemarkCreditCardRepayment")]),
       ]
       : [
-        ["2026-06-08", "2026-06-09", t("transaction.type.expense"), "32.50", "", accountName, "", t("viewImport.sampleCategoryDining"), t("viewImport.sampleMerchantFastFood"), t("viewImport.sampleTagLunch"), t("viewImport.sampleRemarkLunch")],
-        ["2026-06-08", "", t("transaction.type.income"), "", "1.28", accountName, "", t("viewImport.sampleCategoryInterestIncome"), "", t("viewImport.sampleTagInterest"), t("viewImport.sampleRemarkDemandInterest")],
-        ["2026-06-20", "", t("transaction.type.transfer"), "1000.00", "", accountName, t("viewImport.sampleAccountCash"), "", "", "", t("viewImport.sampleRemarkTransfer")],
+        ["2026-06-08", "2026-06-09", t("transaction.type.expense"), "32.50", "", accountSample, "", t("viewImport.sampleCategoryDining"), t("viewImport.sampleMerchantFastFood"), t("viewImport.sampleTagLunch"), t("viewImport.sampleRemarkLunch")],
+        ["2026-06-08", "", t("transaction.type.income"), "", "1.28", accountSample, "", t("viewImport.sampleCategoryInterestIncome"), "", t("viewImport.sampleTagInterest"), t("viewImport.sampleRemarkDemandInterest")],
+        ["2026-06-20", "", t("transaction.type.transfer"), "1000.00", "", accountSample, t("viewImport.sampleAccountCash"), "", "", "", t("viewImport.sampleRemarkTransfer")],
       ],
     guideRows: [
       { label: t("detail.column.date"), note: t("viewImport.notesDate"), required: true },
@@ -374,6 +476,9 @@ function templateFor(props: ViewExcelImportMenuButtonProps, t: TranslateFn): Tem
       { label: t("detail.column.outflow"), note: t("viewImport.notesOutflow"), required: true },
       { label: t("detail.column.inflow"), note: t("viewImport.notesInflow"), required: true },
       { label: t("viewImport.account"), note: t("viewImport.notesAccount"), required: true },
+      ...(isCreditCardTemplate
+        ? [{ label: t("viewImport.cardNumber"), note: t("viewImport.notesCardNumber") }]
+        : []),
       { label: t("viewImport.counterAccount"), note: t("viewImport.notesCounterAccount") },
       { label: t("detail.column.category"), note: t("viewImport.notesCategory") },
       { label: t("detail.column.counterparty"), note: t("viewImport.notesCounterparty") },
@@ -406,9 +511,7 @@ const GUIDE_NOTE_COLUMN_START = 2;
 const GUIDE_NOTE_COLUMN_SPAN = 5;
 const GUIDE_NOTE_COLUMN_END = GUIDE_NOTE_COLUMN_START + GUIDE_NOTE_COLUMN_SPAN - 1;
 const GUIDE_MIN_COLUMN_COUNT = GUIDE_NOTE_COLUMN_END + 1;
-const GUIDE_NOTICE_ROW_HEIGHT = 42;
-const GUIDE_INTRO_ROW_HEIGHT = 30;
-// 说明区一行文本的磅值；用于按内容估算说明体（body）行高，避免长说明被截断只显示一行。
+// 说明区一行文本的磅值；用于按内容估算行高，最小化行高（够显示即可，不额外留白）。
 const GUIDE_BODY_LINE_HEIGHT = 15;
 type TemplateLayout = {
   rows: string[][];
@@ -417,7 +520,6 @@ type TemplateLayout = {
   dataRowCount: number;
   guideStartRow: number;
   guideHeaderRow: number;
-  introRowHeights: number[];
   requiredHeaderIndexes: Set<number>;
   highlightHeaderIndexes: Set<number>;
   requiredGuideLabels: Set<string>;
@@ -484,11 +586,6 @@ function buildTemplateLayout(spec: TemplateSpec, t: TranslateFn): TemplateLayout
     dataRowCount: dataRows.length,
     guideStartRow,
     guideHeaderRow,
-    introRowHeights: [
-      GUIDE_NOTICE_ROW_HEIGHT,
-      GUIDE_NOTICE_ROW_HEIGHT,
-      ...spec.introNotes.map(() => GUIDE_INTRO_ROW_HEIGHT),
-    ],
     requiredHeaderIndexes: new Set(spec.requiredHeaderIndexes ?? []),
     highlightHeaderIndexes: new Set(spec.highlightHeaderIndexes ?? []),
     requiredGuideLabels,
@@ -498,7 +595,8 @@ function buildTemplateLayout(spec: TemplateSpec, t: TranslateFn): TemplateLayout
 }
 
 function templateNoteEndColumn(layout: TemplateLayout) {
-  return Math.min(GUIDE_NOTE_COLUMN_END, layout.columnCount - 1);
+  // 说明行与数据表同宽（用户 2026-12-27 要求）：说明列一直合并到表格最后一列。
+  return layout.columnCount - 1;
 }
 
 const templateBorder = {
@@ -604,16 +702,39 @@ function setTemplateCellStyle(
   cell.s = style;
 }
 
+const TEMPLATE_MIN_COL_WIDTH = 6;
+const TEMPLATE_MAX_COL_WIDTH = 18;
+
+/** 文本宽度统一以 wch 单位计量：中文/全角按 2，其余按 1。 */
+function templateTextUnits(text: string) {
+  let units = 0;
+  for (const ch of String(text ?? "")) units += /[\u3000-\u9fff\uff00-\uffef\u3400-\u4dbf]/.test(ch) ? 2 : 1;
+  return units;
+}
+
 function applyTemplateColumnWidths(sheet: StyledWorksheet, layout: TemplateLayout) {
-  const noteEndColumn = templateNoteEndColumn(layout);
+  const dataRowEnd = Math.min(layout.dataRowCount, layout.rows.length);
   sheet["!cols"] = Array.from({ length: layout.columnCount }, (_, columnIndex) => {
-    const isNoteColumn = columnIndex >= GUIDE_NOTE_COLUMN_START && columnIndex <= noteEndColumn;
-    // 说明列 / 一般列取紧凑宽度；取值列（第 1 列，含入账日期等）适中。
-    const defaultWidth = isNoteColumn ? 16 : columnIndex === 1 ? 20 : 12;
-    const contentWidth = Math.max(
-      ...layout.rows.map((row) => String(row[columnIndex] ?? "").split("\n").reduce((max, item) => Math.max(max, item.length + 2), 0)),
-    );
-    return { wch: Math.max(defaultWidth, Math.min(30, contentWidth)) };
+    // 数据区列宽只看表头 + 样板行；说明区里跨列合并的说明文字不能把某一列撑宽。
+    let contentWidth = 0;
+    if (columnIndex < layout.headerCount) {
+      for (let rowIndex = 0; rowIndex < dataRowEnd; rowIndex += 1) {
+        for (const line of String(layout.rows[rowIndex]?.[columnIndex] ?? "").split("\n")) {
+          contentWidth = Math.max(contentWidth, templateTextUnits(line));
+        }
+      }
+    }
+    // 说明区的字段名列（第 0 列）与取值列（第 1 列）共用同样的列宽，按内容兜底。
+    if (columnIndex === 0 || columnIndex === 1) {
+      for (let rowIndex = layout.guideHeaderRow + 1; rowIndex < layout.rows.length; rowIndex += 1) {
+        const text = String(layout.rows[rowIndex]?.[columnIndex] ?? "");
+        if (!text) continue;
+        contentWidth = Math.max(contentWidth, templateTextUnits(text));
+      }
+    }
+    return {
+      wch: Math.min(TEMPLATE_MAX_COL_WIDTH, Math.max(TEMPLATE_MIN_COL_WIDTH, contentWidth + 1)),
+    };
   });
 }
 
@@ -621,9 +742,14 @@ function applyTemplateGuideMerges(sheet: StyledWorksheet, layout: TemplateLayout
   const { rows, guideStartRow, guideHeaderRow } = layout;
   const noteEndColumn = templateNoteEndColumn(layout);
   const merges = sheet["!merges"] ?? [];
+  // 「本页字段说明」标题与提示行铺满整个表格宽度（用户 2026-12-27 要求）：
+  // 字段说明区只有前 7 列，标题行只合并到第 7 列会比上面的数据表窄一截。
+  const introEndColumn = layout.columnCount - 1;
   for (let rowIndex = guideStartRow; rowIndex < guideHeaderRow; rowIndex += 1) {
-    merges.push({ s: { r: rowIndex, c: 0 }, e: { r: rowIndex, c: noteEndColumn } });
+    merges.push({ s: { r: rowIndex, c: 0 }, e: { r: rowIndex, c: introEndColumn } });
   }
+  // 「说明」表头单元格与说明列同宽。
+  merges.push({ s: { r: guideHeaderRow, c: GUIDE_NOTE_COLUMN_START }, e: { r: guideHeaderRow, c: noteEndColumn } });
   // 按字段块分组：字段名有内容的行作为块起点，块覆盖该字段名行及其取值行。
   const blocks: Array<{ start: number; end: number }> = [];
   let fieldStartRow = guideHeaderRow;
@@ -700,7 +826,8 @@ function styleTemplateSheet(
 
   for (let rowIndex = guideStartRow; rowIndex < guideHeaderRow; rowIndex += 1) {
     const style = templateGuideIntroStyle(rowIndex === guideStartRow);
-    for (let columnIndex = 0; columnIndex <= noteEndColumn; columnIndex += 1) {
+    // 标题/提示行与数据表同宽（合并到最后一列），样式也要铺到最后一列。
+    for (let columnIndex = 0; columnIndex < layout.columnCount; columnIndex += 1) {
       setTemplateCellStyle(XLSX, sheet, rowIndex, columnIndex, style);
     }
   }
@@ -731,34 +858,30 @@ function styleTemplateSheet(
 }
 
 function applyTemplateGuideRowHeights(sheet: StyledWorksheet, layout: TemplateLayout) {
-  // 合并单元格不会自动撑高，说明区标题与提示行需要显式行高；说明体（body）行也按内容估算，
-  // 避免成交金额等长说明只显示一行。
+  // 合并单元格不会自动撑高，说明区各行按内容估算最小行高（够显示即可，不额外留白）。
   const heights = sheet["!rows"] ?? [];
-  layout.introRowHeights.forEach((height, index) => {
-    heights[layout.guideStartRow + index] = { hpt: height };
-  });
   const guideCols = sheet["!cols"] ?? [];
   const wch = (columnIndex: number) => guideCols[columnIndex]?.wch ?? 8;
   const noteEnd = templateNoteEndColumn(layout);
   const noteWidth = Array.from({ length: noteEnd - GUIDE_NOTE_COLUMN_START + 1 }, (_, i) => GUIDE_NOTE_COLUMN_START + i)
     .reduce((sum, c) => sum + wch(c), 0);
-  // 文本宽度统一以 wch 单位计量：中文/全角按 2，其余按 1。行宽为一格能容纳的 wch 数。
-  const textUnits = (text: string) => {
-    let units = 0;
-    for (const ch of String(text ?? "")) units += /[\u3000-\u9fff\uff00-\uffef\u3400-\u4dbf]/.test(ch) ? 2 : 1;
-    return units;
-  };
+  const fullWidth = Array.from({ length: layout.columnCount }, (_, i) => i)
+    .reduce((sum, c) => sum + wch(c), 0);
   // 一行（磅）；文本确实换行时才按 N 行抬行高。
-  const lineHeight = GUIDE_BODY_LINE_HEIGHT + 4;
+  const lineHeight = GUIDE_BODY_LINE_HEIGHT;
   const calcLines = (width: number, text: string) => {
     if (!text) return 1;
     const charsPerLine = Math.max(2, Math.floor(width));
-    return Math.max(1, Math.ceil(textUnits(text) / charsPerLine));
+    return Math.max(1, Math.ceil(templateTextUnits(text) / charsPerLine));
   };
   const setHeight = (row: number, lines: number) => {
     const h = Math.max(1, Math.min(lines, 8)) * lineHeight;
     heights[row] = { hpt: h };
   };
+  // 标题/提示行铺满整表宽度，按整表宽度估算行数。
+  for (let rowIndex = layout.guideStartRow; rowIndex < layout.guideHeaderRow; rowIndex += 1) {
+    setHeight(rowIndex, calcLines(fullWidth, String(layout.rows[rowIndex]?.[0] ?? "").trim()));
+  }
   const isNoteEmpty = (row: number) => !String(layout.rows[row]?.[GUIDE_NOTE_COLUMN_START] ?? "").trim();
   // 字段块分组：字段名行 + 取值行（与 applyTemplateGuideMerges 一致）。
   const blocks: Array<{ start: number; end: number }> = [];
@@ -799,11 +922,12 @@ function applyTemplateGuideRowHeights(sheet: StyledWorksheet, layout: TemplateLa
         setHeight(r, lines);
       }
     } else {
-      // 说明整块纵向合并到字段名行：只在字段名行按说明换行数定高，取值行保持默认紧凑高度。
+      // 说明纵向合并到整个块：按整块所需行数平均摊到每一行，块内所有取值行同高，
+      // 避免只有第一行（如「收支大类」的支出）被拉高、其余行矮一截。
       const noteLines = calcLines(noteWidth, blockNote);
-      const labelLines = Math.max(baseLine, hasLabel ? noteLines : 1);
-      setHeight(start, labelLines);
-      // 取值行保持默认高度（不显式设置），避免整列被拉高。
+      const totalLines = Math.max(1, baseLine, noteLines);
+      const perRowLines = Math.ceil(totalLines / rowCount);
+      for (let r = start; r <= block.end; r += 1) setHeight(r, perRowLines);
     }
   }
   // 单行字段若未命中（说明为空等），给一行基准高度即可，不特殊处理。
@@ -921,16 +1045,16 @@ type DetectedImportKind = "statement" | "fund" | "stock";
 
 const FUND_DETECT_HEADER_KEYS = {
   date: ["date", "detail.column.date", "batchImport.template.fund.label.date", "交易日期", "申请日期"],
-  fundSubtype: ["fundSubtype", "viewImport.fundSubtype", "batchImport.template.fund.label.fundSubtype", "分类", "业务类型", "基金类型", "动作", "现金分红", "红利再投"],
+  fundSubtype: ["fundSubtype", "viewImport.fundSubtype", "batchImport.template.fund.label.fundSubtype", "分类", "业务类型", "基金类型", "动作", "现金分红", "红利再投", "viewImport.wealthSubtype", "理财动作", "交易类型"],
   cashAccount: ["cashAccount", "viewImport.cashAccount", "batchImport.template.fund.label.cashAccount", "现金账户", "付款账户"],
-  fundAccount: ["fundAccount", "viewImport.fundAccount", "batchImport.template.fund.label.fundAccount", "投资账户"],
-  fundCode: ["fundCode", "viewImport.fundCode", "batchImport.template.fund.label.fundCode", "代码"],
-  amount: ["amount", "viewImport.amount", "batchImport.template.fund.label.amount", "发生金额"],
-  units: ["units", "viewImport.units", "batchImport.template.fund.label.units", "确认份额"],
-  nav: ["nav", "viewImport.nav", "batchImport.template.fund.label.nav", "成交净值"],
+  fundAccount: ["fundAccount", "viewImport.fundAccount", "batchImport.template.fund.label.fundAccount", "投资账户", "viewImport.wealthAccount", "理财账户", "投顾账户"],
+  fundCode: ["fundCode", "viewImport.fundCode", "batchImport.template.fund.label.fundCode", "代码", "viewImport.wealthProductName", "理财产品名称", "理财产品ID", "产品名称"],
+  amount: ["amount", "viewImport.amount", "batchImport.template.fund.label.amount", "发生金额", "入账/出账金额"],
+  units: ["units", "viewImport.units", "batchImport.template.fund.label.units", "确认份额", "份额"],
+  nav: ["nav", "viewImport.nav", "batchImport.template.fund.label.nav", "成交净值", "viewImport.wealthNav", "净值/估值"],
   feeRate: ["feeRate", "feeRateInput", "viewImport.feeRate", "batchImport.template.fund.label.feeRate"],
   fee: ["fee", "viewImport.fee", "batchImport.template.fund.label.fee", "手数料"],
-  confirmDate: ["confirmDate", "viewImport.navDate", "batchImport.template.fund.label.confirmDate"],
+  confirmDate: ["confirmDate", "viewImport.navDate", "batchImport.template.fund.label.confirmDate", "viewImport.wealthNavDate", "净值/估值日期"],
   arrivalDate: ["arrivalDate", "detail.column.postedAt", "batchImport.template.fund.label.arrivalDate", "入帳日"],
 } as const;
 
@@ -1131,6 +1255,13 @@ function exportDateBounds(rows: ExportCellValue[][], dateColumnIndex: number) {
   };
 }
 
+function resolveExportScope(spec: ViewExcelRangeExportSpec | undefined, scopeKey: string) {
+  if (!spec?.scopeOptions?.length) return null;
+  return spec.scopeOptions.find((option) => option.key === scopeKey)
+    ?? spec.scopeOptions.find((option) => option.key === spec.defaultScope)
+    ?? spec.scopeOptions[0];
+}
+
 function filenameWithDateRange(filename: string, start: string, end: string, fallback: string) {
   const suffix = start && end ? `${start}_${end}` : start || end || fallback;
   return filename.replace(/\.xlsx$/i, `-${suffix}.xlsx`);
@@ -1162,6 +1293,7 @@ function fundImportContextFromProps(props: ViewExcelImportMenuButtonProps): Fund
     fundAccount: props.fundAccountName,
     fundCode: props.fundCode,
     fundName: props.fundName,
+    fundProductType: props.fundProductType,
   };
 }
 
@@ -1183,6 +1315,7 @@ export function ViewExcelImportMenuButton(props: ViewExcelImportMenuButtonProps)
   const [excelExportStart, setExcelExportStart] = useState("");
   const [excelExportEnd, setExcelExportEnd] = useState("");
   const [excelExportError, setExcelExportError] = useState("");
+  const [excelExportScope, setExcelExportScope] = useState("");
   const [busy, setBusy] = useState(false);
   const [processingFile, setProcessingFile] = useState(false);
   // 加密 PDF（农商行等电子流水默认加密）：同一条导入链路补密码后重试，不当作失败。
@@ -1605,21 +1738,48 @@ export function ViewExcelImportMenuButton(props: ViewExcelImportMenuButtonProps)
     const spec = props.excelExport;
     if (!spec) return;
     const dateColumnIndex = spec.dateColumnIndex ?? 0;
-    const bounds = exportDateBounds(spec.rows, dateColumnIndex);
+    const scope = resolveExportScope(spec, spec.defaultScope ?? "");
     setOpen(false);
-    let defaultRange = spec.defaultDateRange;
-    if (spec.loadDefaultDateRange) {
-      try {
-        const fresh = await spec.loadDefaultDateRange();
-        if (fresh) defaultRange = fresh;
-      } catch {
-        // 取整份边界失败就沿用调用方已经算好的初值；rows 仍是最后兜底。
+    setExcelExportScope(scope?.key ?? "");
+    const bounds = exportDateBounds(scope?.rows ?? spec.rows, dateColumnIndex);
+    let defaultRange = scope?.fixedDateRange ?? scope?.defaultDateRange ?? spec.defaultDateRange;
+    if (!scope?.fixedDateRange) {
+      const loadDefault = scope?.loadDefaultDateRange ?? spec.loadDefaultDateRange;
+      if (loadDefault) {
+        try {
+          const fresh = await loadDefault();
+          if (fresh) defaultRange = fresh;
+        } catch {
+          // 取整份边界失败就沿用调用方已经算好的初值；rows 仍是最后兜底。
+        }
       }
     }
     setExcelExportStart(parseExportDate(defaultRange?.start) || bounds.start);
     setExcelExportEnd(parseExportDate(defaultRange?.end) || bounds.end);
     setExcelExportError("");
     setExcelExportOpen(true);
+  }
+
+  async function handleExcelExportScopeChange(nextKey: string) {
+    const spec = props.excelExport;
+    if (!spec) return;
+    const scope = resolveExportScope(spec, nextKey);
+    setExcelExportScope(scope?.key ?? nextKey);
+    setExcelExportError("");
+    if (!scope) return;
+    const dateColumnIndex = spec.dateColumnIndex ?? 0;
+    const bounds = exportDateBounds(scope.rows ?? spec.rows, dateColumnIndex);
+    let range = scope.fixedDateRange ?? scope.defaultDateRange;
+    if (!scope.fixedDateRange && scope.loadDefaultDateRange) {
+      try {
+        const fresh = await scope.loadDefaultDateRange();
+        if (fresh) range = fresh;
+      } catch {
+        // 保持该范围已有初值，拿不到就回退 rows 推导。
+      }
+    }
+    setExcelExportStart(parseExportDate(range?.start) || bounds.start);
+    setExcelExportEnd(parseExportDate(range?.end) || bounds.end);
   }
 
   async function handleExcelExport() {
@@ -1633,11 +1793,14 @@ export function ViewExcelImportMenuButton(props: ViewExcelImportMenuButtonProps)
     setBusy(true);
     setExcelExportError("");
     try {
+      const scope = resolveExportScope(spec, excelExportScope);
+      const loadRows = scope?.loadRows ?? spec.loadRows;
+      const baseFilename = scope?.filename ?? spec.filename;
       // 有 `loadRows` 就以服务端按区间重取的那份为准：表格里的 `rows` 只是当前
       // 显示范围 / 当前页，而且可能已经过了表头筛选，拿它导出会漏记录。
-      const sourceRows = spec.loadRows
-        ? await spec.loadRows({ start: excelExportStart, end: excelExportEnd })
-        : spec.rows;
+      const sourceRows = loadRows
+        ? await loadRows({ start: excelExportStart, end: excelExportEnd })
+        : scope?.rows ?? spec.rows;
       const [header = [], ...bodyRows] = sourceRows;
       const filteredRows = bodyRows.filter((row) => {
         const date = parseExportDate(row[dateColumnIndex]);
@@ -1650,9 +1813,12 @@ export function ViewExcelImportMenuButton(props: ViewExcelImportMenuButtonProps)
         setExcelExportError(t("viewImport.noRowsInRange"));
         return;
       }
+      const filename = spec.showDateRange === false
+        ? baseFilename
+        : filenameWithDateRange(baseFilename, excelExportStart, excelExportEnd, t("creditBill.all"));
       await exportRowsToXlsx(
         [header, ...filteredRows],
-        filenameWithDateRange(spec.filename, excelExportStart, excelExportEnd, t("creditBill.all")),
+        filename,
         spec.sheetName ?? t("viewImport.details"),
       );
       setExcelExportOpen(false);
@@ -1685,6 +1851,8 @@ export function ViewExcelImportMenuButton(props: ViewExcelImportMenuButtonProps)
       onChange={(key) => setPreviewTab(key === "fund" ? "fund" : "statement")}
     />
   ) : null;
+
+  const activeExportScope = props.excelExport ? resolveExportScope(props.excelExport, excelExportScope) : null;
 
   return (
     <div ref={menuRef} className={["relative inline-flex items-center", props.className ?? ""].filter(Boolean).join(" ")}>
@@ -1764,16 +1932,6 @@ export function ViewExcelImportMenuButton(props: ViewExcelImportMenuButtonProps)
       </button>
       {open ? (
         <div className="absolute left-0 top-8 z-50 w-max min-w-full max-w-[min(80vw,260px)] overflow-hidden rounded-md border border-slate-200 bg-white py-1 text-left shadow-lg">
-          {props.excelExport ? (
-            <button
-              type="button"
-              onClick={() => void openExcelExportDialog()}
-              className="flex w-full items-center justify-start gap-2 whitespace-nowrap px-3 py-2 text-left text-xs text-slate-700 hover:bg-slate-50"
-            >
-              <FileSpreadsheet className="h-3.5 w-3.5 shrink-0" />
-              <span className="min-w-0 truncate">{t("viewImport.exportExcel")}</span>
-            </button>
-          ) : null}
           {props.exportItems?.map((item) => item.href ? (
             <a
               key={`${item.label}:${item.href}`}
@@ -1801,6 +1959,16 @@ export function ViewExcelImportMenuButton(props: ViewExcelImportMenuButtonProps)
               <span className="min-w-0 truncate">{item.label}</span>
             </button>
           ))}
+          {props.excelExport ? (
+            <button
+              type="button"
+              onClick={() => void openExcelExportDialog()}
+              className="flex w-full items-center justify-start gap-2 whitespace-nowrap px-3 py-2 text-left text-xs text-slate-700 hover:bg-slate-50"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5 shrink-0" />
+              <span className="min-w-0 truncate">{props.excelExport.label ?? t("viewImport.exportExcel")}</span>
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={() => void handleExportTemplate()}
@@ -1922,14 +2090,33 @@ export function ViewExcelImportMenuButton(props: ViewExcelImportMenuButtonProps)
           }
         >
           <div className="space-y-3">
-            <label className="block">
-              <span className="mb-1 block text-xs font-medium text-slate-600">{t("viewImport.exportStartDate")}</span>
-              <DateStepper value={excelExportStart} onChange={setExcelExportStart} />
-            </label>
-            <label className="block">
-              <span className="mb-1 block text-xs font-medium text-slate-600">{t("viewImport.exportEndDate")}</span>
-              <DateStepper value={excelExportEnd} onChange={setExcelExportEnd} />
-            </label>
+            {props.excelExport.scopeOptions?.length ? (
+              <label className="block">
+                <span className="mb-1 block text-xs font-medium text-slate-600">{t("viewImport.exportScope")}</span>
+                <select
+                  value={activeExportScope?.key ?? ""}
+                  onChange={(event) => void handleExcelExportScopeChange(event.target.value)}
+                  className="form-input"
+                  disabled={busy}
+                >
+                  {props.excelExport.scopeOptions.map((option) => (
+                    <option key={option.key} value={option.key}>{option.label}</option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
+            {props.excelExport.showDateRange !== false ? (
+              <>
+                <label className="block">
+                  <span className="mb-1 block text-xs font-medium text-slate-600">{t("viewImport.exportStartDate")}</span>
+                  <DateStepper value={excelExportStart} onChange={setExcelExportStart} disabled={busy || Boolean(activeExportScope?.fixedDateRange)} />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-xs font-medium text-slate-600">{t("viewImport.exportEndDate")}</span>
+                  <DateStepper value={excelExportEnd} onChange={setExcelExportEnd} disabled={busy || Boolean(activeExportScope?.fixedDateRange)} />
+                </label>
+              </>
+            ) : null}
             {excelExportError ? <div className="rounded bg-red-50 px-3 py-2 text-xs text-red-700">{excelExportError}</div> : null}
           </div>
         </SimpleModal>
