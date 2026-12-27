@@ -25,6 +25,16 @@ export type EntryBusinessDeleteImpact = {
   businessDisplayRowCount?: number;
 };
 
+/** 删除分期计划的来源行时会被连坐软删的子行统计（与服务端 entry-delete.ts 同形）。 */
+export type EntryInstallmentDeleteCascade = {
+  planCount: number;
+  extraCount: number;
+  totalCount: number;
+  adjustmentCount: number;
+  paymentCount: number;
+  feeCount: number;
+};
+
 type EntriesDeleteResponse =
   | {
       ok: true;
@@ -38,10 +48,42 @@ type EntriesDeleteResponse =
       needConfirm?: boolean;
       impacts?: EntryBusinessDeleteImpact[];
       depositGeneratedRecordCount?: number;
+      installmentCascade?: EntryInstallmentDeleteCascade | null;
     }
-  | { ok: false; error: string; code?: string; needConfirm?: boolean; impacts?: EntryBusinessDeleteImpact[]; depositGeneratedRecordCount?: number };
+  | {
+      ok: false;
+      error: string;
+      code?: string;
+      needConfirm?: boolean;
+      impacts?: EntryBusinessDeleteImpact[];
+      depositGeneratedRecordCount?: number;
+      installmentCascade?: EntryInstallmentDeleteCascade | null;
+    };
 
 export type I18nT = (key: string, params?: Record<string, string | number>) => string;
+
+/**
+ * 分期连坐提示文案（带前导空行，便于直接拼在确认框正文后面）。
+ * 无连坐时返回空串。
+ */
+export function formatInstallmentCascadeWarning(
+  cascade: EntryInstallmentDeleteCascade | null | undefined,
+  t: I18nT,
+): string {
+  if (!cascade || cascade.extraCount <= 0) return "";
+  const join = t("entriesDelete.installmentCascadeJoin");
+  const parts: string[] = [];
+  if (cascade.adjustmentCount > 0) {
+    parts.push(t("entriesDelete.impactCount", { label: t("entriesDelete.installmentCascadeAdjustment"), count: cascade.adjustmentCount }));
+  }
+  if (cascade.paymentCount > 0) {
+    parts.push(t("entriesDelete.impactCount", { label: t("entriesDelete.installmentCascadePayment"), count: cascade.paymentCount }));
+  }
+  if (cascade.feeCount > 0) {
+    parts.push(t("entriesDelete.impactCount", { label: t("entriesDelete.installmentCascadeFee"), count: cascade.feeCount }));
+  }
+  return `\n\n${t("entriesDelete.installmentCascadeWarning", { detail: parts.join(join), total: cascade.totalCount })}`;
+}
 
 export async function callDeleteEntries(body: EntriesDeleteRequest): Promise<EntriesDeleteResponse> {
   const res = await fetch("/api/v1/entries/delete", {
@@ -106,6 +148,7 @@ export async function deleteEntriesWithLinkedPrompt({
   if (!precheck.ok && !precheck.needConfirm) return precheck;
 
   const impacts = precheck.impacts ?? [];
+  const installmentWarning = formatInstallmentCascadeWarning(precheck.installmentCascade, t);
   if (impacts.length > 0 || precheck.needConfirm) {
     const impactText = describeBusinessImpacts(impacts, t, counterpartRecordLabel);
     const selectedIdSet = new Set(entryIds);
@@ -141,7 +184,7 @@ export async function deleteEntriesWithLinkedPrompt({
         counterpartLabel,
         linkedCount: linkedSelectedCount,
         unlinkedCount: unlinkedSelectedCount,
-      }) + depositGeneratedWarning,
+      }) + depositGeneratedWarning + installmentWarning,
       choices: [
         {
           value: "keepBusiness",
@@ -167,7 +210,7 @@ export async function deleteEntriesWithLinkedPrompt({
 
   const confirmed = await showConfirmDialog({
     title: confirmTitle ?? (entryIds.length > 1 ? t("entriesDelete.deleteSelectedTitle") : t("entriesDelete.deleteRecordTitle")),
-    message: confirmMessage,
+    message: `${confirmMessage}${installmentWarning}`,
     confirmLabel: t("common.delete"),
     cancelLabel: t("common.cancel"),
     tone: "danger",

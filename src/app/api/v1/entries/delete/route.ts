@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db/prisma";
 import { getHouseholdScope } from "@/lib/server/household-scope";
-import { softDeleteEntriesByIds, type EntryDeleteLinkedAction } from "@/lib/server/entry-delete";
+import { listEntryInstallmentDeleteCascade, softDeleteEntriesByIds, type EntryDeleteLinkedAction } from "@/lib/server/entry-delete";
 import { listEntryBusinessDeleteImpacts } from "@/lib/server/entry-business-link";
 import { restoreDeletedEntries } from "@/lib/server/entry-restore";
 
@@ -82,6 +82,9 @@ export async function POST(req: Request) {
     const depositGeneratedRecordCount = depositLotPlanIds.length > 0
       ? await prisma.txRecord.count({ where: { regularInvestPlanId: { in: depositLotPlanIds }, deletedAt: null } })
       : 0;
+    // 分期连坐（2026-12-27）：删到分期计划的来源行（原消费/账单调节行）时，该计划下
+    // 冲抵行与各期期供会一起被软删；确认弹窗需要先把会被带走的条数告诉用户。
+    const installmentCascade = await listEntryInstallmentDeleteCascade(householdId, entryIds);
     if (checkOnly) {
       return NextResponse.json({
         ok: true,
@@ -91,6 +94,7 @@ export async function POST(req: Request) {
         needConfirm: impacts.length > 0,
         impacts,
         depositGeneratedRecordCount,
+        installmentCascade,
       });
     }
     if (!linkedAction && impacts.length > 0) {
@@ -102,6 +106,7 @@ export async function POST(req: Request) {
           error: "这些资金交易关联了业务明细，请确认删除方式",
           impacts,
           depositGeneratedRecordCount,
+          installmentCascade,
         },
         { status: 409 },
       );

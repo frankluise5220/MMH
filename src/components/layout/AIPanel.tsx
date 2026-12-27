@@ -9,7 +9,7 @@ import { usePathname, useSearchParams } from "next/navigation";
 import { PanelRightClose, PanelRightOpen, Send, X, Wand2, ImagePlus, Plus, Settings, ChevronDown, ChevronRight, Sparkles, Trash2, Eye, Pencil, Mail } from "lucide-react";
 import { formatMoney } from "@/lib/format";
 import { AI_API_MODES, CHANNEL_TYPES, getModelsUrl, normalizeAiApiMode, type AiApiMode } from "@/lib/ai/config";
-import { callDeleteEntries, getDeleteRefreshAccountIds, getDeleteRefreshEntryIds } from "@/lib/api/entries-delete";
+import { callDeleteEntries, formatInstallmentCascadeWarning, getDeleteRefreshAccountIds, getDeleteRefreshEntryIds } from "@/lib/api/entries-delete";
 import { AI_CONFIG_CHANGED_EVENT, dispatchAiConfigChanged, loadActiveModel, saveActiveModel } from "@/lib/client/aiConfig";
 import { AI_PREFILL_EVENT } from "@/lib/client/clipboard-drafts";
 import { dispatchFinanceDataChanged } from "@/lib/client/refresh";
@@ -911,6 +911,25 @@ export function AIPanel({
         if (entryIds.length === 0) {
           setMessages((m) => [...m, { role: "assistant", text: t("aiPanel.selectAtLeastOne") }]);
           return;
+        }
+        // 删到分期计划的来源行会连带删掉抵冲行与各期期供，先让用户看到影响条数。
+        const precheck = await callDeleteEntries({ entryIds, checkOnly: true });
+        const installmentWarning = precheck.ok || precheck.needConfirm
+          ? formatInstallmentCascadeWarning(precheck.installmentCascade, t).trim()
+          : "";
+        if (installmentWarning) {
+          const proceed = await showConfirmDialog({
+            title: t("entriesDelete.deleteSelectedTitle"),
+            message: installmentWarning,
+            confirmLabel: t("common.delete"),
+            cancelLabel: t("common.cancel"),
+            tone: "danger",
+          });
+          if (!proceed) {
+            setMessages((m) => [...m, { role: "assistant", text: t("aiPanel.cancelledDelete") }]);
+            setConfirmDialog(null);
+            return;
+          }
         }
         let data = await callDeleteEntries({ entryIds });
         if (!data.ok && data.needConfirm) {

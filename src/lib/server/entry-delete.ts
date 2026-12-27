@@ -34,6 +34,88 @@ type EntryDeleteOptions = {
   linkedAction?: EntryDeleteLinkedAction;
 };
 
+export type EntryInstallmentDeleteCascade = {
+  planCount: number;
+  /** 除选中行以外、会随分期计划一起被软删的条数（冲抵/期供/手续费） */
+  extraCount: number;
+  /** 本次删除合计影响的行数：选中行 + 连带行 */
+  totalCount: number;
+  adjustmentCount: number;
+  paymentCount: number;
+  feeCount: number;
+};
+
+/**
+ * 删除确认前的分期连坐提示：删到分期计划的来源行（原消费 / 账单调节行）时，
+ * softDeleteEntriesByIds 会把该计划下所有未删子行一起软删，这里提前算出会被带走的条数。
+ * 单期期供行（payment/fee）只删自己，不算连坐。
+ */
+export async function listEntryInstallmentDeleteCascade(
+  householdId: string,
+  entryIds: string[],
+): Promise<EntryInstallmentDeleteCascade | null> {
+  const ids = Array.from(new Set(entryIds.filter(Boolean)));
+  if (ids.length === 0) return null;
+  const rows = await prisma.txRecord.findMany({
+    where: { id: { in: ids }, householdId, deletedAt: null },
+    select: { id: true, creditCardInstallmentPlanId: true, installmentRole: true },
+  });
+  if (rows.length === 0) return null;
+  const directPlanIds = Array.from(
+    new Set(rows.map((row) => row.creditCardInstallmentPlanId).filter((id): id is string => Boolean(id))),
+  );
+  const plans = await prisma.creditCardInstallmentPlan.findMany({
+    where: {
+      householdId,
+      OR: [
+        { sourceEntryId: { in: ids } },
+        ...(directPlanIds.length > 0 ? [{ id: { in: directPlanIds } }] : []),
+      ],
+    },
+    select: { id: true, sourceEntryId: true },
+  });
+  if (plans.length === 0) return null;
+  const cascadingPlanIds = new Set<string>();
+  for (const row of rows) {
+    const isSingleRow =
+      Boolean(row.creditCardInstallmentPlanId) &&
+      (row.installmentRole === "payment" || row.installmentRole === "fee");
+    if (isSingleRow) continue;
+    for (const plan of plans) {
+      if (plan.sourceEntryId === row.id || plan.id === row.creditCardInstallmentPlanId) {
+        cascadingPlanIds.add(plan.id);
+      }
+    }
+  }
+  if (cascadingPlanIds.size === 0) return null;
+  const related = await prisma.txRecord.findMany({
+    where: {
+      householdId,
+      creditCardInstallmentPlanId: { in: Array.from(cascadingPlanIds) },
+      deletedAt: null,
+      id: { notIn: ids },
+    },
+    select: { installmentRole: true },
+  });
+  if (related.length === 0) return null;
+  let adjustmentCount = 0;
+  let paymentCount = 0;
+  let feeCount = 0;
+  for (const row of related) {
+    if (row.installmentRole === "payment") paymentCount += 1;
+    else if (row.installmentRole === "fee") feeCount += 1;
+    else adjustmentCount += 1;
+  }
+  return {
+    planCount: cascadingPlanIds.size,
+    extraCount: related.length,
+    totalCount: ids.length + related.length,
+    adjustmentCount,
+    paymentCount,
+    feeCount,
+  };
+}
+
 function collectInvestmentRecalcTargets(
   txRecord: Pick<TxRecord, "accountId" | "toAccountId" | "type" | "fundProductType" | "fundSubtype" | "metalTypeId">,
   targets: {
