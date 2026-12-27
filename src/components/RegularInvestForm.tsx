@@ -18,6 +18,8 @@ import { recordRecentAccounts, sortByAccountUsage, useAccountUsage } from "@/lib
 import { APP_PREFS_EVENT, getSidebarHideInitialDataPreference } from "@/lib/client/appPreferences";
 import { REQUIRED_FIELD_CLASS } from "@/lib/client/required-field";
 import { useCloseOnNavigation } from "@/lib/client/useCloseOnNavigation";
+import { runBackgroundCommit } from "@/lib/client/background-commit";
+import { showToast } from "@/lib/client/confirm-dialog";
 import { formatDateUtc, lastDayOfMonthUtc, todayDateLocalYmd } from "@/lib/date-utils";
 import { formatAmountDraft } from "@/lib/format";
 import { decodeYearlyExecutionDay, encodeYearlyExecutionDay, isYearlyExecutionDay } from "@/lib/scheduled-task-date";
@@ -773,6 +775,8 @@ export function RegularInvestForm({
   }
 
   const [formData, setFormData] = useState<RegularInvestFormData>(getDefaultFormData);
+  const amountValueRef = useRef(formData.amount);
+  amountValueRef.current = formData.amount;
 
   function derivedNamePatch(prev: RegularInvestFormData, nextFundName: string) {
     const currentPlanName = prev.planName.trim();
@@ -1293,19 +1297,52 @@ export function RegularInvestForm({
           fd.set("repaymentIntervalMonths", String(Number.isFinite(loanRepaymentIntervalMonths) && loanRepaymentIntervalMonths > 0 ? loanRepaymentIntervalMonths : 1));
           fd.set("skipPendingPreceding", formData.skipPendingPreceding ? "true" : "false");
 
+          if (keepAdding) {
+            // 保存并再记一笔：表单立刻切到下一笔，写库交给后台。
+            const repeatAmount = formData.amount;
+            resetAfterKeepAdding();
+            setSubmitting(false);
+            runBackgroundCommit({
+              id: `regular-invest-save:new:${Date.now()}`,
+              title: t("regularInvest.title.create"),
+              steps: [
+                {
+                  label: t("liabilityShell.saving"),
+                  run: async () => {
+                    try {
+                      const res = await action(fd);
+                      if (!res.ok) return { ok: false, error: res.error || t("regularInvest.alert.saveFailed") };
+                      return { ok: true };
+                    } catch (err) {
+                      return { ok: false, error: err instanceof Error ? err.message : t("regularInvest.alert.saveFailed") };
+                    }
+                  },
+                },
+              ],
+              successLabel: t("backgroundTask.done"),
+              onSuccess: () => {
+                recordRecentAccounts([formData.accountId, submitCashAccountId]);
+              },
+              onFailure: (errorCode) => {
+                const message = errorCode || t("regularInvest.alert.saveFailed");
+                if (!amountValueRef.current.trim()) {
+                  setFormData((prev) => ({ ...prev, amount: repeatAmount }));
+                  window.alert(message);
+                } else {
+                  showToast({ message, tone: "error", duration: 9000 });
+                }
+              },
+            });
+            return;
+          }
           const res = await action(fd);
           if (!res.ok) {
             window.alert(res.error);
             return;
           }
           recordRecentAccounts([formData.accountId, submitCashAccountId]);
-          // 保存并再记一笔：窗口不关，保留计划主体，只清空金额
-          if (keepAdding) {
-            resetAfterKeepAdding();
-          } else {
-            setActualOpen(false);
-            resetForm();
-          }
+          setActualOpen(false);
+          resetForm();
         } else {
           const payload = {
             accountId: formData.accountId,
@@ -1339,19 +1376,52 @@ export function RegularInvestForm({
             skipPendingPreceding: formData.skipPendingPreceding,
           };
 
+          if (keepAdding) {
+            // 保存并再记一笔：表单立刻切到下一笔，写库交给后台。
+            const repeatAmount = formData.amount;
+            resetAfterKeepAdding();
+            setSubmitting(false);
+            runBackgroundCommit({
+              id: `regular-invest-save:new:${Date.now()}`,
+              title: t("regularInvest.title.create"),
+              steps: [
+                {
+                  label: t("liabilityShell.saving"),
+                  run: async () => {
+                    try {
+                      const res = apiAction ? await apiAction(payload) : await postRegularInvestCreate(payload);
+                      if (!res.ok) return { ok: false, error: getRegularInvestSaveErrorMessage(res, t) };
+                      return { ok: true };
+                    } catch (err) {
+                      return { ok: false, error: err instanceof Error ? err.message : t("regularInvest.alert.saveFailed") };
+                    }
+                  },
+                },
+              ],
+              successLabel: t("backgroundTask.done"),
+              onSuccess: () => {
+                recordRecentAccounts([formData.accountId, submitCashAccountId]);
+              },
+              onFailure: (errorCode) => {
+                const message = errorCode || t("regularInvest.alert.saveFailed");
+                if (!amountValueRef.current.trim()) {
+                  setFormData((prev) => ({ ...prev, amount: repeatAmount }));
+                  window.alert(message);
+                } else {
+                  showToast({ message, tone: "error", duration: 9000 });
+                }
+              },
+            });
+            return;
+          }
           const res = apiAction ? await apiAction(payload) : await postRegularInvestCreate(payload);
           if (!res.ok) {
             window.alert(getRegularInvestSaveErrorMessage(res, t));
             return;
           }
           recordRecentAccounts([formData.accountId, submitCashAccountId]);
-          // 保存并再记一笔：窗口不关，保留计划主体，只清空金额
-          if (keepAdding) {
-            resetAfterKeepAdding();
-          } else {
-            setActualOpen(false);
-            resetForm();
-          }
+          setActualOpen(false);
+          resetForm();
         }
       }
     } catch (err) {

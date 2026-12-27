@@ -422,6 +422,24 @@ type EditTagOption = {
 type NestedFieldData = Record<string, Array<{ id: string; name: string; type?: string }>>;
 type SubmitMode = "close" | "repeat";
 
+/** 「保存并再记一笔」立即切到下一笔时留下的上一笔草稿，后台写库失败时用来把这一笔填回表单。 */
+type RepeatDraftSnapshot = {
+  amount: string;
+  voucherAmount: string;
+  fxToAmount: string;
+  fxRate: string;
+  fxFeeAmount: string;
+  localAmount: string;
+  transferArrivalAmount: string;
+  installmentAmount: string;
+  installmentAmountEdited: boolean;
+  combinedRepayRows: { accountId: string; amount: string; voucher: string }[];
+  pendingAttachmentFiles: File[];
+  requestId: string | null;
+  conversionEntry: boolean;
+  repayTotalManual: boolean;
+};
+
 type SettingsAccountRecord = {
   id: string;
   name: string;
@@ -739,6 +757,9 @@ export function TransactionFormModal({
   const [postedAt, setPostedAt] = useState(() => toDateInputValue(today));
   const [postedAtEdited, setPostedAtEdited] = useState(false);
   const [amount, setAmount] = useState("");
+  // 后台写库期间用户可能已经填下一笔：失败回调靠这个 ref 判断表单是否还停在刚清空的下一笔。
+  const amountValueRef = useRef(amount);
+  amountValueRef.current = amount;
   // 券 / 包（红包、优惠券）抵扣金额：amount 填**实付**，券包另计，合计金额 = 实付 + 券包。
   const [voucherAmount, setVoucherAmount] = useState("");
   const [fxToAmount, setFxToAmount] = useState("");
@@ -2271,6 +2292,44 @@ export function TransactionFormModal({
     });
   }
 
+  /** 在 repeatDraft 清空表单之前抓一份「这一笔」的草稿，后台保存失败时填回。 */
+  function captureRepeatDraftSnapshot(): RepeatDraftSnapshot {
+    return {
+      amount,
+      voucherAmount,
+      fxToAmount,
+      fxRate,
+      fxFeeAmount,
+      localAmount,
+      transferArrivalAmount,
+      installmentAmount,
+      installmentAmountEdited,
+      combinedRepayRows: combinedRepayRows.map((row) => ({ ...row })),
+      pendingAttachmentFiles: [...pendingAttachmentFiles],
+      requestId,
+      conversionEntry,
+      repayTotalManual: repayTotalManualRef.current,
+    };
+  }
+
+  /** 后台保存失败且用户还没开始填下一笔时，把上一笔草稿填回表单。 */
+  function restoreRepeatDraftSnapshot(snapshot: RepeatDraftSnapshot) {
+    setAmount(snapshot.amount);
+    setVoucherAmount(snapshot.voucherAmount);
+    setFxToAmount(snapshot.fxToAmount);
+    setFxRate(snapshot.fxRate);
+    setFxFeeAmount(snapshot.fxFeeAmount);
+    setLocalAmount(snapshot.localAmount);
+    setTransferArrivalAmount(snapshot.transferArrivalAmount);
+    setInstallmentAmount(snapshot.installmentAmount);
+    setInstallmentAmountEdited(snapshot.installmentAmountEdited);
+    setCombinedRepayRows(snapshot.combinedRepayRows);
+    setPendingAttachmentFiles(snapshot.pendingAttachmentFiles);
+    setRequestId(snapshot.requestId);
+    setConversionEntry(snapshot.conversionEntry);
+    repayTotalManualRef.current = snapshot.repayTotalManual;
+  }
+
   function swapTransferAccounts() {
     const prevFrom = fromAccountId;
     const prevTo = toAccountId;
@@ -3378,8 +3437,15 @@ export function TransactionFormModal({
         return;
       }
       const keepOpenForRepeatFx = submitModeRef.current === "repeat" && !editEntryId;
+      const repeatSnapshotFx = keepOpenForRepeatFx ? captureRepeatDraftSnapshot() : null;
       setSubmitting(true);
       if (!keepOpenForRepeatFx) setOpen(false);
+      if (keepOpenForRepeatFx) {
+        // 保存并再记一笔：表单立刻换到下一笔，写库交给后台；不占用下一笔的提交状态。
+        submitModeRef.current = "close";
+        setSubmitting(false);
+        repeatDraft();
+      }
       let fxAttachmentEntryId: string | null = null;
       const fxSteps: BackgroundCommitStep[] = [
         {
@@ -3418,7 +3484,6 @@ export function TransactionFormModal({
             if (!fxAttachmentEntryId) return { ok: true };
             try {
               await uploadEntryAttachmentFiles(fxAttachmentEntryId, fxAttachmentFiles);
-              setPendingAttachmentFiles([]);
             } catch (attachmentError) {
               showToast({
                 message: t("attachments.saveAfterCreateFailed", {
@@ -3433,13 +3498,12 @@ export function TransactionFormModal({
         });
       }
       runBackgroundCommit({
-        id: `transaction-fx-save:${editEntryId ?? "new"}`,
+        id: `transaction-fx-save:${editEntryId ?? `new:${Date.now()}`}`,
         title: t("entry.kind.fx"),
         steps: fxSteps,
         successLabel: t("backgroundTask.done"),
         onSuccess: () => {
           submitModeRef.current = "close";
-          setSubmitting(false);
           if (requestId) {
             window.dispatchEvent(new CustomEvent(editEntryId ? "mmh:transaction:edit:success" : "mmh:create-transaction:success", { detail: { requestId } }));
           }
@@ -3449,18 +3513,20 @@ export function TransactionFormModal({
             recordRecentAccounts(refreshDetail.accountIds ?? []);
             dispatchFinanceDataChanged(refreshDetail);
           });
-          if (keepOpenForRepeatFx) repeatDraft();
-          else resetDraft();
+          if (!keepOpenForRepeatFx) resetDraft();
         },
         onFailure: (errorCode) => {
           submitModeRef.current = "close";
-          setSubmitting(false);
-          if (!keepOpenForRepeatFx) setOpen(true);
           showToast({
             message: `${t("txForm.alert.fxSaveFailed")}：${errorCode || t("txForm.alert.fxSaveFailed")}`,
             tone: "error",
             duration: 9000,
           });
+          if (keepOpenForRepeatFx) {
+            if (repeatSnapshotFx && !amountValueRef.current.trim()) restoreRepeatDraftSnapshot(repeatSnapshotFx);
+            return;
+          }
+          setOpen(true);
         },
       });
       return;
@@ -3601,10 +3667,16 @@ export function TransactionFormModal({
     const savedCategoryId = String(formData.get("categoryId") ?? "").trim();
     // 本地校验已经全部过完，剩下的只是写库。窗口先关：编辑的行靠乐观补丁立即变样，
     // 新建的直接回到列表；落库 / 附件都在后台跑，失败再把弹窗原样打开（草稿一直没清）。
-    // 例外是「保存并再记一笔」——用户还要接着填，窗口不能消失。
+    // 「保存并再记一笔」窗口不消失，表单立刻清成下一笔，写库同样在后台跑。
     const keepOpenForRepeat = submitModeRef.current === "repeat" && !editEntryId;
+    const repeatSnapshot = keepOpenForRepeat ? captureRepeatDraftSnapshot() : null;
     setSubmitting(true);
     if (!keepOpenForRepeat) setOpen(false);
+    if (keepOpenForRepeat) {
+      submitModeRef.current = "close";
+      setSubmitting(false);
+      repeatDraft();
+    }
 
     const optimisticUpdate = editEntryId ? optimisticRowUpdate() : null;
     const refreshDetail = editEntryId ? currentFinanceRefreshDetail() : null;
@@ -3641,7 +3713,6 @@ export function TransactionFormModal({
           if (!attachmentEntryId) return { ok: true };
           try {
             await uploadEntryAttachmentFiles(attachmentEntryId, attachmentFiles);
-            setPendingAttachmentFiles([]);
           } catch (attachmentError) {
             // 记录已经落库了，附件失败只提示，不把整笔保存判成失败、也不重开弹窗。
             showToast({
@@ -3658,13 +3729,12 @@ export function TransactionFormModal({
     }
 
     runBackgroundCommit({
-      id: `transaction-save:${editEntryId ?? "new"}`,
+      id: `transaction-save:${editEntryId ?? `new:${Date.now()}`}`,
       title: editEntryId ? t("txForm.editEntry") : t("txForm.record"),
       steps,
       successLabel: t("backgroundTask.done"),
       onSuccess: () => {
         submitModeRef.current = "close";
-        setSubmitting(false);
         if (requestId) {
           window.dispatchEvent(
             new CustomEvent(editEntryId ? "mmh:transaction:edit:success" : "mmh:create-transaction:success", { detail: { requestId } }),
@@ -3677,18 +3747,20 @@ export function TransactionFormModal({
           recordRecentAccounts(detail.accountIds ?? []);
           dispatchFinanceDataChanged(detail);
         });
-        if (keepOpenForRepeat) repeatDraft();
-        else resetDraft();
+        if (!keepOpenForRepeat) resetDraft();
       },
       onFailure: (errorCode) => {
         submitModeRef.current = "close";
-        setSubmitting(false);
-        if (!keepOpenForRepeat) setOpen(true);
         showToast({
           message: `${t("txForm.alert.saveFailed")}：${errorCode || t("txForm.alert.saveFailed")}`,
           tone: "error",
           duration: 9000,
         });
+        if (keepOpenForRepeat) {
+          if (repeatSnapshot && !amountValueRef.current.trim()) restoreRepeatDraftSnapshot(repeatSnapshot);
+          return;
+        }
+        setOpen(true);
       },
     });
   }

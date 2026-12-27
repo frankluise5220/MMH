@@ -181,6 +181,29 @@ type StockFeeEstimateResponse = {
 type FeeDraftKey = "stampTax" | "commission" | "surcharge" | "transferFee";
 type FeeDraftState = Record<FeeDraftKey, string>;
 
+/** 「保存并再记一笔」立即切到下一笔时留下的上一笔草稿，后台写库失败时用来把这一笔填回表单。 */
+type StockRepeatDraftSnapshot = {
+  quantity: string;
+  price: string;
+  grossAmount: string;
+  netAmount: string;
+  feeEstimate: NonNullable<StockFeeEstimateResponse["data"]> | null;
+  feeEstimateLoading: boolean;
+  feeEstimateError: string;
+  feeEstimateStatus: string;
+  feeDraft: FeeDraftState;
+  feeManualOverride: Record<FeeDraftKey, boolean>;
+  feeTotalOverride: string | null;
+  amountTotalOverride: string | null;
+  note: string;
+  requestId: string | null;
+  conversionEntry: boolean;
+  pendingAttachmentFiles: File[];
+  attachmentEntryId: string | null;
+  autoCreateAttempted: boolean;
+  cashAccountTouched: boolean;
+};
+
 const EMPTY_FEE_DRAFT: FeeDraftState = {
   stampTax: "",
   commission: "",
@@ -586,6 +609,9 @@ export function StockTransactionFormModal({
   // （排序、日期列、余额），投资账户侧仍显示交易日期（2026-10-17）。
   const [settleDate, setSettleDate] = useState("");
   const [quantity, setQuantity] = useState("");
+  // 后台写库期间用户可能已经填下一笔：失败回调靠这个 ref 判断表单是否还停在刚清空的下一笔。
+  const quantityValueRef = useRef(quantity);
+  quantityValueRef.current = quantity;
   const [price, setPrice] = useState("");
   const [grossAmount, setGrossAmount] = useState("");
   const [netAmount, setNetAmount] = useState("");
@@ -1159,6 +1185,54 @@ export function StockTransactionFormModal({
     autoCreateAttemptedRef.current = true;
     cashAccountTouchedRef.current = false;
   }, [resetFeeDraft]);
+
+  /** 在 repeatDraft 清空表单之前抓一份「这一笔」的草稿，后台保存失败时填回。 */
+  function captureRepeatDraftSnapshot(): StockRepeatDraftSnapshot {
+    return {
+      quantity,
+      price,
+      grossAmount,
+      netAmount,
+      feeEstimate,
+      feeEstimateLoading,
+      feeEstimateError,
+      feeEstimateStatus,
+      feeDraft: { ...feeDraft },
+      feeManualOverride: { ...feeManualOverrideRef.current },
+      feeTotalOverride,
+      amountTotalOverride,
+      note,
+      requestId,
+      conversionEntry,
+      pendingAttachmentFiles: [...pendingAttachmentFiles],
+      attachmentEntryId,
+      autoCreateAttempted: autoCreateAttemptedRef.current,
+      cashAccountTouched: cashAccountTouchedRef.current,
+    };
+  }
+
+  /** 后台保存失败且用户还没开始填下一笔时，把上一笔草稿填回表单。 */
+  function restoreRepeatDraftSnapshot(snapshot: StockRepeatDraftSnapshot) {
+    setQuantity(snapshot.quantity);
+    setPrice(snapshot.price);
+    setGrossAmount(snapshot.grossAmount);
+    setNetAmount(snapshot.netAmount);
+    setFeeEstimate(snapshot.feeEstimate);
+    setFeeEstimateLoading(snapshot.feeEstimateLoading);
+    setFeeEstimateError(snapshot.feeEstimateError);
+    setFeeEstimateStatus(snapshot.feeEstimateStatus);
+    setFeeDraft(snapshot.feeDraft);
+    feeManualOverrideRef.current = snapshot.feeManualOverride;
+    setFeeTotalOverride(snapshot.feeTotalOverride);
+    setAmountTotalOverride(snapshot.amountTotalOverride);
+    setNote(snapshot.note);
+    setRequestId(snapshot.requestId);
+    setConversionEntry(snapshot.conversionEntry);
+    setPendingAttachmentFiles(snapshot.pendingAttachmentFiles);
+    setAttachmentEntryId(snapshot.attachmentEntryId);
+    autoCreateAttemptedRef.current = snapshot.autoCreateAttempted;
+    cashAccountTouchedRef.current = snapshot.cashAccountTouched;
+  }
 
   useCloseOnNavigation(open, () => setOpen(false));
 
@@ -1874,14 +1948,18 @@ export function StockTransactionFormModal({
         }
         return data;
       };
-      // 「保存并再记一笔」要留着窗口填下一笔；其余先在本地校验通过后关窗，
-      // 两段请求（现金分红 + 送转股）与附件都放后台，失败再原样重开。
+      // 「保存并再记一笔」要留着窗口填下一笔：表单立刻换到下一笔，写库留在后台；
+      // 其余先在本地校验通过后关窗，两段请求（现金分红 + 送转股）与附件都放后台，失败再原样重开。
       const keepOpen = submitModeRef.current === "repeat" && !editingId;
+      const repeatSnapshot = keepOpen ? captureRepeatDraftSnapshot() : null;
       let lastData: Awaited<ReturnType<typeof postTransaction>> | null = null;
       if (!keepOpen) {
         setOpen(false);
         setSubmitting(false);
         submitModeRef.current = "close";
+      } else {
+        setSubmitting(false);
+        repeatDraft();
       }
       const steps: BackgroundCommitStep[] = [
         {
@@ -1932,7 +2010,6 @@ export function StockTransactionFormModal({
             if (!targetId) return { ok: true };
             try {
               await uploadEntryAttachmentFiles(targetId, attachmentFiles);
-              setPendingAttachmentFiles([]);
             } catch (attachmentError) {
               showToast({
                 message: t("attachments.saveAfterCreateFailed", {
@@ -1947,12 +2024,11 @@ export function StockTransactionFormModal({
         });
       }
       runBackgroundCommit({
-        id: `stock-save:${editingId ?? "new"}`,
+        id: `stock-save:${editingId ?? `new:${Date.now()}`}`,
         title: t("stockTx.title"),
         steps,
         successLabel: t("backgroundTask.done"),
         onSuccess: () => {
-          setSubmitting(false);
           submitModeRef.current = "close";
           if (requestId) {
             window.dispatchEvent(new CustomEvent(editingId ? "mmh:stock:edit:success" : "mmh:stock:create:success", { detail: { requestId } }));
@@ -1969,22 +2045,22 @@ export function StockTransactionFormModal({
               entryIds: [lastData?.data?.transaction?.cashEntryId ?? "", lastData?.data?.transaction?.id ?? ""].filter(Boolean),
             });
           });
-          if (keepOpen) {
-            repeatDraft();
-            return;
-          }
+          if (keepOpen) return;
           if (editingId) setEditingId(null);
           resetDraft();
         },
         onFailure: (errorCode) => {
-          setSubmitting(false);
           submitModeRef.current = "close";
-          if (!keepOpen) setOpen(true);
           showToast({
             message: `${t("stockTx.error.saveFailed")}：${errorCode || t("stockTx.error.saveFailed")}`,
             tone: "error",
             duration: 9000,
           });
+          if (keepOpen) {
+            if (repeatSnapshot && !quantityValueRef.current.trim()) restoreRepeatDraftSnapshot(repeatSnapshot);
+            return;
+          }
+          setOpen(true);
         },
       });
     } catch (error) {
@@ -2123,6 +2199,7 @@ export function StockTransactionFormModal({
               createCashAccountLabel={t("stockTx.addCashAccount")}
               onSubmittingChange={setRepoSubmitting}
               onSaved={handleRepoSaved}
+              isRepeatSubmit={() => submitModeRef.current === "repeat"}
               editing={repoEditing}
               editAction={editInvestmentAction}
             />

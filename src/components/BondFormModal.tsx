@@ -299,7 +299,8 @@ export function BondFormModal({
     interestNumber, redeemPrincipalNumber, arrivalPreview,
     accountUsage, cfLabel, cfCycle, cashSelectOptions,
     ownerFilterLabel: bondOwnerLabel, cycleOwnerFilter: cycleBondOwner,
-    reset, resetAfterKeepAdding, changeTradeDate, changeArrivalDate,
+    reset, resetAfterKeepAdding, captureKeepAddingDraft, restoreKeepAddingDraft, amountValueRef,
+    changeTradeDate, changeArrivalDate,
     changeRedeemPrincipal, changeRedeemInterest, selectSubtypeTab,
   } = form;
   holdingActionRef.current = isHoldingAction;
@@ -726,9 +727,12 @@ export function BondFormModal({
       fd.set("fundProductType", "bond");
 
       // 本地校验过完：除「继续添加」外先关窗，写库 / 附件 / 条款回写交给后台。
+      // 「继续添加」表单立刻清成下一笔，写库同样在后台跑，不占住下一笔的提交状态。
       const keepOpen = keepAdding && mode === "create";
+      const repeatSnapshot = keepOpen ? captureKeepAddingDraft() : null;
       if (!keepOpen) setOpen(false);
       setSubmitting(false);
+      if (keepOpen) resetAfterKeepAdding();
       let attachmentEntryId: string | null = isEditSave ? (cashEntryIdForEdit ?? null) : null;
       const steps: BackgroundCommitStep[] = [
         {
@@ -753,7 +757,6 @@ export function BondFormModal({
             if (!attachmentEntryId) return { ok: true };
             try {
               await uploadEntryAttachmentFiles(attachmentEntryId, attachmentFiles);
-              setPendingAttachmentFiles([]);
             } catch (attachmentError) {
               showToast({
                 message: t("attachments.saveAfterCreateFailed", {
@@ -802,20 +805,18 @@ export function BondFormModal({
         });
       }
       runBackgroundCommit({
-        id: `bond-save:${isEditSave ? (cashEntryIdForEdit ?? businessTransactionIdForEdit) : "new"}`,
+        id: `bond-save:${isEditSave ? (cashEntryIdForEdit ?? businessTransactionIdForEdit) : `new:${Date.now()}`}`,
         title: mode === "edit" ? t("bondForm.title.edit") : t("bondForm.title.create"),
         steps,
         successLabel: t("backgroundTask.done"),
         onSuccess: () => {
-          setSubmitting(false);
           if (isEditSave) {
             window.dispatchEvent(new CustomEvent("mmh:bond:edit:success", { detail: { requestId } }));
           } else if (requestId) {
             // 「转换交易」靠 requestId 把这次新建和原记录串起来（见 lib/client/entry-conversion.ts）。
             window.dispatchEvent(new CustomEvent("mmh:bond:create:success", { detail: { requestId } }));
           }
-          if (keepOpen) resetAfterKeepAdding();
-          else if (mode === "create") reset();
+          if (!keepOpen && mode === "create") reset();
           requestAnimationFrame(() => {
             const accountIds = compactFinanceAccountIds([toAccountId, cashAccountId]);
             recordRecentAccounts(accountIds);
@@ -826,13 +827,16 @@ export function BondFormModal({
           });
         },
         onFailure: (errorCode) => {
-          setSubmitting(false);
-          if (!keepOpen) setOpen(true);
           showToast({
             message: `${t("wealthForm.alert.saveFailed")}：${errorCode || t("wealthForm.alert.saveFailed")}`,
             tone: "error",
             duration: 9000,
           });
+          if (keepOpen) {
+            if (repeatSnapshot && !amountValueRef.current.trim()) restoreKeepAddingDraft(repeatSnapshot);
+            return;
+          }
+          setOpen(true);
         },
       });
     } catch (err) {

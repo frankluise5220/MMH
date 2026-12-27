@@ -257,6 +257,9 @@ export function DepositFormModal({
   const [arrivalDate, setArrivalDate] = useState(initIsRedeem && entry?.fundArrivalDate ? entry.fundArrivalDate.slice(0, 10) : initDate);
   const arrivalDateTouchedRef = useRef(mode === "edit");
   const [amount, setAmount] = useState(initAmount);
+  // 后台写库期间用户可能已经填下一笔：失败回调靠这个 ref 判断表单是否还停在刚清空的下一笔。
+  const amountValueRef = useRef(amount);
+  amountValueRef.current = amount;
   const [fundName, setFundName] = useState(initName);
   const [depositProductId, setDepositProductId] = useState(initDepositProductId);
   const [depositProducts, setDepositProducts] = useState<DepositProductOption[]>([]);
@@ -1572,6 +1575,36 @@ export function DepositFormModal({
     setRequestId(null);
   }
 
+  /** 在 resetAfterKeepAdding 清空表单之前抓一份「这一笔」的草稿，后台保存失败时填回。 */
+  function captureKeepAddingDraft() {
+    return {
+      amount,
+      cashAmount,
+      interestAmount,
+      arrivalAmount,
+      interestEdited,
+      arrivalEdited,
+      amountEdited,
+      memo,
+      selectedRedeemLotId,
+      requestId,
+    };
+  }
+
+  /** 后台保存失败且用户还没开始填下一笔时，把上一笔草稿填回表单。 */
+  function restoreKeepAddingDraft(snapshot: ReturnType<typeof captureKeepAddingDraft>) {
+    setAmount(snapshot.amount);
+    setCashAmount(snapshot.cashAmount);
+    setInterestAmount(snapshot.interestAmount);
+    setArrivalAmount(snapshot.arrivalAmount);
+    setInterestEdited(snapshot.interestEdited);
+    setArrivalEdited(snapshot.arrivalEdited);
+    setAmountEdited(snapshot.amountEdited);
+    setMemo(snapshot.memo);
+    setSelectedRedeemLotId(snapshot.selectedRedeemLotId);
+    setRequestId(snapshot.requestId);
+  }
+
   /**
    * 「记利息」页签提交：走 payDepositInterest 服务端动作（金额留空按存单条款
    * 自动计算，填了则覆盖）。成功后只广播数据刷新，不做「保存并再记一笔」。
@@ -1721,11 +1754,14 @@ export function DepositFormModal({
           : mode === "edit" && (entry?.id || editEntryId) ? "edit" : "create";
       // 本表校验全部过完：除了「继续添加」要留着窗口填下一笔，其余先把窗口关掉，
       // 写库交给后台；失败再原样重开，草稿不清。
+      // 「继续添加」表单立刻清成下一笔，写库同样在后台跑，不占住下一笔的提交状态。
       const keepOpen = keepAdding && mode === "create";
+      const repeatSnapshot = keepOpen ? captureKeepAddingDraft() : null;
       if (!keepOpen) setOpen(false);
       setSubmitting(false);
+      if (keepOpen) resetAfterKeepAdding();
       runBackgroundCommit({
-        id: `deposit-save:${saveKind}:${entry?.id || editEntryId || renewSource?.lotId || "new"}`,
+        id: `deposit-save:${saveKind}:${entry?.id || editEntryId || renewSource?.lotId || `new:${Date.now()}`}`,
         title: mode === "edit" ? t("depositForm.title.edit") : t("depositForm.title.create"),
         steps: [
           {
@@ -1742,28 +1778,29 @@ export function DepositFormModal({
         ],
         successLabel: t("backgroundTask.done"),
         onSuccess: () => {
-          setSubmitting(false);
           if (saveKind === "edit") {
             window.dispatchEvent(new CustomEvent("mmh:deposit:edit:success", { detail: { requestId } }));
           } else if (saveKind === "create") {
             // 「转换交易」靠 requestId 把这次新建和原记录串起来（见 lib/client/entry-conversion.ts）。
             if (requestId) window.dispatchEvent(new CustomEvent("mmh:deposit:create:success", { detail: { requestId } }));
           }
-          if (keepOpen) resetAfterKeepAdding();
-          else if (mode === "create") reset();
+          if (!keepOpen && mode === "create") reset();
           requestAnimationFrame(() => {
             recordRecentAccounts([cashAccountId, depositAccountId]);
             dispatchFinanceDataChanged({ reason: "deposit-save" });
           });
         },
         onFailure: (errorCode) => {
-          setSubmitting(false);
-          if (!keepOpen) setOpen(true);
           showToast({
             message: `${t("wealthForm.alert.saveFailed")}：${errorCode || t("wealthForm.alert.saveFailed")}`,
             tone: "error",
             duration: 9000,
           });
+          if (keepOpen) {
+            if (repeatSnapshot && !amountValueRef.current.trim()) restoreKeepAddingDraft(repeatSnapshot);
+            return;
+          }
+          setOpen(true);
         },
       });
     } catch (err) {

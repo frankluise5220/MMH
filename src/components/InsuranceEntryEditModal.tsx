@@ -2,7 +2,7 @@
 import { X } from "lucide-react";
 import { ModalLayer } from "@/components/ModalLayer";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { DateStepper } from "./DateStepper";
@@ -12,6 +12,9 @@ import { SmartSelect, type SmartSelectOption } from "./SmartSelect";
 import { useAccountSSFilter } from "./accountSSFilter";
 import { NestedAddModal } from "./EntityCreateForm";
 import { kindLabel } from "@/lib/account-kinds";
+import { runBackgroundCommit } from "@/lib/client/background-commit";
+import { showToast } from "@/lib/client/confirm-dialog";
+import { dispatchFinanceDataChanged } from "@/lib/client/refresh";
 import { useI18n } from "@/lib/i18n";
 import { isInsuranceCashInAction, type InsuranceAction } from "@/lib/insurance/transaction";
 
@@ -67,6 +70,8 @@ export function InsuranceEntryEditModal({
   onSaved: (next: InsuranceEntryEditValue) => Promise<void>;
 }) {
   const [draft, setDraft] = useState<InsuranceEntryEditValue | null>(value);
+  const amountValueRef = useRef(draft?.amount ?? "");
+  amountValueRef.current = draft?.amount ?? "";
   const [saving, setSaving] = useState(false);
   const [cashAccountList, setCashAccountList] = useState(cashAccounts ?? []);
   const [localCashSSOpts, setLocalCashSSOpts] = useState(cashAccountSSOptions);
@@ -110,6 +115,20 @@ export function InsuranceEntryEditModal({
 
   if (!open || !draft) return null;
 
+  const isCreating = !draft.id;
+  const title =
+    draft.insuranceAction === "additional_premium"
+      ? isCreating ? t("insuranceEntryEdit.title.addPremium") : t("insuranceEntryEdit.title.editPremium")
+      : draft.insuranceAction === "refund"
+        ? isCreating ? t("insuranceEntryEdit.title.addRefund") : t("insuranceEntryEdit.title.editRefund")
+        : draft.insuranceAction === "dividend"
+          ? isCreating ? t("insuranceEntryEdit.title.addDividend") : t("insuranceEntryEdit.title.editDividend")
+          : draft.insuranceAction === "maturity"
+            ? isCreating ? t("insuranceEntryEdit.title.addMaturity") : t("insuranceEntryEdit.title.editMaturity")
+            : draft.insuranceAction === "renewal"
+              ? isCreating ? t("insuranceEntryEdit.title.addRenewalPolicy") : t("insuranceEntryEdit.title.editRenewalPolicy")
+              : isCreating ? t("insuranceEntryEdit.title.addRenewal") : t("insuranceEntryEdit.title.editRenewal");
+
   async function handleSave(options?: { keepOpen?: boolean }) {
     const currentDraft = draft;
     if (!currentDraft) return;
@@ -125,31 +144,79 @@ export function InsuranceEntryEditModal({
       return;
     }
 
+    const keepOpen = options?.keepOpen === true;
+    const isCashIn = isInsuranceCashInAction(currentDraft.insuranceAction);
+    const buildRequest = (draftForRequest: InsuranceEntryEditValue) => ({
+      method: isCreating ? "POST" : "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        id: isCreating ? undefined : draftForRequest.id,
+        type: "investment",
+        date: draftForRequest.date,
+        fundArrivalDate: isCashIn ? (draftForRequest.arrivalDate || draftForRequest.date) : undefined,
+        amount: amountValue,
+        cashAccountId: draftForRequest.opening ? undefined : draftForRequest.cashAccountId,
+        fundSubtype: isCashIn ? "redeem" : "buy",
+        fundProductType: null,
+        source: draftForRequest.opening ? "opening" : "insurance",
+        insuranceAction: draftForRequest.insuranceAction,
+        insuranceProductName: draftForRequest.insuranceProductName,
+        insuranceProductId: draftForRequest.insuranceProductId,
+        createInsurancePremiumPlan: false,
+        skipPlanCreation: true,
+        skipDuplicateInsurancePremiumDate: false,
+        note: draftForRequest.note,
+      }),
+    });
+
+    if (keepOpen) {
+      // 保存并再记一笔：表单立刻切到下一笔，写库交给后台。
+      const nextDraft: InsuranceEntryEditValue = { ...currentDraft, id: "", amount: "", note: "" };
+      setDraft(nextDraft);
+      void onSaved(nextDraft);
+      runBackgroundCommit({
+        id: `insurance-entry-save:new:${Date.now()}`,
+        title,
+        steps: [
+          {
+            label: t("liabilityShell.saving"),
+            run: async () => {
+              try {
+                const response = await fetch("/api/v1/transactions/detail", buildRequest(currentDraft));
+                const data = (await response.json().catch(() => null)) as
+                  | { ok?: boolean; data?: { id?: string }; error?: string }
+                  | null;
+                if (!response.ok || !data?.ok) {
+                  return { ok: false, error: data?.error || t("insuranceEntryEdit.saveFailed") };
+                }
+                return { ok: true };
+              } catch {
+                return { ok: false, error: t("insuranceEntryEdit.saveFailed") };
+              }
+            },
+          },
+        ],
+        successLabel: t("backgroundTask.done"),
+        onSuccess: () => {
+          dispatchFinanceDataChanged({ reason: "insurance-entry-save" });
+        },
+        onFailure: (errorCode) => {
+          const message = errorCode || t("insuranceEntryEdit.saveFailed");
+          if (!amountValueRef.current.trim()) {
+            setDraft(currentDraft);
+            void onSaved(currentDraft);
+            window.alert(message);
+          } else {
+            showToast({ message, tone: "error", duration: 9000 });
+          }
+        },
+      });
+      return;
+    }
+
     setSaving(true);
     try {
-      const isCashIn = isInsuranceCashInAction(currentDraft.insuranceAction);
-      const response = await fetch("/api/v1/transactions/detail", {
-        method: isCreating ? "POST" : "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          id: isCreating ? undefined : currentDraft.id,
-          type: "investment",
-          date: currentDraft.date,
-          fundArrivalDate: isCashIn ? (currentDraft.arrivalDate || currentDraft.date) : undefined,
-          amount: amountValue,
-          cashAccountId: currentDraft.opening ? undefined : currentDraft.cashAccountId,
-          fundSubtype: isCashIn ? "redeem" : "buy",
-          fundProductType: null,
-          source: currentDraft.opening ? "opening" : "insurance",
-          insuranceAction: currentDraft.insuranceAction,
-          insuranceProductName: currentDraft.insuranceProductName,
-          insuranceProductId: currentDraft.insuranceProductId,
-          createInsurancePremiumPlan: false,
-          skipPlanCreation: true,
-          skipDuplicateInsurancePremiumDate: false,
-          note: currentDraft.note,
-        }),
-      });
+      const response = await fetch("/api/v1/transactions/detail", buildRequest(currentDraft));
       const data = (await response.json().catch(() => null)) as
         | { ok?: boolean; data?: { id?: string }; error?: string }
         | null;
@@ -159,16 +226,8 @@ export function InsuranceEntryEditModal({
       const savedDraft = isCreating && typeof data?.data?.id === "string"
         ? { ...currentDraft, id: data.data.id }
         : currentDraft;
-      const keepOpen = options?.keepOpen === true;
-      const nextDraft = keepOpen
-        ? { ...currentDraft, id: "", amount: "", note: "" }
-        : savedDraft;
-      await onSaved(nextDraft);
-      if (keepOpen) {
-        setDraft(nextDraft);
-      } else {
-        onClose();
-      }
+      await onSaved(savedDraft);
+      onClose();
     } catch (error) {
       window.alert(error instanceof Error ? error.message : t("insuranceEntryEdit.saveFailed"));
     } finally {
@@ -176,19 +235,6 @@ export function InsuranceEntryEditModal({
     }
   }
 
-  const isCreating = !draft.id;
-  const title =
-    draft.insuranceAction === "additional_premium"
-      ? isCreating ? t("insuranceEntryEdit.title.addPremium") : t("insuranceEntryEdit.title.editPremium")
-      : draft.insuranceAction === "refund"
-        ? isCreating ? t("insuranceEntryEdit.title.addRefund") : t("insuranceEntryEdit.title.editRefund")
-        : draft.insuranceAction === "dividend"
-          ? isCreating ? t("insuranceEntryEdit.title.addDividend") : t("insuranceEntryEdit.title.editDividend")
-          : draft.insuranceAction === "maturity"
-            ? isCreating ? t("insuranceEntryEdit.title.addMaturity") : t("insuranceEntryEdit.title.editMaturity")
-            : draft.insuranceAction === "renewal"
-              ? isCreating ? t("insuranceEntryEdit.title.addRenewalPolicy") : t("insuranceEntryEdit.title.editRenewalPolicy")
-              : isCreating ? t("insuranceEntryEdit.title.addRenewal") : t("insuranceEntryEdit.title.editRenewal");
   const amountLabel =
     draft.insuranceAction === "additional_premium"
       ? t("insuranceEntryEdit.amount.additional")

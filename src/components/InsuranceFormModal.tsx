@@ -370,6 +370,9 @@ export function InsuranceFormModal({
   const [arrivalDate, setArrivalDate] = useState(initArrivalDate);
   const arrivalDateTouchedRef = useRef(mode === "edit");
   const [amount, setAmount] = useState(initAmount);
+  // 后台写库期间用户可能已经填下一笔：失败回调靠这个 ref 判断表单是否还停在刚清空的下一笔。
+  const amountValueRef = useRef(amount);
+  amountValueRef.current = amount;
   const [cashAccountId, setCashAccountId] = useState(initCashAccountId);
   const [openingMode, setOpeningMode] = useState(false);
   const [memo, setMemo] = useState(initMemo);
@@ -782,6 +785,20 @@ export function InsuranceFormModal({
     setConversionEntry(false);
   }
 
+  /** 在 resetAfterKeepAdding 清空表单之前抓一份「这一笔」的草稿，后台保存失败时填回。 */
+  function captureKeepAddingDraft() {
+    return { amount, policyNo, memo, requestId, conversionEntry };
+  }
+
+  /** 后台保存失败且用户还没开始填下一笔时，把上一笔草稿填回表单。 */
+  function restoreKeepAddingDraft(snapshot: ReturnType<typeof captureKeepAddingDraft>) {
+    setAmount(snapshot.amount);
+    setPolicyNo(snapshot.policyNo);
+    setMemo(snapshot.memo);
+    setRequestId(snapshot.requestId);
+    setConversionEntry(snapshot.conversionEntry);
+  }
+
   useEffect(() => setCashAccountList(cashAccounts), [cashAccounts]);
   useEffect(() => setLocalCashSSOpts(cashAccountSSOptions), [cashAccountSSOptions]);
 
@@ -1006,12 +1023,14 @@ export function InsuranceFormModal({
       };
 
       const keepOpen = keepAdding && !isEdit;
+      const repeatSnapshot = keepOpen ? captureKeepAddingDraft() : null;
       // 校验都过了：除了「继续添加」要留着窗口，先把窗口关掉，写库交给后台；
-      // 失败再原样打开，草稿不清。
+      // 失败再原样打开，草稿不清。「继续添加」表单立刻清成下一笔，写库同样在后台跑。
       if (!keepOpen) setOpen(false);
       setSubmitting(false);
+      if (keepOpen) resetAfterKeepAdding();
       runBackgroundCommit({
-        id: `insurance-save:${isEdit ? entryId : "new"}`,
+        id: `insurance-save:${isEdit ? entryId : `new:${Date.now()}`}`,
         title: isEdit ? t("insuranceFormModal.editPolicy") : t("insuranceFormModal.newPolicy"),
         steps: [
           {
@@ -1032,28 +1051,29 @@ export function InsuranceFormModal({
         ],
         successLabel: t("backgroundTask.done"),
         onSuccess: () => {
-          setSubmitting(false);
           if (isEdit) {
             window.dispatchEvent(new CustomEvent("mmh:insurance:edit:success", { detail: { requestId } }));
           } else if (requestId) {
             // 「转换交易」靠 requestId 把这次新建和原记录串起来（见 lib/client/entry-conversion.ts）。
             window.dispatchEvent(new CustomEvent("mmh:insurance:create:success", { detail: { requestId } }));
           }
-          if (keepOpen) resetAfterKeepAdding();
-          else if (!isEdit) resetForm();
+          if (!keepOpen && !isEdit) resetForm();
           requestAnimationFrame(() => {
             dispatchFinanceDataChanged({ reason: "insurance-save" });
           });
         },
         onFailure: (errorCode) => {
-          setSubmitting(false);
-          if (!keepOpen) setOpen(true);
           const fallback = isEdit ? t("liabilityTx.alert.saveFailed") : t("txForm.alert.saveFailed");
           showToast({
             message: `${fallback}：${errorCode || fallback}`,
             tone: "error",
             duration: 9000,
           });
+          if (keepOpen) {
+            if (repeatSnapshot && !amountValueRef.current.trim()) restoreKeepAddingDraft(repeatSnapshot);
+            return;
+          }
+          setOpen(true);
         },
       });
     } catch (error) {

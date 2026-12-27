@@ -401,6 +401,29 @@ function buildOptimisticEditPatch(data: FormData): Record<string, unknown> {
  */
 const EDIT_SAVE_RETRY_DELAYS_MS = [800, 2000];
 
+/** 「保存并再记一笔」立即切到下一笔时留下的上一笔草稿，后台写库失败时用来把这一笔填回表单。 */
+type InvestmentRepeatDraftSnapshot = {
+  applyDate: string;
+  confirmDate: string;
+  confirmDays: number;
+  confirmDaysEdited: boolean;
+  confirmDaysEditedRef: boolean;
+  nav: string;
+  navActualDate: string | null;
+  navLoading: boolean;
+  fee: string;
+  feeEdited: boolean;
+  memo: string;
+  units: string;
+  arrivalDate: string;
+  arrivalDays: number;
+  prevSavedDate: string | null;
+  amountEdited: boolean;
+  navEdited: boolean;
+  arrivalDateEdited: boolean;
+  arrivalDaysEdited: boolean;
+};
+
 // 同一页面可能同时挂载两个 edit 实例（全局宿主 + FundShell 内嵌）。
 // 绑定记录的那个负责，未绑定记录的全局实例在有多实例时让位，避免弹两次。
 const investmentEditInstances = new Set<object>();
@@ -722,12 +745,63 @@ export function InvestmentFormModal({
   const handledInvestmentEditRequestRef = useRef<string | null>(null);
   const pendingFundCodeFetchRef = useRef<string | null>(null);
   const prevSavedDateRef = useRef<string | null>(null);
+  // 后台写库期间用户可能已经填下一笔：失败回调靠这个 ref 判断表单是否还停在刚切好的下一笔。
+  const applyDateValueRef = useRef(applyDate);
+  applyDateValueRef.current = applyDate;
   const editAutoNavEnabledRef = useRef(mode !== "edit");
   const suppressFeeAutoCalcRef = useRef(mode === "edit");
   const [localCashAccountList, setLocalCashAccountList] = useState(cashAccounts ?? []);
   const [localInvestmentAccountList, setLocalInvestmentAccountList] = useState(investmentAccounts ?? []);
   const [localCashSSOptions, setLocalCashSSOptions] = useState(cashAccountSSOptions);
   const [localInvestmentSSOptions, setLocalInvestmentSSOptions] = useState(investmentAccountSSOptions);
+
+  /** 在 advanceRepeatDraft 改动表单之前抓一份「这一笔」的草稿，后台保存失败时填回。 */
+  function captureRepeatDraftSnapshot(): InvestmentRepeatDraftSnapshot {
+    return {
+      applyDate,
+      confirmDate,
+      confirmDays,
+      confirmDaysEdited,
+      confirmDaysEditedRef: confirmDaysEditedRef.current,
+      nav,
+      navActualDate,
+      navLoading,
+      fee,
+      feeEdited,
+      memo,
+      units,
+      arrivalDate,
+      arrivalDays,
+      prevSavedDate: prevSavedDateRef.current,
+      amountEdited: amountEditedRef.current,
+      navEdited: navEditedRef.current,
+      arrivalDateEdited: arrivalDateEditedRef.current,
+      arrivalDaysEdited: arrivalDaysEditedRef.current,
+    };
+  }
+
+  /** 后台保存失败且用户还没开始改下一笔时，把上一笔草稿填回表单。 */
+  function restoreRepeatDraftSnapshot(snapshot: InvestmentRepeatDraftSnapshot) {
+    setApplyDate(snapshot.applyDate);
+    setConfirmDate(snapshot.confirmDate);
+    setConfirmDays(snapshot.confirmDays);
+    setConfirmDaysEdited(snapshot.confirmDaysEdited);
+    confirmDaysEditedRef.current = snapshot.confirmDaysEditedRef;
+    setNav(snapshot.nav);
+    setNavActualDate(snapshot.navActualDate);
+    setNavLoading(snapshot.navLoading);
+    setFee(snapshot.fee);
+    setFeeEdited(snapshot.feeEdited);
+    setMemo(snapshot.memo);
+    setUnits(snapshot.units);
+    setArrivalDate(snapshot.arrivalDate);
+    setArrivalDays(snapshot.arrivalDays);
+    prevSavedDateRef.current = snapshot.prevSavedDate;
+    amountEditedRef.current = snapshot.amountEdited;
+    navEditedRef.current = snapshot.navEdited;
+    arrivalDateEditedRef.current = snapshot.arrivalDateEdited;
+    arrivalDaysEditedRef.current = snapshot.arrivalDaysEdited;
+  }
 
   // Keep the local nested option data in sync when the server-provided prop
   // changes (e.g. after a page refresh), without discarding locally created
@@ -3390,14 +3464,20 @@ export function InvestmentFormModal({
     }
 
     setSubmitting(true);
-    // 「保存并继续」要留着窗口填下一笔；其余先在本地校验通过后关窗，
-    // 写库交给后台，失败再原样打开（草稿不清）。
+    // 「保存并继续」要留着窗口填下一笔：表单立刻换到下一笔，写库交给后台；
+    // 其余先在本地校验通过后关窗，写库交给后台，失败再原样打开（草稿不清）。
+    const repeatSnapshot = keepOpen && mode === "create" ? captureRepeatDraftSnapshot() : null;
+    let repeatNavFetchCancelled = false;
+    let advancedRepeatDate: string | null = null;
     if (!keepOpen) {
       setOpen(false);
       setSubmitting(false);
+    } else {
+      setSubmitting(false);
+      advancedRepeatDate = advanceRepeatDraft();
     }
     runBackgroundCommit({
-      id: `investment-save:${mode === "edit" ? (entry?.id ?? "edit") : "new"}`,
+      id: `investment-save:${mode === "edit" ? (entry?.id ?? "edit") : `new:${Date.now()}`}`,
       title,
       steps: [
         {
@@ -3414,7 +3494,6 @@ export function InvestmentFormModal({
       ],
       successLabel: t("backgroundTask.done"),
       onSuccess: () => {
-        setSubmitting(false);
         if (confirmRuleBody) {
           fetch("/api/v1/fund/confirm-days", {
             method: "POST",
@@ -3426,11 +3505,7 @@ export function InvestmentFormModal({
           notifyAiSuccess(requestIdRef.current);
           requestIdRef.current = null;
         }
-        if (keepOpen) {
-          advanceRepeatDraft();
-          return;
-        }
-        if (mode === "create") resetForCreate();
+        if (!keepOpen && mode === "create") resetForCreate();
         requestAnimationFrame(() => {
           const accountIds = compactFinanceAccountIds([toAccountId, cashAccountId]);
           recordRecentAccounts(accountIds);
@@ -3441,17 +3516,24 @@ export function InvestmentFormModal({
         });
       },
       onFailure: (errorCode) => {
-        setSubmitting(false);
-        if (!keepOpen) setOpen(true);
         const fallback = mode === "edit" ? t("investForm.alert.saveFailed") : t("txForm.alert.saveFailed");
         showToast({
           message: `${fallback}：${errorCode || fallback}`,
           tone: "error",
           duration: 9000,
         });
+        if (keepOpen) {
+          repeatNavFetchCancelled = true;
+          if (repeatSnapshot && advancedRepeatDate && applyDateValueRef.current === advancedRepeatDate) {
+            restoreRepeatDraftSnapshot(repeatSnapshot);
+          }
+          return;
+        }
+        setOpen(true);
       },
     });
-    function advanceRepeatDraft() {
+    function advanceRepeatDraft(): string | null {
+        let advancedDate: string | null = null;
         if (mode === "create") {
           // When saving and continuing, derive the next apply date from the previous save interval.
           const currentDate = applyDate;
@@ -3465,6 +3547,7 @@ export function InvestmentFormModal({
           const next = new Date(Date.UTC(y, m - 1, d + interval));
           while (next.getUTCDay() === 0 || next.getUTCDay() === 6) next.setUTCDate(next.getUTCDate() + 1);
           const nextDate = next.toISOString().slice(0, 10);
+          advancedDate = nextDate;
           setApplyDate(nextDate);
           setConfirmDate(addFundTradingDays(nextDate, confirmDays));
           setNav("");
@@ -3483,6 +3566,7 @@ export function InvestmentFormModal({
             fetch(buildFundNavUrl(fundCode.trim(), nextDate, toAccountId, nextDate, subtype))
               .then(r => r.json())
               .then(d => {
+                if (repeatNavFetchCancelled) return;
                 if (d.ok && d.nav) {
                   const nextNav = String(d.nav);
                   setNavFromApi(nextNav);
@@ -3507,14 +3591,7 @@ export function InvestmentFormModal({
               .catch(() => {});
           }
         }
-        requestAnimationFrame(() => {
-          const accountIds = compactFinanceAccountIds([toAccountId, cashAccountId]);
-          recordRecentAccounts(accountIds);
-          dispatchFinanceDataChanged({
-            reason: "investment-save",
-            accountIds,
-          });
-        });
+        return advancedDate;
     }
   }
 

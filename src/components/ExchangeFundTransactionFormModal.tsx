@@ -10,6 +10,7 @@ import { NestedAddModal } from "./EntityCreateForm";
 import { SmartSelect, type SmartSelectOption } from "./SmartSelect";
 import { dispatchFinanceDataChanged } from "@/lib/client/refresh";
 import { runBackgroundCommit } from "@/lib/client/background-commit";
+import { showToast } from "@/lib/client/confirm-dialog";
 import { useI18n } from "@/lib/i18n";
 
 type NestedFieldData = Record<string, Array<{ id: string; name: string; type?: string }>>;
@@ -70,6 +71,16 @@ function todayText() {
 }
 
 type LookupState = { loading: boolean; error: string; name: string; variant: string };
+
+type ExchangeFundRepeatDraftSnapshot = {
+  quantity: string;
+  price: string;
+  grossAmount: string;
+  fee: string;
+  note: string;
+  settleDate: string;
+  priceHint: string;
+};
 
 /**
  * 场内基金记账弹窗：买入 / 卖出 / 分红 / 份额拆分 / 份额合并。
@@ -135,8 +146,12 @@ export function ExchangeFundTransactionFormModal({
   const [localCashAccountOptions, setLocalCashAccountOptions] = useState(cashAccountOptions);
   const [nestedAccount, setNestedAccount] = useState<"fund" | "cash" | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
-  /** 「保存并再记一笔」：提交成功后保留日期/账户/基金，清掉本笔数量金额继续记。 */
+  /** 「保存并再记一笔」：提交时保留日期/账户/基金，清掉本笔数量金额继续记。 */
   const submitModeRef = useRef<"save" | "repeat">("save");
+  const quantityValueRef = useRef(quantity);
+  quantityValueRef.current = quantity;
+  const grossAmountValueRef = useRef(grossAmount);
+  grossAmountValueRef.current = grossAmount;
 
   useEffect(() => {
     setLocalAccountOptions((prev) => mergeAccountOptions(accountOptions, prev));
@@ -315,12 +330,26 @@ export function ExchangeFundTransactionFormModal({
     setSubmitting(true);
     // 「保存并再记一笔」（仅新建）要留着窗口；其余先关窗，写库交给后台，失败再原样打开。
     const repeat = !isEdit && submitModeRef.current === "repeat";
+    const repeatSnapshot: ExchangeFundRepeatDraftSnapshot | null = repeat
+      ? { quantity, price, grossAmount, fee, note, settleDate, priceHint }
+      : null;
     if (!repeat) {
       onClose();
       setSubmitting(false);
+    } else {
+      // 保存并再记一笔：表单立刻换到下一笔，写库交给后台，不占用下一笔的提交状态。
+      submitModeRef.current = "save";
+      setSubmitting(false);
+      setQuantity("");
+      setPrice("");
+      setGrossAmount("");
+      setFee("");
+      setNote("");
+      setSettleDate("");
+      setPriceHint("");
     }
     runBackgroundCommit({
-      id: `exchange-fund-save:${isEdit ? (edit?.id ?? "edit") : "new"}`,
+      id: `exchange-fund-save:${isEdit ? (edit?.id ?? "edit") : `new:${Date.now()}`}`,
       title: isEdit ? t("exchangeFund.title.edit") : t("exchangeFund.title.create"),
       steps: [
         {
@@ -346,28 +375,37 @@ export function ExchangeFundTransactionFormModal({
       successLabel: t("backgroundTask.done"),
       onSuccess: () => {
         submitModeRef.current = "save";
-        setSubmitting(false);
         dispatchFinanceDataChanged({
           reason: isEdit ? "exchange-fund-update" : "exchange-fund-create",
           accountIds: [fundAccountId, cashAccountId].filter(Boolean),
         });
         onSaved?.();
-        if (!repeat) return;
-        // 保留页签/日期/账户/基金，清掉这一笔的数量金额，原地记下一笔。
-        setQuantity("");
-        setPrice("");
-        setGrossAmount("");
-        setFee("");
-        setNote("");
-        setSettleDate("");
-        setPriceHint("");
-        setError("");
       },
       onFailure: (errorCode) => {
         submitModeRef.current = "save";
-        setSubmitting(false);
-        setError(errorCode ?? t("exchangeFund.error.saveFailed"));
-        if (!repeat) onReopen?.();
+        const message = errorCode ?? t("exchangeFund.error.saveFailed");
+        if (repeat) {
+          if (repeatSnapshot && !quantityValueRef.current.trim() && !grossAmountValueRef.current.trim()) {
+            setQuantity(repeatSnapshot.quantity);
+            setPrice(repeatSnapshot.price);
+            setGrossAmount(repeatSnapshot.grossAmount);
+            setFee(repeatSnapshot.fee);
+            setNote(repeatSnapshot.note);
+            setSettleDate(repeatSnapshot.settleDate);
+            setPriceHint(repeatSnapshot.priceHint);
+            setError(message);
+          } else {
+            const fallback = t("exchangeFund.error.saveFailed");
+            showToast({
+              message: `${fallback}：${errorCode || fallback}`,
+              tone: "error",
+              duration: 9000,
+            });
+          }
+          return;
+        }
+        setError(message);
+        onReopen?.();
       },
     });
   }

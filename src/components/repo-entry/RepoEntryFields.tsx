@@ -14,6 +14,8 @@ import { CalcInput } from "@/components/CalcInput";
 import { DateStepper } from "@/components/DateStepper";
 import { SmartSelect, type SmartSelectOption } from "@/components/SmartSelect";
 import { getRepoOccupiedDaysModePreference } from "@/lib/client/appPreferences";
+import { runBackgroundCommit } from "@/lib/client/background-commit";
+import { showToast } from "@/lib/client/confirm-dialog";
 import { dispatchFinanceDataChanged } from "@/lib/client/refresh";
 import { formatAmountDraft, formatMoney } from "@/lib/format";
 import { todayDateLocalYmd } from "@/lib/date-utils";
@@ -93,6 +95,8 @@ type Props = {
   createCashAccountLabel?: string;
   onSubmittingChange?: (submitting: boolean) => void;
   onSaved?: () => void;
+  /** 外层页脚「保存并再记一笔」正在提交：立即重置表单、写库交给后台。 */
+  isRepeatSubmit?: () => boolean;
   /** 编辑已有存单（来自明细页「编辑」）：回填条款并改走 editAction 保存。 */
   editing?: RepoEntryEditing | null;
   /** 明细页的编辑动作（server action），只在编辑态使用。 */
@@ -151,6 +155,7 @@ export const RepoEntryFields = forwardRef<RepoEntryFieldsHandle, Props>(function
     createCashAccountLabel,
     onSubmittingChange,
     onSaved,
+    isRepeatSubmit,
     editing = null,
     editAction,
   },
@@ -167,6 +172,14 @@ export const RepoEntryFields = forwardRef<RepoEntryFieldsHandle, Props>(function
   const [fee, setFee] = useState("");
   const [cashAccountId, setCashAccountId] = useState("");
   const [note, setNote] = useState("");
+  const amountValueRef = useRef(amount);
+  amountValueRef.current = amount;
+  const annualRateValueRef = useRef(annualRate);
+  annualRateValueRef.current = annualRate;
+  const feeValueRef = useRef(fee);
+  feeValueRef.current = fee;
+  const noteValueRef = useRef(note);
+  noteValueRef.current = note;
   const [pickerOpen, setPickerOpen] = useState(false);
 
   // 自定义品种（交易所静态清单之外，按账簿持久化），随组件挂载加载一次。
@@ -366,6 +379,85 @@ export const RepoEntryFields = forwardRef<RepoEntryFieldsHandle, Props>(function
       return window.alert(t("repoForm.alert.maturityInvalid"));
     }
 
+    const repeat = !editing && (isRepeatSubmit?.() ?? false);
+    if (repeat) {
+      const snapshot = { code, amount, annualRate, fee, note, tradeDate, maturityDate, cashAccountId };
+      // 保存并再记一笔：表单立刻重置为下一笔，写库交给后台。
+      writeLastDraft({ code: code.trim(), amount, annualRate, cashAccountId });
+      onSaved?.();
+      let cashEntryId: string | undefined;
+      runBackgroundCommit({
+        id: `repo-lend:new:${Date.now()}`,
+        title: t("repoForm.title"),
+        steps: [
+          {
+            label: t("liabilityShell.saving"),
+            run: async () => {
+              try {
+                const res = await fetch("/api/v1/repo/lend", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    accountId,
+                    cashAccountId,
+                    date: tradeDate,
+                    code: code.trim(),
+                    amount: principal,
+                    annualRate: num(annualRate) || null,
+                    termDays,
+                    maturityDate,
+                    fee: fee === "" ? null : num(fee),
+                    note: note.trim() || undefined,
+                  }),
+                });
+                const data = (await res.json().catch(() => null)) as
+                  | { ok?: boolean; error?: string; cashEntryId?: string }
+                  | null;
+                if (!res.ok || !data?.ok) {
+                  return { ok: false, error: data?.error ?? t("repoForm.alert.saveFailed") };
+                }
+                cashEntryId = data.cashEntryId;
+                return { ok: true };
+              } catch {
+                return { ok: false, error: t("repoForm.alert.saveFailed") };
+              }
+            },
+          },
+        ],
+        successLabel: t("backgroundTask.done"),
+        onSuccess: () => {
+          dispatchFinanceDataChanged({
+            reason: "repo-lend",
+            accountIds: [accountId, cashAccountId].filter(Boolean),
+            entryIds: cashEntryId ? [cashEntryId] : undefined,
+          });
+        },
+        onFailure: (errorCode) => {
+          const message = errorCode || t("repoForm.alert.saveFailed");
+          const untouched =
+            amountValueRef.current === snapshot.amount &&
+            annualRateValueRef.current === snapshot.annualRate &&
+            feeValueRef.current === "" &&
+            noteValueRef.current === "";
+          if (untouched) {
+            autoMaturityKeyRef.current = `${snapshot.tradeDate}|${snapshot.code}`;
+            setCode(snapshot.code);
+            setAmount(snapshot.amount);
+            setAnnualRate(snapshot.annualRate);
+            setFee(snapshot.fee);
+            setNote(snapshot.note);
+            setTradeDate(snapshot.tradeDate);
+            setMaturityDate(snapshot.maturityDate);
+            setCashAccountId(snapshot.cashAccountId);
+            window.alert(message);
+          } else {
+            showToast({ message, tone: "error", duration: 9000 });
+          }
+        },
+      });
+      return;
+    }
+
     setSubmitting(true);
     onSubmittingChange?.(true);
     try {
@@ -439,7 +531,7 @@ export const RepoEntryFields = forwardRef<RepoEntryFieldsHandle, Props>(function
       onSubmittingChange?.(false);
     }
   }, [
-    accountId, amount, annualRate, cashAccountId, code, editAction, editing, fee, maturityDate, note,
+    accountId, amount, annualRate, cashAccountId, code, editAction, editing, fee, isRepeatSubmit, maturityDate, note,
     onSaved, onSubmittingChange, principal, product, submitting, t, termDays, tradeDate,
   ]);
 

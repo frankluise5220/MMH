@@ -598,6 +598,9 @@ export function LiabilityTransactionModal({
   const [cashAccountId, setCashAccountId] = useState(defaultCashAccountId ?? cashAccounts[0]?.id ?? "");
   const [autoDebitCashAccountId, setAutoDebitCashAccountId] = useState(defaultCashAccountId ?? cashAccounts[0]?.id ?? "");
   const [principal, setPrincipal] = useState("");
+  // 后台写库期间用户可能已经填下一笔：失败回调靠这个 ref 判断表单是否还停在刚清空的下一笔。
+  const principalValueRef = useRef(principal);
+  principalValueRef.current = principal;
   const [originalPrincipalForEdit, setOriginalPrincipalForEdit] = useState("");
   const [editRecalculateStartDate, setEditRecalculateStartDate] = useState("");
   const [interest, setInterest] = useState("");
@@ -1605,9 +1608,24 @@ export function LiabilityTransactionModal({
     setSubmitting(true);
     // 「保存并再记一笔」留着窗口；其余先在本地校验通过后关窗，写库 / 重算 / 附件都在后台，
     // 失败再原样重开（草稿不清）。
+    // 重复记账时表单立刻清成下一笔，写库同样在后台跑，不占住下一笔的提交状态。
+    const repeatSnapshot = keepAdding
+      ? { principal, interest, penalty, prepayTotal, requestId, conversionEntry }
+      : null;
     if (!keepAdding) {
       setOpen(false);
       setSubmitting(false);
+    } else {
+      setSubmitting(false);
+      // 保存并再记一笔：账户、利率、还款方式、日期保留，只清本笔金额类字段
+      setPrincipal("");
+      setInterest("");
+      setPenalty("");
+      setPrepayTotal("");
+      if (!editingEntryId && requestId) {
+        setRequestId(null);
+        setConversionEntry(false);
+      }
     }
     let savedResult: Extract<Awaited<ReturnType<typeof action>>, { ok: true }> | null = null;
     runBackgroundCommit({
@@ -1628,7 +1646,6 @@ export function LiabilityTransactionModal({
       ],
       successLabel: t("backgroundTask.done"),
       onSuccess: () => {
-        setSubmitting(false);
         if (savedResult?.warning) {
           showToast({ message: savedResult.warning, tone: "error", duration: 9000 });
         }
@@ -1682,28 +1699,34 @@ export function LiabilityTransactionModal({
         // 「转换交易」靠 requestId 把这次新建和原记录串起来（见 lib/client/entry-conversion.ts）。
         if (!editingEntryId && requestId) {
           window.dispatchEvent(new CustomEvent("mmh:settlement:create:success", { detail: { requestId } }));
-          setRequestId(null);
-          setConversionEntry(false);
+          if (!keepAdding) {
+            setRequestId(null);
+            setConversionEntry(false);
+          }
         }
-        if (keepAdding) {
-          // 保存并再记一笔：账户、利率、还款方式、日期保留，只清本笔金额类字段
-          setPrincipal("");
-          setInterest("");
-          setPenalty("");
-          setPrepayTotal("");
-        } else {
+        if (!keepAdding) {
           setHistoryConfirmOpen(false);
           resetDraft();
         }
       },
       onFailure: (errorCode) => {
-        setSubmitting(false);
-        if (!keepAdding) setOpen(true);
         showToast({
           message: `${t("liabilityTx.alert.saveFailed")}：${errorCode || t("liabilityTx.alert.saveFailed")}`,
           tone: "error",
           duration: 9000,
         });
+        if (keepAdding) {
+          if (repeatSnapshot && !principalValueRef.current.trim()) {
+            setPrincipal(repeatSnapshot.principal);
+            setInterest(repeatSnapshot.interest);
+            setPenalty(repeatSnapshot.penalty);
+            setPrepayTotal(repeatSnapshot.prepayTotal);
+            setRequestId(repeatSnapshot.requestId);
+            setConversionEntry(repeatSnapshot.conversionEntry);
+          }
+          return;
+        }
+        setOpen(true);
       },
     });
   }

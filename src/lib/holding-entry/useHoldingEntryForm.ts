@@ -151,6 +151,9 @@ export function useHoldingEntryForm(options: UseHoldingEntryFormOptions) {
   const [arrivalDate, setArrivalDate] = useState(initArrivalDate);
   const arrivalDateTouchedRef = useRef(mode === "edit");
   const [amount, setAmount] = useState(initAmount);
+  // 后台写库期间用户可能已经填下一笔：失败回调靠这个 ref 判断表单是否还停在刚清空的下一笔。
+  const amountValueRef = useRef(amount);
+  amountValueRef.current = amount;
   const [units, setUnits] = useState(initUnits);
   const [nav, setNav] = useState(initNav);
   const [productId, setProductId] = useState(mode === "edit" && entry?.wealthProductId ? entry.wealthProductId : "");
@@ -508,6 +511,48 @@ export function useHoldingEntryForm(options: UseHoldingEntryFormOptions) {
     setConversionEntry(false);
     setEditEntryId(null);
     setEditBusinessTransactionId(null);
+  }
+
+  /** 在 resetAfterKeepAdding 清空表单之前抓一份「这一笔」的草稿，后台保存失败时填回。 */
+  function captureKeepAddingDraft() {
+    return {
+      amount,
+      units,
+      nav,
+      interestAmount,
+      arrivalAmount,
+      interestEdited,
+      arrivalEdited,
+      memo,
+      pendingAttachmentFiles: [...pendingAttachmentFiles],
+      requestId,
+      conversionEntry,
+      editEntryId,
+      editBusinessTransactionId,
+      unitsEdited: unitsEditedRef.current,
+      amountEdited: amountEditedRef.current,
+      autoFilledUnitsFor: autoFilledUnitsForRef.current,
+    };
+  }
+
+  /** 后台保存失败且用户还没开始填下一笔时，把上一笔草稿填回表单。 */
+  function restoreKeepAddingDraft(snapshot: ReturnType<typeof captureKeepAddingDraft>) {
+    setAmount(snapshot.amount);
+    setUnits(snapshot.units);
+    setNav(snapshot.nav);
+    setInterestAmount(snapshot.interestAmount);
+    setArrivalAmount(snapshot.arrivalAmount);
+    setInterestEdited(snapshot.interestEdited);
+    setArrivalEdited(snapshot.arrivalEdited);
+    setMemo(snapshot.memo);
+    setPendingAttachmentFiles(snapshot.pendingAttachmentFiles);
+    setRequestId(snapshot.requestId);
+    setConversionEntry(snapshot.conversionEntry);
+    setEditEntryId(snapshot.editEntryId);
+    setEditBusinessTransactionId(snapshot.editBusinessTransactionId);
+    unitsEditedRef.current = snapshot.unitsEdited;
+    amountEditedRef.current = snapshot.amountEdited;
+    autoFilledUnitsForRef.current = snapshot.autoFilledUnitsFor;
   }
 
   /**
@@ -912,6 +957,9 @@ export function useHoldingEntryForm(options: UseHoldingEntryFormOptions) {
     // 交互
     reset,
     resetAfterKeepAdding,
+    captureKeepAddingDraft,
+    restoreKeepAddingDraft,
+    amountValueRef,
     changeTradeDate,
     changeArrivalDate,
     changeRedeemPrincipal,
