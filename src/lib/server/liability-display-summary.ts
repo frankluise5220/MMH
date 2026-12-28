@@ -12,6 +12,7 @@ import {
 } from "@/lib/server/liability-view-data";
 import type { HouseholdContext } from "@/lib/server/household-scope";
 import { listLoanRateAdjustmentsByAccountIds } from "@/lib/server/loan-rate-adjustments";
+import { getHouseholdPreferences } from "@/lib/server/household-preferences";
 import { shouldPreferLoanScheduledPlan } from "@/lib/scheduled-task";
 
 function parseMortgageLprDiscountFromText(value?: string | null) {
@@ -202,14 +203,20 @@ async function _computeLiabilityDisplaySummary(
     loanRateAdjustmentsByAccountId,
   });
 
+  const { loanDebtIncludesUnpaidInterest } = await getHouseholdPreferences(ctx.householdId);
   const balanceByAccountId = new Map<string, number>();
   let totalPayable = 0;
   let totalReceivable = 0;
   for (const row of liabilityRows) {
     if (row.parentKey) continue;
-    const value = Number.isFinite(row.remainingTotal) && Math.abs(row.remainingTotal) > 0
-      ? row.remainingTotal
-      : row.net;
+    // 净资产/净负债与侧栏贷款汇总默认按当前债务余额（剩余本金 row.net = remainingPrincipal）
+    // 计量，与资产侧当前市值/余额口径可比，也与 stats.assetFlow.note 一致；
+    // 个性化设置开启「贷款欠款包含未付利息」后才计入未来计划利息（row.remainingTotal）。
+    // 负债明细页的「待还金额 / 未来利息」列无论开关如何都保留，作现金流参考。
+    const netValue = Math.round((Number.isFinite(row.net) ? row.net : 0) * 100) / 100;
+    const value = loanDebtIncludesUnpaidInterest
+      ? (Number.isFinite(row.remainingTotal) && Math.abs(row.remainingTotal) > 0 ? row.remainingTotal : netValue)
+      : netValue;
     const totalValue = convertRow(value, row.accountIds);
     if (totalValue < 0) totalPayable += Math.abs(totalValue);
     if (totalValue > 0) totalReceivable += totalValue;

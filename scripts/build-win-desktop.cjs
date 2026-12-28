@@ -564,6 +564,10 @@ function applyRuntimeMigrations(db) {
   addColumnIfMissing(db, "HouseholdPreference", "detailSelectOnRowClick", "BOOLEAN NOT NULL DEFAULT 1");
   // 2026-12-25 「期初建账」按钮显示开关（默认显示，个性化里可关）。
   addColumnIfMissing(db, "HouseholdPreference", "showOpeningSetupButton", "BOOLEAN NOT NULL DEFAULT 1");
+  // 2026-12-28 「贷款欠款是否包含未付利息」口径开关（默认关：只按剩余本金）。
+  // household-preferences.ts 全列 findUnique，存量库缺列会让首屏/侧边栏抛 "no such column"。
+  // 与 prisma/migrations/20261228_add_loan_debt_includes_unpaid_interest 及 build-fnos-package.cjs 同义。
+  addColumnIfMissing(db, "HouseholdPreference", "loanDebtIncludesUnpaidInterest", "BOOLEAN NOT NULL DEFAULT 0");
   // 2026-11-22 附属卡：卡片所有人（用户自定义填写）与所属主卡。
   // 与 prisma/migrations/20261122_add_supplementary_card 及
   // build-fnos-package.cjs 的 MIGRATIONS 同义。漏掉这段：升级后的桌面库

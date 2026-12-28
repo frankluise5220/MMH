@@ -33,6 +33,7 @@ import {
   getSidebarShowFixedAssetsPreference,
   getSidebarShowAllCashEntriesPreference,
   getSidebarShowReimbursementsPreference,
+  getLoanDebtIncludesUnpaidInterestPreference,
   getTimeZonePreference,
   DEFAULT_ROW_HEIGHT_MODE,
   ROW_HEIGHT_OPTIONS,
@@ -56,6 +57,7 @@ import {
   setSidebarShowFixedAssetsPreference,
   setSidebarShowAllCashEntriesPreference,
   setSidebarShowReimbursementsPreference,
+  setLoanDebtIncludesUnpaidInterestPreference,
   setTimeZonePreference,
   type AccountDropdownGroupBy,
   type DisplayLanguage,
@@ -272,6 +274,7 @@ export default function DisplaySettingsPage() {
   const [sidebarHideInitialData, setSidebarHideInitialData] = useState(false);
   const [sidebarShowFixedAssets, setSidebarShowFixedAssets] = useState(true);
   const [sidebarMoneyFundWalletsAsInvestments, setSidebarMoneyFundWalletsAsInvestments] = useState(false);
+  const [loanDebtIncludesUnpaidInterest, setLoanDebtIncludesUnpaidInterest] = useState(false);
   const [sidebarShowAllCashEntries, setSidebarShowAllCashEntries] = useState(true);
   const [sidebarShowReimbursements, setSidebarShowReimbursements] = useState(true);
   const [detailDateBackground, setDetailDateBackground] = useState(false);
@@ -310,6 +313,7 @@ export default function DisplaySettingsPage() {
     setSidebarHideInitialData(getSidebarHideInitialDataPreference());
     setSidebarShowFixedAssets(getSidebarShowFixedAssetsPreference());
     setSidebarMoneyFundWalletsAsInvestments(getSidebarMoneyFundWalletsAsInvestmentsPreference());
+    setLoanDebtIncludesUnpaidInterest(getLoanDebtIncludesUnpaidInterestPreference());
     setSidebarShowAllCashEntries(getSidebarShowAllCashEntriesPreference());
     setSidebarShowReimbursements(getSidebarShowReimbursementsPreference());
     setDetailDateBackground(getDetailDateBackgroundPreference());
@@ -740,6 +744,27 @@ export default function DisplaySettingsPage() {
     } catch {
       setSidebarMoneyFundWalletsAsInvestments(prev);
       setSidebarMoneyFundWalletsAsInvestmentsPreference(prev);
+    }
+  }
+
+  async function updateLoanDebtIncludesUnpaidInterest(next: boolean) {
+    const prev = loanDebtIncludesUnpaidInterest;
+    setLoanDebtIncludesUnpaidInterest(next);
+    setLoanDebtIncludesUnpaidInterestPreference(next);
+    try {
+      const res = await fetch("/api/v1/settings/app-preferences", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ loanDebtIncludesUnpaidInterest: next }),
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        setLoanDebtIncludesUnpaidInterest(prev);
+        setLoanDebtIncludesUnpaidInterestPreference(prev);
+      }
+    } catch {
+      setLoanDebtIncludesUnpaidInterest(prev);
+      setLoanDebtIncludesUnpaidInterestPreference(prev);
     }
   }
 
@@ -1423,6 +1448,19 @@ export default function DisplaySettingsPage() {
               checked={sidebarMoneyFundWalletsAsInvestments}
               onCheckedChange={(next) => void updateSidebarMoneyFundWalletsAsInvestments(next)}
               label={t("settings.display.moneyFundWalletsAsInvestments")}
+            />
+          </SettingRow>
+          <SettingRow
+            anchor="loanDebtIncludesUnpaidInterest"
+            highlighted={highlightedAnchor === "loanDebtIncludesUnpaidInterest"}
+            title={t("settings.display.loanDebtIncludesUnpaidInterest")}
+            desc={t("settings.display.loanDebtIncludesUnpaidInterestDesc")}
+            hideDesc={hideSettingDescriptions}
+          >
+            <SettingsSwitch
+              checked={loanDebtIncludesUnpaidInterest}
+              onCheckedChange={(next) => void updateLoanDebtIncludesUnpaidInterest(next)}
+              label={t("settings.display.loanDebtIncludesUnpaidInterest")}
             />
           </SettingRow>
           <SettingRow anchor="showAllCashEntries" highlighted={highlightedAnchor === "showAllCashEntries"} title={t("settings.display.showAllCashEntries")} desc={t("settings.display.showAllCashEntriesDesc")} hideDesc={hideSettingDescriptions}>

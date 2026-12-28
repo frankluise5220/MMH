@@ -90,6 +90,7 @@ export type PreferenceRow = {
   accountUsageSortEnabled?: boolean | null;
   repoOccupiedDaysMode?: string | null;
   sidebarMoneyFundWalletsAsInvestments?: boolean | null;
+  loanDebtIncludesUnpaidInterest?: boolean | null;
 };
 
 /** 默认按使用频率排序，与引入开关之前的行为一致。 */
@@ -136,6 +137,12 @@ export type AppPreferences = {
    * 只影响显示位置：账户还是电子钱包，点进去还是钱包视图，余额口径不变。
    */
   sidebarMoneyFundWalletsAsInvestments: boolean;
+  /**
+   * 概览净负债/净资产与侧栏贷款汇总是否包含未来计划利息。
+   * 默认 false（只按剩余本金），与资产侧当前余额/市值口径一致；
+   * 负债明细页的「待还金额 / 未来利息」列不受此开关影响。
+   */
+  loanDebtIncludesUnpaidInterest: boolean;
 };
 
 export function normalizeSessionDays(input: unknown): number {
@@ -267,6 +274,7 @@ export function preferencesFromRow(row: PreferenceRow | null | undefined): AppPr
     accountUsageSortEnabled: normalizeBoolean(row?.accountUsageSortEnabled, DEFAULT_ACCOUNT_USAGE_SORT_ENABLED),
     repoOccupiedDaysMode: normalizeRepoOccupiedDaysMode(row?.repoOccupiedDaysMode),
     sidebarMoneyFundWalletsAsInvestments: normalizeBoolean(row?.sidebarMoneyFundWalletsAsInvestments, false),
+    loanDebtIncludesUnpaidInterest: normalizeBoolean(row?.loanDebtIncludesUnpaidInterest, false),
   };
 }
 
@@ -312,5 +320,9 @@ export const PREFERENCE_COOKIE_MIRROR = [
   {
     key: "sidebar_money_fund_wallets_as_investments",
     pick: (p: AppPreferences) => (p.sidebarMoneyFundWalletsAsInvestments ? "1" : "0"),
+  },
+  {
+    key: "mmh_loan_debt_includes_unpaid_interest",
+    pick: (p: AppPreferences) => (p.loanDebtIncludesUnpaidInterest ? "1" : "0"),
   },
 ] as const;

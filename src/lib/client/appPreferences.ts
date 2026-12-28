@@ -59,6 +59,7 @@ const SIDEBAR_SHOW_ALL_CASH_ENTRIES_KEY = "sidebar_show_all_cash_entries";
 const SIDEBAR_SHOW_REIMBURSEMENTS_KEY = "sidebar_show_reimbursements";
 const SIDEBAR_MERGE_CONSOLIDATED_CREDIT_CARDS_KEY = "sidebar_merge_consolidated_credit_cards";
 const SIDEBAR_MONEY_FUND_WALLETS_AS_INVESTMENTS_KEY = "sidebar_money_fund_wallets_as_investments";
+const LOAN_DEBT_INCLUDES_UNPAID_INTEREST_KEY = "mmh_loan_debt_includes_unpaid_interest";
 const DETAIL_DATE_BACKGROUND_KEY = "detail_date_background";
 const DETAIL_SELECT_ON_ROW_CLICK_KEY = "detail_select_on_row_click";
 const SHOW_OPENING_SETUP_BUTTON_KEY = "show_opening_setup_button";
@@ -120,6 +121,7 @@ type AppPreferencesSnapshot = {
   accountDropdownRestrictType: boolean;
   accountUsageSortEnabled: boolean;
   repoOccupiedDaysMode: RepoOccupiedDaysMode;
+  loanDebtIncludesUnpaidInterest: boolean;
 };
 
 const DEFAULT_SESSION_DAYS = 30;
@@ -426,6 +428,26 @@ export function setSidebarMoneyFundWalletsAsInvestmentsPreference(value: boolean
   emitPreferencesChanged();
 }
 
+/** 贷款欠款口径是否包含未来未付利息（默认关：只按剩余本金）。 */
+export function getLoanDebtIncludesUnpaidInterestPreference(): boolean {
+  try {
+    const value = localStorage.getItem(LOAN_DEBT_INCLUDES_UNPAID_INTEREST_KEY)
+      ?? parseCookieValue(LOAN_DEBT_INCLUDES_UNPAID_INTEREST_KEY);
+    return value === "true" || value === "1";
+  } catch {
+    const value = parseCookieValue(LOAN_DEBT_INCLUDES_UNPAID_INTEREST_KEY);
+    return value === "true" || value === "1";
+  }
+}
+
+export function setLoanDebtIncludesUnpaidInterestPreference(value: boolean) {
+  try {
+    localStorage.setItem(LOAN_DEBT_INCLUDES_UNPAID_INTEREST_KEY, String(value));
+  } catch {}
+  setCookieValue(LOAN_DEBT_INCLUDES_UNPAID_INTEREST_KEY, String(value));
+  emitPreferencesChanged();
+}
+
 /** 投资账户页是否隐藏市值为 0 的账户（本机显示偏好，不影响侧边栏与其他页面）。 */
 export function getInvestmentsHideZeroPreference(): boolean {
   try {
@@ -693,6 +715,7 @@ export function getAppPreferences(): AppPreferencesSnapshot {
     accountDropdownRestrictType: getAccountDropdownRestrictTypePreference(),
     accountUsageSortEnabled: getAccountUsageSortEnabledPreference(),
     repoOccupiedDaysMode: getRepoOccupiedDaysModePreference(),
+    loanDebtIncludesUnpaidInterest: getLoanDebtIncludesUnpaidInterestPreference(),
   };
 }
 

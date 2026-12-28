@@ -1981,7 +1981,13 @@ export default async function Home({
     displayAccountId: accountId,
   });
   const liabilityShellRemainingTotal = liabilityRowsForShell.filter((row) => !row.parentKey).reduce((sum, row) => sum + row.remainingTotal, 0);
-  const liabilityDisplaySummaryValue = liabilityShellRemainingTotal;
+  // 负债视图表头金额跟随「贷款欠款是否包含未付利息」口径；表格里的「待还金额 / 未来利息」
+  // 列仍固定按现金流口径展示，不受开关影响。
+  const { loanDebtIncludesUnpaidInterest } = await getHouseholdPreferences(householdId);
+  const liabilityDisplaySummaryValue = loanDebtIncludesUnpaidInterest
+    ? liabilityShellRemainingTotal
+    : liabilityRowsForShell.filter((row) => !row.parentKey)
+      .reduce((sum, row) => sum + Math.round((Number.isFinite(row.net) ? row.net : 0) * 100) / 100, 0);
   const selectedLiabilityAccountIds = new Set(selectedLiabilityRow?.accountIds ?? ordinaryLiabilityAccountIds);
   // 负债/贷款账户名同样按「账户显示格式」渲染（机构全称手工拼接会忽略设置）。
   const liabilityAccountLabelById = new Map(
@@ -4132,8 +4138,6 @@ export default async function Home({
               entries={liabilityDetailEntries}
               repaymentScheduleRows={finalRepaymentScheduleRows}
               summaryRemainingTotal={liabilityShellRemainingTotal}
-              totalPayable={liabilityDisplaySummary.totalPayable}
-              totalReceivable={liabilityDisplaySummary.totalReceivable}
               isRedUp={isRedUp}
               accountOptions={accountOptions}
               categoryOptions={categoryBatchReplaceOptions}

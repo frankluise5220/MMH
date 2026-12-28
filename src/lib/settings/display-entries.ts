@@ -22,6 +22,7 @@ export const DISPLAY_SETTING_SEARCH_ENTRIES: DisplaySettingSearchEntry[] = [
   { id: "showZero", titleKey: "settings.display.showZero", descKey: "settings.display.showZeroDesc" },
   { id: "showFixedAssets", titleKey: "settings.display.showFixedAssets", descKey: "settings.display.showFixedAssetsDesc" },
   { id: "moneyFundWalletsAsInvestments", titleKey: "settings.display.moneyFundWalletsAsInvestments", descKey: "settings.display.moneyFundWalletsAsInvestmentsDesc" },
+  { id: "loanDebtIncludesUnpaidInterest", titleKey: "settings.display.loanDebtIncludesUnpaidInterest", descKey: "settings.display.loanDebtIncludesUnpaidInterestDesc" },
   { id: "showAllCashEntries", titleKey: "settings.display.showAllCashEntries", descKey: "settings.display.showAllCashEntriesDesc" },
   { id: "showReimbursements", titleKey: "settings.display.showReimbursements", descKey: "settings.display.showReimbursementsDesc" },
   { id: "accountDropdownRestrictType", titleKey: "settings.display.accountDropdownRestrictType", descKey: "settings.display.accountDropdownRestrictTypeDesc" },

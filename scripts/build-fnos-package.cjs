@@ -4018,6 +4018,16 @@ const MIGRATIONS = [
       addColumnIfMissing(db, "HouseholdPreference", "detailSelectOnRowClick", "BOOLEAN NOT NULL DEFAULT 1");
     },
   },
+  {
+    // 2026-12-28 「贷款欠款是否包含未付利息」口径开关。与 prisma/migrations/
+    // 20261228_add_loan_debt_includes_unpaid_interest 及 build-win-desktop.cjs 同义。
+    version: "20261228_add_loan_debt_includes_unpaid_interest",
+    description: "Add HouseholdPreference.loanDebtIncludesUnpaidInterest",
+    apply(db) {
+      if (!tableExists(db, "HouseholdPreference")) return;
+      addColumnIfMissing(db, "HouseholdPreference", "loanDebtIncludesUnpaidInterest", "BOOLEAN NOT NULL DEFAULT 0");
+    },
+  },
 ];
 
 // 到期日「周年 − 1 天」→ 周年；返回 null 表示不是旧口径。

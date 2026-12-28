@@ -1632,6 +1632,9 @@ model HouseholdPreference {
   /// 侧边栏是否把「绑定了货币基金的电子钱包」归到「投资」分组显示（默认关：
   /// 仍留在 资产 → 电子钱包）。只影响显示位置，账户类型 / 导航目标 / 余额口径不变。
   sidebarMoneyFundWalletsAsInvestments Boolean      @default(false)
+  /// 概览净负债、净资产与侧栏贷款汇总是否把贷款的未来计划利息计入欠款（默认关：只按剩余本金）。
+  /// 负债明细页的「待还金额 / 未来利息」列始终保留，作为现金流参考。
+  loanDebtIncludesUnpaidInterest    Boolean         @default(false)
   createdAt                         DateTime        @default(now())
   updatedAt                         DateTime        @default(now()) @updatedAt
 

@@ -544,8 +544,6 @@ export function LiabilityShell({
   entries: LiabilityEntry[];
   repaymentScheduleRows: RepaymentScheduleRow[];
   summaryRemainingTotal: number;
-  totalPayable: number;
-  totalReceivable: number;
   isRedUp: boolean;
   accountOptions: AccountOption[];
   categoryOptions: BasicDetailBatchCategoryOption[];

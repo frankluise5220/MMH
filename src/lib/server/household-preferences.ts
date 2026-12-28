@@ -67,6 +67,7 @@ export function preferenceRowData(prefs: AppPreferences) {
     accountUsageSortEnabled: prefs.accountUsageSortEnabled,
     repoOccupiedDaysMode: prefs.repoOccupiedDaysMode,
     sidebarMoneyFundWalletsAsInvestments: prefs.sidebarMoneyFundWalletsAsInvestments,
+    loanDebtIncludesUnpaidInterest: prefs.loanDebtIncludesUnpaidInterest,
   };
 }
 

@@ -880,6 +880,8 @@ export async function computeOverviewSummary(
   const deposit = sumConverted(dailyAccountList, (account) => account.kind === "deposit");
   const other = sumConverted(dailyAccountList, (account) => account.kind === AccountKind.other);
 
+  // 贷款/往来款负债按剩余本金（不含未来计划利息）扣减：totalPayable / totalReceivable
+  // 已是 row.net 口径，与资产侧当前余额/市值及 stats.assetFlow.note 一致。
   const loan = liabilityDisplaySummary.totalPayable;
   const loanReceivable = liabilityDisplaySummary.totalReceivable;
 

@@ -130,6 +130,9 @@ export async function PUT(req: NextRequest) {
         false,
       );
     }
+    if (has("loanDebtIncludesUnpaidInterest")) {
+      patch.loanDebtIncludesUnpaidInterest = normalizeBoolean(body.loanDebtIncludesUnpaidInterest, false);
+    }
 
     const preferences = await updateHouseholdPreferences(householdId, patch);
     revalidateAfterSettingsChange();
