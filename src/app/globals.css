@@ -407,6 +407,15 @@ html {
     padding-bottom: calc((var(--ft-tab-pad-sum) + 1px) / 2);
   }
 
+  /* 页签条横向滚动容器（页签多到超出卡片宽度时）：隐藏原生滚动条，靠两端箭头 + 活动页签自动滚入视野。 */
+  .ft-tab-strip-scroll {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .ft-tab-strip-scroll::-webkit-scrollbar {
+    display: none;
+  }
+
   /* 底部按钮行：**在卡片外面、窗口中**（2026-10-23 用户反馈「卡片到备注下面就结束，
      保存按钮是在窗口里，不在卡片里」）。几何由 `FolderTabsCard` 的布局给出：
      根是 `flex-col` + `gap-3`，本行 `mt-auto` 贴窗口底边（卡片矮时空白留在两者之间，

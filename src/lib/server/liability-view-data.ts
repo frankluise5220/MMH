@@ -796,6 +796,8 @@ export function buildLiabilityDetailEntriesViewData({
       date: entryDateKey,
       typeLabel: isBalanceReconcile
         ? (entry.source === BALANCE_INITIALIZATION_SOURCE ? "初始余额" : "余额校准")
+        : entry.source === "opening"
+        ? "期初建账"
         : entry.type === TransactionType.income
         ? formatLiabilityEntryType(entry.type)
         : entry.source === "advance"
@@ -847,7 +849,7 @@ export function buildLiabilityDetailEntriesViewData({
       // 带券包的往来转账（source=liability_*、voucherAmount>0）是在通用转账弹窗
       // 记的：主交易记实付、券包另成收入腿。这里必须回退到通用记账弹窗才能改
       // 券包/金额；借入借出窗口没有券包字段，会把券吞掉（2026-11-21 用户报障）。
-      liabilityEdit: !isBalanceReconcile && entry.type === TransactionType.transfer && liabilityEditMode && !(toNumber(entry.voucherAmount) > 0)
+      liabilityEdit: !isBalanceReconcile && entry.source !== "opening" && entry.type === TransactionType.transfer && liabilityEditMode && !(toNumber(entry.voucherAmount) > 0)
         ? (() => {
             const repaymentMemo = selectedRepaymentPlan ? decodeScheduledTaskMemo(selectedRepaymentPlan.memo) : null;
             const autoDebitMemo = selectedAutoDebitPlan ? decodeScheduledTaskMemo(selectedAutoDebitPlan.memo) : null;
@@ -921,7 +923,8 @@ export function buildLiabilityDetailEntriesViewData({
             };
           })()
         : undefined,
-      edit: isBalanceReconcile
+      // 期初建账是单边分录（无资金账户一侧），通用转账编辑窗回填不了，不给编辑入口。
+      edit: isBalanceReconcile || entry.source === "opening"
         ? undefined
         : entry.source === "advance"
         ? {

@@ -3278,6 +3278,49 @@ export default async function Home({
   const selectedAccountEditData = selectedAccount
     ? toAccountQuickEditValue(selectedAccount)
     : null;
+  // 往来款 / 贷款弹窗的负债账户候选与支出分类：页面级弹窗和「期初建账」窗口的嵌入页签共用同一份。
+  const liabilitySettlementDialogAccounts = liabilityAccounts.filter((account) => !!account.counterpartyId).map((account) => ({
+    id: account.id,
+    kind: account.kind,
+    label: liabilityAccountLabelById.get(account.id) ?? account.name,
+    subLabel: account.Counterparty?.name ? t("txForm.counterparty") : account.Institution?.name ? t("liabilities.institutionDeal") : t("account.kind.loan"),
+    institutionId: account.institutionId ?? null,
+    counterpartyId: account.counterpartyId ?? null,
+    institutionType: account.Institution?.type ?? account.Counterparty?.type ?? null,
+    isInstitutionLoan: false,
+    isConsumerLoan: account.isConsumerLoan === true,
+    liabilityDirection: account.liabilityDirection ?? null,
+  }));
+  const liabilityLoanDialogAccounts = liabilityAccounts.filter((account) =>
+    // 其他贷款（2026-09-19）：可挂机构或往来对象，都可能需要还款入口；
+    // 机构贷款仍要求有机构且不挂往来对象。
+    account.loanType === "other" ||
+    (!!account.institutionId && !account.counterpartyId)
+  ).map((account) => ({
+    id: account.id,
+    kind: account.kind,
+    label: liabilityAccountLabelById.get(account.id) ?? account.name,
+    subLabel: account.Institution?.name ? t("liabilities.institutionDeal") : t("account.kind.loan"),
+    institutionId: account.institutionId ?? null,
+    counterpartyId: account.counterpartyId ?? null,
+    institutionType: account.Institution?.type ?? account.Counterparty?.type ?? null,
+    // Keep filtering aligned with /api/v1/liability/repayable-loan-accounts:
+    // institution-backed loans have an institution and no counterparty,
+    // and both bank and lender institutions can be repaid.
+    // 其他贷款挂往来对象时 isInstitutionLoan=false，还款列表靠 kind=loan 放行。
+    isInstitutionLoan: !!account.institutionId && !account.counterpartyId,
+    isConsumerLoan: account.isConsumerLoan === true,
+    liabilityDirection: account.liabilityDirection ?? null,
+  }));
+  const liabilityDialogExpenseCategories = expenseCategories.map((c) => ({
+    id: c.id,
+    label: c.label,
+    name: c.name,
+    parentId: c.parentId,
+    type: c.type,
+    sortOrder: c.sortOrder,
+    isSystem: c.isSystem,
+  }));
   return (
     <div className="flex h-full w-full bg-transparent">
       <div className="relative flex min-w-0 flex-1 flex-col">
@@ -3878,6 +3921,33 @@ export default async function Home({
                   cashAccountSSOptions: insuranceCashAccountSSOptions,
                   nestedFieldData,
                 }}
+                property={{
+                  propertyAccounts: propertyAccountOptions,
+                  propertyAccountSSOptions,
+                  cashAccounts: cashAccountList,
+                  cashAccountSSOptions,
+                  defaultPropertyAccountId: defaultPropertyInvestmentAccountId,
+                  defaultAssetType: fixedAssetTypeParam || selectedAccount?.fixedAssetType || null,
+                }}
+                loan={{
+                  liabilityAccounts: liabilityLoanDialogAccounts,
+                  cashAccounts: liabilityTransferAccountList,
+                  liabilityObjectOptions: loanObjectOptions,
+                  cashAccountSSOptions: liabilityTransferAccountSSOptions,
+                  nestedFieldData,
+                  expenseCategories: liabilityDialogExpenseCategories,
+                  fixedAssetAccounts: propertyAccountOptions,
+                  fixedAssetAccountSSOptions: propertyAccountSSOptions,
+                  action: createLiabilityTransaction,
+                }}
+                settlement={{
+                  liabilityAccounts: liabilitySettlementDialogAccounts,
+                  cashAccounts: liabilityTransferAccountList,
+                  liabilityObjectOptions,
+                  cashAccountSSOptions: liabilityTransferAccountSSOptions,
+                  nestedFieldData,
+                  action: createLiabilityTransaction,
+                }}
               />
               {!isInsuranceView ? (
                 <InsuranceEntryEditBridge
@@ -3903,18 +3973,7 @@ export default async function Home({
               />
               <LiabilityTransactionModal
                 dialogType="settlement"
-                liabilityAccounts={liabilityAccounts.filter((account) => !!account.counterpartyId).map((account) => ({
-                  id: account.id,
-                  kind: account.kind,
-                  label: liabilityAccountLabelById.get(account.id) ?? account.name,
-                  subLabel: account.Counterparty?.name ? t("txForm.counterparty") : account.Institution?.name ? t("liabilities.institutionDeal") : t("account.kind.loan"),
-                  institutionId: account.institutionId ?? null,
-                  counterpartyId: account.counterpartyId ?? null,
-                  institutionType: account.Institution?.type ?? account.Counterparty?.type ?? null,
-                  isInstitutionLoan: false,
-                  isConsumerLoan: account.isConsumerLoan === true,
-                  liabilityDirection: account.liabilityDirection ?? null,
-                }))}
+                liabilityAccounts={liabilitySettlementDialogAccounts}
                 cashAccounts={liabilityTransferAccountList}
                 liabilityObjectOptions={liabilityObjectOptions}
                 cashAccountSSOptions={liabilityTransferAccountSSOptions}
@@ -3927,40 +3986,12 @@ export default async function Home({
               />
               <LiabilityTransactionModal
                 dialogType="loan"
-                liabilityAccounts={liabilityAccounts.filter((account) =>
-                  // 其他贷款（2026-09-19）：可挂机构或往来对象，都可能需要还款入口；
-                  // 机构贷款仍要求有机构且不挂往来对象。
-                  account.loanType === "other" ||
-                  (!!account.institutionId && !account.counterpartyId)
-                ).map((account) => ({
-                  id: account.id,
-                  kind: account.kind,
-                  label: liabilityAccountLabelById.get(account.id) ?? account.name,
-                  subLabel: account.Institution?.name ? t("liabilities.institutionDeal") : t("account.kind.loan"),
-                  institutionId: account.institutionId ?? null,
-                  counterpartyId: account.counterpartyId ?? null,
-                  institutionType: account.Institution?.type ?? account.Counterparty?.type ?? null,
-                  // Keep filtering aligned with /api/v1/liability/repayable-loan-accounts:
-                  // institution-backed loans have an institution and no counterparty,
-                  // and both bank and lender institutions can be repaid.
-                  // 其他贷款挂往来对象时 isInstitutionLoan=false，还款列表靠 kind=loan 放行。
-                  isInstitutionLoan: !!account.institutionId && !account.counterpartyId,
-                  isConsumerLoan: account.isConsumerLoan === true,
-                  liabilityDirection: account.liabilityDirection ?? null,
-                }))}
+                liabilityAccounts={liabilityLoanDialogAccounts}
                 cashAccounts={liabilityTransferAccountList}
                 liabilityObjectOptions={loanObjectOptions}
                 cashAccountSSOptions={liabilityTransferAccountSSOptions}
                 nestedFieldData={nestedFieldData}
-                expenseCategories={expenseCategories.map((c) => ({
-                  id: c.id,
-                  label: c.label,
-                  name: c.name,
-                  parentId: c.parentId,
-                  type: c.type,
-                  sortOrder: c.sortOrder,
-                  isSystem: c.isSystem,
-                }))}
+                expenseCategories={liabilityDialogExpenseCategories}
                 fixedAssetAccounts={propertyAccountOptions}
                 fixedAssetAccountSSOptions={propertyAccountSSOptions}
                 defaultLiabilityAccountId={selectedLiabilityRow?.isLoan ? selectedLiabilityRow?.accountIds?.[0] ?? "" : ""}

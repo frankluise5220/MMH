@@ -695,6 +695,7 @@ function bankLiabilityTransferLabel(entry: DetailEntry, mode: LiabilityMode | nu
 
 function liabilityCategoryLabel(entry: DetailEntry, accountById: Map<string, DetailAccountOption> | undefined, t: (key: string) => string) {
   if (!isLiabilityActivityEntry(entry, accountById)) return null;
+  if (entry.source === "opening") return t("openingSetup.button");
   const mode = inferLiabilityMode(entry, accountById);
   const bankLabel = bankLiabilityTransferLabel(entry, mode, t);
   if (bankLabel) return bankLabel;

@@ -344,6 +344,9 @@ export async function createLiabilityTransaction(formData: FormData) {
 
   const mode = String(formData.get("mode") ?? "").trim();
   const loanFundingMode = String(formData.get("loanFundingMode") ?? "cash_disbursement").trim();
+  const sourceValue = String(formData.get("source") ?? "").trim();
+  // 期初建账：无资金来源账户、单边分录（只挂负债账户一侧，金额带方向），不建还款计划。
+  const isOpening = sourceValue === "opening";
   const submittedEditEntryId = String(formData.get("editEntryId") ?? "").trim();
   const liabilityConversionEntryId = String(formData.get("liabilityConversionEntryId") ?? "").trim();
   const entryKind = String(formData.get("entryKind") ?? "").trim();
@@ -431,13 +434,13 @@ export async function createLiabilityTransaction(formData: FormData) {
   if ((mode === "repay_out" || mode === "prepay_out") && !liabilityAccountId) {
     return { ok: false as const, error: "REPAYMENT_REQUIRES_EXISTING_LOAN_ACCOUNT" };
   }
-  if ((!liabilityAccountId && !liabilityObjectId) || (!cashAccountId && !allowsMissingCashAccount)) {
+  if ((!liabilityAccountId && !liabilityObjectId) || (!cashAccountId && !allowsMissingCashAccount && !isOpening)) {
     return { ok: false as const, error: "请选择往来对象和资金账户" };
   }
-  if (mode === "borrow_in" && isCollateralLoanTypeValue && (!fixedAssetAccountId || !fixedAssetAssetId)) {
+  if (mode === "borrow_in" && isCollateralLoanTypeValue && (!fixedAssetAccountId || !fixedAssetAssetId) && !isOpening) {
     return { ok: false as const, error: "COLLATERAL_ASSET_REQUIRED" };
   }
-  if (autoDebit && !repaymentCashAccountId) {
+  if (autoDebit && !repaymentCashAccountId && !isOpening) {
     return { ok: false as const, error: "Auto-debit requires a debit account" };
   }
   if (cashAccountId && liabilityAccountId && liabilityAccountId === cashAccountId) {
@@ -520,7 +523,7 @@ export async function createLiabilityTransaction(formData: FormData) {
   });
   const repaymentPlanAmount = calculatedPlanAmount;
 
-  if (mode === "borrow_in" && isFixedRepaymentMethod) {
+  if (mode === "borrow_in" && isFixedRepaymentMethod && !isOpening) {
     if (annualRate == null || !Number.isFinite(annualRate) || annualRate < 0 || (!allowsZeroAnnualRate && annualRate <= 0)) {
       return { ok: false as const, error: "固定还款方式需要填写年利率" };
     }
@@ -615,7 +618,7 @@ export async function createLiabilityTransaction(formData: FormData) {
       if (cashAccountId && (!cashAccount || isPureInvestmentAccount(cashAccount) || isLoanOrSettlementAccountKind(cashAccount.kind))) {
         throw new Error("Invalid cash account");
       }
-      if (!cashAccount && !allowsMissingCashAccount) {
+      if (!cashAccount && !allowsMissingCashAccount && !isOpening) {
         throw new Error("Invalid cash account");
       }
       if (
@@ -624,7 +627,7 @@ export async function createLiabilityTransaction(formData: FormData) {
       ) {
         throw new Error("Invalid repayment account");
       }
-      if (autoDebit && !repaymentCashAccount) {
+      if (autoDebit && !repaymentCashAccount && !isOpening) {
         throw new Error("Auto-debit requires a debit account");
       }
       const requireCashAccount = () => {
@@ -744,8 +747,8 @@ export async function createLiabilityTransaction(formData: FormData) {
       if (loanPurposeCategoryId && !loanPurposeCategory) {
         throw new Error("LOAN_PURPOSE_CATEGORY_NOT_FOUND");
       }
-      const borrowCategoryId = loanPurposeCategory?.id ?? mortgageFundCategory?.id ?? settlementTransferCategory?.id ?? null;
-      const borrowCategoryName = loanPurposeCategory?.name ?? mortgageFundCategory?.name ?? settlementTransferCategory?.name ?? DEFAULT_SETTLEMENT_CATEGORY_NAME;
+      const borrowCategoryId = isOpening ? null : (loanPurposeCategory?.id ?? mortgageFundCategory?.id ?? settlementTransferCategory?.id ?? null);
+      const borrowCategoryName = isOpening ? "期初建账" : (loanPurposeCategory?.name ?? mortgageFundCategory?.name ?? settlementTransferCategory?.name ?? DEFAULT_SETTLEMENT_CATEGORY_NAME);
       resolvedLiabilityAccountId = liabilityAccount.id;
       if (
         acceptedLprRateEffectiveDate &&
@@ -787,6 +790,7 @@ export async function createLiabilityTransaction(formData: FormData) {
         throw new Error(`全部结清时，提前还本金应等于当前贷款本金余额 ${outstandingPrincipalBefore.toFixed(2)}`);
       }
       const isInstitutionBorrow =
+        !isOpening &&
         mode === "borrow_in" &&
         !!liabilityAccount.institutionId &&
         !!liabilityAccount.Institution &&
@@ -1214,6 +1218,7 @@ export async function createLiabilityTransaction(formData: FormData) {
         return;
       }
       const shouldCreateRepaymentPlan =
+        !isOpening &&
         mode === "borrow_in" &&
         createRepaymentPlan &&
         !!firstRepaymentDate &&
@@ -1222,8 +1227,13 @@ export async function createLiabilityTransaction(formData: FormData) {
         Number.isFinite(loanTotalRuns) &&
         loanTotalRuns > 0;
 
-      const transferFromAccount = mode === "borrow_in" || mode === "collect_in" ? liabilityAccount : requireCashAccount();
-      const transferToAccount = isFinancedPurchaseForRecord ? null : mode === "borrow_in" || mode === "collect_in" ? requireCashAccount() : liabilityAccount;
+      const transferFromAccount = isOpening
+        ? liabilityAccount
+        : mode === "borrow_in" || mode === "collect_in" ? liabilityAccount : requireCashAccount();
+      const transferToAccount = isOpening
+        ? null
+        : isFinancedPurchaseForRecord ? null : mode === "borrow_in" || mode === "collect_in" ? requireCashAccount() : liabilityAccount;
+      const openingSignedAmount = liabilityDirection === "receivable" ? principalAbs : -principalAbs;
       const transferStatementMonth =
         transferToAccount &&
         (transferToAccount.kind === AccountKind.bank_credit || transferToAccount.kind === AccountKind.loan) &&
@@ -1237,52 +1247,56 @@ export async function createLiabilityTransaction(formData: FormData) {
           accountName: transferFromAccount.id === liabilityAccount.id ? effectiveLiabilityAccountName : transferFromAccount.name,
           toAccountId: transferToAccount?.id ?? null,
           toAccountName: transferToAccount?.id === liabilityAccount.id ? effectiveLiabilityAccountName : transferToAccount?.name ?? null,
-          amount: mode === "repay_out" || mode === "prepay_out"
-            ? -Math.abs(principalAbs + interest + (mode === "prepay_out" ? penalty : 0))
-            : mode === "collect_in" || mode === "borrow_in"
-              ? liabilityPrincipalForRecord + interest
-              : -(liabilityPrincipalForRecord + interest),
-          principalAmount: liabilityPrincipalForRecord,
-          interestAmount: Math.abs(interest),
-          feeAmount: mode === "prepay_out" ? Math.abs(penalty) : null,
-          realizedProfit: realizedProfitForRecord,
+          amount: isOpening
+            ? openingSignedAmount
+            : mode === "repay_out" || mode === "prepay_out"
+              ? -Math.abs(principalAbs + interest + (mode === "prepay_out" ? penalty : 0))
+              : mode === "collect_in" || mode === "borrow_in"
+                ? liabilityPrincipalForRecord + interest
+                : -(liabilityPrincipalForRecord + interest),
+          principalAmount: isOpening ? openingSignedAmount : liabilityPrincipalForRecord,
+          interestAmount: isOpening ? 0 : Math.abs(interest),
+          feeAmount: isOpening ? null : mode === "prepay_out" ? Math.abs(penalty) : null,
+          realizedProfit: isOpening ? null : realizedProfitForRecord,
           type: TransactionType.transfer,
           date,
-          note: mode === "borrow_in"
-            ? (isInstitutionBorrow || isFixedRepaymentMethod)
-              ? [
-                  note || (isFinancedPurchaseForRecord && !isInstitutionBorrow ? FINANCED_PURCHASE_NOTE : isInstitutionBorrow ? INSTITUTION_BORROW_NOTE : BORROW_NOTE),
-                  `还款方式：${repaymentMethod}`,
-                  isFixedRepaymentMethod && Number.isFinite(repaymentIntervalMonths) && repaymentIntervalMonths > 0
-                    ? `周期：每${repaymentIntervalMonths === 1 ? "月" : `${repaymentIntervalMonths}个月`}`
-                    : "",
-                  isFixedRepaymentMethod && Number.isFinite(loanTotalRuns) && loanTotalRuns > 0 ? `期数：${loanTotalRuns}` : "",
-                  isFixedRepaymentMethod && annualRate != null ? `年利率：${annualRate}%` : "",
-                  isInstitutionBorrow && isFixedRepaymentMethod && mortgageLprDiscount != null ? `LPR折扣：${mortgageLprDiscount}` : "",
-                ].filter(Boolean).join("；")
-              : note || "借入"
-            : note || null,
-          toNote: mode === "prepay_out" ? encodeLoanPrepayStrategy(prepayStrategy) : null,
-          statementMonth: transferStatementMonth,
-          source: isFinancedPurchaseForRecord ? "liability_financed_purchase" : `liability_${mode}`,
-          regularInvestPlanId: loanRepaymentLink?.planId ?? null,
-          installmentNo: loanRepaymentLink?.period ?? null,
+          note: isOpening
+            ? (note || "期初建账")
+            : mode === "borrow_in"
+              ? (isInstitutionBorrow || isFixedRepaymentMethod)
+                ? [
+                    note || (isFinancedPurchaseForRecord && !isInstitutionBorrow ? FINANCED_PURCHASE_NOTE : isInstitutionBorrow ? INSTITUTION_BORROW_NOTE : BORROW_NOTE),
+                    `还款方式：${repaymentMethod}`,
+                    isFixedRepaymentMethod && Number.isFinite(repaymentIntervalMonths) && repaymentIntervalMonths > 0
+                      ? `周期：每${repaymentIntervalMonths === 1 ? "月" : `${repaymentIntervalMonths}个月`}`
+                      : "",
+                    isFixedRepaymentMethod && Number.isFinite(loanTotalRuns) && loanTotalRuns > 0 ? `期数：${loanTotalRuns}` : "",
+                    isFixedRepaymentMethod && annualRate != null ? `年利率：${annualRate}%` : "",
+                    isInstitutionBorrow && isFixedRepaymentMethod && mortgageLprDiscount != null ? `LPR折扣：${mortgageLprDiscount}` : "",
+                  ].filter(Boolean).join("；")
+                : note || "借入"
+              : note || null,
+          toNote: isOpening ? null : mode === "prepay_out" ? encodeLoanPrepayStrategy(prepayStrategy) : null,
+          statementMonth: isOpening ? null : transferStatementMonth,
+          source: isOpening ? "opening" : isFinancedPurchaseForRecord ? "liability_financed_purchase" : `liability_${mode}`,
+          regularInvestPlanId: isOpening ? null : loanRepaymentLink?.planId ?? null,
+          installmentNo: isOpening ? null : loanRepaymentLink?.period ?? null,
           categoryId: borrowCategoryId,
           categoryName: borrowCategoryName,
           householdId,
         },
       });
 
-      if (tagIdsWereSubmitted) {
+      if (tagIdsWereSubmitted && !isOpening) {
         await attachEntryTags({ tx, entryId: createdBorrow.id, householdId, tagIds });
       }
 
       // 抵押贷 / 房贷：建借入记录时把固定资产写成抵押物（房贷没选资产时内部直接返回）。
-      if (mode === "borrow_in" && (isCollateralLoanTypeValue || isHomeLoanTypeValue)) {
+      if (!isOpening && mode === "borrow_in" && (isCollateralLoanTypeValue || isHomeLoanTypeValue)) {
         await syncCollateralAssetLink();
       }
       // 直购 / 房贷的固定资产成本关联（抵押贷不走这里，它的关联由上面负责）。
-      if (mode === "borrow_in" && !isCollateralLoanTypeValue && fixedAssetAccountId) {
+      if (!isOpening && mode === "borrow_in" && !isCollateralLoanTypeValue && fixedAssetAccountId) {
         // Link direct-purchase loan principal to a fixed asset when selected.
         // Financed purchases are paid by the lender, so the loan account is the
         // funding side even when a later auto-debit cash account is selected.

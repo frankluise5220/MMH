@@ -142,6 +142,8 @@ type FixedAssetTransaction = {
   counterpartyInstitutionName?: string | null;
   entryTags?: Array<{ tagId: string; Tag?: { name?: string | null; color?: string | null } | null }>;
   propertyAction?: string | null;
+  /** 记录来源；期初建账为 opening。 */
+  source?: string | null;
   propertySettlementDate?: string | null;
   settlementDate?: string | null;
   propertyTax?: number | null;
@@ -192,7 +194,9 @@ function transactionCategoryLabel(
   t: (key: string) => string,
   categoryName: string | null | undefined,
   propertyAction?: string | null,
+  source?: string | null,
 ) {
+  if (source === "opening") return t("openingSetup.button");
   const fromCashEntry = systemCategoryLabel(categoryName, t);
   if (fromCashEntry) return fromCashEntry;
   // 无回款的处置（遗弃 / 赠送 / 报废）不产生现金流，明细行没有资金流水的分类，
@@ -1197,11 +1201,11 @@ export function PropertyShell({
         label: t("detail.column.category"),
         width: 160,
         minWidth: 100,
-        filterText: (entry) => transactionCategoryLabel(t, entry.categoryName, entry.propertyAction),
-        sortValue: (entry) => transactionCategoryLabel(t, entry.categoryName, entry.propertyAction),
+        filterText: (entry) => transactionCategoryLabel(t, entry.categoryName, entry.propertyAction, entry.source),
+        sortValue: (entry) => transactionCategoryLabel(t, entry.categoryName, entry.propertyAction, entry.source),
         truncate: true,
-        cellTitle: (entry) => transactionCategoryLabel(t, entry.categoryName, entry.propertyAction),
-        render: (entry) => <span className="block truncate text-slate-600" title={transactionCategoryLabel(t, entry.categoryName, entry.propertyAction)}>{transactionCategoryLabel(t, entry.categoryName, entry.propertyAction)}</span>,
+        cellTitle: (entry) => transactionCategoryLabel(t, entry.categoryName, entry.propertyAction, entry.source),
+        render: (entry) => <span className="block truncate text-slate-600" title={transactionCategoryLabel(t, entry.categoryName, entry.propertyAction, entry.source)}>{transactionCategoryLabel(t, entry.categoryName, entry.propertyAction, entry.source)}</span>,
       },
       {
         key: "counterpartyInstitution",

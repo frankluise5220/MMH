@@ -1,7 +1,9 @@
 "use client";
 
-import type { ReactNode, Ref } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode, type Ref } from "react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { FOLDER_TAB_STRIP, FolderTabRuler, folderTabClass, folderTabNeighbors } from "@/app/login/FolderTabs";
+import { useI18n } from "@/lib/i18n";
 
 /**
  * FT 卡片（文件卡片式页签 + 内容板 + 窗口底按钮行）——**各处记账弹窗的统一外壳**。
@@ -92,9 +94,60 @@ export function FolderTabsCard({
   bodyRef?: Ref<HTMLDivElement>;
   children: ReactNode;
 }) {
+  const { t } = useI18n();
   const order = tabs.map((tab) => tab.id);
   const ruler = rulerLabels ?? tabs.map((tab) => tab.label);
   const hasTabs = tabs.length > 0;
+  const stripRef = useRef<HTMLDivElement>(null);
+  const activeTabRef = useRef<HTMLButtonElement>(null);
+  const [overflow, setOverflow] = useState({ left: false, right: false });
+
+  const updateOverflow = useCallback(() => {
+    const el = stripRef.current;
+    if (!el) return;
+    const maxScroll = el.scrollWidth - el.clientWidth;
+    const next = {
+      left: el.scrollLeft > 1,
+      right: maxScroll > 1 && el.scrollLeft < maxScroll - 1,
+    };
+    setOverflow((prev) => (prev.left === next.left && prev.right === next.right ? prev : next));
+  }, []);
+
+  // 页签多到超出容器时：页签组保持等宽不收缩（名称完整显示），容器横向滚动。
+  // 监听容器与页签组的尺寸变化（切语言 / 改窗口宽度 / 页签数量变化）重算两端箭头。
+  useEffect(() => {
+    updateOverflow();
+    const el = stripRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(updateOverflow);
+    observer.observe(el);
+    const group = el.firstElementChild;
+    if (group) observer.observe(group);
+    return () => observer.disconnect();
+  }, [tabs.length, updateOverflow]);
+
+  // 活动页签始终滚进视野（键盘 / 程序切换页签时也能看到当前页签）。
+  useEffect(() => {
+    const el = stripRef.current;
+    const tab = activeTabRef.current;
+    if (!el || !tab) return;
+    const elRect = el.getBoundingClientRect();
+    const tabRect = tab.getBoundingClientRect();
+    const margin = 12;
+    if (tabRect.left < elRect.left) {
+      el.scrollLeft = Math.max(0, el.scrollLeft - (elRect.left - tabRect.left) - margin);
+    } else if (tabRect.right > elRect.right) {
+      el.scrollLeft += (tabRect.right - elRect.right) + margin;
+    }
+    updateOverflow();
+  }, [activeId, tabs.length, updateOverflow]);
+
+  const scrollTabsBy = (direction: -1 | 1) => {
+    const el = stripRef.current;
+    if (!el) return;
+    el.scrollBy({ left: direction * Math.max(120, el.clientWidth * 0.7), behavior: "smooth" });
+  };
+  const hasOverflow = overflow.left || overflow.right;
 
   return (
     // 版式：**两层**，外框留白只在最外层给一次。
@@ -118,35 +171,69 @@ export function FolderTabsCard({
     <div className="relative flex min-h-0 flex-1 flex-col gap-3 md:px-3 md:pb-3">
       <div className="relative flex min-h-0 flex-col">
         {hasTabs ? (
-          <div className={FOLDER_TAB_STRIP}>
-            {/* 页签组不设 `w-full`：宽度 = N × 最长标签 + 边距 → 等宽且靠左。 */}
-            <div className="flex items-start gap-1.5">
-              {tabs.map((tab, index) => {
-                const active = tab.id === activeId;
-                const disabled = !!tab.disabled;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    disabled={disabled}
-                    onClick={() => { if (!disabled) onChange(tab.id); }}
-                    className={`${folderTabClass(
-                      active,
-                      index === tabs.length - 1,
-                      "stretch",
-                      index === 0,
-                      folderTabNeighbors(order, tab.id, activeId),
-                    )}${active ? " ft-card-tab-active" : ""}${active && tone === "white" ? " ft-tab-fillet-white" : ""}${disabled ? " disabled:cursor-not-allowed disabled:opacity-60" : ""}`}
-                  >
-                    {/* 活动页签不能 overflow-hidden（下缘凹角画在按钮盒外），裁切交给内层 span。 */}
-                    <span className="relative block overflow-hidden text-ellipsis whitespace-nowrap">
-                      <FolderTabRuler labels={ruler} />
-                      {tab.label}
-                    </span>
-                  </button>
-                );
-              })}
+          <div className="flex min-w-0 items-start gap-1.5">
+            {/* 页签组不设 `w-full`：宽度 = N × 最长标签 + 边距 → 等宽且靠左。
+                页签用 `auto` 变体（等宽但不收缩）：名称永远完整显示，超出卡片时由这层横向滚动，
+                不再把页签压窄成省略号或被窗口裁掉。`-mb-2 pb-2` 给非活动页签藏进卡片的那截留出空间，
+                又用负边距把卡片拉回原位（卡片 z-20 盖住多出的部分）。 */}
+            <div
+              ref={stripRef}
+              onScroll={updateOverflow}
+              className={`${FOLDER_TAB_STRIP} ft-tab-strip-scroll -mb-2 min-w-0 flex-1 overflow-x-auto overflow-y-hidden pb-2`}
+            >
+              <div className="flex shrink-0 items-start gap-1.5">
+                {tabs.map((tab, index) => {
+                  const active = tab.id === activeId;
+                  const disabled = !!tab.disabled;
+                  return (
+                    <button
+                      key={tab.id}
+                      ref={active ? activeTabRef : undefined}
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => { if (!disabled) onChange(tab.id); }}
+                      className={`${folderTabClass(
+                        active,
+                        index === tabs.length - 1,
+                        "auto",
+                        index === 0,
+                        folderTabNeighbors(order, tab.id, activeId),
+                      )}${active ? " ft-card-tab-active" : ""}${active && tone === "white" ? " ft-tab-fillet-white" : ""}${disabled ? " disabled:cursor-not-allowed disabled:opacity-60" : ""}`}
+                    >
+                      {/* 活动页签不能 overflow-hidden（下缘凹角画在按钮盒外），裁切交给内层 span。 */}
+                      <span className="relative block overflow-hidden text-ellipsis whitespace-nowrap">
+                        <FolderTabRuler labels={ruler} />
+                        {tab.label}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
+            {hasOverflow ? (
+              <div className="flex shrink-0 items-start gap-1 pt-[calc(var(--ft-tab-top)+3px)]">
+                <button
+                  type="button"
+                  onClick={() => scrollTabsBy(-1)}
+                  disabled={!overflow.left}
+                  aria-label={t("ftTabs.scrollPrev")}
+                  title={t("ftTabs.scrollPrev")}
+                  className="secondary-button inline-flex h-7 w-7 shrink-0 items-center justify-center px-0 disabled:opacity-40"
+                >
+                  <ChevronLeft className="h-4 w-4 shrink-0" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => scrollTabsBy(1)}
+                  disabled={!overflow.right}
+                  aria-label={t("ftTabs.scrollNext")}
+                  title={t("ftTabs.scrollNext")}
+                  className="secondary-button inline-flex h-7 w-7 shrink-0 items-center justify-center px-0 disabled:opacity-40"
+                >
+                  <ChevronRight className="h-4 w-4 shrink-0" />
+                </button>
+              </div>
+            ) : null}
           </div>
         ) : null}
 

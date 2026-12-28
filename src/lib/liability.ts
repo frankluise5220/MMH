@@ -211,6 +211,8 @@ export function liabilityPrincipalForAccountSide(
   if (source === "liability_financed_purchase") return -Math.abs(principal);
   if (source === "scheduled_task") return principal;
   if (source === "reimbursement") return -Math.abs(principal);
+  // 期初建账是单边分录（无资金腿），金额本身带方向：应付为负、应收为正。
+  if (source === "opening") return entry.principalAmount != null ? liabilityNumber(entry.principalAmount) : amount;
 
   const isToLiabilityAccount = typeof liabilityAccountIdOrIds === "string"
     ? entry.toAccountId === liabilityAccountIdOrIds
@@ -257,6 +259,8 @@ export function liabilityCashFlowDisplaySign(
     || source === "scheduled_task"
   ) return -principal;
   if (source === "liability_collect_in") return principal;
+  // 期初建账：与负债余额视角同号（应付为负、应收为正），无现金账户端。
+  if (source === "opening") return entry.principalAmount != null ? liabilityNumber(entry.principalAmount) : amount;
   if (liabilitySideHint) return liabilitySideHint === "account" ? -amount : amount;
   const ids = typeof liabilityAccountIdOrIds === "string" ? new Set([liabilityAccountIdOrIds]) : liabilityAccountIdOrIds;
   return ids.has(entry.accountId ?? "") ? -amount : amount;

@@ -7,6 +7,8 @@ import { InvestmentFormModal } from "@/components/InvestmentFormModal";
 import { WealthFormModal } from "@/components/WealthFormModal";
 import { DepositFormModal } from "@/components/DepositFormModal";
 import { InsuranceFormModal } from "@/components/InsuranceFormModal";
+import { PropertyFormModal } from "@/components/PropertyFormModal";
+import { LiabilityTransactionModal } from "@/components/LiabilityTransactionModal";
 import { useI18n } from "@/lib/i18n";
 
 /** 胶囊菜单「期初建账」打开的窗口事件。 */
@@ -17,6 +19,8 @@ type InvestmentProps = ComponentProps<typeof InvestmentFormModal>;
 type WealthProps = ComponentProps<typeof WealthFormModal>;
 type DepositProps = ComponentProps<typeof DepositFormModal>;
 type InsuranceProps = ComponentProps<typeof InsuranceFormModal>;
+type PropertyProps = ComponentProps<typeof PropertyFormModal>;
+type LiabilityProps = ComponentProps<typeof LiabilityTransactionModal>;
 
 type Props = {
   stock: Pick<
@@ -69,9 +73,39 @@ type Props = {
     | "payInterestAction"
   >;
   insurance: Pick<InsuranceProps, "cashAccounts" | "cashAccountSSOptions" | "nestedFieldData">;
+  property: Pick<
+    PropertyProps,
+    | "propertyAccounts"
+    | "propertyAccountSSOptions"
+    | "cashAccounts"
+    | "cashAccountSSOptions"
+    | "defaultPropertyAccountId"
+    | "defaultAssetType"
+  >;
+  loan: Pick<
+    LiabilityProps,
+    | "liabilityAccounts"
+    | "cashAccounts"
+    | "liabilityObjectOptions"
+    | "cashAccountSSOptions"
+    | "nestedFieldData"
+    | "expenseCategories"
+    | "fixedAssetAccounts"
+    | "fixedAssetAccountSSOptions"
+    | "action"
+  >;
+  settlement: Pick<
+    LiabilityProps,
+    | "liabilityAccounts"
+    | "cashAccounts"
+    | "liabilityObjectOptions"
+    | "cashAccountSSOptions"
+    | "nestedFieldData"
+    | "action"
+  >;
 };
 
-type TabId = "stock" | "fund" | "money" | "wealth" | "deposit" | "insurance";
+type TabId = "stock" | "fund" | "money" | "wealth" | "deposit" | "insurance" | "property" | "loan" | "settlement";
 
 /** 各类资产保存成功事件：任一落地即关窗（数据刷新由事件自己的监听方处理）。 */
 const SUCCESS_EVENTS = [
@@ -80,15 +114,17 @@ const SUCCESS_EVENTS = [
   "mmh:wealth:create:success",
   "mmh:deposit:create:success",
   "mmh:insurance:create:success",
+  "mmh:property:create:success",
+  "mmh:settlement:create:success",
 ];
 
 /**
- * 胶囊菜单「期初建账」统一窗口：一个窗口内用 FT 页签切换全部投资类资产
- * （股票 / 开放式基金 / 货币基金 / 理财 / 存款 / 保险），每个页签复用对应资产现有的
+ * 胶囊菜单「期初建账」统一窗口：一个窗口内用 FT 页签切换全部期初类科目
+ * （股票 / 开放式基金 / 货币基金 / 理财 / 存款 / 保险 / 固定资产 / 贷款 / 往来款），每个页签复用对应科目现有的
  * 单笔表单（以 `embedded` 模式嵌入，只出字段与保存按钮，整窗外壳由本窗口提供）。
  * 各表单在 `embedded` 下都以「期初建账」口径打开（无资金来源、单边分录、source=opening）。
  */
-export function OpeningSetupModal({ stock, investment, wealth, deposit, insurance }: Props) {
+export function OpeningSetupModal({ stock, investment, wealth, deposit, insurance, property, loan, settlement }: Props) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<TabId>("stock");
@@ -120,13 +156,16 @@ export function OpeningSetupModal({ stock, investment, wealth, deposit, insuranc
     { id: "wealth", label: t("entry.kind.wealth") },
     { id: "deposit", label: t("entry.kind.deposit") },
     { id: "insurance", label: t("entry.kind.insurance") },
+    { id: "property", label: t("entry.kind.property") },
+    { id: "loan", label: t("entry.kind.loan") },
+    { id: "settlement", label: t("entry.kind.settlement") },
   ];
 
   return (
     <EntryModalShell
       open={open}
       heightKey="opening-setup"
-      width="lg"
+      width="2xl"
       title={t("openingSetup.button")}
       onClose={() => setOpen(false)}
       onSubmit={(event) => event.preventDefault()}
@@ -153,6 +192,13 @@ export function OpeningSetupModal({ stock, investment, wealth, deposit, insuranc
       ) : null}
       {tab === "deposit" ? <DepositFormModal mode="create" embedded accountId="" {...deposit} /> : null}
       {tab === "insurance" ? <InsuranceFormModal mode="create" embedded accountId="" {...insurance} /> : null}
+      {tab === "property" ? <PropertyFormModal embedded {...property} /> : null}
+      {tab === "loan" ? (
+        <LiabilityTransactionModal dialogType="loan" embedded showTriggerButton={false} {...loan} />
+      ) : null}
+      {tab === "settlement" ? (
+        <LiabilityTransactionModal dialogType="settlement" embedded showTriggerButton={false} {...settlement} />
+      ) : null}
     </EntryModalShell>
   );
 }

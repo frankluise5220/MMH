@@ -140,6 +140,8 @@ type Props = {
   cashAccounts: AccountOption[];
   cashAccountSSOptions?: SmartSelectOption[];
   propertyAssets?: PropertyAssetOption[];
+  /** 嵌入统一「期初建账」窗口：只出字段与保存按钮，以「期初建账」口径打开（无资金账户、单边分录）。 */
+  embedded?: boolean;
 };
 
 function todayYmd() {
@@ -168,9 +170,11 @@ export function PropertyFormModal({
   cashAccounts,
   cashAccountSSOptions,
   propertyAssets = [],
+  embedded = false,
 }: Props) {
   const [open, setOpen] = useState(false);
   const { t } = useI18n();
+  const isOpeningMode = Boolean(embedded);
   const [mode, setMode] = useState<ModalMode>("transaction");
   const [entryTab, setEntryTab] = useState<EntryTab>("change");
   const [requestId, setRequestId] = useState("");
@@ -273,7 +277,7 @@ export function PropertyFormModal({
   // 资产下拉现在常显（不选 = 新购入）。每次打开都整份重拉：页面传下来的只是当前视图/账户的
   // positions，菜单入口更是一份都没有，只靠它就会漏资产（`transactions=0` 只要资产，不拖明细）。
   useEffect(() => {
-    if (!open) return;
+    if (!open || embedded) return;
     if (extraAssets !== null) return;
     let cancelled = false;
     fetch("/api/v1/properties?transactions=0", { cache: "no-store" })
@@ -317,7 +321,7 @@ export function PropertyFormModal({
       // 拉不到就退回页面那份（保存时后端还会校验资产），别把弹窗卡死。
       .catch(() => { if (!cancelled) setExtraAssets([]); });
     return () => { cancelled = true; };
-  }, [open, extraAssets]);
+  }, [embedded, open, extraAssets]);
 
   /** 已选资产（含当前产值，用于提示「当前产值 → 变动后产值」）。 */
   const selectedAsset = useMemo(
@@ -336,7 +340,7 @@ export function PropertyFormModal({
   // 账户下只有一个资产时替用户选中，省掉「选完账户再选一次资产」。
   // 资产列表是异步补拉的，所以这里等到真的只剩一条才动手；用户主动清除后不补（见 autoPickedAccount）。
   useEffect(() => {
-    if (!open || !propertyAccountId || propertyAssetId) return;
+    if (!open || embedded || !propertyAccountId || propertyAssetId) return;
     if (assetSource.length !== 1) return;
     if (autoPickedAccount === propertyAccountId) return;
     setAutoPickedAccount(propertyAccountId);
@@ -345,7 +349,7 @@ export function PropertyFormModal({
     setAutoPickedAssetId(only.id);
     // 估值是「在这个资产上改产值」，直接把现值带出来；变动/售出的金额留给用户填。
     if (mode === "valuation" && only.marketValue != null) setMarketValue(formatAmountDraft(only.marketValue));
-  }, [assetSource, autoPickedAccount, mode, open, propertyAccountId, propertyAssetId]);
+  }, [assetSource, autoPickedAccount, embedded, mode, open, propertyAccountId, propertyAssetId]);
 
   const isSaleTab = entryTab === "sale";
   const isDisposalTab = entryTab === "disposal";
@@ -489,6 +493,15 @@ export function PropertyFormModal({
     setNote("");
   }, [cashAccounts, defaultAssetType, defaultCashAccountId, defaultPropertyAccountId, propertyAccounts]);
 
+  // 嵌入模式（统一期初建账窗口）：挂载即以「期初建账」口径打开（无资金账户、单边分录）。
+  useEffect(() => {
+    if (!embedded) return;
+    resetTransactionDraft({ requestId: `opening-property-${Date.now()}` });
+    setCashAccountId("");
+    setOpen(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅嵌入挂载时初始化一次
+  }, [embedded]);
+
   const resetValuationDraft = useCallback((detail?: PropertyValuationEventDetail) => {
     const accountId = detail?.defaultPropertyAccountId || defaultPropertyAccountId || propertyAccounts[0]?.id || "";
     setAutoPickedAccount("");
@@ -520,6 +533,7 @@ export function PropertyFormModal({
   }, [allAssets, cashAccounts, defaultCashAccountId, defaultPropertyAccountId, propertyAccounts]);
 
   useEffect(() => {
+    if (embedded) return;
     function onCreate(event: Event) {
       resetTransactionDraft((event as CustomEvent<PropertyCreateEventDetail>).detail ?? {});
       setOpen(true);
@@ -534,7 +548,7 @@ export function PropertyFormModal({
       window.removeEventListener("mmh:property:create", onCreate);
       window.removeEventListener("mmh:property:valuation", onValuation);
     };
-  }, [resetTransactionDraft, resetValuationDraft]);
+  }, [embedded, resetTransactionDraft, resetValuationDraft]);
 
   const close = useCallback(() => {
     if (!submitting) setOpen(false);
@@ -616,6 +630,10 @@ export function PropertyFormModal({
       window.alert(t("propertyForm.alert.enterPropertyName"));
       return;
     }
+    if (isOpeningMode && amountValue <= 0) {
+      window.alert(t("openingSetup.property.amountRequired"));
+      return;
+    }
     // 抵押中的资产不能售出 / 处置：服务端会 409，前端先在这里说清楚怎么解除。
     if (terminalMortgageLocked) {
       window.alert(t("propertyForm.alert.mortgagedAssetLocked"));
@@ -691,8 +709,10 @@ export function PropertyFormModal({
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                   accountId: propertyAccountId,
+                  // 期初建账：无资金账户、单边分录。
+                  source: isOpeningMode ? "opening" : undefined,
                   // 没金额就没有资金流水，别把资金账户挂上去。
-                  cashAccountId: amountValue > 0 ? (cashAccountId || undefined) : undefined,
+                  cashAccountId: isOpeningMode ? undefined : amountValue > 0 ? (cashAccountId || undefined) : undefined,
                   propertyAssetId: propertyAssetId || undefined,
                   action: resolvedAction,
                   name: purchaseName || undefined,
@@ -756,7 +776,7 @@ export function PropertyFormModal({
     });
   }
 
-  if (!open || typeof document === "undefined") return null;
+  if ((!open && !embedded) || (!embedded && typeof document === "undefined")) return null;
 
   /** 资金字段的文案随这一笔的性质走：新购入、产值变动、出售回款。 */
   const amountLabel = isNewAsset
@@ -773,6 +793,7 @@ export function PropertyFormModal({
        购入与产值变动靠「是否选资产」推断，售出与处置是独立页签，见文件头说明。 */
     <EntryModalShell
       open={open}
+      embedded={embedded}
       heightKey="property"
       width="sm"
       title={mode === "valuation"
@@ -843,6 +864,7 @@ export function PropertyFormModal({
         </div>
       </div>
 
+      {!embedded ? (
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="space-y-1">
           <div className="form-label">{t("propertyForm.property")}</div>
@@ -893,6 +915,7 @@ export function PropertyFormModal({
           </div>
         ) : null}
       </div>
+      ) : null}
 
       {mode === "transaction" && isNewAsset ? (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -929,7 +952,7 @@ export function PropertyFormModal({
               behavior={{ minDropdownWidth: 200 }}
             />
           </div>
-          {assetType === "property" ? (
+          {!embedded && assetType === "property" ? (
             <>
               <div className="space-y-1">
                 <div className="form-label">{t("fixedAssetEdit.attr.propertyType")} <span className="text-slate-400">{t("stockFee.optional")}</span></div>
@@ -949,11 +972,13 @@ export function PropertyFormModal({
           {/* 资产属性：生产日期 / 重量（2026-11-15 用户要求）。两个都能留空，之后在
               「编辑资产」里也能改；重量只是登记属性，不参与估值或折旧计算。
               2026-11-17：房子叫「建成年份」、车叫「出厂日期」，且房产/车辆不登记重量。 */}
+          {!embedded ? (
           <div className="space-y-1">
             <div className="form-label">{t(fixedAssetProductionDateLabelKey(assetType))} <span className="text-slate-400">{t("stockFee.optional")}</span></div>
             <DateStepper value={productionDate} onChange={setProductionDate} />
           </div>
-          {fixedAssetSupportsWeight(assetType) ? (
+          ) : null}
+          {!embedded && fixedAssetSupportsWeight(assetType) ? (
             <div className="space-y-1">
               <div className="form-label">{t("fixedAssetEdit.weight")} <span className="text-slate-400">{t("stockFee.optional")}</span></div>
               <div className="flex items-center gap-2">
@@ -979,7 +1004,7 @@ export function PropertyFormModal({
         </div>
       ) : null}
 
-      {mode === "transaction" && !isTerminalTab ? (
+      {mode === "transaction" && !isTerminalTab && !embedded ? (
         <div className="space-y-1">
           <div className="form-label">
             {marketValueLabel}
@@ -1045,22 +1070,28 @@ export function PropertyFormModal({
       ) : null}
 
       {mode === "transaction" && !isDisposalTab ? (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <div className={`grid grid-cols-1 gap-3 ${embedded ? "" : "sm:grid-cols-3"}`}>
           <div className="space-y-1">
             <div className="form-label">
               {amountLabel}
-              {isSaleTab ? null : <span className="text-slate-400"> {t("stockFee.optional")}</span>}
+              {embedded
+                ? <span className="text-red-500"> *</span>
+                : isSaleTab ? null : <span className="text-slate-400"> {t("stockFee.optional")}</span>}
             </div>
-            <CalcInput value={amount} onChange={setAmount} placeholder={isSaleTab ? "" : t("stockFee.optional")} label={amountLabel} precision={2} />
+            <CalcInput value={amount} onChange={setAmount} placeholder={isSaleTab || embedded ? "" : t("stockFee.optional")} label={amountLabel} precision={2} />
           </div>
+          {!embedded ? (
           <div className="space-y-1">
             <div className="form-label">{t("txForm.fee")}</div>
             <CalcInput value={fee} onChange={setFee} placeholder={t("stockFee.optional")} label={t("txForm.fee")} precision={2} />
           </div>
+          ) : null}
+          {!embedded ? (
           <div className="space-y-1">
             <div className="form-label">{t("propertyForm.tax")}</div>
             <CalcInput value={tax} onChange={setTax} placeholder={t("stockFee.optional")} label={t("propertyForm.tax")} precision={2} />
           </div>
+          ) : null}
         </div>
       ) : null}
 

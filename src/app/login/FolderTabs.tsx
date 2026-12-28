@@ -155,7 +155,7 @@ export const FOLDER_TAB_STRIP = FOLDER_TAB_STRIP_PLAIN;
 const FOLDER_TAB_PANEL =
   "relative z-20 rounded-xl border border-slate-300 bg-[var(--ft-card-bg)] p-4 shadow-[0_10px_24px_rgba(15,23,42,0.10)]";
 
-type TabVariant = "stretch" | "min";
+type TabVariant = "stretch" | "min" | "auto";
 
 /**
  * 邻居页签是否活动。手写调用点（不用 <FolderTabs> 组件时）用 folderTabNeighbors 计算。
@@ -185,7 +185,8 @@ export function folderTabNeighbors(order: readonly string[], id: string, activeI
  * @param active 是否活动页签
  * @param atEnd 是否排在最末（最右）
  * @param variant "stretch" 页签组内等宽平分（配合 `FolderTabRuler` 时组宽 = N × 最长标签宽）；
- *                "min" 最小宽——目前已无调用点，保留仅为兼容可能的「不填满」场景
+ *                "min" 最小宽——目前已无调用点，保留仅为兼容可能的「不填满」场景；
+ *                "auto" 等宽但不收缩（每个页签 = 最长标签宽），页签多到超出容器时由外层滚动条承接
  * @param atStart 是否排在首位。活动页签排首位时左缩进 18px（`ml-4.5`），与排末位时的 `mr-4.5`
  *                左右对称——凹角外端落在内容板上圆角弧起点，两条弧相切；
  *                非活动页签在首位 / 末位时该侧缩进 12px（`ml-3`/`mr-3`，= 内容板倒角半径）
@@ -199,7 +200,7 @@ export function folderTabClass(
   atStart = false,
   neighbors: FolderTabNeighbors = {},
 ) {
-  const width = variant === "stretch" ? "flex-1 basis-0 min-w-0" : "min-w-[7.5rem]";
+  const width = variant === "stretch" ? "flex-1 basis-0 min-w-0" : variant === "auto" ? "flex-none" : "min-w-[7.5rem]";
   if (active) {
     return [
       // 上缘保留凸圆角；下缘**不用** `rounded-b-*`——那会让竖边往内收、与内容板上沿接不上。
@@ -248,7 +249,7 @@ export function folderTabClass(
   // 一个**内容板倒角半径** 12px（`ml-3`/`mr-3`）：非活动页签不得压住内容板上角的圆弧，
   // 缩进 12px 后它的竖边正好落在圆角弧的起点上（与活动页签 18px = 12 + 凹角半径 6 同一原点）。
   const sideMargin =
-    variant === "stretch"
+    variant !== "min"
       ? `${neighbors.prevActive ? "ml-px" : atStart ? "ml-3" : "ml-0.75"} ${neighbors.nextActive ? "mr-px" : atEnd ? "mr-3" : "mr-0.75"}`
       : "mx-0.75";
   return [

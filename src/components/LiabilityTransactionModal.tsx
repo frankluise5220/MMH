@@ -478,8 +478,11 @@ export function LiabilityTransactionModal({
   action,
   showTriggerButton = true,
   triggerLabel,
+  embedded = false,
 }: {
   dialogType?: "settlement" | "loan";
+  /** 嵌入统一「期初建账」窗口：只出字段与保存按钮，以「期初建账」口径打开（无资金账户、单边分录）。 */
+  embedded?: boolean;
   liabilityAccounts: AccountOption[];
   cashAccounts: AccountOption[];
   liabilityObjectOptions?: SmartSelectOption[];
@@ -499,6 +502,7 @@ export function LiabilityTransactionModal({
   triggerLabel?: string;
 }) {
   const isLoanDialog = dialogType === "loan";
+  const isOpeningMode = Boolean(embedded);
   const today = useMemo(() => formatDateInput(new Date()), []);
   const { t, language } = useI18n();
   const [localLiabilityAccounts, setLocalLiabilityAccounts] = useState(liabilityAccounts);
@@ -766,6 +770,27 @@ export function LiabilityTransactionModal({
     setFixedAssetCreateSubmitting(false);
   }, [cashAccounts, defaultCashAccountId, defaultLiabilityAccountId, defaultLiabilityInstitutionId, isLoanDialog, localLiabilityAccounts, localNestedFieldData, nestedFieldData, today]);
 
+  // 嵌入模式（统一期初建账窗口）：挂载即以「期初建账」口径打开（无资金账户、单边分录）。
+  useEffect(() => {
+    if (!embedded) return;
+    resetDraft();
+    setRequestId(`opening-${dialogType}-${Date.now()}`);
+    if (isLoanDialog) {
+      setActiveLoanTab("other");
+      setLoanType("other");
+    }
+    setLoanFundingMode("cash_disbursement");
+    setAutoDebit(false);
+    setRepaymentMethod(FREE_REPAYMENT_METHOD);
+    setLoanTotalRuns("0");
+    setCashAccountId("");
+    setAutoDebitCashAccountId("");
+    setLiabilityAccountId("");
+    setLiabilityInstitutionId("");
+    setOpen(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅嵌入挂载时初始化一次
+  }, [embedded]);
+
   useEffect(() => {
     setLocalLiabilityAccounts(liabilityAccounts);
   }, [liabilityAccounts]);
@@ -789,7 +814,7 @@ export function LiabilityTransactionModal({
   }, [fixedAssetAccountSSOptions]);
 
   useEffect(() => {
-    if (!open || !isLoanDialog) {
+    if (!open || !isLoanDialog || embedded) {
       setFixedAssetAssets([]);
       setFixedAssetAssetsLoading(false);
       setFixedAssetLinkedTx(undefined);
@@ -843,7 +868,7 @@ export function LiabilityTransactionModal({
       cancelled = true;
       controller.abort();
     };
-  }, [isLoanDialog, mode, editingEntryId, open]);
+  }, [embedded, isLoanDialog, mode, editingEntryId, open]);
 
   useEffect(() => {
     let cancelled = false;
@@ -900,6 +925,7 @@ export function LiabilityTransactionModal({
   }, [liabilityObjectOptions, isLoanDialog, t]);
 
   useEffect(() => {
+    if (embedded) return;
     function onCreate(ev: Event) {
       const detail = (ev as CustomEvent<{
         requestId?: string;
@@ -1084,7 +1110,7 @@ export function LiabilityTransactionModal({
     const createEventName = isLoanDialog ? "mmh:loan:create" : "mmh:settlement:create";
     window.addEventListener(createEventName, onCreate as EventListener);
     return () => window.removeEventListener(createEventName, onCreate as EventListener);
-  }, [defaultCashAccountId, defaultLiabilityAccountId, expenseCategories, isLoanDialog, localLiabilityAccounts, localNestedFieldData, nestedFieldData, resetDraft, today]);
+  }, [defaultCashAccountId, defaultLiabilityAccountId, embedded, expenseCategories, isLoanDialog, localLiabilityAccounts, localNestedFieldData, nestedFieldData, resetDraft, today]);
   useCloseOnNavigation(open, () => {
     setOpen(false);
     resetDraft();
@@ -1376,6 +1402,16 @@ export function LiabilityTransactionModal({
 
   async function saveLiabilityTransaction(keepAdding: boolean, options?: { skipHistoryPrompt?: boolean }) {
     if (submitting) return;
+    if (isOpeningMode) {
+      if (!liabilityInstitutionId) {
+        window.alert(t("openingSetup.liability.selectObject"));
+        return;
+      }
+      if (parseAbsMoneyText(principal) <= 0) {
+        window.alert(t("openingSetup.liability.amountRequired"));
+        return;
+      }
+    }
     if (isLoanRepaymentMode && !liabilityAccountId) {
       window.alert(t("liabilityTx.alert.selectRepayableLoanAccount"));
       return;
@@ -1395,11 +1431,11 @@ export function LiabilityTransactionModal({
       window.alert(t("liabilityTx.alert.selectFixedAsset"));
       return;
     }
-    if (isLoanDialog && mode === "borrow_in" && fixedAssetLinked && !fixedAssetAccountId) {
+    if (isLoanDialog && mode === "borrow_in" && fixedAssetLinked && !fixedAssetAccountId && !isOpeningMode) {
       window.alert(t("txForm.selectFixedAssetAccount"));
       return;
     }
-    if (isCollateralLoanBorrow && !cashAccountId) {
+    if (isCollateralLoanBorrow && !cashAccountId && !isOpeningMode) {
       window.alert(t("liabilityTx.alert.selectLoanDisbursementAccount"));
       return;
     }
@@ -1409,7 +1445,7 @@ export function LiabilityTransactionModal({
     const otherLoanRuns = isOtherLoanBorrow ? Number.parseInt(loanTotalRuns || "0", 10) : Number.NaN;
     const isPlanlessOtherLoanBorrow = isOtherLoanBorrow && otherLoanRuns === 0;
     // 其他贷款现金放款：必须选择入账资金账户（贷款资金要进资金账户）。
-    if (isOtherLoanBorrow && !cashAccountId) {
+    if (isOtherLoanBorrow && !cashAccountId && !isOpeningMode) {
       window.alert(t("liabilityTx.alert.selectLoanDisbursementAccount"));
       return;
     }
@@ -1424,7 +1460,7 @@ export function LiabilityTransactionModal({
         : editingEntryId && loanFundingMode === "financed_purchase"
           ? "financed_purchase"
           : "cash_disbursement";
-    const requiresLoanScheduleFields = showBorrowPlan && isFixedRepaymentMethodValue(repaymentMethod);
+    const requiresLoanScheduleFields = !isOpeningMode && showBorrowPlan && isFixedRepaymentMethodValue(repaymentMethod);
     if (requiresLoanScheduleFields) {
       const usesAutoDebit = isHomeLoanBorrow || autoDebit;
       const selectedAutoDebitCashAccountId = isCollateralLoanBorrow ? autoDebitCashAccountId : cashAccountId;
@@ -1464,6 +1500,7 @@ export function LiabilityTransactionModal({
       }
     }
     if (
+      !isOpeningMode &&
       !options?.skipHistoryPrompt &&
       showBorrowPlan &&
       !isPlanlessOtherLoanBorrow &&
@@ -1500,7 +1537,7 @@ export function LiabilityTransactionModal({
       setHistoricalRatesOpen(true);
       return;
     }
-    const pendingLprAdjustment = getPendingRepaymentLprAdjustment();
+    const pendingLprAdjustment = isOpeningMode ? null : getPendingRepaymentLprAdjustment();
     let acceptedLprAdjustment: typeof pendingLprAdjustment = null;
     if (pendingLprAdjustment) {
       const accepted = await showConfirmDialog({
@@ -1603,6 +1640,33 @@ export function LiabilityTransactionModal({
       if (isCollateralLoanBorrow) {
         formData.set("tagIds", JSON.stringify(selectedTagIds));
       }
+    }
+    if (isOpeningMode) {
+      formData.set("source", "opening");
+      formData.set("loanType", isLoanDialog ? "other" : "");
+      formData.set("loanCategoryId", "");
+      formData.set("loanFundingMode", "cash_disbursement");
+      formData.set("cashAccountId", "");
+      formData.set("autoDebitCashAccountId", "");
+      formData.set("autoDebit", "false");
+      formData.set("createRepaymentPlan", "false");
+      formData.set("createHistoricalRepaymentRecords", "false");
+      formData.set("historicalLoanRates", "");
+      formData.set("interest", "0");
+      formData.set("penalty", "0");
+      formData.set("annualRate", "");
+      formData.set("mortgageLprDiscount", "");
+      formData.set("repaymentMethod", FREE_REPAYMENT_METHOD);
+      formData.set("loanTotalRuns", "0");
+      formData.set("firstBillDate", "");
+      formData.set("firstRepaymentDate", "");
+      formData.set("autoDebitFirstDate", "");
+      formData.set("liabilityItemName", "");
+      formData.delete("loanPurposeCategoryId");
+      formData.delete("fixedAssetLinked");
+      formData.delete("fixedAssetAccountId");
+      formData.delete("fixedAssetAssetId");
+      formData.delete("tagIds");
     }
 
     setSubmitting(true);
@@ -1955,7 +2019,7 @@ export function LiabilityTransactionModal({
   const showLoanRateAdjustmentFields = isLoanBorrow && (isConsumerLoanBorrow || isHomeLoanBorrow);
   const showLoanFixedAssetFields = isLoanBorrow && (activeLoanTab === "consumer" || activeLoanTab === "home");
   const showLoanBorrowOptions = isHomeLoanBorrow && !selectedLiabilityObjectIsCounterparty && (selectedLiabilityAccountIsBankLoan || selectedLiabilityAccountIsConsumerLoan);
-  const showBorrowPlan = isLoanDialog && mode === "borrow_in";
+  const showBorrowPlan = isLoanDialog && mode === "borrow_in" && !isOpeningMode;
   const loanPurposeOptions = useMemo(
     () => buildCategoryTreeOptions((expenseCategories ?? []) as CategorySource[], t),
     [expenseCategories, t],
@@ -2138,7 +2202,7 @@ export function LiabilityTransactionModal({
   }, [activeLoanTab, autoDebit]);
   // 2026-10-07 贷款类别下拉：打开贷款弹窗时拉取本账簿类别（四个内置类别由服务端保证存在）。
   useEffect(() => {
-    if (!open || !isLoanDialog) return;
+    if (!open || !isLoanDialog || embedded) return;
     let cancelled = false;
     void (async () => {
       const response = await fetch("/api/v1/loan-categories", { cache: "no-store" }).catch(() => null);
@@ -2158,13 +2222,13 @@ export function LiabilityTransactionModal({
     return () => {
       cancelled = true;
     };
-  }, [open, isLoanDialog]);
+  }, [embedded, open, isLoanDialog]);
   // 口径（activeLoanTab）变化时，把下拉对齐到该口径的内置类别；编辑态保持账户上的类别。
   useEffect(() => {
-    if (loanCategoryOptions.length === 0 || activeLoanTab === "repay_out") return;
+    if (embedded || loanCategoryOptions.length === 0 || activeLoanTab === "repay_out") return;
     const matched = loanCategoryOptions.find((category) => category.baseType === activeLoanTab);
     if (matched && matched.id !== loanCategoryId) setLoanCategoryId(matched.id);
-  }, [activeLoanTab, loanCategoryId, loanCategoryOptions]);
+  }, [activeLoanTab, embedded, loanCategoryId, loanCategoryOptions]);
   useEffect(() => {
     if (showHomeLoanLprFields) return;
     if (mortgageLprDiscount) setMortgageLprDiscount("");
@@ -2944,12 +3008,13 @@ export function LiabilityTransactionModal({
         </button>
       ) : null}
 
-      {open ? (
+      {(open || embedded) ? (
         /* 整窗外壳 = `EntryModalShell`：遮罩、层级、标题栏、宽度档位、表单、FT 页签与卡片、
            窗口底按钮行全部由它统一（页签几何见 `@/app/login/FolderTabs` 文件头）。
            原来中段的两组 `segment-button`（正常还款/提前还款、借入借出/还款收款）已上移为页签。 */
         <EntryModalShell
           open={open}
+          embedded={embedded}
           heightKey="liability-tx"
           heightMode="natural"
           /* 贷款窗顶部有 6 个页签（4 个贷款类别 + 正常还款/提前还款），md 档会把「消费贷款」压成省略号。 */
@@ -2988,7 +3053,7 @@ export function LiabilityTransactionModal({
           rulerLabels={liabilityTabs.map((tab) => tab.label)}
           footer={(
             <>
-              {!conversionEntry ? (
+              {!conversionEntry && !embedded ? (
                 <button type="button" className="secondary-button h-9 px-3" disabled={submitting} onClick={() => saveLiabilityTransaction(true)}>
                   {submitting ? t("txForm.saving") : t("txForm.saveAndRepeat")}
                 </button>
@@ -3000,6 +3065,71 @@ export function LiabilityTransactionModal({
           )}
         >
 
+                    {isOpeningMode ? (
+                      <>
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          {renderDateField()}
+                          {renderLiabilityObjectField()}
+                        </div>
+                        {isLoanDialog ? (
+                          <div className="space-y-1">
+                            <div className="form-label">{t("liabilityTx.totalBorrowing")}</div>
+                            <CalcInput
+                              value={principal}
+                              onChange={setPrincipal}
+                              placeholder={t("liabilityTx.placeholder.exampleAmount")}
+                              label={t("liabilityTx.totalBorrowing")}
+                              precision={2}
+                            />
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                            <div className="space-y-1">
+                              <div className="form-label">{t("openingSetup.settlement.direction")}</div>
+                              <div className="flex gap-2">
+                                <button
+                                  type="button"
+                                  aria-pressed={mode === "borrow_in"}
+                                  onClick={() => setMode("borrow_in")}
+                                  className={`h-9 flex-1 rounded-[8px] border px-3 text-xs font-medium transition ${mode === "borrow_in" ? "border-blue-300 bg-blue-50 text-blue-700" : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"}`}
+                                >
+                                  {t("liabilityTx.mode.borrowIn")}
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-pressed={mode === "lend_out"}
+                                  onClick={() => setMode("lend_out")}
+                                  className={`h-9 flex-1 rounded-[8px] border px-3 text-xs font-medium transition ${mode === "lend_out" ? "border-blue-300 bg-blue-50 text-blue-700" : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"}`}
+                                >
+                                  {t("liabilityTx.mode.lendOut")}
+                                </button>
+                              </div>
+                            </div>
+                            <div className="space-y-1">
+                              <div className="form-label">{t("liabilityShell.colPrincipal")}</div>
+                              <CalcInput
+                                value={principal}
+                                onChange={setPrincipal}
+                                placeholder={t("liabilityTx.placeholder.exampleAmount")}
+                                label={t("liabilityShell.colPrincipal")}
+                                precision={2}
+                              />
+                            </div>
+                          </div>
+                        )}
+                        <div className="space-y-1">
+                          <div className="form-label">{t("detail.column.remark")}</div>
+                          <ClearableNoteField
+                            name="note"
+                            placeholder={t("stockFee.optional")}
+                            value={note}
+                            onValueChange={setNote}
+                            className="form-input"
+                          />
+                        </div>
+                      </>
+                    ) : (
+                    <>
                     {isLoanBorrow ? (
                       <>
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -3508,6 +3638,8 @@ export function LiabilityTransactionModal({
                         </div>
                       </>
                     ) : null}
+                    </>
+                    )}
 
         </EntryModalShell>
       ) : null}
