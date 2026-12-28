@@ -1616,8 +1616,8 @@ export function InsuranceFormModal({
               ) : (
                 /* ========== Buy mode ========== */
                 <>
-                  {/* 1. Policyholder + 2. Cash account */}
-                  <div className={`grid gap-3 ${openingMode ? "grid-cols-1" : "grid-cols-2"}`}>
+                  {/* 1. Policyholder + 2. Cash account（期初建账：投保人与被保险人同一行） */}
+                  <div className="grid grid-cols-2 gap-3">
                     <div className="space-y-1">
                       <div className="form-label">{t("insuranceShell.colPolicyholder")}</div>
                       <SmartSelect
@@ -1660,7 +1660,28 @@ export function InsuranceFormModal({
                         }}
                       />
                     </div>
-                    ) : null}
+                    ) : (
+                    <div className="space-y-1">
+                      <div className="form-label">{t("insuranceFormModal.insured")}</div>
+                      <SmartSelect
+                        mode="single"
+                        value={insuredPersonId}
+                        onChange={setInsuredPersonId}
+                        options={familyMemberOptions}
+                        placeholder={t("insuranceFormModal.selectInsured")}
+                        behavior={{
+                          hierarchy: false,
+                          search: "auto",
+                          clearable: true,
+                          create: {
+                            type: "button",
+                            onClick: () => setNestedEntityType("family-member"),
+                            label: "+",
+                          },
+                        }}
+                      />
+                    </div>
+                    )}
                   </div>
 
                   {/* 3. Insurance product */}
@@ -1688,8 +1709,9 @@ export function InsuranceFormModal({
                     />
                   </div>
 
-                  {/* 4. Insured + 5. Beneficiary */}
-                  <div className={`grid gap-3 ${openingMode ? "grid-cols-1" : "grid-cols-2"}`}>
+                  {/* 4. Insured + 5. Beneficiary（期初建账时被保险人已与投保人同一行） */}
+                  {!openingMode && (
+                  <div className="grid grid-cols-2 gap-3">
                     <div className="space-y-1">
                       <div className="form-label">{t("insuranceFormModal.insured")}</div>
                       <SmartSelect
@@ -1710,29 +1732,28 @@ export function InsuranceFormModal({
                         }}
                       />
                     </div>
-                    {!openingMode && (
-                      <div className="space-y-1">
-                        <div className="form-label">{t("insuranceFormModal.beneficiary")}</div>
-                        <SmartSelect
-                          mode="single"
-                          value={beneficiaryPersonId}
-                          onChange={setBeneficiaryPersonId}
-                          options={familyMemberOptions}
-                          placeholder={t("insuranceFormModal.selectBeneficiary")}
-                          behavior={{
-                            hierarchy: false,
-                            search: "auto",
-                            clearable: true,
-                            create: {
-                              type: "button",
-                              onClick: () => setNestedEntityType("family-member"),
-                              label: "+",
-                            },
-                          }}
-                        />
-                      </div>
-                    )}
+                    <div className="space-y-1">
+                      <div className="form-label">{t("insuranceFormModal.beneficiary")}</div>
+                      <SmartSelect
+                        mode="single"
+                        value={beneficiaryPersonId}
+                        onChange={setBeneficiaryPersonId}
+                        options={familyMemberOptions}
+                        placeholder={t("insuranceFormModal.selectBeneficiary")}
+                        behavior={{
+                          hierarchy: false,
+                          search: "auto",
+                          clearable: true,
+                          create: {
+                            type: "button",
+                            onClick: () => setNestedEntityType("family-member"),
+                            label: "+",
+                          },
+                        }}
+                      />
+                    </div>
                   </div>
+                  )}
 
                   {!openingMode && (
                   <div className="grid grid-cols-3 gap-3">

@@ -4203,6 +4203,7 @@ const I18N_MESSAGES = {
     "investForm.metalPriceManualTitle": "贵金属单价请手动填写",
     "investForm.fetchMetalPrice": "获取最新贵金属价格",
     "investForm.fetchNav": "获取净值",
+    "investForm.fetchName": "获取名称",
     "investForm.metalPrice": "单价",
     "investForm.nav": "净值",
     "investForm.openingCostPrice": "成本价",

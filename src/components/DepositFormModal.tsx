@@ -2183,7 +2183,7 @@ export function DepositFormModal({
                 </div>
               ) : null}
 
-              <div className="space-y-3">
+              <div className={openingMode ? "grid grid-cols-1 gap-3 sm:grid-cols-2" : "space-y-3"}>
                 <div className="space-y-1">
                   <div className="form-label">
                     {isRenew ? t("deposit.renew.redeemDateLabel") : t("detail.column.date")}

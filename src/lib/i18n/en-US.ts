@@ -4176,6 +4176,7 @@ const MESSAGES = {
     "investForm.metalPriceManualTitle": "Enter the precious metal unit price manually",
     "investForm.fetchMetalPrice": "Fetch latest metal price",
     "investForm.fetchNav": "Fetch NAV",
+    "investForm.fetchName": "Fetch name",
     "investForm.metalPrice": "Unit Price",
     "investForm.nav": "NAV",
     "investForm.openingCostPrice": "Cost Price",

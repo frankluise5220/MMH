@@ -1,6 +1,6 @@
 "use client";
 
-import { DatabaseZap, Pencil, Plus, Repeat, Trash2, X } from "lucide-react";
+import { DatabaseZap, Pencil, Plus, Repeat, Search, Trash2, X } from "lucide-react";
 import { CalcInput } from "./CalcInput";
 import { ClearableNoteField } from "./ClearableNoteField";
 import { DateStepper } from "./DateStepper";
@@ -3974,13 +3974,25 @@ export function InvestmentFormModal({
                   <div className="grid grid-cols-[1fr_2fr] items-end gap-2">
                     <div className="space-y-1">
                       <div className="text-xs font-medium text-slate-600">{productCodeLabel}</div>
-                      <input
-                        value={fundCode}
-                        onChange={(e) => changeFundCode(e.target.value)}
-                        onBlur={handleFundCodeBlur}
-                        placeholder={productCodePlaceholder}
-                        className={`form-input ${REQUIRED_FIELD_CLASS}`}
-                      />
+                      <div className="flex gap-1">
+                        <input
+                          value={fundCode}
+                          onChange={(e) => changeFundCode(e.target.value)}
+                          onBlur={handleFundCodeBlur}
+                          placeholder={productCodePlaceholder}
+                          className={`form-input ${REQUIRED_FIELD_CLASS}`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => { void handleFundCodeBlur(); }}
+                          disabled={nameLoading || fundCode.trim().length !== 6}
+                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-amber-200 bg-amber-50 text-amber-700 transition-colors hover:border-amber-300 hover:bg-amber-100 disabled:opacity-50"
+                          title={t("investForm.fetchName")}
+                          aria-label={t("investForm.fetchName")}
+                        >
+                          <Search className={`h-4 w-4 ${nameLoading ? "animate-pulse" : ""}`} />
+                        </button>
+                      </div>
                     </div>
                     <div className="space-y-1">
                       <div className="text-xs font-medium text-slate-600">

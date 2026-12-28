@@ -4186,6 +4186,7 @@ const MESSAGES = {
     "investForm.metalPriceManualTitle": "貴金属の単価は手動で入力してください",
     "investForm.fetchMetalPrice": "貴金属の最新価格を取得",
     "investForm.fetchNav": "基準価額を取得",
+    "investForm.fetchName": "名称を取得",
     "investForm.metalPrice": "単価",
     "investForm.nav": "基準価額",
     "investForm.openingCostPrice": "取得単価",
