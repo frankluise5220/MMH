@@ -181,18 +181,19 @@ export function EntryModalShell({
   if (!embedded && typeof document === "undefined") return null;
 
   // 嵌入模式：只输出一块 `<form>`（字段 + 底部按钮），卡片 / 页签由外层窗口统一画。
-  // `contents` 让字段直接参与外层卡片内容区的间距（外层用 `space-y-3`）。
+  // 间距必须挂在 form / fieldset 自身：外层 body 的 `space-y-3` 只看直接子元素，
+  // `display: contents` 会让字段变成孙元素而吃不到行距，字段会贴在一起。
   if (embedded) {
     return (
       <ModalLayerProvider value={layerZIndex}>
-        <form className="contents" onSubmit={onSubmit}>
+        <form className="space-y-3" onSubmit={onSubmit}>
           {reconciledReadOnly ? (
             <div className="flex shrink-0 items-center gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs font-medium text-amber-800">
               <Lock className="h-3.5 w-3.5 shrink-0" />
               <span>{t("reconcile.readOnlyNotice")}</span>
             </div>
           ) : null}
-          <fieldset disabled={reconciledReadOnly} className="contents">
+          <fieldset disabled={reconciledReadOnly} className="space-y-3">
             {children}
           </fieldset>
           {footer ? <div className="ft-card-footer pt-1">{footer}</div> : null}
