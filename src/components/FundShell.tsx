@@ -63,6 +63,7 @@ import { RebuildMoneyIncomeButton } from "@/components/RebuildMoneyIncomeButton"
 
 import { AddNavButton } from "@/components/AddNavButton";
 
+import { OpeningSetupButton } from "@/components/OpeningSetupButton";
 import { AdvancedDataTable, AdvancedDataTableSelectionBadge, ROW_ACTION_BUTTON_BOX_CLASS, TRANSACTION_DATE_DESC_SORT, type AdvancedDataTableColumn, type AdvancedDataTableSummaryRow } from "@/components/AdvancedDataTable";
 import { HANDSET_HIDDEN_CLASS, ViewExcelImportMenuButton, exportRowsToXlsx } from "@/components/ViewExcelImportMenuButton";
 import { DetailTablePaginationControls } from "@/components/DetailTablePaginationControls";
@@ -3904,6 +3905,8 @@ export function FundShell(props: Props) {
                 {t("metalExtract.entryButton")}
               </button>
             ) : null}
+
+            <OpeningSetupButton view={view} accountId={accountId} investProductType={selectedAccount?.investProductType ?? null} />
 
             {!isMetalAccount ? (
               <ViewExcelImportMenuButton

@@ -36,6 +36,7 @@ import {
   type AdvancedDataTableColumn,
   type AdvancedDataTableSummaryRow,
 } from "./AdvancedDataTable";
+import { OpeningSetupButton } from "@/components/OpeningSetupButton";
 import { BusinessLinkActionButton } from "./BusinessLinkActionButton";
 import { ProductLibraryModal } from "./ProductLibraryModal";
 import {
@@ -1361,6 +1362,7 @@ export function InsuranceShell({
                 }
                 toolbarRightContent={
                   <div className="flex items-center gap-2">
+                    <OpeningSetupButton view="insurance" accountId={accountId ?? ""} />
                     <button
                       type="button"
                       onClick={() => setProductLibraryOpen(true)}
