@@ -90,9 +90,18 @@ export function EntryModalShell({
   backdropClassName = "",
   portal = true,
   overlays,
+  embedded = false,
+  formless = false,
   children,
 }: {
   open: boolean;
+  /**
+   * 嵌入模式：不画遮罩 / 面板 / 标题栏 / 页签，只把「字段 + 底部按钮」作为一块 `<form>`
+   * 交给外层窗口（如统一的「期初建账」多标签窗口）。`open` 不参与判断。
+   */
+  embedded?: boolean;
+  /** 不包 `<form>`（外层窗口自带页签卡片、内层嵌入表单自带 `<form>` 时用，避免表单嵌套）。 */
+  formless?: boolean;
   /** 高度锁定 + 会话缓存用的标识（同一弹窗多次打开共用），如 "bond" */
   heightKey: string;
   width?: EntryModalWidth;
@@ -149,7 +158,7 @@ export function EntryModalShell({
   const { panelRef: innerPanelRef, scrollRef, anchorProps, fixedHeightProps } = useModalHeightLock<
     HTMLDivElement,
     HTMLDivElement
-  >(heightKey, open, heightMode === "content");
+  >(heightKey, embedded ? false : open, heightMode === "content" && !embedded);
   // 面板节点同时写进内部测量 ref 与调用方 ref（`ConfirmRuleLockNotice` 这类锚点浮层要用面板矩形定位）。
   const setPanelNode = (node: HTMLDivElement | null) => {
     innerPanelRef.current = node;
@@ -159,16 +168,65 @@ export function EntryModalShell({
   };
   // 已「对账」的记录：编辑窗照常打开，但整张表单禁用（可查看、不可改）。
   const reconciledReadOnly = useEntryModalReconciledReadOnly();
-  useResetEntryModalReconciledReadOnlyOnClose(open);
+  useResetEntryModalReconciledReadOnlyOnClose(embedded ? false : open);
 
   // 本窗口占据「由外层推出的层级」：没有外层（顶层窗口）= 基准层；窗口内 = 外层 + 步长。
   // 外层没声明时，还能认出「已经打开着、且 portal 到 body 的窗口」，一样压在它上面。
   // 窗口内的下一层窗口由 `ModalLayer` 自动从这一层 +步长 推出 —— 调用方不需要声明层级。
   // 层级只在外层变化时重新推导：重渲染不能把自己刚登记的那层算进去（否则越渲染越高）。
   const layerZIndex = useDerivedLayerZIndex(zIndex);
-  useEffect(() => (open ? registerOpenLayerZIndex(layerZIndex) : undefined), [open, layerZIndex]);
+  useEffect(() => ((open && !embedded) ? registerOpenLayerZIndex(layerZIndex) : undefined), [open, embedded, layerZIndex]);
 
-  if (!open || typeof document === "undefined") return null;
+  if (!open && !embedded) return null;
+  if (!embedded && typeof document === "undefined") return null;
+
+  // 嵌入模式：只输出一块 `<form>`（字段 + 底部按钮），卡片 / 页签由外层窗口统一画。
+  // `contents` 让字段直接参与外层卡片内容区的间距（外层用 `space-y-3`）。
+  if (embedded) {
+    return (
+      <ModalLayerProvider value={layerZIndex}>
+        <form className="contents" onSubmit={onSubmit}>
+          {reconciledReadOnly ? (
+            <div className="flex shrink-0 items-center gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs font-medium text-amber-800">
+              <Lock className="h-3.5 w-3.5 shrink-0" />
+              <span>{t("reconcile.readOnlyNotice")}</span>
+            </div>
+          ) : null}
+          <fieldset disabled={reconciledReadOnly} className="contents">
+            {children}
+          </fieldset>
+          {footer ? <div className="ft-card-footer pt-1">{footer}</div> : null}
+        </form>
+        {overlays}
+      </ModalLayerProvider>
+    );
+  }
+
+  const formBody = (
+    <>
+      {reconciledReadOnly ? (
+        <div className="flex shrink-0 items-center gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs font-medium text-amber-800">
+          <Lock className="h-3.5 w-3.5 shrink-0" />
+          <span>{t("reconcile.readOnlyNotice")}</span>
+        </div>
+      ) : null}
+      {/* 只读时用 disabled 的 fieldset 一次性禁用全部表单控件；
+          `contents` 让这层不参与布局，弹窗版式不受影响。 */}
+      <fieldset disabled={reconciledReadOnly} className="contents">
+        <FolderTabsCard
+          tabs={tabs ?? []}
+          activeId={activeTabId ?? ""}
+          onChange={(id) => onTabChange?.(id)}
+          rulerLabels={rulerLabels ?? (tabs ?? []).map((tab) => tab.label)}
+          tone={tone}
+          footer={footer}
+          bodyRef={scrollRef}
+        >
+          {children}
+        </FolderTabsCard>
+      </fieldset>
+    </>
+  );
 
   const layer = (
     <ModalLayerProvider value={layerZIndex}>
@@ -199,29 +257,13 @@ export function EntryModalShell({
             </div>
           </div>
 
-          <form ref={formRef} className="flex min-h-0 flex-1 flex-col" onSubmit={onSubmit}>
-            {reconciledReadOnly ? (
-              <div className="flex shrink-0 items-center gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs font-medium text-amber-800">
-                <Lock className="h-3.5 w-3.5 shrink-0" />
-                <span>{t("reconcile.readOnlyNotice")}</span>
-              </div>
-            ) : null}
-            {/* 只读时用 disabled 的 fieldset 一次性禁用全部表单控件；
-                `contents` 让这层不参与布局，弹窗版式不受影响。 */}
-            <fieldset disabled={reconciledReadOnly} className="contents">
-              <FolderTabsCard
-                tabs={tabs ?? []}
-                activeId={activeTabId ?? ""}
-                onChange={(id) => onTabChange?.(id)}
-                rulerLabels={rulerLabels ?? (tabs ?? []).map((tab) => tab.label)}
-                tone={tone}
-                footer={footer}
-                bodyRef={scrollRef}
-              >
-                {children}
-              </FolderTabsCard>
-            </fieldset>
-          </form>
+          {formless ? (
+            <div className="flex min-h-0 flex-1 flex-col">{formBody}</div>
+          ) : (
+            <form ref={formRef} className="flex min-h-0 flex-1 flex-col" onSubmit={onSubmit}>
+              {formBody}
+            </form>
+          )}
         </div>
       </div>
       {overlays}

@@ -13,6 +13,7 @@ import { TransactionFormModal } from "@/components/TransactionFormModal";
 import { MobileTransactionForm } from "@/components/mobile/MobileTransactionForm";
 import { InvestmentFormModal } from "@/components/InvestmentFormModal";
 import { StockTransactionFormModal } from "@/components/StockTransactionFormModal";
+import { OpeningSetupModal } from "@/components/OpeningSetupModal";
 import { ExchangeFundEntryHost } from "@/components/ExchangeFundEntryHost";
 import { PropertyFormModal } from "@/components/PropertyFormModal";
 import { WealthFormModal } from "@/components/WealthFormModal";
@@ -3522,6 +3523,8 @@ export default async function Home({
                   },
                   { key: "deposit", label: t("entry.kind.deposit") },
                   { key: "insurance", label: t("entry.kind.insurance") },
+                  // 统一「期初建账」窗口：一个窗口多页签切换全部投资类资产。
+                  { key: "opening-setup", label: t("openingSetup.button") },
                   { key: "settlement", label: t("entry.kind.settlement"), disabled: cashAccountList.length === 0 },
                   {
                     key: "loan",
@@ -3808,6 +3811,73 @@ export default async function Home({
                 cashAccounts={insuranceCashAccountList}
                 cashAccountSSOptions={insuranceCashAccountSSOptions}
                 nestedFieldData={nestedFieldData}
+              />
+              <OpeningSetupModal
+                stock={{
+                  stockAccounts: stockAccountOptions,
+                  stockAccountSSOptions,
+                  cashAccounts: cashAccountList,
+                  cashAccountSSOptions,
+                  editInvestmentAction: editInvestment,
+                }}
+                investment={{
+                  cashAccounts: cashAccountList,
+                  investmentAccounts: investmentAccountOptions,
+                  cashAccountSSOptions,
+                  investmentAccountSSOptions,
+                  metalTypes,
+                  metalUnits,
+                  nestedFieldData,
+                  holdings: currentInvestData?.positions.map((p) => ({ fundCode: p.fundCode, name: p.name, units: p.units })) ?? undefined,
+                  allEntries: currentInvestData?.allEntries.map((e) => ({
+                    id: e.id,
+                    date: toYmdOrNull(e.date) ?? "",
+                    createdAt: toIsoOrNull(e.createdAt),
+                    fundConfirmDate: toYmdOrNull(e.fundConfirmDate),
+                    fundArrivalDate: toYmdOrNull(e.fundArrivalDate),
+                    fundSourceEntryId: e.fundSourceEntryId ?? null,
+                    fundCode: e.fundCode ?? "",
+                    fundName: e.fundName ?? null,
+                    fundSubtype: e.fundSubtype ?? "",
+                    fundUnits: e.fundUnits != null ? Number(e.fundUnits) : null,
+                    source: e.source ?? null,
+                    accountId: e.accountId ?? null,
+                    toAccountId: e.toAccountId ?? null,
+                    amount: e.amount != null ? Number(e.amount) : 0,
+                  })) ?? undefined,
+                  createAction: createTransaction,
+                  propertyAccounts: metalPropertyAccountSSOptions,
+                  extractAction: extractMetalToFixedAsset,
+                  fundUnitsDecimals,
+                }}
+                wealth={{
+                  cashAccounts: cashAccountList,
+                  investmentAccounts: investmentAccountOptions,
+                  cashAccountSSOptions,
+                  investmentAccountSSOptions,
+                  wealthHoldingOptions,
+                  nestedFieldData,
+                  createAction: createTransaction,
+                  editAction: editInvestment,
+                }}
+                deposit={{
+                  cashAccounts: cashAccountList,
+                  investmentAccounts: investmentAccountOptions,
+                  cashAccountSSOptions,
+                  investmentAccountSSOptions,
+                  redeemLotOptions,
+                  allRedeemLotOptions: allDepositLots,
+                  nestedFieldData,
+                  createAction: createTransaction,
+                  editAction: editInvestment,
+                  renewAction: renewDeposit,
+                  payInterestAction: payDepositInterest,
+                }}
+                insurance={{
+                  cashAccounts: insuranceCashAccountList,
+                  cashAccountSSOptions: insuranceCashAccountSSOptions,
+                  nestedFieldData,
+                }}
               />
               {!isInsuranceView ? (
                 <InsuranceEntryEditBridge

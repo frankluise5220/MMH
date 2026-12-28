@@ -544,6 +544,7 @@ export function StockTransactionFormModal({
   cashAccounts = [],
   cashAccountSSOptions,
   editInvestmentAction,
+  embedded = false,
 }: {
   defaultStockAccountId?: string;
   defaultCashAccountId?: string;
@@ -553,6 +554,8 @@ export function StockTransactionFormModal({
   cashAccountSSOptions?: SmartSelectOption[];
   /** 明细页的编辑动作：逆回购行编辑保存时复用，服务端按原行仍按逆回购落账。 */
   editInvestmentAction?: (formData: FormData) => Promise<{ ok: boolean; error?: string }>;
+  /** 嵌入统一「期初建账」窗口：不画自己的整窗外壳，直接以「期初建账」口径打开表单。 */
+  embedded?: boolean;
 }) {
   const today = useMemo(() => todayDateInputValue(), []);
   const accountUsage = useAccountUsage();
@@ -1235,6 +1238,13 @@ export function StockTransactionFormModal({
   }
 
   useCloseOnNavigation(open, () => setOpen(false));
+
+  // 嵌入模式（统一期初建账窗口）：挂载即以「期初建账」口径打开。
+  useEffect(() => {
+    if (!embedded) return;
+    resetDraft({ requestId: `opening-stock-${Date.now()}`, opening: true, defaultAction: "buy" });
+    setOpen(true);
+  }, [embedded, resetDraft]);
 
   useEffect(() => {
     function onOpen(event: Event) {
@@ -2084,11 +2094,12 @@ export function StockTransactionFormModal({
     setRepoEditing(null);
   }, [editingId, repoEditing]);
 
-  if (!open || typeof document === "undefined") return null;
+  if ((!open && !embedded) || (!embedded && typeof document === "undefined")) return null;
 
   return (
     <EntryModalShell
         open={open}
+        embedded={embedded}
         heightKey="stock-tx"
         width="md"
         title={repoEditing ? t("repoForm.editTitle") : editingId ? t("stockTx.editTitle") : t("stockTx.title")}
@@ -2126,7 +2137,7 @@ export function StockTransactionFormModal({
         }}
         footer={(
           <>
-            {!editingId && !repoEditing && !conversionEntry ? (
+            {!editingId && !repoEditing && !conversionEntry && !openingMode ? (
               <button
                 type="button"
                 disabled={submitting || repoSubmitting || autoCreatingAccount}

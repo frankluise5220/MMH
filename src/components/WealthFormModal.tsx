@@ -107,6 +107,7 @@ export function WealthFormModal({
   editAction,
   createEventName,
   editEventName,
+  embedded = false,
 }: {
   mode?: "create" | "edit";
   /**
@@ -132,6 +133,8 @@ export function WealthFormModal({
   /** 打开事件名覆盖：advisor 实例用 mmh:advisor:create / mmh:advisor:edit，与理财窗口互不抢事件。 */
   createEventName?: string;
   editEventName?: string;
+  /** 嵌入统一「期初建账」窗口：不画自己的整窗外壳，直接以「期初建账」口径打开表单。 */
+  embedded?: boolean;
 }) {
   const { t } = useI18n();
 
@@ -230,6 +233,7 @@ export function WealthFormModal({
     defaultAccountId,
     openSignal,
     listenForEditEvents,
+    embeddedOpening: embedded,
     cashAccounts,
     investmentAccounts,
     cashAccountSSOptions,
@@ -675,13 +679,14 @@ export function WealthFormModal({
     </button>
   );
 
-  if (!open) return null;
+  if (!open && !embedded) return null;
 
   return (
     // 整窗外壳见 `EntryModalShell`：买入/赎回/分红/核销由表单内分段按钮提到窗口顶部，成为 FT 页签；
   // 切换时的字段重置逻辑原样搬到 `selectSubtypeTab()`。
       <EntryModalShell
         open={open}
+        embedded={embedded}
         heightKey="wealth"
         width="lg"
         title={mode === "edit"
@@ -733,7 +738,7 @@ export function WealthFormModal({
         }}
         footer={(
           <>
-            {mode === "create" && !conversionEntry ? (
+            {mode === "create" && !conversionEntry && !openingMode ? (
               <button
                 type="button"
                 disabled={submitting}

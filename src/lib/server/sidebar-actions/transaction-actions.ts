@@ -1603,11 +1603,14 @@ export async function createTransaction(formData: FormData) {
       const isDividendReinvest = fundSubtypeValue === FundSubtype.dividend_reinvest;
 
       // Map source field: dividend_reinvest → source='dividend', otherwise use form source or 'manual'
+      const rawSourceValue = String(formData.get("source") ?? "manual").trim() || "manual";
       const sourceValue = fundProductType === "deposit"
-        ? "deposit"
+        ? (rawSourceValue === "opening" ? "opening" : "deposit")
         : isDividendReinvest
           ? "dividend"
-          : (String(formData.get("source") ?? "manual").trim() || "manual");
+          : rawSourceValue;
+      // 存款期初建账：无资金来源账户，只在存款账户上落单边分录（source=opening）。
+      const isOpeningDeposit = fundProductType === "deposit" && sourceValue === "opening";
       // dividend_reinvest → fundSubtype='buy'
       const finalFundSubtype: FundSubtype = isDividendReinvest ? FundSubtype.buy : fundSubtypeValue;
 
@@ -1838,11 +1841,13 @@ export async function createTransaction(formData: FormData) {
           recordToAccountName = cashAcc.name;
           signedAmount = amountAbs;
         } else {
-          recordAccountId = cashAcc?.id ?? investAcc.id;
-          recordAccountName = cashAcc?.name ?? investAcc.name;
+          // 存款期初建账：无现金腿，账户记在存款账户上（toAccountId 仍指向存款账户，存单查询口径不变），
+          // 金额为正（与理财/保险期初一致，表示资产）。
+          recordAccountId = isOpeningDeposit ? investAcc.id : (cashAcc?.id ?? investAcc.id);
+          recordAccountName = isOpeningDeposit ? investAcc.name : (cashAcc?.name ?? investAcc.name);
           recordToAccountId = investAcc.id;
           recordToAccountName = investAcc.name;
-          signedAmount = -amountAbs;
+          signedAmount = isOpeningDeposit ? amountAbs : -amountAbs;
         }
         const entryArrivalAmount =
           fundProductType === "deposit" && !redeemLike && !isDividendCash && !isDividendReinvest

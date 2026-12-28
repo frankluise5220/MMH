@@ -44,6 +44,8 @@ type UseHoldingEntryFormOptions = {
   defaultAccountId: string;
   openSignal?: number;
   listenForEditEvents?: boolean;
+  /** 嵌入统一「期初建账」窗口：挂载即以「期初建账」口径打开（无资金账户、单边分录）。 */
+  embeddedOpening?: boolean;
   cashAccounts?: HoldingEntryAccountOption[];
   investmentAccounts?: HoldingEntryAccountOption[];
   cashAccountSSOptions?: SmartSelectOption[];
@@ -101,6 +103,7 @@ export function useHoldingEntryForm(options: UseHoldingEntryFormOptions) {
     defaultAccountId,
     openSignal,
     listenForEditEvents,
+    embeddedOpening = false,
     cashAccounts = [],
     investmentAccounts = [],
     cashAccountSSOptions,
@@ -770,6 +773,24 @@ export function useHoldingEntryForm(options: UseHoldingEntryFormOptions) {
     window.addEventListener(createEventName, onCreate as EventListener);
     return () => window.removeEventListener(createEventName, onCreate as EventListener);
   }, [createEventNameOverride, defaultAccountKey, eventNamespace, mode, resolveAccountForCashAccount, today]);
+
+  // 嵌入模式（统一期初建账窗口）：挂载即以「期初建账」口径打开（无资金账户、单边分录）。
+  useEffect(() => {
+    if (!embeddedOpening || mode !== "create") return;
+    reset();
+    setOpeningMode(true);
+    setRequestId(`opening-${eventNamespace}-${Date.now()}`);
+    setConversionEntry(false);
+    setCashAccountId("");
+    setSubtype("buy");
+    setDate(today);
+    setHoldingFilterDate(today);
+    setArrivalDate(today);
+    arrivalDateTouchedRef.current = false;
+    setToAccountId("");
+    setOpen(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [embeddedOpening, mode, eventNamespace, today]);
 
   useEffect(() => {
     setHoldingFilterDate(date);

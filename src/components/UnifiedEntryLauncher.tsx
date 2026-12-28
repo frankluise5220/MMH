@@ -44,7 +44,8 @@ type EntryKind =
   | "insurance"
   | "settlement"
   | "loan"
-  | "regular-task";
+  | "regular-task"
+  | "opening-setup";
 
 export type LoanType = LoanTypeValue;
 type LoanMode = "repay_out" | "prepay_out";
@@ -557,6 +558,10 @@ function dispatchEntryAction(
       } else {
         window.location.assign(withBasePath("/regular-invest?create=1"));
       }
+      return;
+    case "opening-setup":
+      // 统一「期初建账」窗口（股票 / 开放式基金 / 货币基金 / 理财 / 存款 / 保险 多页签切换）。
+      window.dispatchEvent(new CustomEvent("mmh:opening-setup:open", { detail: { requestId } }));
       return;
   }
 }

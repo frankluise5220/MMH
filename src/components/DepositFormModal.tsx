@@ -195,6 +195,7 @@ export function DepositFormModal({
   editAction,
   renewAction,
   payInterestAction,
+  embedded = false,
 }: {
   mode?: "create" | "edit";
   accountId: string;
@@ -219,9 +220,13 @@ export function DepositFormModal({
    * 走 payDepositInterest 服务端动作；不传则该页签隐藏。
    */
   payInterestAction?: (formData: FormData) => Promise<{ ok: true } | { ok: false; error: string }>;
+  /** 嵌入统一「期初建账」窗口：不画自己的整窗外壳，直接以「期初建账」口径打开表单（无资金账户、单边分录）。 */
+  embedded?: boolean;
 }) {
   const today = todayDateLocalYmd();
   const { t } = useI18n();
+  /** 期初建账：无资金来源账户，只在存款账户上落单边分录（source=opening）。 */
+  const openingMode = Boolean(embedded);
 
   const initIsRedeem = mode === "edit" && entry ? entry.amount > 0 : false;
   const initAmount = mode === "edit" && entry ? formatAmountDraft(Math.abs(entry.amount)) : "";
@@ -656,7 +661,7 @@ export function DepositFormModal({
     ?? null;
   const cashCurrency = (selectedCashAccount?.currency || "CNY").toUpperCase();
   const depositCurrency = (selectedDepositAccount?.currency || "CNY").toUpperCase();
-  const showCurrencyConversion = !isRedeem && !isPayInterest && !!cashAccountId && !!depositAccountId && cashCurrency !== depositCurrency;
+  const showCurrencyConversion = !isRedeem && !isPayInterest && !openingMode && !!cashAccountId && !!depositAccountId && cashCurrency !== depositCurrency;
 
   useEffect(() => {
     if (!open) return;
@@ -1407,6 +1412,22 @@ export function DepositFormModal({
     return () => window.removeEventListener("mmh:deposit:create", onCreate as EventListener);
   }, [applyBuyDefaults, applyPayInterestDefaults, applyRedeemDefaults, applyRenewDefaults, mode, today]);
 
+  // 嵌入模式（统一期初建账窗口）：挂载即以「期初建账」口径打开（无资金来源账户、单边分录）。
+  useEffect(() => {
+    if (!embedded || mode !== "create") return;
+    reset();
+    setRequestId(`opening-deposit-${Date.now()}`);
+    setConversionEntry(false);
+    setSubtype("buy");
+    setCashAccountId("");
+    setDepositAccountId("");
+    setDate(today);
+    setArrivalDate(today);
+    arrivalDateTouchedRef.current = false;
+    setOpen(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [embedded, mode, today]);
+
   function changeDate(nextDate: string) {
     setDate(nextDate);
     if (isRedeem || isPayInterest) {
@@ -1666,7 +1687,7 @@ export function DepositFormModal({
       window.alert(t("depositForm.alert.selectRedeemLot"));
       return;
     }
-    if (!isRedeem && !isRenewRollIn && !cashAccountId) {
+    if (!isRedeem && !isRenewRollIn && !openingMode && !cashAccountId) {
       window.alert(t("txForm.alert.selectCashSourceAccount"));
       return;
     }
@@ -1691,9 +1712,9 @@ export function DepositFormModal({
       if (depositProductId) fd.set("depositProductId", depositProductId);
       fd.set("note", memo);
       if (depositAccountId) fd.set("accountId", depositAccountId);
-      fd.set("cashAccountId", cashAccountId);
+      if (!openingMode && cashAccountId) fd.set("cashAccountId", cashAccountId);
       fd.set("fundProductType", "deposit");
-      fd.set("source", "deposit");
+      fd.set("source", openingMode ? "opening" : "deposit");
       fd.set("depositPrincipalAmount", String(isRedeem ? redeemAmount : amt));
       if (showCurrencyConversion) {
         fd.set("currency", depositCurrency);
@@ -1860,7 +1881,7 @@ export function DepositFormModal({
     });
   }
 
-  if (!open) return null;
+  if (!open && !embedded) return null;
   const cashOwnerCycleButton = localCashSSOpts?.some((option) => option.isHeader) ? (
     <button
       type="button"
@@ -1889,6 +1910,7 @@ export function DepositFormModal({
   // 买入/取出从表单内的分段按钮提到窗口顶部，成为 FT 页签。
       <EntryModalShell
         open={open}
+        embedded={embedded}
         heightKey="deposit"
         width="md"
         title={mode === "edit"
@@ -1924,21 +1946,23 @@ export function DepositFormModal({
           />
         )}
         onSubmit={onSubmit}
-        tabs={[
-          { id: "buy", label: t("deposit.subtype.buy"), disabled: !!lockedSubtype },
-          { id: "redeem", label: t("deposit.subtype.redeem"), disabled: !!lockedSubtype },
-          ...(isPayInterestEnabled ? [{ id: "payInterest", label: t("deposit.payInterest.title"), disabled: !!lockedSubtype }] : []),
-        ]}
+        tabs={openingMode
+          ? [{ id: "buy", label: t("openingSetup.button") }]
+          : [
+              { id: "buy", label: t("deposit.subtype.buy"), disabled: !!lockedSubtype },
+              { id: "redeem", label: t("deposit.subtype.redeem"), disabled: !!lockedSubtype },
+              ...(isPayInterestEnabled ? [{ id: "payInterest", label: t("deposit.payInterest.title"), disabled: !!lockedSubtype }] : []),
+            ]}
         activeTabId={subtype}
         onTabChange={(id) => {
-          if (lockedSubtype) return;
+          if (openingMode || lockedSubtype) return;
           if (id === "buy") applyBuyDefaults();
           else if (id === "payInterest") applyPayInterestDefaults();
           else applyRedeemDefaults();
         }}
         footer={(
           <>
-            {mode === "create" && !isRenew && !conversionEntry ? (
+            {mode === "create" && !isRenew && !conversionEntry && !openingMode ? (
               <button
                 type="button"
                 disabled={submitting}
@@ -1957,7 +1981,9 @@ export function DepositFormModal({
             >
               {submitting
                 ? t("txForm.saving")
-                : isRenew
+                : openingMode
+                  ? t("common.save")
+                  : isRenew
                   ? t("deposit.renew.submit")
                   : isPayInterest
                     ? t("deposit.payInterest.submit")
@@ -2197,7 +2223,8 @@ export function DepositFormModal({
                     </div>
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className={`grid grid-cols-1 gap-3 ${openingMode ? "" : "sm:grid-cols-2"}`}>
+                    {!openingMode ? (
                     <div className="space-y-1">
                       <div className="form-label">{t("wealthForm.sourceAccount")}</div>
                       <SmartSelect
@@ -2219,6 +2246,7 @@ export function DepositFormModal({
                         }}
                       />
                     </div>
+                    ) : null}
                     <div className="space-y-1">
                       <div className="form-label">{t("depositForm.depositAccount")}</div>
                       <SmartSelect

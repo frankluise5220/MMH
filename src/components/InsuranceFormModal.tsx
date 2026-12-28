@@ -335,6 +335,7 @@ export function InsuranceFormModal({
   cashAccounts = [],
   cashAccountSSOptions,
   nestedFieldData,
+  embedded = false,
 }: {
   mode?: "create" | "edit";
   accountId: string;
@@ -342,6 +343,8 @@ export function InsuranceFormModal({
   cashAccounts?: { id: string; label: string; icon?: string; subLabel?: string }[];
   cashAccountSSOptions?: SmartSelectOption[];
   nestedFieldData?: NestedFieldData;
+  /** 嵌入统一「期初建账」窗口：不画自己的整窗外壳，直接以「期初建账」口径打开表单。 */
+  embedded?: boolean;
 }) {
   const today = todayDateLocalYmd();
   const { t } = useI18n();
@@ -953,6 +956,14 @@ export function InsuranceFormModal({
     return () => window.removeEventListener("mmh:insurance:create", onCreate as EventListener);
   }, [accountMetaById, defaultAccountId, today]);
 
+  // 嵌入模式（统一期初建账窗口）：挂载即以「期初建账」口径打开。
+  useEffect(() => {
+    if (!embedded || mode !== "create") return;
+    resetForm({ opening: true, requestId: `opening-insurance-${Date.now()}` });
+    setOpen(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [embedded, mode]);
+
   async function submitInsurance(options: InsuranceSubmitOptions, keepAdding = false) {
     if (submitting) return;
 
@@ -1115,7 +1126,7 @@ export function InsuranceFormModal({
     });
   }
 
-  if (!open || typeof document === "undefined") return null;
+  if ((!open && !embedded) || (!embedded && typeof document === "undefined")) return null;
 
   const isCashIn = isCashInSubtype(subtype);
   const isBuyTab = subtype === "buy";
@@ -1154,7 +1165,9 @@ export function InsuranceFormModal({
           : t("insuranceFormModal.cashSourceAccount");
   const submitLabel = isEditingRecord
     ? t("txForm.saveChanges")
-    : isBuyTab
+    : openingMode
+      ? t("common.save")
+      : isBuyTab
       ? t("insuranceFormModal.recordBuy")
       : subtype === "premium"
         ? t("insuranceFormModal.recordRenewal")
@@ -1172,6 +1185,7 @@ export function InsuranceFormModal({
     // 整窗外壳见 `EntryModalShell`：买入/取出由表单内分段按钮提到窗口顶部，成为 FT 页签。
       <EntryModalShell
         open={open}
+        embedded={embedded}
         heightKey="insurance"
         width="lg"
         title={isEditingRecord ? t("insuranceFormModal.editPolicy") : t("insuranceFormModal.newPolicy")}
@@ -1269,7 +1283,7 @@ export function InsuranceFormModal({
         }}
         footer={(
           <>
-            {!isEditingRecord && !conversionEntry ? (
+            {!isEditingRecord && !conversionEntry && !openingMode ? (
               <button
                 type="button"
                 onClick={() => { void submitInsurance({ createPremiumPlan: false, backfillPastRecords: false }, true); }}

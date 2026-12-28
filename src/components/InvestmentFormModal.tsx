@@ -452,6 +452,7 @@ export function InvestmentFormModal({
   listenCreateEvents = true,
   fundUnitsDecimals: fundUnitsDecimalsProp,
   onOptimisticEntryPatch,
+  embedded = false,
 }: {
   mode: "create" | "edit";
   accountId: string;
@@ -481,6 +482,8 @@ export function InvestmentFormModal({
    * 不给就只做「关窗 + 后台写库」，行内容等刷新回来再变。
    */
   onOptimisticEntryPatch?: (entryId: string, patch: Record<string, unknown>) => (() => void) | void;
+  /** 嵌入统一「期初建账」窗口：不画自己的整窗外壳，直接以「期初建账」口径打开表单。 */
+  embedded?: boolean;
 }) {
   const { t, language } = useI18n();
   const editInstanceKeyRef = useRef<object>({});
@@ -2962,6 +2965,18 @@ export function InvestmentFormModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entry, mode, openSignal, defaults?.fundCode, defaults?.fundName, defaults?.fundUnits, defaults?.confirmDays, defaults?.feeRate]);
 
+  // 嵌入模式（统一期初建账窗口）：挂载即以「期初建账」口径打开（无资金账户、单边分录）。
+  useEffect(() => {
+    if (!embedded || mode !== "create") return;
+    resetForCreate(false, { preferDefaults: true });
+    setOpeningMode(true);
+    setSubtype("buy");
+    setCashAccountId("");
+    requestIdRef.current = `opening-investment-${Date.now()}`;
+    setOpen(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [embedded, mode]);
+
   async function handleFundCodeBlur() {
     if (!open) return;
     const code = fundCode.trim();
@@ -3696,7 +3711,7 @@ export function InvestmentFormModal({
     <>
       {!hideTrigger ? triggerButton : null}
 
-      {open && typeof document !== "undefined" ? (
+      {(open || embedded) && (embedded || typeof document !== "undefined") ? (
         /* 整窗外壳 = `EntryModalShell`：遮罩、层级、标题栏、宽度档位、表单、
            对账只读、FT 页签与卡片、窗口底按钮行全部由它统一（规则见 FolderTabsCard 头注释）。
            `heightMode="natural"`：窗口底边跟着卡片高度走（切页签只伸缩下沿，上沿由 EMS 锚定
@@ -3704,6 +3719,7 @@ export function InvestmentFormModal({
            `PRODUCT_SUBTYPES[productType]` 决定（存款/贵金属等只有买入赎回，贵金属另加「提取实物」）。 */
         <EntryModalShell
           open={open}
+          embedded={embedded}
           heightKey="investment-form"
           heightMode="natural"
           width="sm"
@@ -3738,7 +3754,7 @@ export function InvestmentFormModal({
           panelRef={panelRef}
           footer={(
             <>
-              {mode === "create" && !isMetalExtractTab && !conversionEntry && (
+              {mode === "create" && !isMetalExtractTab && !conversionEntry && !openingMode && (
                 <button
                   type="button"
                   disabled={submitting}
@@ -4188,7 +4204,7 @@ export function InvestmentFormModal({
                 </>
               ) : (
                 <>
-              {showAccountSelectorsFor(subtype) && cashAccounts && cashAccounts.length > 0 && investmentAccounts && investmentAccounts.length > 0 ? (
+              {showAccountSelectorsFor(subtype) && !openingMode && cashAccounts && cashAccounts.length > 0 && investmentAccounts && investmentAccounts.length > 0 ? (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div className="space-y-1">
                     <div className="text-xs font-medium text-slate-600">{t("investForm.cashSourceAccount")}</div>
@@ -4204,7 +4220,7 @@ export function InvestmentFormModal({
                     </div>
                   </div>
                 </div>
-              ) : showAccountSelectorsFor(subtype) && cashAccounts && cashAccounts.length > 0 ? (
+              ) : showAccountSelectorsFor(subtype) && !openingMode && cashAccounts && cashAccounts.length > 0 ? (
                 <div className="space-y-1">
                   <div className="text-xs font-medium text-slate-600">{t("investForm.cashSourceAccount")}</div>
                   <div className={REQUIRED_FIELD_CLASS}>
