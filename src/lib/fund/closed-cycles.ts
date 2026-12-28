@@ -121,12 +121,19 @@ export function deriveClosedCycles(
       const arrival = Math.abs(entry.arrivalAmount ?? 0);
       const direction = directionOf(entry.fundSubtype);
 
-      // 收益结转：净值恒 1、只增份额，既没有现金流，也不该被当成一次申购。
+      // 收益结转：净值恒 1、没有现金流，既不该被当成一次申购，也不计金额。
+      // 份额按带符号入账（负收益 = 减少份额），否则回放出来的周期与持仓对不上。
       if (entry.source === MONEY_INCOME_SOURCE) {
+        const signedUnits = entry.units ?? 0;
         // 周期已封存后的补记结转不参与任何周期，否则会给下一轮凭空多出份额。
-        if (open && units > UNIT_EPS) {
-          state.units = roundUnits(state.units + units);
+        if (open && Math.abs(signedUnits) > UNIT_EPS) {
+          state.units = roundUnits(state.units + signedUnits);
           state.lastDate = entry.date;
+          if (state.units <= UNIT_EPS) {
+            closed.push(toClosedCycle(code, state, entry.date));
+            state = emptyState();
+            open = false;
+          }
         }
         continue;
       }

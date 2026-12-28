@@ -9,7 +9,7 @@ import { investProductTypeLabel } from "@/lib/account-kinds";
 import { prisma } from "@/lib/db/prisma";
 import { formatDateUtc, todayDateBusinessYmd } from "@/lib/date-utils";
 import { futureConfirmHoldingKey, loadFutureConfirmedBuyMap, loadFutureConfirmedRedeemMap } from "@/lib/fund/future-confirm";
-import { signedFundAmount } from "@/lib/fund/transactions";
+import { fundEntryDisplayAmount } from "@/lib/fund/transactions";
 import { formatMoney, formatPercent } from "@/lib/format";
 import { pnlClassFromRedUp } from "@/lib/client/colors";
 import type { InvestBalanceDetail } from "@/lib/invest-balance";
@@ -314,7 +314,7 @@ export async function InvestmentsAccountsView({
             date: formatDateUtc(entry.applyDate),
             subtype: entry.fundSubtype,
             source: entry.source ?? "",
-            amount: signedFundAmount(entry),
+            amount: fundEntryDisplayAmount(entry),
             nav: entry.nav == null ? null : toNumber(entry.nav),
             units: entry.units == null ? null : toNumber(entry.units),
             fee: entry.fee == null ? 0 : toNumber(entry.fee),
@@ -350,7 +350,7 @@ export async function InvestmentsAccountsView({
             date: formatDateUtc(entry.applyDate),
             subtype: entry.fundSubtype,
             source: entry.source ?? "",
-            amount: signedFundAmount(entry),
+            amount: fundEntryDisplayAmount(entry),
             nav: entry.nav == null ? null : toNumber(entry.nav),
             units: entry.units == null ? null : toNumber(entry.units),
             fee: entry.fee == null ? 0 : toNumber(entry.fee),

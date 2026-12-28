@@ -339,16 +339,16 @@ export function calculateFundPositionsFromEntries(
   return calcByMovingAvg(entries, fundUnitsDecimals, isMoneyFund);
 }
 
-export async function recalcFundPositions(
+/**
+ * 读出某账户（可限定基金）的全部基金流水，折算成持仓重放用的统一条目。
+ * `recalcFundPositions` 与「截至某日的账面份额」共用它，两处的入账日与份额口径才不会分叉。
+ */
+async function loadFundPositionInputs(
   accountId: string,
-  fundCodes?: string[],
-  client: Prisma.TransactionClient = prisma,
-) {
-  const account = await client.account.findUnique({ where: { id: accountId } });
-  if (!account) return;
-  if (account.kind !== "investment") return;
-  const fundUnitsDecimals = normalizeFundUnitsDecimals(account.fundUnitsDecimals);
-
+  fundCodes: string[] | undefined,
+  client: Prisma.TransactionClient,
+  fundUnitsDecimals: number,
+): Promise<{ rawEntries: any[]; entries: FundPositionEntryLike[] }> {
   const fundTransactions = await client.fundTransaction.findMany({
     where: {
       fundAccountId: accountId,
@@ -463,6 +463,55 @@ export async function recalcFundPositions(
         realizedProfit: e.realizedProfit != null ? toNum(e.realizedProfit) : null,
       };
     });
+
+  return { rawEntries, entries };
+}
+
+/**
+ * 截至某一天（含）的账面份额：按与持仓重放完全相同的入账日顺序，只回放「入账日 ≤ asOfDate」的流水。
+ *
+ * 份额校准必须拿它当基准：校准日之后的买入 / 赎回 / 收益结转不能算进差额里，
+ * 否则校准补的份额会被后面的赎回吃掉，或者被后面的买入顶掉。
+ */
+export async function calculateFundUnitsAsOfDate(params: {
+  accountId: string;
+  fundCode: string;
+  /** `YYYY-MM-DD`，含当天。 */
+  asOfDate: string;
+  fundUnitsDecimals: number;
+  isMoneyFund?: boolean;
+  client?: Prisma.TransactionClient;
+}): Promise<number> {
+  const client = params.client ?? prisma;
+  const account = await client.account.findUnique({
+    where: { id: params.accountId },
+    select: { costBasisMethod: true },
+  });
+  const { entries } = await loadFundPositionInputs(params.accountId, [params.fundCode], client, params.fundUnitsDecimals);
+  const asOfEntries = entries.filter((e) => {
+    const key = fundEntryCalcDateKey(e);
+    return !key || key <= params.asOfDate;
+  });
+  const { holdings } = calculateFundPositionsFromEntries(
+    asOfEntries,
+    params.fundUnitsDecimals,
+    account?.costBasisMethod,
+    params.isMoneyFund === true,
+  );
+  return roundFundUnits(holdings.get(params.fundCode)?.units ?? 0, params.fundUnitsDecimals);
+}
+
+export async function recalcFundPositions(
+  accountId: string,
+  fundCodes?: string[],
+  client: Prisma.TransactionClient = prisma,
+) {
+  const account = await client.account.findUnique({ where: { id: accountId } });
+  if (!account) return;
+  if (account.kind !== "investment") return;
+  const fundUnitsDecimals = normalizeFundUnitsDecimals(account.fundUnitsDecimals);
+
+  const { rawEntries, entries } = await loadFundPositionInputs(accountId, fundCodes, client, fundUnitsDecimals);
 
   const codesToCalc = fundCodes ?? [...new Set(entries.map(e => e.fundCode).filter(Boolean))] as string[];
 

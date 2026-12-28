@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Scale } from "lucide-react";
 import { SimpleModal } from "./SimpleModal";
 import { DateStepper } from "./DateStepper";
@@ -48,16 +48,41 @@ export function FundUnitsReconcileButton({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
+  /** 截至校准日（货基为今天）的账面份额，由服务端按流水回放；未取到时先用持仓快照。 */
+  const [asOfUnits, setAsOfUnits] = useState<number | null>(null);
+  const actualEditedRef = useRef(false);
+  const baseUnits = roundFundUnits(asOfUnits ?? currentRoundedUnits, decimals);
 
   const parsedActualUnits = parseUnitsInput(actualUnits);
   const deltaUnits = useMemo(() => {
     if (parsedActualUnits == null) return null;
-    return roundFundUnits(parsedActualUnits - currentRoundedUnits, decimals);
-  }, [currentRoundedUnits, decimals, parsedActualUnits]);
+    return roundFundUnits(parsedActualUnits - baseUnits, decimals);
+  }, [baseUnits, decimals, parsedActualUnits]);
   const displayFund = [fundName, fundCode].filter(Boolean).join(" · ");
+
+  useEffect(() => {
+    if (!open || !accountId || !fundCode) return;
+    const controller = new AbortController();
+    const params = new URLSearchParams({ accountId, fundCode, date });
+    fetch(`/api/v1/fund/units-reconcile?${params.toString()}`, { signal: controller.signal })
+      .then((res) => res.json())
+      .then((data) => {
+        if (!data?.ok) return;
+        const units = Number(data?.data?.units);
+        if (!Number.isFinite(units)) return;
+        setAsOfUnits(units);
+        if (!actualEditedRef.current) setActualUnits(formatFundUnitsValue(units, decimals));
+      })
+      .catch((err) => {
+        if (err?.name !== "AbortError") console.error("Load fund units as of date failed:", err);
+      });
+    return () => controller.abort();
+  }, [accountId, date, decimals, fundCode, open]);
 
   function openModal() {
     setDate(todayYmd());
+    setAsOfUnits(null);
+    actualEditedRef.current = false;
     setActualUnits(formatFundUnitsValue(currentRoundedUnits, decimals));
     setNote("");
     setError("");
@@ -161,7 +186,10 @@ export function FundUnitsReconcileButton({
                   <span className="mb-1 block text-xs text-slate-500">{t("fundUnitsReconcile.labelActualUnits")}</span>
                   <input
                     value={actualUnits}
-                    onChange={(event) => setActualUnits(event.target.value)}
+                    onChange={(event) => {
+                      actualEditedRef.current = true;
+                      setActualUnits(event.target.value);
+                    }}
                     inputMode="decimal"
                     autoFocus
                     className="h-9 w-full rounded-md border border-slate-300 px-2 text-right tabular-nums focus:border-sky-400 focus:outline-none focus:ring-2 focus:ring-sky-100"
@@ -180,7 +208,7 @@ export function FundUnitsReconcileButton({
               </label>
 
               <div className="space-y-1 text-[11px] text-slate-500">
-                <div>{t("fundUnitsReconcile.currentInfo", { units: formatFundUnitsValue(currentRoundedUnits, decimals) })}</div>
+                <div>{t("fundUnitsReconcile.currentInfo", { units: formatFundUnitsValue(baseUnits, decimals) })}</div>
                 <div className={deltaUnits == null ? "text-rose-600" : deltaUnits === 0 ? "text-slate-400" : deltaUnits > 0 ? "text-emerald-700" : "text-amber-700"}>
                   {deltaUnits == null
                     ? t("fundUnitsReconcile.enterValidUnits")

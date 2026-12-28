@@ -13,7 +13,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { FundSubtype, Prisma } from "@prisma/client";
 import { setTimeout as delay } from "node:timers/promises";
 import { prisma } from "@/lib/db/prisma";
-import { recalcFundPositions } from "@/lib/fund/recalcPosition";
+import { calculateFundUnitsAsOfDate, recalcFundPositions } from "@/lib/fund/recalcPosition";
 import { createFundTransactionWithCashFlows } from "@/lib/fund/transactions";
 import { normalizeFundUnitsDecimals, roundFundUnits } from "@/lib/fund/unit-precision-core";
 import { recalcAndSaveAccountBalance } from "@/lib/server/account-balance";
@@ -25,9 +25,7 @@ import {
   ENTRY_ORIGIN_MANUAL,
   TRANSACTION_SOURCE_FUND_UNITS_RECONCILE,
 } from "@/lib/transaction-semantics";
-import { toNumber } from "@/lib/date-utils";
 import { logger } from "@/lib/logger";
-
 class ReconciliationBusyError extends Error {}
 
 async function withReconciliationTransaction<T>(work: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
@@ -66,6 +64,54 @@ function parseUnits(value: unknown) {
 function usefulFundName(value: unknown, fundCode: string) {
   const name = typeof value === "string" ? value.trim() : "";
   return name && name !== fundCode ? name : null;
+}
+
+/**
+ * GET /api/v1/fund/units-reconcile?accountId=&fundCode=&date=
+ *
+ * 只读预览：截至 `date`（货基固定为今天）的账面份额，供校准弹窗显示基准与差额。
+ * Success: { ok: true, data: { units, date } }
+ */
+export async function GET(req: NextRequest) {
+  try {
+    const ctx = await getHouseholdScope();
+    const params = new URL(req.url).searchParams;
+    const accountId = (params.get("accountId") ?? "").trim();
+    const fundCode = (params.get("fundCode") ?? "").trim();
+    const date = parseBusinessDate(params.get("date"));
+    if (!accountId || !fundCode) {
+      return NextResponse.json({ ok: false, code: "ACCOUNT_ID_REQUIRED", error: "accountId and fundCode are required" }, { status: 400 });
+    }
+    const account = await prisma.account.findFirst({
+      where: { id: accountId, ...ctx.hidFilter },
+      select: { id: true, kind: true, investProductType: true, fundUnitsDecimals: true },
+    });
+    if (!account || account.kind !== "investment") {
+      return NextResponse.json({ ok: false, code: "FUND_ACCOUNT_NOT_FOUND", error: "fund account not found" }, { status: 404 });
+    }
+    if (["wealth", "deposit", "metal", "stock", "property"].includes(account.investProductType ?? "")) {
+      return NextResponse.json({ ok: false, code: "UNSUPPORTED_ACCOUNT_TYPE", error: "account does not support fund units reconciliation" }, { status: 400 });
+    }
+    const isMoneyFund = account.investProductType === "money";
+    const effectiveDate = isMoneyFund
+      ? new Date(`${formatDateInTimeZone(new Date(), await getHouseholdTimeZone(ctx.householdId))}T00:00:00.000Z`)
+      : date;
+    if (!effectiveDate) {
+      return NextResponse.json({ ok: false, code: "INVALID_DATE", error: "date must be YYYY-MM-DD" }, { status: 400 });
+    }
+    const effectiveDateKey = effectiveDate.toISOString().slice(0, 10);
+    const units = await calculateFundUnitsAsOfDate({
+      accountId,
+      fundCode,
+      asOfDate: effectiveDateKey,
+      fundUnitsDecimals: normalizeFundUnitsDecimals(account.fundUnitsDecimals, 2),
+      isMoneyFund,
+    });
+    return NextResponse.json({ ok: true, data: { units, date: effectiveDateKey } });
+  } catch (error) {
+    logger.error("Fund units as-of lookup failed", "fund-units-reconcile", error);
+    return NextResponse.json({ ok: false, code: "FUND_UNITS_RECONCILE_FAILED", error: "Failed to load fund units" }, { status: 500 });
+  }
 }
 
 export async function POST(req: NextRequest) {
@@ -116,6 +162,7 @@ export async function POST(req: NextRequest) {
     }
 
     const fundUnitsDecimals = normalizeFundUnitsDecimals(account.fundUnitsDecimals, 2);
+    const effectiveDateKey = effectiveDate.toISOString().slice(0, 10);
     // Source transactions and target units -> delta -> reconciliation and holding.
     // Read again after acquiring the transaction so waiting requests cannot reuse a stale delta.
     const result = await withReconciliationTransaction(async (tx) => {
@@ -123,9 +170,18 @@ export async function POST(req: NextRequest) {
 
       const holding = await tx.fundHolding.findUnique({
         where: { accountId_fundCode: { accountId, fundCode } },
-        select: { units: true, fundName: true },
+        select: { fundName: true },
       });
-      const currentUnits = roundFundUnits(toNumber(holding?.units ?? 0), fundUnitsDecimals);
+      // 基准是「截至校准日」的账面份额：校准日之后的买入 / 赎回 / 结转不能算进差额，
+      // 否则校准补的份额会被后面的赎回吃掉，或者被后面的买入顶掉。
+      const currentUnits = await calculateFundUnitsAsOfDate({
+        accountId,
+        fundCode,
+        asOfDate: effectiveDateKey,
+        fundUnitsDecimals,
+        isMoneyFund,
+        client: tx,
+      });
       const actualUnits = roundFundUnits(actualUnitsInput, fundUnitsDecimals);
       const deltaUnits = roundFundUnits(actualUnits - currentUnits, fundUnitsDecimals);
 
@@ -166,9 +222,9 @@ export async function POST(req: NextRequest) {
         fundProductType: account.investProductType === "money" ? "money" : "fund",
         fundSubtype: isIncrease ? FundSubtype.buy : FundSubtype.redeem,
         source: TRANSACTION_SOURCE_FUND_UNITS_RECONCILE,
-          entryOrigin: ENTRY_ORIGIN_MANUAL,
-          applyDate: effectiveDate,
-          confirmDate: effectiveDate,
+        entryOrigin: ENTRY_ORIGIN_MANUAL,
+        applyDate: effectiveDate,
+        confirmDate: effectiveDate,
         arrivalDate: null,
         grossAmount: 0,
         arrivalAmount: isIncrease ? null : 0,

@@ -484,6 +484,10 @@ function buildFundProfitChartPoints(history: FundNavHistoryPoint[], entries: Fun
           const avgCost = units > 0 ? cost / units : 0;
           units = Math.max(0, units - reducingUnits);
           cost = Math.max(0, cost - avgCost * reducingUnits);
+        } else if (entry.source === TRANSACTION_SOURCE_MONEY_INCOME) {
+          // 货基收益结转 / 手工分红：份额与成本按 1 元面值同步走，没有现金流。
+          units = Math.max(0, units + entryUnits);
+          cost = Math.max(0, cost + entryUnits);
         } else if (entry.fundSubtype === "dividend_cash" || entry.fundSubtype === "buy_failed") {
           // No share position is created by cash dividends or failed buys.
         } else if (entryUnits > 0) {
@@ -971,7 +975,8 @@ export function FundShell(props: Props) {
   const displayUnitsOfPlain = useCallback((entry: any) => {
     if (isMetalAccount) return entry.metalQuantity != null ? toNumber(entry.metalQuantity) : null;
     const storedUnits = entry.fundUnits != null ? toNumber(entry.fundUnits) : null;
-    if (entry.fundSubtype === "buy" && storedUnits != null) {
+    // 货基收益结转 / 手工分红允许负份额（负收益减份额），clamp 到 0 会把减少显示成 0。
+    if (entry.fundSubtype === "buy" && storedUnits != null && entry.source !== TRANSACTION_SOURCE_MONEY_INCOME) {
       return getEffectiveBuyUnitsByRefunds(
         { id: String(entry.id ?? ""), amount: toNumber(entry.amount), fundUnits: storedUnits },
         refundAmountByBuyId,
@@ -982,9 +987,9 @@ export function FundShell(props: Props) {
   const displayUnitsOf = displayUnitsOfPlain;
   const detailAmountOf = useCallback((entry: any) => {
     // 收益结转没有现金流，amount 必须记 0（记成收益额会被算进持仓成本）；
-    // 金额列改用份额——货基净值恒 1，份额数值就是当天结转的收益。
+    // 金额列改用份额——货基净值恒 1，份额数值就是当天结转的收益（负收益为负）。
     if (entry?.source === TRANSACTION_SOURCE_MONEY_INCOME) {
-      return Math.abs(toNumber(entry?.fundUnits ?? 0));
+      return toNumber(entry?.fundUnits ?? 0);
     }
     const rawAmount = toNumber(entry?.amount);
     if (!isWealthAccount) {
@@ -2723,10 +2728,13 @@ export function FundShell(props: Props) {
 
   /**
    * 基金明细行的现金方向（与明细「金额」列的符号无关：申购金额是正数但钱是出去的）：
-   * 正 = 进本账户（赎回 / 分红 / 申购退款 / 货基收益），负 = 出（申购 / 定投 / 转换入）。
+   * 正 = 进本账户（赎回 / 分红 / 申购退款），负 = 出（申购 / 定投 / 转换入）。
+   * 份额校准、红利再投、货基收益结转都不过现金账户（金额列是份额），不计入合计。
    */
   const detailCashFlowOf = useCallback((entry: any): number => {
     if (isFundUnitsReconcileEntry(entry)) return 0;
+    // 货基收益结转 / 手工分红：金额列显示的是份额（净值恒 1），没有现金进出。
+    if (entry?.source === TRANSACTION_SOURCE_MONEY_INCOME) return 0;
     const amount = Math.abs(toNumber(detailAmountOf(entry)));
     const subtype = String(entry?.fundSubtype ?? "");
     if (subtype === "buy" || subtype === "regular_invest" || subtype === "switch_in") return -amount;
@@ -2742,7 +2750,6 @@ export function FundShell(props: Props) {
     }
     // 红利再投、基金转换不过现金账户，不能进合计。
     if (subtype === "dividend_reinvest" || subtype === "switch") return 0;
-    if (entry?.source === TRANSACTION_SOURCE_MONEY_INCOME) return amount;
     if (entry?.source === "dividend" || entry?.source === "regular_invest_refund") return amount;
     // 贵金属等按金额符号兜底（正 = 流入）。
     return toNumber(detailAmountOf(entry));
@@ -3380,7 +3387,9 @@ export function FundShell(props: Props) {
           render: (e: any) => {
             if (isFundUnitsReconcileEntry(e)) return <span className="text-slate-300">-</span>;
             const amount = detailAmountOf(e);
-            const displayAmount = e.fundSubtype === "buy_failed" && e.source !== "regular_invest_refund"
+            const displayAmount = e.source === TRANSACTION_SOURCE_MONEY_INCOME
+              ? amount
+              : e.fundSubtype === "buy_failed" && e.source !== "regular_invest_refund"
               ? Math.abs(amount)
               : e.fundSubtype === "buy_failed" && e.source === "regular_invest_refund"
                 ? -Math.abs(amount)

@@ -5,7 +5,7 @@ import { cookies } from "next/headers";
 import { prisma } from "@/lib/db/prisma";
 import { formatDateUtc, formatDateInTimeZone, todayDateBusinessYmd } from "@/lib/date-utils";
 import { futureConfirmHoldingKey, loadFutureConfirmedBuyMap, loadFutureConfirmedRedeemMap } from "@/lib/fund/future-confirm";
-import { signedFundAmount } from "@/lib/fund/transactions";
+import { fundEntryDisplayAmount } from "@/lib/fund/transactions";
 import { getHouseholdScope } from "@/lib/server/household-scope";
 import { getRequestTimeZone } from "@/lib/server/business-time-zone";
 import { MobileFundDetail, type MobileFundDetailData } from "@/components/mobile/MobileFundDetail";
@@ -148,7 +148,7 @@ export default async function MobileFundDetailPage({
       date: formatDateUtc(entry.applyDate),
       subtype: entry.fundSubtype,
       source: entry.source ?? "",
-      amount: signedFundAmount(entry),
+      amount: fundEntryDisplayAmount(entry),
       nav: entry.nav == null ? null : toNumber(entry.nav),
       units: entry.units == null ? null : toNumber(entry.units),
       fee: entry.fee == null ? 0 : toNumber(entry.fee),

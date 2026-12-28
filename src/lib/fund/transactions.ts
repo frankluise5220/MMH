@@ -8,7 +8,7 @@ import { regularInvestRefundNote } from "@/lib/fund/regular-invest-display";
 import { getInvestmentCategoryName } from "@/lib/investment-category";
 import { resolveCategorySnapshot } from "@/lib/default-categories";
 import { getCashFlowDate } from "@/lib/cash-flow-date";
-import { ENTRY_ORIGIN_MANUAL, isRegularInvestRefundEntry, TRANSACTION_SOURCE_REGULAR_INVEST_REFUND } from "@/lib/transaction-semantics";
+import { ENTRY_ORIGIN_MANUAL, isRegularInvestRefundEntry, TRANSACTION_SOURCE_MONEY_INCOME, TRANSACTION_SOURCE_REGULAR_INVEST_REFUND } from "@/lib/transaction-semantics";
 import { getFundProfileNameMap, normalizeFundDisplayName } from "@/lib/fund/fundProfile";
 import { fundEntryCalcDateKey } from "@/lib/fund/recalcPosition";
 
@@ -188,6 +188,21 @@ export function signedFundAmount(ft: {
   }
   if (ft.fundSubtype === FundSubtype.buy || ft.fundSubtype === FundSubtype.switch_in) return gross;
   return Math.abs(toNumber(ft.arrivalAmount ?? ft.grossAmount));
+}
+
+/**
+ * 明细「金额」列展示用的数值：货基收益结转 / 手工分红没有现金流，金额列显示份额
+ * （净值恒 1，份额数值就是收益金额；负收益为负）。
+ */
+export function fundEntryDisplayAmount(ft: {
+  fundSubtype: string;
+  source?: string | null;
+  grossAmount: unknown;
+  arrivalAmount?: unknown;
+  units?: unknown;
+}) {
+  if (ft.source === TRANSACTION_SOURCE_MONEY_INCOME) return toNumber(ft.units);
+  return signedFundAmount(ft);
 }
 
 export async function createFundTransactionWithCashFlows(
