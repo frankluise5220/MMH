@@ -1,13 +1,16 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { createPortal } from "react-dom";
 /** 记账弹窗整窗外壳：宽度/标题栏/表单/FT 页签卡片/固定页脚/高度锁定统一由它负责。 */
 import { EntryModalShell } from "@/components/EntryModalShell";
+import { NestedAddModal } from "@/components/EntityCreateForm";
 
 import { CalcInput } from "@/components/CalcInput";
 import { ClearableNoteField } from "@/components/ClearableNoteField";
 import { DateStepper } from "@/components/DateStepper";
 import { SmartSelect, type SmartSelectOption } from "@/components/SmartSelect";
+import { formatAccountHoverTitle } from "@/lib/account-display";
 import { dispatchFinanceDataChanged } from "@/lib/client/refresh";
 import { runBackgroundCommit } from "@/lib/client/background-commit";
 import { showToast } from "@/lib/client/confirm-dialog";
@@ -140,6 +143,8 @@ type Props = {
   cashAccounts: AccountOption[];
   cashAccountSSOptions?: SmartSelectOption[];
   propertyAssets?: PropertyAssetOption[];
+  /** 新建账户表单里的「所有人 / 机构」等下拉数据（与其它弹窗同一份）。 */
+  nestedFieldData?: Record<string, Array<{ id: string; name: string; type?: string; institutionId?: string | null }>>;
   /** 嵌入统一「期初建账」窗口：只出字段与保存按钮，以「期初建账」口径打开（无资金账户、单边分录）。 */
   embedded?: boolean;
 };
@@ -170,6 +175,7 @@ export function PropertyFormModal({
   cashAccounts,
   cashAccountSSOptions,
   propertyAssets = [],
+  nestedFieldData,
   embedded = false,
 }: Props) {
   const [open, setOpen] = useState(false);
@@ -179,6 +185,10 @@ export function PropertyFormModal({
   const [entryTab, setEntryTab] = useState<EntryTab>("change");
   const [requestId, setRequestId] = useState("");
   const [propertyAccountId, setPropertyAccountId] = useState(defaultPropertyAccountId);
+  /** 下拉里「新建固定资产账户」建出来的账户，立即并入选项并选中（父级列表刷新前也能用）。 */
+  const [createdPropertyAccountOptions, setCreatedPropertyAccountOptions] = useState<SmartSelectOption[]>([]);
+  const [propertyAccountCreateOpen, setPropertyAccountCreateOpen] = useState(false);
+  const [localNestedFieldData, setLocalNestedFieldData] = useState(nestedFieldData ?? {});
   const [cashAccountId, setCashAccountId] = useState(defaultCashAccountId);
   const [propertyAssetId, setPropertyAssetId] = useState("");
   /**
@@ -236,10 +246,12 @@ export function PropertyFormModal({
    */
   const [extraAssets, setExtraAssets] = useState<PropertyAssetOption[] | null>(null);
 
-  const propertyOptions = useMemo(
-    () => propertyAccountSSOptions?.length ? propertyAccountSSOptions : propertyAccounts.map(accountToOption),
-    [propertyAccountSSOptions, propertyAccounts],
-  );
+  const propertyOptions = useMemo(() => {
+    const base = propertyAccountSSOptions?.length ? propertyAccountSSOptions : propertyAccounts.map(accountToOption);
+    if (createdPropertyAccountOptions.length === 0) return base;
+    const seen = new Set(base.map((option) => option.id));
+    return [...base, ...createdPropertyAccountOptions.filter((option) => !seen.has(option.id))];
+  }, [createdPropertyAccountOptions, propertyAccountSSOptions, propertyAccounts]);
   const cashOptions = useMemo(
     () => cashAccountSSOptions?.length ? cashAccountSSOptions : cashAccounts.map(accountToOption),
     [cashAccountSSOptions, cashAccounts],
@@ -789,8 +801,9 @@ export function PropertyFormModal({
     : t("propertyForm.marketValueAfterChange");
 
   return (
-    /* 整窗外壳见 `EntryModalShell`：记账走三个 FT 页签（资产变动 / 资产售出 / 资产处置），
-       购入与产值变动靠「是否选资产」推断，售出与处置是独立页签，见文件头说明。 */
+    <>
+    {/* 整窗外壳见 `EntryModalShell`：记账走三个 FT 页签（资产变动 / 资产售出 / 资产处置），
+       购入与产值变动靠「是否选资产」推断，售出与处置是独立页签，见文件头说明。 */}
     <EntryModalShell
       open={open}
       embedded={embedded}
@@ -859,6 +872,8 @@ export function PropertyFormModal({
             }}
             options={propertyOptions}
             placeholder={t("propertyForm.propertyAccountPlaceholder")}
+            onCreateClick={() => setPropertyAccountCreateOpen(true)}
+            createLabel={t("txForm.createFixedAssetAccount")}
             behavior={{ search: true, minDropdownWidth: 260 }}
           />
         </div>
@@ -1223,5 +1238,63 @@ export function PropertyFormModal({
         <ClearableNoteField multiline value={note} onValueChange={setNote} className="form-input min-h-[72px] resize-none py-2" placeholder={t("stockFee.optional")} />
       </div>
     </EntryModalShell>
+    {propertyAccountCreateOpen && typeof document !== "undefined" ? createPortal(
+      <NestedAddModal
+        mode="compact"
+        entityType="account"
+        open={true}
+        onClose={() => setPropertyAccountCreateOpen(false)}
+        title={t("txForm.createFixedAssetAccount")}
+        nameLabel={t("txForm.fixedAssetAccountName")}
+        namePlaceholder={t("txForm.fixedAssetAccountPlaceholder")}
+        defaultType="investment"
+        nestedFieldData={localNestedFieldData}
+        hiddenFields={[
+          "kind",
+          "investProductType",
+          "institutionId",
+          "fundUnitsDecimals",
+          "tradingCalendar",
+          "costBasisMethod",
+        ]}
+        extraFields={{ kind: "investment", investProductType: "property" }}
+        onNestedCreated={(id, name, extra) => {
+          setLocalNestedFieldData((prev) => {
+            const fieldKey = extra?.type !== undefined ? "institutionId" : "groupId";
+            const existing = prev[fieldKey] ?? [];
+            if (existing.some((item) => item.id === id)) return prev;
+            return {
+              ...prev,
+              [fieldKey]: [...existing, extra?.type !== undefined ? { id, name, type: extra.type } : { id, name }],
+            };
+          });
+        }}
+        onCreated={(id, name, extra) => {
+          // 与其它弹窗的账户下拉同一显示口径：所有人 · 投资。
+          const groupId = extra?.groupId?.trim() ?? "";
+          const groupName = extra?.groupName?.trim() ?? "";
+          const subLabel = [groupName, t("account.kind.investment")].filter(Boolean).join(" · ");
+          const option: SmartSelectOption = {
+            id,
+            label: name,
+            subLabel,
+            title: formatAccountHoverTitle({ groupName, label: name, subLabel }),
+            parentId: groupId ? `group:${groupId}` : undefined,
+          };
+          setCreatedPropertyAccountOptions((prev) => {
+            if (prev.some((item) => item.id === id)) return prev;
+            const next = [...prev, option];
+            if (groupId && groupName && !propertyOptions.some((item) => item.id === `group:${groupId}`)) {
+              next.push({ id: `group:${groupId}`, label: groupName, isHeader: true });
+            }
+            return next;
+          });
+          setPropertyAccountId(id);
+          setPropertyAccountCreateOpen(false);
+        }}
+      />,
+      document.body,
+    ) : null}
+    </>
   );
 }

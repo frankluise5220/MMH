@@ -3687,6 +3687,7 @@ export default async function Home({
                 propertyAccountSSOptions={propertyAccountSSOptions}
                 cashAccounts={cashAccountList}
                 cashAccountSSOptions={cashAccountSSOptions}
+                nestedFieldData={nestedFieldData}
                 propertyAssets={investpropertyFilteredData?.positions.map((position) => ({
                   id: position.propertyAssetId ?? position.fundCode,
                   name: position.name,
@@ -3926,6 +3927,7 @@ export default async function Home({
                   propertyAccountSSOptions,
                   cashAccounts: cashAccountList,
                   cashAccountSSOptions,
+                  nestedFieldData,
                   defaultPropertyAccountId: defaultPropertyInvestmentAccountId,
                   defaultAssetType: fixedAssetTypeParam || selectedAccount?.fixedAssetType || null,
                 }}

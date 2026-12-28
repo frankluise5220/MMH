@@ -79,6 +79,7 @@ type Props = {
     | "propertyAccountSSOptions"
     | "cashAccounts"
     | "cashAccountSSOptions"
+    | "nestedFieldData"
     | "defaultPropertyAccountId"
     | "defaultAssetType"
   >;
