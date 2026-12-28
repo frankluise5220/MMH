@@ -289,6 +289,21 @@ export function isInsuranceCashAccount(account: AccountKindLike | null | undefin
     account.kind === "settlement";
 }
 
+/**
+ * 换汇账户候选（2026-12-27 用户裁定「放开到资金账户，不限借记卡」）：
+ * 现金、借记卡、电子钱包——只看账户类型。信用卡、贷款、往来款、存款、持仓、保险
+ * 都不参与换汇；同币种资金划转仍走普通转账。多币种父账户（聚合账户）自身不落账。
+ */
+export function isFxAccountKind(kind: string | null | undefined): boolean {
+  return kind === "cash" || kind === "bank_debit" || kind === "ewallet";
+}
+
+export function isFxAccount(account: AccountKindLike | null | undefined): boolean {
+  if (!account) return false;
+  if (account.isAggregate === true) return false;
+  return isFxAccountKind(account.kind);
+}
+
 /** 代付资金侧：普通资金账户（同样按类型）。贷款、往来款、存款、持仓都不算。 */
 export function isAdvanceFundingAccount(account: AccountKindLike | null | undefined) {
   if (!isIncomeExpensePostingAccount(account)) return false;

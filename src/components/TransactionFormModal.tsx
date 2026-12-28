@@ -20,7 +20,7 @@ import { UnifiedEntryLauncher } from "./UnifiedEntryLauncher";
 import { useAccountSSFilter } from "./accountSSFilter";
 import { isSettlementCounterpartyType, kindLabel } from "@/lib/account-kinds";
 import { restrictAccountsByType } from "@/lib/client/account-dropdown-filter";
-import { getCashTargetOperation, isAdvanceFundingAccount, isDepositAccount, isDepositPostingCategoryAllowed,  isIncomeExpensePostingOrDepositAccount, isLoanOrSettlementAccountKind, isTransferOptionSourceAccount, supportsMultiCurrencyHierarchy } from "@/lib/account-kind-utils";
+import { getCashTargetOperation, isAdvanceFundingAccount, isDepositAccount, isDepositPostingCategoryAllowed,  isFxAccount, isFxAccountKind, isIncomeExpensePostingOrDepositAccount, isLoanOrSettlementAccountKind, isTransferOptionSourceAccount, supportsMultiCurrencyHierarchy } from "@/lib/account-kind-utils";
 import { buildAccountDisplayOption, buildGroupedAccountOptions, counterpartyQualifiedAccountName, formatAccountHoverTitle } from "@/lib/account-display";
 import { institutionFullName } from "@/lib/institution-display";
 import { recordRecentAccounts, sortByAccountUsage, useAccountUsage } from "@/lib/client/recentAccounts";
@@ -1696,7 +1696,7 @@ export function TransactionFormModal({
   const fxFromAccountOptions = useMemo(
     () => displayTransferOptions.filter((option) => {
       const account = option as AccountOption;
-      if (account.kind !== "bank_debit") return false;
+      if (!isFxAccount(account)) return false;
       // 卖出外汇：换出侧必须是外币账户；购入时换出侧不限币种（默认本位币账户）。
       return fxDirection === "sell" ? isForeignCurrency(account.currency, baseCurrencyCode) : true;
     }),
@@ -1709,8 +1709,7 @@ export function TransactionFormModal({
         ? !isForeignCurrency(account.currency, baseCurrencyCode)
         : isForeignCurrency(account.currency, baseCurrencyCode);
       return account.id !== fromAccountId
-        && account.kind !== "bank_credit"
-        && account.kind !== "loan"
+        && isFxAccount(account)
         && currencyOk;
     }),
     [displayTransferOptions, fromAccountId, fxDirection, baseCurrencyCode],
@@ -2279,7 +2278,8 @@ export function TransactionFormModal({
     setEditOriginalTransferAccounts(null);
     editOriginalRef.current = null;
     editNoteScopeRef.current = "";
-    if ((txType === "transfer" || txType === "fx") && !isCreditCardAccount && !fromAccountId && defaultAccountId) {
+    if ((txType === "transfer" || txType === "fx") && !isCreditCardAccount && !fromAccountId && defaultAccountId
+      && (txType !== "fx" || isFxAccountKind(accountMetaById.get(defaultAccountId)?.kind))) {
       setFromAccountId(defaultAccountId);
     }
     focusAmountInput();
@@ -2471,14 +2471,18 @@ export function TransactionFormModal({
         );
         const rawNextToAccount = transferAccounts.find((account) => account.id === rawNextToAccountId);
         const fromAccountForFx = transferAccounts.find((account) => account.id === nextFromAccountId);
-        // 预填账户必须符合当前换汇方向：卖出时换出侧须为外币账户，购入时换入侧须为外币账户。
-        if (effectiveType === "fx" && effectiveFxDirection === "sell" && fromAccountForFx && !isForeignCurrency(fromAccountForFx.currency, baseCurrencyCode)) {
+        // 预填账户必须符合换汇规则：两侧都是资金账户，卖出时换出侧须为外币账户，购入时换入侧须为外币账户。
+        if (effectiveType === "fx" && fromAccountForFx && (
+          !isFxAccount(fromAccountForFx)
+          || (effectiveFxDirection === "sell" && !isForeignCurrency(fromAccountForFx.currency, baseCurrencyCode))
+        )) {
           nextFromAccountId = "";
         }
         const nextToAccountId = effectiveType === "fx" && rawNextToAccount && (
-          effectiveFxDirection === "sell"
+          !isFxAccount(rawNextToAccount)
+          || (effectiveFxDirection === "sell"
             ? isForeignCurrency(rawNextToAccount.currency, baseCurrencyCode)
-            : !isForeignCurrency(rawNextToAccount.currency, baseCurrencyCode)
+            : !isForeignCurrency(rawNextToAccount.currency, baseCurrencyCode))
         )
           ? ""
           : rawNextToAccountId;
@@ -3397,8 +3401,8 @@ export function TransactionFormModal({
         window.alert(t("txForm.alert.selectFromAccount"));
         return;
       }
-      if (accountMetaById.get(fromAccountId)?.kind !== "bank_debit") {
-        window.alert(t("txForm.alert.fromAccountDebitOnly"));
+      if (!isFxAccountKind(accountMetaById.get(fromAccountId)?.kind)) {
+        window.alert(t("txForm.alert.fromAccountFundOnly"));
         return;
       }
       if (fxDirection === "sell" && !isForeignCurrency(accountMetaById.get(fromAccountId)?.currency, baseCurrencyCode)) {

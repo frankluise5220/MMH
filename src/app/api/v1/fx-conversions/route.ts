@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
-import { AccountKind, Prisma, TransactionType } from "@prisma/client";
+import { TransactionType, type AccountKind } from "@prisma/client";
 import { prisma } from "@/lib/db/prisma";
 import { normalizeCurrency } from "@/lib/currency";
 import { getHouseholdScope } from "@/lib/server/household-scope";
 import { getHouseholdBaseCurrency } from "@/lib/server/fx-rates";
 import { recalcAndSaveAccountBalance } from "@/lib/server/account-balance";
 import { revalidateAfterTxChange } from "@/lib/server/revalidate";
-import { defaultAllowForeignCurrency } from "@/lib/account-kind-utils";
+import { resolveMultiCurrencyPostingAccount } from "@/lib/server/account-hierarchy";
+import { defaultAllowForeignCurrency, isFxAccount } from "@/lib/account-kind-utils";
 
 export const runtime = "nodejs";
 
@@ -25,10 +26,6 @@ function parseDateOnlyUtc(value: unknown) {
 function parsePositiveAmount(value: unknown) {
   const amount = Number(String(value ?? "").replace(/,/g, "").trim());
   return Number.isFinite(amount) && amount > 0 ? amount : null;
-}
-
-function isFxAllowedAccountKind(kind: AccountKind) {
-  return kind !== AccountKind.bank_credit && kind !== AccountKind.loan && kind !== AccountKind.settlement;
 }
 
 function currencyAccountName(currency: string) {
@@ -75,9 +72,79 @@ function serializeConversion(conversion: {
   };
 }
 
-type FxWriter = typeof prisma | Prisma.TransactionClient;
+/**
+ * 换入账户缺省时的解析：按换入币种取/建换入账户。
+ *
+ * - 开启多币种的资金账户（现金默认开启、借记卡/电子钱包手动开启）：走统一多币种入口，
+ *   在同账户族里取/建币种子户，必要时懒升级成父子层级；
+ * - 关闭多币种的资金账户（借记卡/电子钱包默认关闭）：沿用旧口径，在同机构同账户组下
+ *   按币种找/建一个独立资金账户（不含聚合父账户）。
+ */
+async function resolveFxTargetAccountId({
+  householdId,
+  fromAccount,
+  toCurrency,
+}: {
+  householdId: string;
+  fromAccount: {
+    id: string;
+    kind: AccountKind;
+    groupId: string;
+    institutionId: string | null;
+    userId: string | null;
+    allowForeignCurrency: boolean | null;
+  };
+  toCurrency: string;
+}) {
+  if (fromAccount.allowForeignCurrency !== false) {
+    const resolved = await resolveMultiCurrencyPostingAccount({
+      householdId,
+      accountId: fromAccount.id,
+      currency: toCurrency,
+    });
+    if (resolved.ok) return resolved.account.id;
+    if (resolved.code === "ACCOUNT_FOREIGN_CURRENCY_DISABLED") {
+      throw new Error("该账户未开启多币种，无法换入外币；请在账户设置里开启多币种");
+    }
+    throw new Error(resolved.error || "换入账户不存在，且无法自动创建");
+  }
+  const existing = await prisma.account.findFirst({
+    where: {
+      householdId,
+      kind: fromAccount.kind,
+      groupId: fromAccount.groupId,
+      institutionId: fromAccount.institutionId,
+      currency: toCurrency,
+      isPlaceholder: { not: true },
+      isAggregate: { not: true },
+    },
+    select: { id: true, isActive: true },
+    orderBy: [{ isActive: "desc" }, { createdAt: "asc" }],
+  });
+  if (existing) {
+    if (!existing.isActive) {
+      await prisma.account.update({ where: { id: existing.id }, data: { isActive: true } });
+    }
+    return existing.id;
+  }
+  const created = await prisma.account.create({
+    data: {
+      name: currencyAccountName(toCurrency),
+      kind: fromAccount.kind,
+      currency: toCurrency,
+      householdId,
+      groupId: fromAccount.groupId,
+      institutionId: fromAccount.institutionId,
+      userId: fromAccount.userId,
+      isActive: true,
+      allowForeignCurrency: defaultAllowForeignCurrency(fromAccount.kind),
+    },
+    select: { id: true },
+  });
+  return created.id;
+}
 
-async function resolveFxAccounts(tx: FxWriter, {
+async function resolveFxAccounts({
   householdId,
   fromAccountId,
   toAccountId,
@@ -88,7 +155,7 @@ async function resolveFxAccounts(tx: FxWriter, {
   toAccountId: string;
   requestedToCurrency: string;
 }) {
-  const fromAccount = await tx.account.findUnique({
+  const fromAccount = await prisma.account.findUnique({
     where: { id: fromAccountId },
     select: {
       id: true,
@@ -99,69 +166,54 @@ async function resolveFxAccounts(tx: FxWriter, {
       groupId: true,
       institutionId: true,
       userId: true,
+      isAggregate: true,
+      allowForeignCurrency: true,
     },
   });
   if (!fromAccount) throw new Error("换出账户不存在");
   if (fromAccount.householdId !== householdId) throw new Error("换出账户不属于当前账簿");
-  if (fromAccount.kind !== AccountKind.bank_debit) throw new Error("换出账户只能选择借记卡");
+  if (!isFxAccount(fromAccount)) throw new Error("换出账户只能选择资金账户（现金、借记卡、电子钱包）");
   const fromCurrency = normalizeCurrency(fromAccount.currency);
 
-  let toAccount = toAccountId
-    ? await tx.account.findUnique({
-        where: { id: toAccountId },
-        select: { id: true, name: true, kind: true, currency: true, householdId: true },
-      })
-    : null;
-  if (toAccount) {
-    if (toAccount.householdId !== householdId) throw new Error("换入账户不属于当前账簿");
-    if (!isFxAllowedAccountKind(toAccount.kind)) throw new Error("信用卡和往来款账户暂不支持直接换汇");
-    if (normalizeCurrency(toAccount.currency) === fromCurrency) throw new Error("同币种账户请使用普通转账，不需要换汇交易");
-  } else {
-    const toCurrencyInput = requestedToCurrency;
-    if (!toCurrencyInput) throw new Error("请选择换入币种");
-    if (fromCurrency === toCurrencyInput) throw new Error("同币种账户请使用普通转账，不需要换汇交易");
-    const targetName = currencyAccountName(toCurrencyInput);
-    const existing = await tx.account.findFirst({
-      where: {
-        householdId,
-        kind: fromAccount.kind,
-        groupId: fromAccount.groupId,
-        institutionId: fromAccount.institutionId,
-        currency: toCurrencyInput,
-        isPlaceholder: { not: true },
-      },
-      select: { id: true, name: true, kind: true, currency: true, householdId: true, isActive: true },
-      orderBy: [{ isActive: "desc" }, { createdAt: "asc" }],
+  let resolvedToAccountId = "";
+  if (toAccountId) {
+    const toAccount = await prisma.account.findUnique({
+      where: { id: toAccountId },
+      select: { id: true, kind: true, currency: true, householdId: true, isAggregate: true },
     });
-    if (existing) {
-      toAccount = existing.isActive
-        ? existing
-        : await tx.account.update({
-            where: { id: existing.id },
-            data: { isActive: true },
-            select: { id: true, name: true, kind: true, currency: true, householdId: true },
-          });
-    } else {
-      toAccount = await tx.account.create({
-        data: {
-          name: targetName,
-          kind: fromAccount.kind,
-          currency: toCurrencyInput,
-          householdId,
-          groupId: fromAccount.groupId,
-          institutionId: fromAccount.institutionId,
-          userId: fromAccount.userId,
-          isActive: true,
-          allowForeignCurrency: defaultAllowForeignCurrency(fromAccount.kind),
-        },
-        select: { id: true, name: true, kind: true, currency: true, householdId: true },
-      });
+    if (!toAccount) throw new Error("换入账户不存在");
+    if (toAccount.householdId !== householdId) throw new Error("换入账户不属于当前账簿");
+    if (!isFxAccount(toAccount)) throw new Error("换入账户只能选择资金账户（现金、借记卡、电子钱包）");
+    if (normalizeCurrency(toAccount.currency) === fromCurrency) {
+      throw new Error("同币种账户请使用普通转账，不需要换汇交易");
     }
+    resolvedToAccountId = toAccount.id;
+  } else {
+    if (!requestedToCurrency) throw new Error("请选择换入币种");
+    if (fromCurrency === requestedToCurrency) throw new Error("同币种账户请使用普通转账，不需要换汇交易");
+    resolvedToAccountId = await resolveFxTargetAccountId({
+      householdId,
+      fromAccount,
+      toCurrency: requestedToCurrency,
+    });
   }
-  if (!toAccount) throw new Error("换入账户不存在，且无法自动创建");
-  const toCurrency = normalizeCurrency(toAccount.currency);
+
+  // 解析换入账户可能触发多币种懒升级（原账户原地改名成币种子户），
+  // 落账的账户名快照必须读升级后的名字。
+  const [fromRow, toRow] = await Promise.all([
+    prisma.account.findUnique({ where: { id: fromAccount.id }, select: { id: true, name: true } }),
+    prisma.account.findUnique({ where: { id: resolvedToAccountId }, select: { id: true, name: true, currency: true } }),
+  ]);
+  if (!fromRow) throw new Error("换出账户不存在");
+  if (!toRow) throw new Error("换入账户不存在，且无法自动创建");
+  const toCurrency = normalizeCurrency(toRow.currency);
   if (fromCurrency === toCurrency) throw new Error("同币种账户请使用普通转账，不需要换汇交易");
-  return { fromAccount, toAccount, fromCurrency, toCurrency };
+  return {
+    fromAccount: { id: fromRow.id, name: fromRow.name },
+    toAccount: { id: toRow.id, name: toRow.name },
+    fromCurrency,
+    toCurrency,
+  };
 }
 
 /**
@@ -170,10 +222,12 @@ async function resolveFxAccounts(tx: FxWriter, {
  * Creates a cross-currency conversion as two single-sided cash-flow TxRecord rows
  * linked by FxConversion. Ordinary transfer remains same-currency only.
  *
+ * Both sides must be fund accounts (cash / debit card / e-wallet).
+ *
  * Body:
  * - date: YYYY-MM-DD
- * - fromAccountId: source debit-card account, debited in fromAccount.currency
- * - toAccountId?: target account, credited in toAccount.currency. When omitted, server auto-resolves/creates one from toCurrency.
+ * - fromAccountId: source fund account, debited in fromAccount.currency
+ * - toAccountId?: target fund account, credited in toAccount.currency. When omitted, server resolves/creates the target by toCurrency (multi-currency accounts resolve to a currency child account).
  * - toCurrency?: required when toAccountId is omitted
  * - fromAmount: positive amount paid from source account; include bank fees here if cash actually leaves the source account
  * - toAmount: positive amount received by target account
@@ -209,14 +263,14 @@ export async function POST(req: NextRequest) {
     }
 
     const baseCurrency = await getHouseholdBaseCurrency(householdId);
+    const { fromAccount, toAccount, fromCurrency, toCurrency } = await resolveFxAccounts({
+      householdId,
+      fromAccountId,
+      toAccountId,
+      requestedToCurrency,
+    });
 
     const result = await prisma.$transaction(async (tx) => {
-      const { fromAccount, toAccount, fromCurrency, toCurrency } = await resolveFxAccounts(tx, {
-        householdId,
-        fromAccountId,
-        toAccountId,
-        requestedToCurrency,
-      });
       const exchangeRate = explicitRate ?? toAmount / fromAmount;
       if (!Number.isFinite(exchangeRate) || exchangeRate <= 0) throw new Error("汇率不正确");
       const noteText = note ?? `换汇：${fromCurrency} -> ${toCurrency}`;
@@ -342,6 +396,12 @@ export async function PATCH(req: NextRequest) {
     }
 
     const baseCurrency = await getHouseholdBaseCurrency(householdId);
+    const { fromAccount, toAccount, fromCurrency, toCurrency } = await resolveFxAccounts({
+      householdId,
+      fromAccountId,
+      toAccountId,
+      requestedToCurrency,
+    });
 
     const result = await prisma.$transaction(async (tx) => {
       const current = await tx.fxConversion.findFirst({
@@ -352,12 +412,6 @@ export async function PATCH(req: NextRequest) {
       });
       if (!current) throw new Error("未找到换汇记录");
       const previousAccountIds = [current.fromAccountId, current.toAccountId];
-      const { fromAccount, toAccount, fromCurrency, toCurrency } = await resolveFxAccounts(tx, {
-        householdId,
-        fromAccountId,
-        toAccountId,
-        requestedToCurrency,
-      });
       const exchangeRate = explicitRate ?? toAmount / fromAmount;
       if (!Number.isFinite(exchangeRate) || exchangeRate <= 0) throw new Error("汇率不正确");
       const noteText = note ?? `换汇：${fromCurrency} -> ${toCurrency}`;
