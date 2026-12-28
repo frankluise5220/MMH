@@ -37,6 +37,7 @@ import { MONEY_FUND_NAV } from "@/lib/fund/moneyFund";
 import { fundFeeFromRatePercent, fundNetArrivalAmount } from "@/lib/fund/fee-calculation";
 import { isDepositAccount } from "@/lib/account-kind-utils";
 import { formatAmountDraft } from "@/lib/format";
+import { parseSignedNumber } from "@/lib/holding-entry/primitives";
 import {
   type FundSubtype,
   type ProductType,
@@ -249,6 +250,8 @@ type InvestmentDefaults = {
   fundUnits?: number | null;
   confirmDays?: number | null;
   feeRate?: string | null;
+  /** 打开窗口时直接落在指定页签（如货基「重算」提示里转手工分红）。 */
+  subtype?: FundSubtype;
 };
 
 type OpenInvestmentCreateDetail = {
@@ -2255,7 +2258,9 @@ export function InvestmentFormModal({
   const subtypeLabel = (s: FundSubtype) =>
     productType === "deposit"
       ? (s === "buy" ? t("investForm.subtype.depositIn") : t("investForm.subtype.depositOut"))
-      : t(`fund.subtype.${s}`);
+      : productType === "money" && s === "dividend_reinvest"
+        ? t("fund.subtype.moneyDividend")
+        : t(`fund.subtype.${s}`);
   function selectSubtype(nextSubtype: FundSubtype) {
     // 2026-11-18 用户裁定：页签之间切换**不能把已经填好的数字清掉**（切页签不是撤销重来）。
     // 费用/费率是按页签口径算的（申购费 ↔ 赎回费），仍回到自动；金额与份额保留。
@@ -2909,7 +2914,12 @@ export function InvestmentFormModal({
 
     if (!keepSubtype) {
       applyProductType(fixedProductType);
-      setSubtype("buy");
+      const defaultSubtype = defaults?.subtype;
+      setSubtype(
+        defaultSubtype && PRODUCT_SUBTYPES[fixedProductType].flat().includes(defaultSubtype)
+          ? defaultSubtype
+          : "buy",
+      );
       setCashAccountId("");
       investmentAccountTouchedRef.current = false;
       setToAccountId(defaultAccountId);
@@ -3208,9 +3218,18 @@ export function InvestmentFormModal({
         : shouldUseRedeemAsOfUnits
           ? redeemAsOfUnits
           : (typedUnits > 0 ? typedUnits : (redeemAsOfUnits > 0 ? redeemAsOfUnits : (computedUnits ? p(computedUnits) : 0)));
-    const finalUnits = rawFinalUnits > 0 ? roundFundUnits(rawFinalUnits, fundUnitsDecimals) : 0;
-    if (subtype === "dividend_reinvest" && finalUnits <= 0) {
-      window.alert(t("fundUnitsReconcile.enterValidUnits"));
+    // 货基手工分红按 1 元/份、精确到分（与每日结转和手工收益接口同口径），
+    // 且可填负数（负收益减少份额）；parseNumber 会把负数归零，这里必须用带符号解析。
+    const isMoneyManualIncome = productType === "money" && subtype === "dividend_reinvest";
+    const finalUnits = isMoneyManualIncome
+      ? roundFundUnits(parseSignedNumber(units), 2)
+      : rawFinalUnits > 0
+        ? roundFundUnits(rawFinalUnits, fundUnitsDecimals)
+        : 0;
+    if (subtype === "dividend_reinvest" && (isMoneyManualIncome ? finalUnits === 0 : finalUnits <= 0)) {
+      window.alert(isMoneyManualIncome
+        ? t("moneyFundManualIncome.invalidAmount")
+        : t("fundUnitsReconcile.enterValidUnits"));
       return;
     }
     // 退款额已覆盖全部本金（可购本金 ≤ 0）时，份额必须显式落成 0。编辑态若省掉
@@ -3520,7 +3539,29 @@ export function InvestmentFormModal({
           label: t("liabilityShell.saving"),
           run: async () => {
             try {
-              const res = mode === "edit" && editAction ? await editAction(formData) : await createAction(formData);
+              // 货基「手工分红」页签：份额即收益金额（净值恒 1），走收益结转接口，
+              // 不产生现金流水、不扣现金账户；其余页签照常走通用投资写库。
+              const res = mode === "create" && productType === "money" && subtype === "dividend_reinvest"
+                ? await (async (): Promise<{ ok: true } | { ok: false; error: string }> => {
+                    const manualRes = await fetch("/api/v1/fund/money-income/manual", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({
+                        accountId: toAccountId,
+                        fundCode: finalFundCode,
+                        date: applyDate,
+                        amount: finalUnits,
+                        note: memo.trim(),
+                      }),
+                    });
+                    const payload = (await manualRes.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
+                    return manualRes.ok && payload?.ok === true
+                      ? { ok: true }
+                      : { ok: false, error: payload?.error || t("moneyFundManualIncome.failed") };
+                  })()
+                : mode === "edit" && editAction
+                  ? await editAction(formData)
+                  : await createAction(formData);
               return res.ok ? { ok: true } : { ok: false, error: res.error };
             } catch (err) {
               return { ok: false, error: err instanceof Error ? err.message : (mode === "edit" ? t("investForm.alert.saveFailed") : t("txForm.alert.saveFailed")) };
@@ -3925,21 +3966,33 @@ export function InvestmentFormModal({
                   )}
 
                   {subtype === "dividend_reinvest" && (
-                    <div className="grid grid-cols-1 items-end gap-2 sm:grid-cols-2">
-                      <EntryTagsField value={selectedTagIds} onChange={setSelectedTagIds} extraTags={entry?.tags} excludeInactive={mode === "create"} />
-                      <div className="space-y-1">
-                        <div className="text-xs font-medium text-slate-600">{t("investForm.dividendReinvestUnits")}</div>
-                        <CalcInput
-                          value={units}
-                          onChange={(v) => {
-                            unitsEditedRef.current = true;
-                            setUnits(v);
-                          }}
-                          placeholder="0.00"
-                          label={t("investForm.units")}
-                          precision={fundUnitsDecimals}
-                        />
+                    <div className="space-y-1">
+                      <div className={`grid grid-cols-1 items-end gap-2 ${productType === "money" ? "" : "sm:grid-cols-2"}`}>
+                        {productType === "money" ? null : (
+                          <EntryTagsField value={selectedTagIds} onChange={setSelectedTagIds} extraTags={entry?.tags} excludeInactive={mode === "create"} />
+                        )}
+                        <div className="space-y-1">
+                          <div className="text-xs font-medium text-slate-600">
+                            {productType === "money" ? t("moneyFundManualIncome.amountLabel") : t("investForm.dividendReinvestUnits")}
+                          </div>
+                          <CalcInput
+                            value={units}
+                            onChange={(v) => {
+                              unitsEditedRef.current = true;
+                              setUnits(v);
+                            }}
+                            placeholder="0.00"
+                            label={productType === "money" ? t("moneyFundManualIncome.amountLabel") : t("investForm.units")}
+                            precision={productType === "money" ? 2 : fundUnitsDecimals}
+                          />
+                        </div>
                       </div>
+                      {productType === "money" ? (
+                        <div className="space-y-0.5 text-[11px] leading-snug">
+                          <div className="text-slate-500">{t("moneyFundManualIncome.hint")}</div>
+                          <div className="text-amber-600">{t("moneyFundManualIncome.rebuildWarning")}</div>
+                        </div>
+                      ) : null}
                     </div>
                   )}
 

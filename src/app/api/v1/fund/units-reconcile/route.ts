@@ -17,6 +17,8 @@ import { recalcFundPositions } from "@/lib/fund/recalcPosition";
 import { createFundTransactionWithCashFlows } from "@/lib/fund/transactions";
 import { normalizeFundUnitsDecimals, roundFundUnits } from "@/lib/fund/unit-precision-core";
 import { recalcAndSaveAccountBalance } from "@/lib/server/account-balance";
+import { formatDateInTimeZone } from "@/lib/date-utils";
+import { getHouseholdTimeZone } from "@/lib/server/household-preferences";
 import { getHouseholdScope } from "@/lib/server/household-scope";
 import { revalidateAfterInvestChange } from "@/lib/server/revalidate";
 import {
@@ -82,9 +84,6 @@ export async function POST(req: NextRequest) {
     if (!fundCode) {
       return NextResponse.json({ ok: false, code: "FUND_CODE_REQUIRED", error: "fundCode is required" }, { status: 400 });
     }
-    if (!date) {
-      return NextResponse.json({ ok: false, code: "INVALID_DATE", error: "date must be YYYY-MM-DD" }, { status: 400 });
-    }
     if (actualUnitsInput == null) {
       return NextResponse.json({ ok: false, code: "INVALID_UNITS", error: "actualUnits must be a non-negative number" }, { status: 400 });
     }
@@ -103,6 +102,17 @@ export async function POST(req: NextRequest) {
     }
     if (["wealth", "deposit", "metal", "stock", "property"].includes(account.investProductType ?? "")) {
       return NextResponse.json({ ok: false, code: "UNSUPPORTED_ACCOUNT_TYPE", error: "account does not support fund units reconciliation" }, { status: 400 });
+    }
+
+    // 货币基金每天按万份收益自动结转份额，校准必须落在「当前份额」上：
+    // 若把份额差回溯写到历史日期，之后每一天的结转都会按改过的基数重算，
+    // 账面份额就永远对不上用户填的实际份额。因此货基忽略传入日期，强制落在业务时区今天。
+    const isMoneyFund = account.investProductType === "money";
+    const effectiveDate = isMoneyFund
+      ? new Date(`${formatDateInTimeZone(new Date(), await getHouseholdTimeZone(ctx.householdId))}T00:00:00.000Z`)
+      : date;
+    if (!effectiveDate) {
+      return NextResponse.json({ ok: false, code: "INVALID_DATE", error: "date must be YYYY-MM-DD" }, { status: 400 });
     }
 
     const fundUnitsDecimals = normalizeFundUnitsDecimals(account.fundUnitsDecimals, 2);
@@ -126,6 +136,7 @@ export async function POST(req: NextRequest) {
           actualUnits,
           deltaUnits,
           noChange: true,
+          appliedDate: effectiveDate.toISOString().slice(0, 10),
         };
       }
 
@@ -155,16 +166,17 @@ export async function POST(req: NextRequest) {
         fundProductType: account.investProductType === "money" ? "money" : "fund",
         fundSubtype: isIncrease ? FundSubtype.buy : FundSubtype.redeem,
         source: TRANSACTION_SOURCE_FUND_UNITS_RECONCILE,
-        entryOrigin: ENTRY_ORIGIN_MANUAL,
-        applyDate: date,
-        confirmDate: date,
+          entryOrigin: ENTRY_ORIGIN_MANUAL,
+          applyDate: effectiveDate,
+          confirmDate: effectiveDate,
         arrivalDate: null,
         grossAmount: 0,
         arrivalAmount: isIncrease ? null : 0,
         fee: null,
         nav: null,
         units: absoluteDelta,
-        realizedProfit: isIncrease ? null : 0,
+        // 货基面值恒 1：正向校准补回的份额按已实现收益入账，与每日结转同口径（浮盈恒为 0）。
+        realizedProfit: isIncrease ? (isMoneyFund ? absoluteDelta : null) : 0,
         note,
         cashFlows: [],
       });
@@ -177,6 +189,7 @@ export async function POST(req: NextRequest) {
         actualUnits,
         deltaUnits,
         noChange: false,
+        appliedDate: effectiveDate.toISOString().slice(0, 10),
       };
     });
     if (!result.noChange) {

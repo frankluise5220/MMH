@@ -10,9 +10,19 @@ import { getHouseholdTimeZone } from "@/lib/server/household-preferences";
 import { runExclusive, utcDayKey } from "@/lib/server/interest-accrual";
 import { logger } from "@/lib/logger";
 import {
+  ENTRY_ORIGIN_MANUAL,
   ENTRY_ORIGIN_SCHEDULED_TASK,
   TRANSACTION_SOURCE_MONEY_INCOME,
 } from "@/lib/transaction-semantics";
+
+/**
+ * 只命中自动结转行。手工补记的收益（/api/v1/fund/money-income/manual）同样是
+ * source=money_fund_income，但 entryOrigin=manual，重算时不能删掉，也不该被当成
+ * 「上次自动结转到哪天」的游标；同日去重（existing）则仍需包含它，避免重复加份额。
+ */
+const AUTO_ACCRUAL_ORIGIN = {
+  OR: [{ entryOrigin: null }, { entryOrigin: { not: ENTRY_ORIGIN_MANUAL } }],
+};
 
 /**
  * 货币基金的收益结转（红利再投）。
@@ -143,15 +153,16 @@ const DECREASE_SUBTYPES = new Set<string>([FundSubtype.redeem, FundSubtype.switc
 export function buildMoneyUnitMoves(rows: AccrualEntryRow[]): UnitMove[] {
   const moves: UnitMove[] = [];
   for (const row of rows) {
-    const units = Math.abs(Number(row.units ?? 0));
-    if (!(units > 0)) continue;
+    const raw = Number(row.units ?? 0);
+    if (!Number.isFinite(raw) || raw === 0) continue;
     if (INCREASE_SUBTYPES.has(row.fundSubtype)) {
       const day = row.confirmDate ?? row.arrivalDate ?? row.applyDate;
-      moves.push({ day: ymd(day), delta: units });
+      // 份额增量本身带符号：负收益结转（buy + 负份额）就是减少份额，取绝对值会把它算成加份额。
+      moves.push({ day: ymd(day), delta: raw });
       continue;
     }
     if (DECREASE_SUBTYPES.has(row.fundSubtype)) {
-      moves.push({ day: ymd(addDays(utcMidnight(row.applyDate), 1)), delta: -units });
+      moves.push({ day: ymd(addDays(utcMidnight(row.applyDate), 1)), delta: -Math.abs(raw) });
     }
   }
   moves.sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
@@ -236,6 +247,7 @@ async function accrueOneFund(params: {
           fundAccountId: accountId,
           fundCode,
           source: TRANSACTION_SOURCE_MONEY_INCOME,
+          ...AUTO_ACCRUAL_ORIGIN,
           applyDate: {
             gte: dayFromKey(rebuildFromKey),
             lte: dayFromKey(windowEndKey),
@@ -251,6 +263,7 @@ async function accrueOneFund(params: {
         fundAccountId: accountId,
         fundCode,
         source: TRANSACTION_SOURCE_MONEY_INCOME,
+        ...AUTO_ACCRUAL_ORIGIN,
       },
     });
     removed = deleted.count;
@@ -266,6 +279,7 @@ async function accrueOneFund(params: {
         fundAccountId: accountId,
         fundCode,
         source: TRANSACTION_SOURCE_MONEY_INCOME,
+        ...AUTO_ACCRUAL_ORIGIN,
         deletedAt: null,
       },
       orderBy: { applyDate: "desc" },

@@ -114,7 +114,7 @@ function isDecreaseSubtype(subtype: string | null | undefined) {
   return subtype === "redeem" || subtype === "switch_out";
 }
 
-function calcByMovingAvg(entries: FundPositionEntryLike[], fundUnitsDecimals: number): FundPositionCalcResult {
+function calcByMovingAvg(entries: FundPositionEntryLike[], fundUnitsDecimals: number, isMoneyFund = false): FundPositionCalcResult {
   const map = new Map<string, FundHoldingCalc>();
   const realizedProfitByEntryId = new Map<string, number>();
 
@@ -138,6 +138,13 @@ function calcByMovingAvg(entries: FundPositionEntryLike[], fundUnitsDecimals: nu
       const u = Math.max(0, e.units ?? 0);
       if (u > 0 && isIncreaseSubtype(subtype)) {
         rec.units = roundFundUnits(rec.units + u, fundUnitsDecimals);
+        if (isMoneyFund) {
+          // 货基面值恒 1：校准补回的份额同步抬成本并记作已实现收益，
+          // 否则这笔份额会留在浮盈里，违背货基浮盈恒为 0 的口径。
+          rec.cost += u;
+          rec.historicalProfit += u;
+          realizedProfitByEntryId.set(e.id, u);
+        }
       } else if (u > 0 && isDecreaseSubtype(subtype)) {
         const reducingUnits = Math.min(rec.units, u);
         const avgCost = rec.units > 0 ? rec.cost / rec.units : 0;
@@ -194,7 +201,7 @@ function calcByMovingAvg(entries: FundPositionEntryLike[], fundUnitsDecimals: nu
   return { holdings: map, realizedProfitByEntryId };
 }
 
-function calcByFifo(entries: FundPositionEntryLike[], fundUnitsDecimals: number, lifo = false): FundPositionCalcResult {
+function calcByFifo(entries: FundPositionEntryLike[], fundUnitsDecimals: number, lifo = false, isMoneyFund = false): FundPositionCalcResult {
   const lots = new Map<string, Lot[]>();
   const result = new Map<string, FundHoldingCalc>();
   const realizedProfitByEntryId = new Map<string, number>();
@@ -220,8 +227,13 @@ function calcByFifo(entries: FundPositionEntryLike[], fundUnitsDecimals: number,
     if (isFundUnitsReconcileEntry(e)) {
       const u = Math.max(0, e.units ?? 0);
       if (u > 0 && isIncreaseSubtype(subtype)) {
-        codeLots.push({ units: u, costPerUnit: 0 });
+        codeLots.push({ units: u, costPerUnit: isMoneyFund ? MONEY_FUND_NAV : 0 });
         rec.units = roundFundUnits(rec.units + u, fundUnitsDecimals);
+        if (isMoneyFund) {
+          rec.cost += u;
+          rec.historicalProfit += u;
+          realizedProfitByEntryId.set(e.id, u);
+        }
       } else if (u > 0 && isDecreaseSubtype(subtype)) {
         const reducingUnits = Math.min(rec.units, u);
         const actualQueue = lifo ? [...codeLots].reverse() : codeLots;
@@ -320,10 +332,11 @@ export function calculateFundPositionsFromEntries(
   entries: FundPositionEntryLike[],
   fundUnitsDecimals: number,
   costBasisMethod: string | null | undefined = "moving_avg",
+  isMoneyFund = false,
 ): FundPositionCalcResult {
-  if (costBasisMethod === "fifo") return calcByFifo(entries, fundUnitsDecimals, false);
-  if (costBasisMethod === "lifo") return calcByFifo(entries, fundUnitsDecimals, true);
-  return calcByMovingAvg(entries, fundUnitsDecimals);
+  if (costBasisMethod === "fifo") return calcByFifo(entries, fundUnitsDecimals, false, isMoneyFund);
+  if (costBasisMethod === "lifo") return calcByFifo(entries, fundUnitsDecimals, true, isMoneyFund);
+  return calcByMovingAvg(entries, fundUnitsDecimals, isMoneyFund);
 }
 
 export async function recalcFundPositions(
@@ -453,7 +466,12 @@ export async function recalcFundPositions(
 
   const codesToCalc = fundCodes ?? [...new Set(entries.map(e => e.fundCode).filter(Boolean))] as string[];
 
-  const calcResult = calculateFundPositionsFromEntries(entries, fundUnitsDecimals, account.costBasisMethod);
+  const calcResult = calculateFundPositionsFromEntries(
+    entries,
+    fundUnitsDecimals,
+    account.costBasisMethod,
+    account.investProductType === "money",
+  );
   const symbolMap = calcResult.holdings;
 
   for (const e of rawEntries) {

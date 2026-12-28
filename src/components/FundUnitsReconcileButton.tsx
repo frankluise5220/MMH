@@ -24,6 +24,7 @@ export function FundUnitsReconcileButton({
   fundName,
   currentUnits,
   fundUnitsDecimals,
+  isMoneyFund = false,
   disabled = false,
   onSaved,
 }: {
@@ -32,6 +33,8 @@ export function FundUnitsReconcileButton({
   fundName?: string | null;
   currentUnits: number;
   fundUnitsDecimals?: number | null;
+  /** 货币基金只能按当前日期 / 当前份额校准，不给历史日期选择。 */
+  isMoneyFund?: boolean;
   disabled?: boolean;
   onSaved?: () => void;
 }) {
@@ -137,6 +140,7 @@ export function FundUnitsReconcileButton({
             <div className="space-y-3 text-sm">
               <div className="rounded-lg border border-sky-100 bg-sky-50 px-3 py-2 text-xs text-sky-800">
                 {t("fundUnitsReconcile.hint")}
+                {isMoneyFund ? <div className="mt-1">{t("fundUnitsReconcile.moneyHint")}</div> : null}
               </div>
 
               <label className="block">
@@ -146,11 +150,13 @@ export function FundUnitsReconcileButton({
                 </div>
               </label>
 
-              <div className="grid grid-cols-2 gap-3">
-                <label className="block">
-                  <span className="mb-1 block text-xs text-slate-500">{t("fundUnitsReconcile.labelDate")}</span>
-                  <DateStepper value={date} onChange={setDate} className="h-9 w-full rounded-md border border-slate-200 px-2 text-sm" />
-                </label>
+              <div className={`grid gap-3 ${isMoneyFund ? "grid-cols-1" : "grid-cols-2"}`}>
+                {isMoneyFund ? null : (
+                  <label className="block">
+                    <span className="mb-1 block text-xs text-slate-500">{t("fundUnitsReconcile.labelDate")}</span>
+                    <DateStepper value={date} onChange={setDate} className="h-9 w-full rounded-md border border-slate-200 px-2 text-sm" />
+                  </label>
+                )}
                 <label className="block">
                   <span className="mb-1 block text-xs text-slate-500">{t("fundUnitsReconcile.labelActualUnits")}</span>
                   <input

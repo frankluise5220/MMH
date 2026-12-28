@@ -1719,8 +1719,7 @@ export function FundShell(props: Props) {
 
   /**
    * 打开本页的「手工新增份额」窗口（买入页签，已经带好这只基金的代码 / 份额 / 费率）。
-   * 货基历史太久、用户不想逐年重算时，重算提示关掉后就落到这里。useCallback 是为了能安全地
-   * 传进行内操作的依赖里，不因为每次渲染换新函数而重算整张表。
+   * useCallback 是为了能安全地传进行内操作的依赖里，不因为每次渲染换新函数而重算整张表。
    */
   const openPositionEntryModal = useCallback((position: any) => {
     const code = String(position?.fundCode ?? "").trim();
@@ -1736,6 +1735,21 @@ export function FundShell(props: Props) {
     setPositionEntryDefaults(nextDefaults);
     setPositionEntryOpenSignal((value) => value + 1);
   }, [d.confirmDaysMap, d.feeRateMap]);
+
+  /** 货基历史太久不想逐年重算时，重算提示关掉后打开记账窗的「手工分红」页签。 */
+  const openManualDividend = useCallback((position: any) => {
+    const code = String(position?.fundCode ?? "").trim();
+    if (!code) return;
+    const nextDefaults = {
+      fundCode: code,
+      fundName: String(position?.name ?? code),
+      // 不预填当前总份额：这一页签填的是本次收益金额（= 新增份额）。
+      subtype: "dividend_reinvest" as const,
+    };
+    positionEntryDefaultsRef.current = nextDefaults;
+    setPositionEntryDefaults(nextDefaults);
+    setPositionEntryOpenSignal((value) => value + 1);
+  }, []);
 
   const shellRefreshHandler = useCallback(async () => {
     if (refreshTimer.current) clearTimeout(refreshTimer.current);
@@ -2152,13 +2166,14 @@ export function FundShell(props: Props) {
           <>
             {!isMoneyAccount ? <AddNavButton accountId={accountId} positions={[p]} defaultFundCode={p.fundCode} trigger="icon" wealthMode={isWealthAccount} /> : null}
             {/* 货基收益靠万份收益逐日结转，改过买入日期后前面那段补不上：行内给一个
-                「从购买以来」强制重算入口，只作用于这一只基金。 */}
+                「从购买以来」强制重算入口，只作用于这一只基金；历史太久不想逐年重算时
+                关掉提示会打开货基记账窗的「手工分红」页签，直接补记一笔收益并增加份额。 */}
             {isMoneyAccount && p.fundCode ? (
               <RebuildMoneyIncomeButton
                 accountId={accountId}
                 fundCode={p.fundCode}
                 fundName={p.name}
-                onManualAdd={() => openPositionEntryModal(p)}
+                onManualAdd={() => openManualDividend(p)}
               />
             ) : null}
             {!isWealthAccount ? <button
@@ -2220,7 +2235,7 @@ export function FundShell(props: Props) {
     isMoneyAccount,
     isWealthAccount,
     openFundSettings,
-    openPositionEntryModal,
+    openManualDividend,
     positionAssetKey,
     switchFund,
     t,
@@ -4381,6 +4396,7 @@ export function FundShell(props: Props) {
                 fundName={selectedFundDisplayName || null}
                 currentUnits={toNumber(selectedPosition?.units ?? 0)}
                 fundUnitsDecimals={fundUnitsDecimals}
+                isMoneyFund={isMoneyAccount}
               />
             ) : null}
 
