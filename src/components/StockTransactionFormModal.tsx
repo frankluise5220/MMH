@@ -1753,7 +1753,7 @@ export function StockTransactionFormModal({
 
   const loadFeeEstimate = useCallback(async (refresh = false) => {
     const normalizedCode = normalizeStockCode(stockCode);
-    if (editingId || !open || !isBuySell || !stockAccountId || effectiveGrossAmount <= 0 || !normalizedCode) {
+    if (editingId || openingMode || !open || !isBuySell || !stockAccountId || effectiveGrossAmount <= 0 || !normalizedCode) {
       setFeeEstimate(null);
       setFeeEstimateLoading(false);
       setFeeEstimateError("");
@@ -1802,10 +1802,10 @@ export function StockTransactionFormModal({
     } finally {
       setFeeEstimateLoading(false);
     }
-  }, [action, editingId, effectiveGrossAmount, isBuySell, market, open, stockAccountId, stockCode, t, tradeDate]);
+  }, [action, editingId, effectiveGrossAmount, isBuySell, market, open, openingMode, stockAccountId, stockCode, t, tradeDate]);
 
   useEffect(() => {
-    if (editingId || !open || !isBuySell || effectiveGrossAmount <= 0) {
+    if (editingId || openingMode || !open || !isBuySell || effectiveGrossAmount <= 0) {
       setFeeEstimate(null);
       setFeeEstimateLoading(false);
       setFeeEstimateError("");
@@ -1816,17 +1816,17 @@ export function StockTransactionFormModal({
       void loadFeeEstimate(false);
     }, 350);
     return () => window.clearTimeout(timer);
-  }, [effectiveGrossAmount, editingId, isBuySell, loadFeeEstimate, open]);
+  }, [effectiveGrossAmount, editingId, isBuySell, loadFeeEstimate, open, openingMode]);
 
   useEffect(() => {
-    if (editingId || !open || !isBuySell || !stockAccountId) return;
+    if (editingId || openingMode || !open || !isBuySell || !stockAccountId) return;
     const controller = new AbortController();
     void fetch(`/api/v1/stocks/fee-rules?${new URLSearchParams({ accountId: stockAccountId, list: "1" }).toString()}`, {
       cache: "no-store",
       signal: controller.signal,
     }).catch(() => null);
     return () => controller.abort();
-  }, [editingId, isBuySell, open, stockAccountId]);
+  }, [editingId, isBuySell, open, openingMode, stockAccountId]);
 
   useEffect(() => {
     if (!open) return;
@@ -1932,7 +1932,7 @@ export function StockTransactionFormModal({
         stockCode: normalizedCode,
         stockName: stockName.trim() || normalizedCode,
         tradeDate,
-        settleDate: settleDate || undefined,
+        settleDate: openingMode ? undefined : settleDate || undefined,
         note: note.trim() || undefined,
         source: openingMode ? "opening" : editingId ? undefined : "manual",
       };
@@ -2341,13 +2341,13 @@ export function StockTransactionFormModal({
                     <CalcInput value={quantity} onChange={handleQuantityInput} placeholder={t("stockTx.quantityPlaceholder")} label={quantityFieldLabel} precision={quantityPrecision} />
                   </div>
                   <div className="space-y-1">
-                    <div className="form-label">{t("stockTx.priceLabel")}</div>
-                    <CalcInput value={price} onChange={handlePriceInput} placeholder={t("stockTx.pricePlaceholder")} label={t("stockTx.priceLabel")} precision={4} />
+                    <div className="form-label">{openingMode ? t("stockTx.openingCostPriceLabel") : t("stockTx.priceLabel")}</div>
+                    <CalcInput value={price} onChange={handlePriceInput} placeholder={t("stockTx.pricePlaceholder")} label={openingMode ? t("stockTx.openingCostPriceLabel") : t("stockTx.priceLabel")} precision={4} />
                   </div>
                 </div>
               ) : null}
 
-              {isBuySell ? (
+              {isBuySell && !openingMode ? (
                 <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-3">
                   <div className="space-y-1">
                     <div className="form-label">{t("stockTx.settleDateLabel")}</div>
