@@ -3,6 +3,12 @@ import { normalizeCurrency } from "@/lib/currency";
 import { toNumber } from "@/lib/date-utils";
 
 const FX_RATE_SOURCE = "frankfurter";
+// 外部汇率源（frankfurter）每天只更新一次，10 分钟内重复取同一货币对直接复用内存结果，
+// 避免每次点「获取汇率」都重新握手外网（实测 TLS 往返 1-3 秒，旧域名还会多一跳 301 重定向）。
+const FX_EXTERNAL_TTL_MS = 10 * 60 * 1000;
+type ExternalRate = { rate: number; rateDate: string; source: string };
+const externalRateCache = new Map<string, { value: ExternalRate; fetchedAt: number }>();
+const externalRateInflight = new Map<string, Promise<ExternalRate | null>>();
 
 function dateOnlyUtc(value = new Date()) {
   return new Date(Date.UTC(value.getUTCFullYear(), value.getUTCMonth(), value.getUTCDate()));
@@ -40,29 +46,45 @@ export async function getHouseholdBaseCurrency(householdId: string) {
   return normalizeCurrency(household?.baseCurrency);
 }
 
-async function fetchExternalRate(fromCurrency: string, toCurrency: string) {
+async function fetchExternalRate(fromCurrency: string, toCurrency: string): Promise<ExternalRate | null> {
   const from = normalizeCurrency(fromCurrency);
   const to = normalizeCurrency(toCurrency);
   if (from === to) {
     return { rate: 1, rateDate: ymd(dateOnlyUtc()), source: "same_currency" };
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8000);
-  try {
-    const url = `https://api.frankfurter.app/latest?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
-    const response = await fetch(url, { cache: "no-store", signal: controller.signal });
-    if (!response.ok) return null;
-    const data = await response.json().catch(() => null);
-    const rate = parseRate(data?.rates?.[to]);
-    const dateText = typeof data?.date === "string" ? data.date : ymd(dateOnlyUtc());
-    if (!rate) return null;
-    return { rate, rateDate: dateText, source: FX_RATE_SOURCE };
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
+  const key = `${from}->${to}`;
+  const cached = externalRateCache.get(key);
+  if (cached && Date.now() - cached.fetchedAt < FX_EXTERNAL_TTL_MS) {
+    return cached.value;
   }
+  const inflight = externalRateInflight.get(key);
+  if (inflight) return inflight;
+
+  const task = (async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+    try {
+      // 直连 api.frankfurter.dev：旧 api.frankfurter.app 会 301 跳到新域名，多一次 TLS 握手。
+      const url = `https://api.frankfurter.dev/v1/latest?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
+      const response = await fetch(url, { cache: "no-store", signal: controller.signal });
+      if (!response.ok) return null;
+      const data = await response.json().catch(() => null);
+      const rate = parseRate(data?.rates?.[to]);
+      const dateText = typeof data?.date === "string" ? data.date : ymd(dateOnlyUtc());
+      if (!rate) return null;
+      const value: ExternalRate = { rate, rateDate: dateText, source: FX_RATE_SOURCE };
+      externalRateCache.set(key, { value, fetchedAt: Date.now() });
+      return value;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+      externalRateInflight.delete(key);
+    }
+  })();
+  externalRateInflight.set(key, task);
+  return task;
 }
 
 async function getLatestFxConversionRate(params: {
