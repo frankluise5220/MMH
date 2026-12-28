@@ -829,7 +829,7 @@ export function PropertyFormModal({
       footer={(
         <button
           type="submit"
-          className="primary-button"
+          className="primary-button h-9 px-3"
           disabled={submitting || terminalMortgageLocked}
           title={terminalMortgageLocked ? t("propertyForm.hint.mortgagedAssetLocked") : undefined}
         >

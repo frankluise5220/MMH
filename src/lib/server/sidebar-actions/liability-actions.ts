@@ -377,6 +377,11 @@ export async function createLiabilityTransaction(formData: FormData) {
   const loanYearsRaw = parseInt(String(formData.get("loanYears") ?? ""), 10);
   const repaymentIntervalMonthsRaw = parseInt(String(formData.get("repaymentIntervalMonths") ?? "1"), 10);
   const loanTotalRunsRaw = parseInt(String(formData.get("loanTotalRuns") ?? ""), 10);
+  const loanRemainingRunsRaw = parseInt(String(formData.get("loanRemainingRuns") ?? ""), 10);
+  const loanPaidAmountRaw = String(formData.get("loanPaidAmount") ?? "").trim();
+  const loanPaidAmount = loanPaidAmountRaw ? Math.abs(parseMoneyInput(loanPaidAmountRaw)) : null;
+  const submittedRepaymentPlanAmountRaw = String(formData.get("repaymentPlanAmount") ?? "").trim();
+  const submittedRepaymentPlanAmount = submittedRepaymentPlanAmountRaw ? Math.abs(parseMoneyInput(submittedRepaymentPlanAmountRaw)) : null;
   const firstBillDateStr = String(formData.get("firstBillDate") ?? "").trim();
   const firstRepaymentDateStr = String(formData.get("firstRepaymentDate") ?? "").trim();
   const autoDebitFirstDateStr = String(formData.get("autoDebitFirstDate") ?? "").trim();
@@ -428,6 +433,28 @@ export async function createLiabilityTransaction(formData: FormData) {
         : isOtherLoanTypeValue
           ? 0
           : NaN;
+  // 期初贷款：剩余期数 / 已还金额 / 每期还款金额 全部可选；
+  // 计划剩余期数 = 剩余期数（未填时退回总期数），总期数存在时 executedRuns = 总期数 - 剩余期数。
+  const openingRemainingRuns =
+    isOpening && Number.isFinite(loanRemainingRunsRaw) && loanRemainingRunsRaw >= 0 ? loanRemainingRunsRaw : null;
+  const openingHasRemainingToPay = openingRemainingRuns == null || openingRemainingRuns > 0;
+  const openingPaymentCalcRuns =
+    openingRemainingRuns != null && openingRemainingRuns > 0 ? openingRemainingRuns : loanTotalRuns;
+  const openingPlanTotalRuns =
+    Number.isFinite(loanTotalRunsRaw) && loanTotalRunsRaw > 0
+      ? loanTotalRunsRaw
+      : openingRemainingRuns != null && openingRemainingRuns > 0
+        ? openingRemainingRuns
+        : loanTotalRuns;
+  const openingPlanExecutedRuns =
+    isOpening &&
+    Number.isFinite(loanTotalRunsRaw) &&
+    loanTotalRunsRaw > 0 &&
+    openingRemainingRuns != null &&
+    openingRemainingRuns > 0
+      ? Math.max(0, loanTotalRunsRaw - openingRemainingRuns)
+      : 0;
+  const planTotalRuns = isOpening ? openingPlanTotalRuns : loanTotalRuns;
 
   if (!["borrow_in", "repay_out", "prepay_out", "lend_out", "collect_in"].includes(mode)) {
     return { ok: false as const, error: "操作类型不正确" };
@@ -518,27 +545,20 @@ export async function createLiabilityTransaction(formData: FormData) {
   const calculatedPlanAmount = calculateLoanPlanAmount({
     principal: principalAbs,
     annualRate,
-    totalRuns: loanTotalRuns,
+    totalRuns: isOpening ? openingPaymentCalcRuns : loanTotalRuns,
     intervalMonths: repaymentIntervalMonths,
     repaymentMethod,
   });
-  const repaymentPlanAmount = calculatedPlanAmount;
+  // 期初贷款可直接填每期还款金额；没填才按剩余未还 / 利率 / 期数推算。
+  const repaymentPlanAmount =
+    isOpening && submittedRepaymentPlanAmount != null && submittedRepaymentPlanAmount > 0
+      ? submittedRepaymentPlanAmount
+      : calculatedPlanAmount;
 
   if (mode === "borrow_in" && isFixedRepaymentMethod) {
     if (isOpening) {
-      // 期初贷款：可建还款计划（账单制、无资金账户），只校验计划本身。
-      if (annualRate == null || !Number.isFinite(annualRate) || annualRate < 0 || (!allowsZeroAnnualRate && annualRate <= 0)) {
-        return { ok: false as const, error: "固定还款方式需要填写年利率" };
-      }
-      if (!Number.isFinite(loanTotalRuns) || loanTotalRuns <= 0) {
-        return { ok: false as const, error: "固定还款方式需要填写总期数" };
-      }
-      if (!firstRepaymentDate) {
-        return { ok: false as const, error: "固定还款方式需要填写首次还款日" };
-      }
-      if (!repaymentPlanAmount || repaymentPlanAmount <= 0) {
-        return { ok: false as const, error: "无法计算计划还款金额，请检查借款总额、利率和期数" };
-      }
+      // 期初贷款：总期数 / 剩余期数 / 已还金额 / 每期还款金额 / 首次还款日 / 年利率全部可选。
+      // 能凑成还款计划就建计划，凑不成（或未填首次还款日）只保存期初余额，不拦保存。
     } else {
       if (annualRate == null || !Number.isFinite(annualRate) || annualRate < 0 || (!allowsZeroAnnualRate && annualRate <= 0)) {
         return { ok: false as const, error: "固定还款方式需要填写年利率" };
@@ -1240,8 +1260,9 @@ export async function createLiabilityTransaction(formData: FormData) {
         !!firstRepaymentDate &&
         !!repaymentPlanAmount &&
         repaymentPlanAmount > 0 &&
-        Number.isFinite(loanTotalRuns) &&
-        loanTotalRuns > 0;
+        Number.isFinite(planTotalRuns) &&
+        planTotalRuns > 0 &&
+        (!isOpening || openingHasRemainingToPay);
 
       const transferFromAccount = isOpening
         ? liabilityAccount
@@ -1277,7 +1298,12 @@ export async function createLiabilityTransaction(formData: FormData) {
           type: TransactionType.transfer,
           date,
           note: isOpening
-            ? (note || "期初建账")
+            ? [
+                note || "期初建账",
+                isOtherLoanTypeValue && loanPaidAmount != null && loanPaidAmount > 0 ? `已还金额：${loanPaidAmount}` : "",
+              ]
+                .filter(Boolean)
+                .join("；")
             : mode === "borrow_in"
               ? (isInstitutionBorrow || isFixedRepaymentMethod)
                 ? [
@@ -1337,7 +1363,7 @@ export async function createLiabilityTransaction(formData: FormData) {
       }
 
       if (shouldCreateRepaymentPlan && firstRepaymentDate) {
-        const totalRuns = loanTotalRuns;
+        const totalRuns = planTotalRuns;
         const executionDay = firstRepaymentDate.getUTCDate();
         const loanLabel = effectiveLiabilityAccountName;
         const primaryPlanRole = (isFinancedPurchaseForRecord && !isHomeLoanTypeValue) || !autoDebit ? "bill" : "auto_debit";
@@ -1360,6 +1386,7 @@ export async function createLiabilityTransaction(formData: FormData) {
             nextRunDate: calcInitialScheduledRunDate(firstRepaymentDate, IntervalUnit.month, repaymentIntervalMonths, executionDay, false),
             endDate: null,
             totalRuns,
+            executedRuns: isOpening ? openingPlanExecutedRuns : 0,
             status: RegularInvestStatus.active,
             feeRate: 0,
             confirmDays: 0,

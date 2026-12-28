@@ -628,6 +628,11 @@ export function LiabilityTransactionModal({
   const [loanTotalRuns, setLoanTotalRuns] = useState("300");
   const [firstBillDate, setFirstBillDate] = useState(addMonthsInput(today, 1));
   const [firstRepaymentDate, setFirstRepaymentDate] = useState(addMonthsInput(today, 1));
+  // 期初贷款补充字段（全部可选）：剩余期数 / 已还金额 / 每期还款金额 / 还款账户。
+  const [openingRemainingRuns, setOpeningRemainingRuns] = useState("");
+  const [openingPaidAmount, setOpeningPaidAmount] = useState("");
+  const [openingMonthlyPayment, setOpeningMonthlyPayment] = useState("");
+  const [openingRepaymentAccountId, setOpeningRepaymentAccountId] = useState("");
   const [note, setNote] = useState("");
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
   const [historyConfirmOpen, setHistoryConfirmOpen] = useState(false);
@@ -742,6 +747,10 @@ export function LiabilityTransactionModal({
     setLoanTotalRuns("300");
     setFirstBillDate(addMonthsInput(today, 1));
     setFirstRepaymentDate(addMonthsInput(today, 1));
+    setOpeningRemainingRuns("");
+    setOpeningPaidAmount("");
+    setOpeningMonthlyPayment("");
+    setOpeningRepaymentAccountId("");
     setNote("");
     setSelectedTagIds([]);
     setHistoryConfirmOpen(false);
@@ -1416,18 +1425,18 @@ export function LiabilityTransactionModal({
         window.alert(t("openingSetup.liability.amountRequired"));
         return;
       }
-      // 期初贷款选了固定还款方式时，校验还款计划字段（首次还款日 / 总期数 / 年利率）。
-      if (isLoanDialog && isFixedRepaymentMethodValue(repaymentMethod)) {
-        if (!parsePositiveNumberText(loanTotalRuns)) {
-          window.alert(t("liabilityTx.alert.totalRunsRequired"));
-          return;
-        }
-        if (!firstRepaymentDate || !isValidDateInput(firstRepaymentDate)) {
-          window.alert(t("liabilityTx.alert.firstRepaymentDateRequired"));
-          return;
-        }
-        if (annualRate.trim() && parseNonNegativeNumberText(annualRate) == null) {
-          window.alert(t("liabilityTx.alert.annualRateRequired"));
+      // 期初贷款：总期数 / 剩余期数 / 已还金额 / 每期还款金额全部可选，填了才校验。
+      if (isLoanDialog) {
+        const totalRunsParsed = loanTotalRuns.trim() ? Number(loanTotalRuns) : null;
+        const remainingRunsParsed = openingRemainingRuns.trim() ? Number(openingRemainingRuns) : null;
+        const totalRunsOk = totalRunsParsed == null || (Number.isInteger(totalRunsParsed) && totalRunsParsed > 0);
+        const remainingRunsOk = remainingRunsParsed == null || (Number.isInteger(remainingRunsParsed) && remainingRunsParsed >= 0);
+        const remainingNotOverTotal =
+          totalRunsParsed == null || remainingRunsParsed == null || remainingRunsParsed <= totalRunsParsed;
+        const paidAmountOk = !openingPaidAmount.trim() || parseNonNegativeNumberText(openingPaidAmount) != null;
+        const monthlyPaymentOk = !openingMonthlyPayment.trim() || parsePositiveNumberText(openingMonthlyPayment) != null;
+        if (!totalRunsOk || !remainingRunsOk || !remainingNotOverTotal || !paidAmountOk || !monthlyPaymentOk) {
+          window.alert(t("liabilityTx.alert.openingNumbersInvalid"));
           return;
         }
       }
@@ -1635,7 +1644,22 @@ export function LiabilityTransactionModal({
     formData.set("loanTotalRuns", loanTotalRuns);
     formData.set("firstBillDate", isHomeLoanBorrow ? "" : loanPlanFirstBillDate);
     formData.set("firstRepaymentDate", submittedFirstRepaymentDate);
-    formData.set("createRepaymentPlan", showBorrowPlan && isFixedRepaymentMethod && !isPlanlessOtherLoanBorrow ? "true" : "false");
+    const openingEffectiveRuns = openingRemainingRuns.trim()
+      ? Number.parseInt(openingRemainingRuns, 10)
+      : Number.parseInt(loanTotalRuns || "0", 10);
+    const openingPlanReady =
+      isLoanDialog &&
+      isFixedRepaymentMethod &&
+      !!firstRepaymentDate &&
+      isValidDateInput(firstRepaymentDate) &&
+      Number.isFinite(openingEffectiveRuns) &&
+      openingEffectiveRuns > 0;
+    formData.set(
+      "createRepaymentPlan",
+      isOpeningMode
+        ? openingPlanReady ? "true" : "false"
+        : showBorrowPlan && isFixedRepaymentMethod && !isPlanlessOtherLoanBorrow ? "true" : "false",
+    );
     formData.set("autoDebit", submittedAutoDebit ? "true" : "false");
     formData.set("autoDebitFirstDate", submittedAutoDebit ? autoDebitFirstDate : "");
     formData.set(
@@ -1666,9 +1690,7 @@ export function LiabilityTransactionModal({
       formData.set("loanType", isLoanDialog ? "other" : "");
       formData.set("loanCategoryId", "");
       formData.set("loanFundingMode", "cash_disbursement");
-      formData.set("cashAccountId", "");
       formData.set("autoDebitCashAccountId", "");
-      formData.set("autoDebit", "false");
       formData.set("createHistoricalRepaymentRecords", "false");
       formData.set("historicalLoanRates", "");
       formData.set("interest", "0");
@@ -1677,8 +1699,19 @@ export function LiabilityTransactionModal({
       formData.set("firstBillDate", "");
       formData.set("autoDebitFirstDate", "");
       formData.set("liabilityItemName", "");
-      if (!isLoanDialog) {
-        // 往来款期初仍不建还款计划（自由还款、0 期）。
+      if (isLoanDialog) {
+        // 期初贷款：还款账户可选，选了即作为计划扣款账户（auto_debit）。
+        formData.set("cashAccountId", openingRepaymentAccountId);
+        formData.set("autoDebit", openingRepaymentAccountId ? "true" : "false");
+        formData.set("loanRemainingRuns", openingRemainingRuns);
+        formData.set("loanPaidAmount", openingPaidAmount);
+        formData.set("repaymentPlanAmount", openingMonthlyPayment);
+        // 未填总期数时用剩余期数兜底，服务端仍以剩余期数优先。
+        formData.set("loanTotalRuns", loanTotalRuns.trim() ? loanTotalRuns : openingRemainingRuns);
+      } else {
+        // 往来款期初不建还款计划（自由还款、0 期），只记剩余未还金额。
+        formData.set("cashAccountId", "");
+        formData.set("autoDebit", "false");
         formData.set("createRepaymentPlan", "false");
         formData.set("annualRate", "");
         formData.set("repaymentMethod", FREE_REPAYMENT_METHOD);
@@ -2434,7 +2467,8 @@ export function LiabilityTransactionModal({
     if (!showBorrowPlan || !isFixedRepaymentMethod) return null;
     const firstRunDate = dateInputToUtcDate(loanPlanFirstRepaymentDate);
     const principalAmount = parseAbsMoneyText(principal);
-    const totalRuns = Number.parseInt(loanTotalRuns || "0", 10);
+    const runsSource = isOpeningMode && openingRemainingRuns.trim() ? openingRemainingRuns : loanTotalRuns;
+    const totalRuns = Number.parseInt(runsSource || "0", 10);
     const intervalMonths = Number.parseInt(repaymentIntervalMonths || "1", 10);
     const allowZeroAnnualRate = allowsZeroAnnualRateRepaymentMethod(repaymentMethod) || activeLoanTab === "other";
     const baseAnnualRate = annualRate.trim() ? Number(annualRate) : allowZeroAnnualRate ? 0 : NaN;
@@ -2484,8 +2518,10 @@ export function LiabilityTransactionModal({
     historicalRateRows,
     isFixedRepaymentMethod,
     isHomeLoanBorrow,
+    isOpeningMode,
     loanPlanFirstRepaymentDate,
     loanTotalRuns,
+    openingRemainingRuns,
     principal,
     repaymentIntervalMonths,
     repaymentMethod,
@@ -2957,9 +2993,12 @@ export function LiabilityTransactionModal({
     </div>
   );
 
-  const renderFirstRepaymentDateField = () => (
+  const renderFirstRepaymentDateField = (optional = false) => (
     <div className="space-y-1">
-      <div className="form-label">{t("liabilityTx.firstRepaymentDate")} <span className="text-red-500">*</span></div>
+      <div className="form-label">
+        {t("liabilityTx.firstRepaymentDate")}
+        {optional ? <span className="text-slate-400"> {t("stockFee.optional")}</span> : <span className="text-red-500"> *</span>}
+      </div>
       <DateStepper value={firstRepaymentDate} disabled={isLoanBorrowEditLocked} onChange={isLoanBorrowEditLocked ? () => {} : handleFirstRepaymentDateChange} />
     </div>
   );
@@ -3169,12 +3208,58 @@ export function LiabilityTransactionModal({
                             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                               {renderLiabilityAccountField()}
                               <div className="space-y-1">
-                                <div className="form-label">{t("liabilityTx.totalBorrowing")}</div>
+                                <div className="form-label">{t("liabilityTx.opening.remainingUnpaid")} <span className="text-red-500">*</span></div>
                                 <CalcInput
                                   value={principal}
                                   onChange={setPrincipal}
                                   placeholder={t("liabilityTx.placeholder.exampleAmount")}
-                                  label={t("liabilityTx.totalBorrowing")}
+                                  label={t("liabilityTx.opening.remainingUnpaid")}
+                                  precision={2}
+                                />
+                              </div>
+                            </div>
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                              <div className="space-y-1">
+                                <div className="form-label">{t("liabilityTx.totalRuns")} <span className="text-slate-400">{t("stockFee.optional")}</span></div>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={600}
+                                  value={loanTotalRuns}
+                                  onChange={(event) => setLoanTotalRuns(event.target.value)}
+                                  className="form-input"
+                                />
+                              </div>
+                              <div className="space-y-1">
+                                <div className="form-label">{t("liabilityTx.opening.remainingRuns")} <span className="text-slate-400">{t("stockFee.optional")}</span></div>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={600}
+                                  value={openingRemainingRuns}
+                                  onChange={(event) => setOpeningRemainingRuns(event.target.value)}
+                                  className="form-input"
+                                />
+                              </div>
+                            </div>
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                              <div className="space-y-1">
+                                <div className="form-label">{t("liabilityTx.opening.paidAmount")} <span className="text-slate-400">{t("stockFee.optional")}</span></div>
+                                <CalcInput
+                                  value={openingPaidAmount}
+                                  onChange={setOpeningPaidAmount}
+                                  placeholder={t("liabilityTx.placeholder.exampleAmount")}
+                                  label={t("liabilityTx.opening.paidAmount")}
+                                  precision={2}
+                                />
+                              </div>
+                              <div className="space-y-1">
+                                <div className="form-label">{t("liabilityTx.opening.monthlyPayment")} <span className="text-slate-400">{t("stockFee.optional")}</span></div>
+                                <CalcInput
+                                  value={openingMonthlyPayment}
+                                  onChange={setOpeningMonthlyPayment}
+                                  placeholder={t("liabilityTx.placeholder.exampleAmount")}
+                                  label={t("liabilityTx.opening.monthlyPayment")}
                                   precision={2}
                                 />
                               </div>
@@ -3190,25 +3275,30 @@ export function LiabilityTransactionModal({
                                   behavior={{ search: false, clearable: false }}
                                 />
                               </div>
-                              {isFixedRepaymentMethod ? renderFirstRepaymentDateField() : null}
+                              {renderFirstRepaymentDateField(true)}
+                            </div>
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                              {renderAnnualRateField()}
+                              <div className="space-y-1">
+                                <div className="form-label">{t("liabilityTx.opening.repaymentAccount")} <span className="text-slate-400">{t("stockFee.optional")}</span></div>
+                                <SmartSelect
+                                  mode="single"
+                                  value={openingRepaymentAccountId}
+                                  onChange={setOpeningRepaymentAccountId}
+                                  options={visibleCashOptions}
+                                  placeholder={t("txForm.selectPlaceholder")}
+                                  behavior={{
+                                    hierarchy: "auto",
+                                    search: "auto",
+                                    clearable: true,
+                                    headerExtra: cashOwnerCycleButton,
+                                  }}
+                                />
+                              </div>
                             </div>
                             {isFixedRepaymentMethod ? (
                               <>
-                                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                                  <div className="space-y-1">
-                                    <div className="form-label">{t("liabilityTx.totalRuns")} <span className="text-red-500">*</span></div>
-                                    <input
-                                      type="number"
-                                      min={1}
-                                      max={600}
-                                      value={loanTotalRuns}
-                                      onChange={(event) => setLoanTotalRuns(event.target.value)}
-                                      className="form-input"
-                                    />
-                                  </div>
-                                  {renderAnnualRateField()}
-                                </div>
-                                {loanSchedulePreview ? (
+                                {!openingMonthlyPayment.trim() && loanSchedulePreview ? (
                                   <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
                                     {t(
                                       repaymentMethod === EQUAL_PRINCIPAL_REPAYMENT_METHOD
@@ -3250,12 +3340,12 @@ export function LiabilityTransactionModal({
                               </div>
                             </div>
                             <div className="space-y-1">
-                              <div className="form-label">{t("liabilityShell.colPrincipal")}</div>
+                              <div className="form-label">{t("openingSetup.settlement.remainingUnpaid")} <span className="text-red-500">*</span></div>
                               <CalcInput
                                 value={principal}
                                 onChange={setPrincipal}
                                 placeholder={t("liabilityTx.placeholder.exampleAmount")}
-                                label={t("liabilityShell.colPrincipal")}
+                                label={t("openingSetup.settlement.remainingUnpaid")}
                                 precision={2}
                               />
                             </div>
