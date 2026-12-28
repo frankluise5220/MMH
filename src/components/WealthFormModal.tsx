@@ -712,7 +712,9 @@ export function WealthFormModal({
           />
         )}
         onSubmit={onSubmit}
-        tabs={family === "advisor"
+        tabs={openingMode
+          ? [{ id: "buy", label: t("openingSetup.button") }]
+          : family === "advisor"
           // 投顾组合只有买入/赎回：分红在投顾平台直接体现为组合净值变化，核销不适用。
           ? [
               { id: "buy", label: t("fund.subtype.buy") },
@@ -725,7 +727,10 @@ export function WealthFormModal({
               { id: "write_off", label: t("fund.subtype.write_off") },
             ]}
         activeTabId={subtype}
-        onTabChange={(id) => selectSubtypeTab(id as WealthSubtype)}
+        onTabChange={(id) => {
+          if (openingMode) return;
+          selectSubtypeTab(id as WealthSubtype);
+        }}
         footer={(
           <>
             {mode === "create" && !conversionEntry ? (
@@ -743,7 +748,7 @@ export function WealthFormModal({
               disabled={submitting}
               className={`h-9 rounded-[10px] px-4 text-sm text-white disabled:opacity-50 ${isRedeem ? "bg-orange-600 hover:bg-orange-700" : isDividend ? "bg-emerald-600 hover:bg-emerald-700" : isWriteOff ? "bg-slate-600 hover:bg-slate-700" : "primary-button"}`}
             >
-              {submitting ? t("txForm.saving") : mode === "edit" ? t("txForm.saveChanges") : isRedeem ? label("wealthForm.recordRedeem") : isDividend ? label("wealthForm.recordDividend") : isWriteOff ? label("wealthForm.recordWriteOff") : label("wealthForm.recordBuy")}
+              {submitting ? t("txForm.saving") : mode === "edit" ? t("txForm.saveChanges") : openingMode ? t("common.save") : isRedeem ? label("wealthForm.recordRedeem") : isDividend ? label("wealthForm.recordDividend") : isWriteOff ? label("wealthForm.recordWriteOff") : label("wealthForm.recordBuy")}
             </button>
           </>
         )}

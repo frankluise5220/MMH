@@ -3640,7 +3640,9 @@ export function InvestmentFormModal({
   // - 编辑提取实物明细：锁成单项「提取实物」（只改克数，服务端不认 subtype）；
   // - 新建贵金属窗口：买入 / 赎回 / 提取实物（第三个页签就在本窗口里）；
   // - 其余产品：PRODUCT_SUBTYPES 原样。
-  const visibleTabIds: string[] = isMetalExtractEdit
+  const visibleTabIds: string[] = openingMode
+    ? ["buy"]
+    : isMetalExtractEdit
     ? ["redeem"]
     : [
         ...allSubtypes,
@@ -3649,10 +3651,13 @@ export function InvestmentFormModal({
         ...(showMetalExtractTab ? [METAL_EXTRACT_TAB_ID] : []),
       ];
   const tabLabel = (id: string) =>
-    id === METAL_EXTRACT_TAB_ID || isMetalExtractEdit
+    openingMode
+      ? t("openingSetup.button")
+      : id === METAL_EXTRACT_TAB_ID || isMetalExtractEdit
       ? t("metalExtract.entryButton")
       : subtypeLabel(id as FundSubtype);
   function changeTab(id: string) {
+    if (openingMode) return;
     if (id === METAL_EXTRACT_TAB_ID) {
       setMetalExtractTab(true);
       setMetalExtractPreference({ metalTypeId: metalTypeId || undefined, metalUnitId: metalUnitId || undefined });
