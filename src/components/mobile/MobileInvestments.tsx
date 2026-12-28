@@ -953,8 +953,8 @@ function PositionDetail({
                       <div className="truncate text-[10px] tabular-nums text-slate-400">{detail.join(" · ")}</div>
                     ) : null}
                   </div>
-                  <div className={`text-right font-semibold tabular-nums ${valueClass(entry.amount)}`}>
-                    {formatMoneyYuan(entry.amount)}
+                  <div className={`text-right font-semibold tabular-nums ${entry.source === "money_fund_income" ? "text-slate-300" : valueClass(entry.amount)}`}>
+                    {entry.source === "money_fund_income" ? "-" : formatMoneyYuan(entry.amount)}
                   </div>
                 </div>
               );

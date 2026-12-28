@@ -986,10 +986,9 @@ export function FundShell(props: Props) {
   }, [isMetalAccount, refundAmountByBuyId]);
   const displayUnitsOf = displayUnitsOfPlain;
   const detailAmountOf = useCallback((entry: any) => {
-    // 收益结转没有现金流，amount 必须记 0（记成收益额会被算进持仓成本）；
-    // 金额列改用份额——货基净值恒 1，份额数值就是当天结转的收益（负收益为负）。
+    // 收益结转没有现金流：金额恒为 0，明细里金额列留空，份额看「份额」列。
     if (entry?.source === TRANSACTION_SOURCE_MONEY_INCOME) {
-      return toNumber(entry?.fundUnits ?? 0);
+      return 0;
     }
     const rawAmount = toNumber(entry?.amount);
     if (!isWealthAccount) {
@@ -1300,7 +1299,7 @@ export function FundShell(props: Props) {
       // 理财走 wealthRemainingUnits（按产品回放），基金/货基走 fundRemainingUnits（按份额回放）。
       const remainingUnitsRaw = e.wealthRemainingUnits ?? e.fundRemainingUnits;
 
-      const amt = e.amount != null ? detailAmountOf(e) : "";
+      const amt = e.amount != null && e.source !== TRANSACTION_SOURCE_MONEY_INCOME ? detailAmountOf(e) : "";
 
       const profit = e.realizedProfit != null ? e.realizedProfit : "";
 
@@ -3381,15 +3380,14 @@ export function FundShell(props: Props) {
           ...common,
           align: "right",
           filterKind: "numberRange",
-          filterText: (e: any) => isFundUnitsReconcileEntry(e) ? null : numberFilterText(Math.abs(detailAmountOf(e))),
-          filterNumber: (e: any) => isFundUnitsReconcileEntry(e) ? null : Math.abs(detailAmountOf(e)),
-          sortValue: (e: any) => isFundUnitsReconcileEntry(e) ? null : Math.abs(detailAmountOf(e)),
+          filterText: (e: any) => (isFundUnitsReconcileEntry(e) || e?.source === TRANSACTION_SOURCE_MONEY_INCOME) ? null : numberFilterText(Math.abs(detailAmountOf(e))),
+          filterNumber: (e: any) => (isFundUnitsReconcileEntry(e) || e?.source === TRANSACTION_SOURCE_MONEY_INCOME) ? null : Math.abs(detailAmountOf(e)),
+          sortValue: (e: any) => (isFundUnitsReconcileEntry(e) || e?.source === TRANSACTION_SOURCE_MONEY_INCOME) ? null : Math.abs(detailAmountOf(e)),
           render: (e: any) => {
-            if (isFundUnitsReconcileEntry(e)) return <span className="text-slate-300">-</span>;
+            // 份额校准、货基收益结转 / 手工分红没有现金金额（收益行的数值是份额，已在「份额」列），金额列留空。
+            if (isFundUnitsReconcileEntry(e) || e?.source === TRANSACTION_SOURCE_MONEY_INCOME) return <span className="text-slate-300">-</span>;
             const amount = detailAmountOf(e);
-            const displayAmount = e.source === TRANSACTION_SOURCE_MONEY_INCOME
-              ? amount
-              : e.fundSubtype === "buy_failed" && e.source !== "regular_invest_refund"
+            const displayAmount = e.fundSubtype === "buy_failed" && e.source !== "regular_invest_refund"
               ? Math.abs(amount)
               : e.fundSubtype === "buy_failed" && e.source === "regular_invest_refund"
                 ? -Math.abs(amount)
@@ -4545,6 +4543,8 @@ export function FundShell(props: Props) {
                       subtitle={!hideAssetCode && e.fundCode && !isSingleNormalFundScope ? e.fundCode : "-"}
                       value={isUnitsReconcile ? (
                         <span className={unitsReconcileDeltaClass}>{unitsReconcileDeltaText}</span>
+                      ) : e.source === TRANSACTION_SOURCE_MONEY_INCOME ? (
+                        "-"
                       ) : e.source === "dividend" || e.fundSubtype === "dividend_cash" ? (
                         <span className={upCls}>+{formatMoney(Math.abs(amount))}</span>
                       ) : formatMoney(amount < 0 ? amount : Math.abs(amount))}

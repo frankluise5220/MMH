@@ -316,8 +316,8 @@ export function MobileFundDetail({ data }: { data: MobileFundDetailData }) {
                       {entry.units != null ? ` · ${t("mobileInvestments.unitsWithValue", { value: entry.units.toFixed(2) })}` : ""}
                     </div>
                   </div>
-                  <div className={`text-right font-semibold tabular-nums ${valueClass(entry.amount)}`}>
-                    {formatMoneyYuan(entry.amount)}
+                  <div className={`text-right font-semibold tabular-nums ${entry.source === "money_fund_income" ? "text-slate-300" : valueClass(entry.amount)}`}>
+                    {entry.source === "money_fund_income" ? "-" : formatMoneyYuan(entry.amount)}
                   </div>
                 </div>
               ))}
