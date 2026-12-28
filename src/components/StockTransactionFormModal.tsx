@@ -2211,36 +2211,6 @@ export function StockTransactionFormModal({
                   <div className="form-label">{t("stockTx.tradeDateLabel")}</div>
                   <DateStepper value={tradeDate} onChange={handleTradeDateChange} />
                 </div>
-                {!openingMode ? (
-                <div className="space-y-1">
-                  <div className="form-label">{t("txForm.cashAccount")}</div>
-                  <SmartSelect
-                    mode="single"
-                    value={selectedCashAccount?.id ?? cashAccountId}
-                    onChange={(value) => {
-                      cashAccountTouchedRef.current = true;
-                      setCashAccountId(value);
-                    }}
-                    options={sortByAccountUsage(eligibleCashAccountOptions, accountUsage)}
-                    placeholder={eligibleCashAccountOptions.length > 0 ? t("stockTx.selectCashAccount") : t("stockTx.addCashAccount")}
-                    onCreateClick={openNestedCashAccountCreate}
-                    createLabel={t("stockTx.addCashAccount")}
-                    behavior={{ search: true, minDropdownWidth: 260 }}
-                  />
-                  {cashAccountCurrencyMismatch ? (
-                    <div className="text-[11px] text-rose-600">
-                      {t("stockTx.marketCurrencyCashMismatch", {
-                        market,
-                        currency: displayCurrency,
-                        actual: selectedCashAccount?.currency ?? "",
-                      })}
-                    </div>
-                  ) : null}
-                </div>
-                ) : null}
-              </div>
-
-              <div className="grid grid-cols-1 gap-3">
                 <div className="space-y-1">
                   <div className="form-label">{t("stockPanel.stockAccountTitle")}</div>
                   <SmartSelect
@@ -2276,6 +2246,36 @@ export function StockTransactionFormModal({
                   ) : null}
                 </div>
               </div>
+
+              {!openingMode ? (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <div className="form-label">{t("txForm.cashAccount")}</div>
+                  <SmartSelect
+                    mode="single"
+                    value={selectedCashAccount?.id ?? cashAccountId}
+                    onChange={(value) => {
+                      cashAccountTouchedRef.current = true;
+                      setCashAccountId(value);
+                    }}
+                    options={sortByAccountUsage(eligibleCashAccountOptions, accountUsage)}
+                    placeholder={eligibleCashAccountOptions.length > 0 ? t("stockTx.selectCashAccount") : t("stockTx.addCashAccount")}
+                    onCreateClick={openNestedCashAccountCreate}
+                    createLabel={t("stockTx.addCashAccount")}
+                    behavior={{ search: true, minDropdownWidth: 260 }}
+                  />
+                  {cashAccountCurrencyMismatch ? (
+                    <div className="text-[11px] text-rose-600">
+                      {t("stockTx.marketCurrencyCashMismatch", {
+                        market,
+                        currency: displayCurrency,
+                        actual: selectedCashAccount?.currency ?? "",
+                      })}
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+              ) : null}
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 {needsHoldingPicker ? (
