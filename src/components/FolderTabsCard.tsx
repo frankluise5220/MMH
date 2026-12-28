@@ -72,6 +72,7 @@ export function FolderTabsCard({
   rulerLabels,
   footer,
   tone = "paper",
+  compactTabs = false,
   bodyClassName = "",
   bodyRef,
   children,
@@ -88,6 +89,11 @@ export function FolderTabsCard({
   footer?: ReactNode;
   /** 卡片色阶：`paper` = 米色 `#fbfaf7`（默认，页签同色衔接）；`white` = 白底卡片 + 白色页签 */
   tone?: "paper" | "white";
+  /**
+   * 窄版页签（页签多时用）：不挂隐形量尺、每个页签按自身标签定宽，左右内边距收窄；
+   * 仍不收缩、不省略，超出容器照样横向滚动。默认 false（等宽量尺，与原样式一致）。
+   */
+  compactTabs?: boolean;
   /** 滚动区（字段区）额外类名 */
   bodyClassName?: string;
   /** 滚动区 ref（供 `useModalHeightLock` 等测量内容高度用） */
@@ -198,11 +204,12 @@ export function FolderTabsCard({
                         "auto",
                         index === 0,
                         folderTabNeighbors(order, tab.id, activeId),
+                        compactTabs,
                       )}${active ? " ft-card-tab-active" : ""}${active && tone === "white" ? " ft-tab-fillet-white" : ""}${disabled ? " disabled:cursor-not-allowed disabled:opacity-60" : ""}`}
                     >
                       {/* 活动页签不能 overflow-hidden（下缘凹角画在按钮盒外），裁切交给内层 span。 */}
                       <span className="relative block overflow-hidden text-ellipsis whitespace-nowrap">
-                        <FolderTabRuler labels={ruler} />
+                        {compactTabs ? null : <FolderTabRuler labels={ruler} />}
                         {tab.label}
                       </span>
                     </button>

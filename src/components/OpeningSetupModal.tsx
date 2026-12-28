@@ -165,11 +165,12 @@ export function OpeningSetupModal({ stock, investment, wealth, deposit, insuranc
     <EntryModalShell
       open={open}
       heightKey="opening-setup"
-      width="2xl"
+      width="lg"
       title={t("openingSetup.button")}
       onClose={() => setOpen(false)}
       onSubmit={(event) => event.preventDefault()}
       formless
+      compactTabs
       tabs={tabs}
       activeTabId={tab}
       onTabChange={(id) => setTab(id as TabId)}

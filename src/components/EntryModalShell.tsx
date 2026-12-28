@@ -85,6 +85,7 @@ export function EntryModalShell({
   onTabChange,
   rulerLabels,
   tone = "paper",
+  compactTabs = false,
   footer,
   zIndex,
   backdropClassName = "",
@@ -137,6 +138,8 @@ export function EntryModalShell({
   onTabChange?: (id: string) => void;
   rulerLabels?: readonly ReactNode[];
   tone?: "paper" | "white";
+  /** 窄版页签（见 `FolderTabsCard` 的 `compactTabs`）：页签多时用，按各自标签定宽 */
+  compactTabs?: boolean;
   /** 卡片底部固定页脚（保存 / 保存并继续等按钮） */
   footer?: ReactNode;
   /** 显式覆盖层级。**一般不要传**：层级已由父层自动推出（顶层 = 基准层，窗口内 = 父层 + 步长）。 */
@@ -220,6 +223,7 @@ export function EntryModalShell({
           onChange={(id) => onTabChange?.(id)}
           rulerLabels={rulerLabels ?? (tabs ?? []).map((tab) => tab.label)}
           tone={tone}
+          compactTabs={compactTabs}
           footer={footer}
           bodyRef={scrollRef}
         >

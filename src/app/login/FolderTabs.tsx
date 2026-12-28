@@ -192,6 +192,7 @@ export function folderTabNeighbors(order: readonly string[], id: string, activeI
  *                非活动页签在首位 / 末位时该侧缩进 12px（`ml-3`/`mr-3`，= 内容板倒角半径）
  * @param neighbors 左右邻居是否活动。紧邻活动页签的那一侧 margin 必须从 3px 收到 1px，
  *                  详见函数体内 `sideMargin` 的推导（2026-10-05 用户反馈「中间页签左侧倒角多一根横线」）
+ * @param compact 窄版：左右内边距从 16px 收到 8px，让页签数量多时更紧凑（配合不挂量尺按各自标签定宽）
  */
 export function folderTabClass(
   active: boolean,
@@ -199,8 +200,10 @@ export function folderTabClass(
   variant: TabVariant = "stretch",
   atStart = false,
   neighbors: FolderTabNeighbors = {},
+  compact = false,
 ) {
   const width = variant === "stretch" ? "flex-1 basis-0 min-w-0" : variant === "auto" ? "flex-none" : "min-w-[7.5rem]";
+  const padX = compact ? "px-2" : "px-4";
   if (active) {
     return [
       // 上缘保留凸圆角；下缘**不用** `rounded-b-*`——那会让竖边往内收、与内容板上沿接不上。
@@ -218,7 +221,7 @@ export function folderTabClass(
       // 给，这里不 import AdvancedDataTable 的 `ADVANCED_TABLE_HEAD_SURFACE_CLASS` 是为了不把
       // ADT 带进登录页的包）。表头**不在**这条等色链上：卡片里有表格时表头是中性的浅灰带、
       // 与底部汇总行同色（2026-10-31 用户，见 globals.css 的 `--ft-table-band-bg`）。
-      `relative z-30 mt-[var(--ft-tab-top)] -mb-px ${width} rounded-t-[8px] border border-b-0 border-slate-300 bg-[var(--ft-card-bg)] px-4 pt-[var(--ft-tab-pad-top)] pb-[var(--ft-tab-pad-bottom)] text-center text-[length:var(--ft-tab-font)] leading-[var(--ft-tab-leading)] font-semibold text-slate-800 shadow-[0_-2px_3px_rgba(15,23,42,0.06)]`,
+      `relative z-30 mt-[var(--ft-tab-top)] -mb-px ${width} rounded-t-[8px] border border-b-0 border-slate-300 bg-[var(--ft-card-bg)] ${padX} pt-[var(--ft-tab-pad-top)] pb-[var(--ft-tab-pad-bottom)] text-center text-[length:var(--ft-tab-font)] leading-[var(--ft-tab-leading)] font-semibold text-slate-800 shadow-[0_-2px_3px_rgba(15,23,42,0.06)]`,
       "ft-tab-fillet",
       // 排首位/末位时的缩进 = 内容板倒角半径(12px) + 页签凹角半径(6px) = 18px。
       // 凹角外端正好落在内容板上圆角弧的起点上，两条弧相切、不会打架；
@@ -267,7 +270,7 @@ export function folderTabClass(
     // 不再只靠 16/12 字号 + 文字灰度，页签条与卡片同色的大面积场景（股票 / 基金页）也不会糊成一片。
     // hover 只微亮到 `--ft-tab-inactive-bg-hover`，**仍深于活动页签**：原来写 `hover:bg-white`，
     // 鼠标一移上来非活动页签会比活动页签还亮，层次反转（与 lift < step 同一条约束）。
-    `relative z-10 mt-[var(--ft-tab-rise)] -mb-[var(--ft-tab-bury)] self-stretch ${width} flex items-center justify-center overflow-hidden whitespace-nowrap rounded-t-[8px] border border-b-0 border-slate-300 bg-[var(--ft-tab-inactive-bg)] ${sideMargin} px-4 pb-[var(--ft-tab-bury)] text-center text-[length:var(--ft-tab-font-sm)] leading-[var(--ft-tab-leading)] font-medium text-slate-500 shadow-[0_2px_4px_rgba(15,23,42,0.08)] hover:-translate-y-[var(--ft-tab-lift)] hover:bg-[var(--ft-tab-inactive-bg-hover)]`,
+    `relative z-10 mt-[var(--ft-tab-rise)] -mb-[var(--ft-tab-bury)] self-stretch ${width} flex items-center justify-center overflow-hidden whitespace-nowrap rounded-t-[8px] border border-b-0 border-slate-300 bg-[var(--ft-tab-inactive-bg)] ${sideMargin} ${padX} pb-[var(--ft-tab-bury)] text-center text-[length:var(--ft-tab-font-sm)] leading-[var(--ft-tab-leading)] font-medium text-slate-500 shadow-[0_2px_4px_rgba(15,23,42,0.08)] hover:-translate-y-[var(--ft-tab-lift)] hover:bg-[var(--ft-tab-inactive-bg-hover)]`,
   ].join(" ");
 }
 
