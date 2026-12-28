@@ -679,6 +679,24 @@ export function WealthFormModal({
     </button>
   );
 
+  const wealthAccountField = (
+    <div className="space-y-1">
+      <div className="form-label">{accountLabelText}</div>
+      <SmartSelect
+        mode="single"
+        value={toAccountId}
+        onChange={(id) => { setToAccountId(id); }}
+        headerExtra={accountKindToggle}
+        options={sortByAccountUsage(wealthSelectOptions, accountUsage)}
+        placeholder={wealthSelectOptions.length > 0 ? label("wealthForm.selectSameInstitutionOrPayment") : label("wealthForm.autoCreateAfterAddProduct")}
+        onCreateClick={openWealthAccountModal}
+        createLabel={label("wealthForm.addWealthAccount")}
+        onCycleOwnerFilter={cycleWealthOwner}
+        ownerFilterLabel={wealthOwnerLabel}
+      />
+    </div>
+  );
+
   if (!open && !embedded) return null;
 
   return (
@@ -958,25 +976,13 @@ export function WealthFormModal({
                         ownerFilterLabel={cfLabel}
                       />
                     </div>
-                    ) : null}
+                    ) : (
+                      wealthAccountField
+                    )}
                   </div>
 
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div className="space-y-1">
-                      <div className="form-label">{accountLabelText}</div>
-                      <SmartSelect
-                        mode="single"
-                        value={toAccountId}
-                        onChange={(id) => { setToAccountId(id); }}
-                        headerExtra={accountKindToggle}
-                        options={sortByAccountUsage(wealthSelectOptions, accountUsage)}
-                        placeholder={wealthSelectOptions.length > 0 ? label("wealthForm.selectSameInstitutionOrPayment") : label("wealthForm.autoCreateAfterAddProduct")}
-                        onCreateClick={openWealthAccountModal}
-                        createLabel={label("wealthForm.addWealthAccount")}
-                        onCycleOwnerFilter={cycleWealthOwner}
-                        ownerFilterLabel={wealthOwnerLabel}
-                      />
-                    </div>
+                  <div className={openingMode ? "" : "grid grid-cols-1 gap-3 sm:grid-cols-2"}>
+                    {!openingMode && wealthAccountField}
                     <div className="space-y-1">
                       <div className="form-label">{label("wealthForm.productName")}</div>
                       <SmartSelect
