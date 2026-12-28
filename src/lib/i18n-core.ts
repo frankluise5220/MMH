@@ -3683,6 +3683,8 @@ const I18N_MESSAGES = {
     "liabilityTx.scheduleSummary": "本金 {principal} · 利息 {interest} · 合计 {total}",
     "liabilityTx.colRepaymentDate": "分期日期",
     "liabilityTx.freeRepaymentHint": "自由还款不生成固定还款计划，也不记录约定利率；后续还款或收回时再填写实际利息。",
+    "liabilityTx.opening.periodPayment": "每期还款额：{amount}",
+    "liabilityTx.opening.firstPeriodPayment": "首期还款额：{amount}",
     "liabilityTx.hint.repayOut": "还款金额包含本金和利息；借记卡端显示一笔贷款还款，贷款端按本金和利息拆分。",
     "liabilityTx.hint.prepayOut": "提前还款只冲减本金，不计入计划任务已执行次数；保存后会按上方选择调整后续还款计划。",
     "liabilityTx.hint.lendOut": "借出会从资金账户转出，同时形成借出余额。",

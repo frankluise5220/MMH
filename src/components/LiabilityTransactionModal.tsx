@@ -778,11 +778,16 @@ export function LiabilityTransactionModal({
     if (isLoanDialog) {
       setActiveLoanTab("other");
       setLoanType("other");
+      // 期初贷款默认按「有还款计划」口径打开（等额本息），总期数留给用户填；
+      // 切到自由还款则不建计划（与服务端 createRepaymentPlan=false 对应）。
+      setRepaymentMethod(EQUAL_PAYMENT_REPAYMENT_METHOD);
+      setLoanTotalRuns("");
+    } else {
+      setRepaymentMethod(FREE_REPAYMENT_METHOD);
+      setLoanTotalRuns("0");
     }
     setLoanFundingMode("cash_disbursement");
     setAutoDebit(false);
-    setRepaymentMethod(FREE_REPAYMENT_METHOD);
-    setLoanTotalRuns("0");
     setCashAccountId("");
     setAutoDebitCashAccountId("");
     setLiabilityAccountId("");
@@ -1411,6 +1416,21 @@ export function LiabilityTransactionModal({
         window.alert(t("openingSetup.liability.amountRequired"));
         return;
       }
+      // 期初贷款选了固定还款方式时，校验还款计划字段（首次还款日 / 总期数 / 年利率）。
+      if (isLoanDialog && isFixedRepaymentMethodValue(repaymentMethod)) {
+        if (!parsePositiveNumberText(loanTotalRuns)) {
+          window.alert(t("liabilityTx.alert.totalRunsRequired"));
+          return;
+        }
+        if (!firstRepaymentDate || !isValidDateInput(firstRepaymentDate)) {
+          window.alert(t("liabilityTx.alert.firstRepaymentDateRequired"));
+          return;
+        }
+        if (annualRate.trim() && parseNonNegativeNumberText(annualRate) == null) {
+          window.alert(t("liabilityTx.alert.annualRateRequired"));
+          return;
+        }
+      }
     }
     if (isLoanRepaymentMode && !liabilityAccountId) {
       window.alert(t("liabilityTx.alert.selectRepayableLoanAccount"));
@@ -1649,19 +1669,22 @@ export function LiabilityTransactionModal({
       formData.set("cashAccountId", "");
       formData.set("autoDebitCashAccountId", "");
       formData.set("autoDebit", "false");
-      formData.set("createRepaymentPlan", "false");
       formData.set("createHistoricalRepaymentRecords", "false");
       formData.set("historicalLoanRates", "");
       formData.set("interest", "0");
       formData.set("penalty", "0");
-      formData.set("annualRate", "");
       formData.set("mortgageLprDiscount", "");
-      formData.set("repaymentMethod", FREE_REPAYMENT_METHOD);
-      formData.set("loanTotalRuns", "0");
       formData.set("firstBillDate", "");
-      formData.set("firstRepaymentDate", "");
       formData.set("autoDebitFirstDate", "");
       formData.set("liabilityItemName", "");
+      if (!isLoanDialog) {
+        // 往来款期初仍不建还款计划（自由还款、0 期）。
+        formData.set("createRepaymentPlan", "false");
+        formData.set("annualRate", "");
+        formData.set("repaymentMethod", FREE_REPAYMENT_METHOD);
+        formData.set("loanTotalRuns", "0");
+        formData.set("firstRepaymentDate", "");
+      }
       formData.delete("loanPurposeCategoryId");
       formData.delete("fixedAssetLinked");
       formData.delete("fixedAssetAccountId");
@@ -1957,6 +1980,8 @@ export function LiabilityTransactionModal({
   // resetDraft 里的「今天 + 1 个月」，预览和落库的计划都会凭空从今天起算（2026-11-17 用户反馈）。
   const otherLoanPlanAnchorDate = useMemo(() => {
     if (!isLoanBorrow || activeLoanTab !== "other") return "";
+    // 期初建账直接展示「首次还款日」输入框，不再按发生日期自动锚定首期。
+    if (isOpeningMode) return "";
     // 勾了自动扣款就有可见的「首期账单日 / 扣款日期」输入框，以用户填的为准；
     // 编辑模式由已保存的计划回填，也不覆盖。
     if (autoDebit || editingEntryId) return "";
@@ -1965,7 +1990,7 @@ export function LiabilityTransactionModal({
     if (!Number.isFinite(runs) || runs <= 0) return "";
     const intervalMonths = Math.max(1, Number.parseInt(repaymentIntervalMonths || "1", 10) || 1);
     return addMonthsInput(date, intervalMonths);
-  }, [activeLoanTab, autoDebit, date, editingEntryId, isLoanBorrow, loanTotalRuns, repaymentIntervalMonths]);
+  }, [activeLoanTab, autoDebit, date, editingEntryId, isLoanBorrow, isOpeningMode, loanTotalRuns, repaymentIntervalMonths]);
   // 计划首期日期（预览 / 历史还款提示 / 提交共用同一口径）。
   const loanPlanFirstRepaymentDate = isHomeLoanBorrow || autoDebit
     ? autoDebitFirstDate
@@ -2019,11 +2044,18 @@ export function LiabilityTransactionModal({
   const showLoanRateAdjustmentFields = isLoanBorrow && (isConsumerLoanBorrow || isHomeLoanBorrow);
   const showLoanFixedAssetFields = isLoanBorrow && (activeLoanTab === "consumer" || activeLoanTab === "home");
   const showLoanBorrowOptions = isHomeLoanBorrow && !selectedLiabilityObjectIsCounterparty && (selectedLiabilityAccountIsBankLoan || selectedLiabilityAccountIsConsumerLoan);
-  const showBorrowPlan = isLoanDialog && mode === "borrow_in" && !isOpeningMode;
+  const showBorrowPlan = isLoanDialog && mode === "borrow_in";
   const loanPurposeOptions = useMemo(
     () => buildCategoryTreeOptions((expenseCategories ?? []) as CategorySource[], t),
     [expenseCategories, t],
   );
+  const repaymentMethodOptions = useMemo(() => [
+    { id: EQUAL_PAYMENT_REPAYMENT_METHOD, label: t("liabilityTx.method.equalInstallment") },
+    { id: EQUAL_PRINCIPAL_REPAYMENT_METHOD, label: t("liabilityTx.method.equalPrincipal") },
+    { id: INSTALLMENT_REPAYMENT_METHOD, label: t("liabilityTx.method.interestFreeInstallment") },
+    { id: FREE_REPAYMENT_METHOD, label: t("liabilityTx.method.freeRepayment") },
+    { id: INTEREST_FIRST_REPAYMENT_METHOD, label: t("liabilityTx.method.interestFirstThenPrincipal") },
+  ], [t]);
 
   // Editing a loan borrow record opened outside the liability module (e.g. from an
   // account detail view) carries no schedule defaults. Fetch the loan's existing
@@ -2890,6 +2922,14 @@ export function LiabilityTransactionModal({
     }
   }
 
+  function handleOpeningRepaymentMethodChange(method: string) {
+    setRepaymentMethod(method);
+    if (isInstallmentRepaymentMethod(method) && parseNonNegativeNumberText(annualRate) == null) {
+      setAnnualRate("0");
+      setAnnualRateManuallyEdited(false);
+    }
+  }
+
   const renderRepaymentMethodField = () => (
     <div className="space-y-1">
       <div className="form-label">{t("liabilityTx.repaymentMethod")}</div>
@@ -2990,6 +3030,59 @@ export function LiabilityTransactionModal({
     </div>
   );
 
+  const renderLoanSchedulePreview = () => loanSchedulePreview ? (
+    <div className="rounded-md border border-slate-200">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+        <span className="font-medium text-slate-700">
+          {t("liabilityTx.schedulePreviewTitle", {
+            count: loanSchedulePreview.rows.length,
+            interval: loanSchedulePreview.intervalMonths === 1 ? t("liabilityTx.everyMonth") : t("liabilityTx.everyNMonths", { n: loanSchedulePreview.intervalMonths }),
+            day: loanSchedulePreview.repaymentDay,
+          })}
+        </span>
+        <span className="tabular-nums">
+          {t("liabilityTx.scheduleSummary", {
+            principal: formatMoneyPreview(loanSchedulePreview.totalPrincipal, language),
+            interest: formatMoneyPreview(loanSchedulePreview.totalInterest, language),
+            total: formatMoneyPreview(loanSchedulePreview.totalPayment, language),
+          })}
+        </span>
+      </div>
+      <div className="max-h-56 overflow-auto">
+        <table className="min-w-full text-xs tabular-nums">
+          <thead className="sticky top-0 bg-white text-slate-500 shadow-[0_1px_0_0_#e2e8f0]">
+            <tr>
+              <th className="px-2 py-1 text-left font-medium">{t("txForm.periods")}</th>
+              <th className="px-2 py-1 text-left font-medium">{t("liabilityTx.colBillingDate")}</th>
+              <th className="px-2 py-1 text-left font-medium">
+                {autoDebit || isHomeLoanBorrow ? t("liabilityTx.autoDebitDate") : t("liabilityTx.colRepaymentDate")}
+              </th>
+              <th className="px-2 py-1 text-right font-medium">{t("liabilityShell.colPrincipal")}</th>
+              <th className="px-2 py-1 text-right font-medium">{t("liabilityShell.colInterest")}</th>
+              <th className="px-2 py-1 text-right font-medium">{t("txForm.dueAmount")}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {loanSchedulePreview.rows.map((row) => (
+              <tr key={`${row.period}-${row.date}`} className="border-t border-slate-100">
+                <td className="px-2 py-1 text-slate-600">{row.period}/{loanTotalRuns}</td>
+                <td className="px-2 py-1 text-slate-600">
+                  {!isHomeLoanBorrow && isValidDateInput(loanPlanFirstBillDate)
+                    ? addMonthsInput(loanPlanFirstBillDate, (row.period - 1) * loanSchedulePreview.intervalMonths)
+                    : row.date}
+                </td>
+                <td className="px-2 py-1 text-slate-600">{row.date}</td>
+                <td className="px-2 py-1 text-right text-slate-700">{formatMoneyPreview(row.principal, language)}</td>
+                <td className="px-2 py-1 text-right text-slate-700">{formatMoneyPreview(row.interest, language)}</td>
+                <td className="px-2 py-1 text-right font-medium text-slate-800">{formatMoneyPreview(row.payment, language)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  ) : null;
+
   return (
     <>
       {showTriggerButton ? (
@@ -3072,16 +3165,67 @@ export function LiabilityTransactionModal({
                           {renderLiabilityObjectField()}
                         </div>
                         {isLoanDialog ? (
-                          <div className="space-y-1">
-                            <div className="form-label">{t("liabilityTx.totalBorrowing")}</div>
-                            <CalcInput
-                              value={principal}
-                              onChange={setPrincipal}
-                              placeholder={t("liabilityTx.placeholder.exampleAmount")}
-                              label={t("liabilityTx.totalBorrowing")}
-                              precision={2}
-                            />
-                          </div>
+                          <>
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                              {renderLiabilityAccountField()}
+                              <div className="space-y-1">
+                                <div className="form-label">{t("liabilityTx.totalBorrowing")}</div>
+                                <CalcInput
+                                  value={principal}
+                                  onChange={setPrincipal}
+                                  placeholder={t("liabilityTx.placeholder.exampleAmount")}
+                                  label={t("liabilityTx.totalBorrowing")}
+                                  precision={2}
+                                />
+                              </div>
+                            </div>
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                              <div className="space-y-1">
+                                <div className="form-label">{t("liabilityTx.repaymentMethod")}</div>
+                                <SmartSelect
+                                  mode="single"
+                                  value={repaymentMethod}
+                                  onChange={handleOpeningRepaymentMethodChange}
+                                  options={repaymentMethodOptions}
+                                  behavior={{ search: false, clearable: false }}
+                                />
+                              </div>
+                              {isFixedRepaymentMethod ? renderFirstRepaymentDateField() : null}
+                            </div>
+                            {isFixedRepaymentMethod ? (
+                              <>
+                                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                  <div className="space-y-1">
+                                    <div className="form-label">{t("liabilityTx.totalRuns")} <span className="text-red-500">*</span></div>
+                                    <input
+                                      type="number"
+                                      min={1}
+                                      max={600}
+                                      value={loanTotalRuns}
+                                      onChange={(event) => setLoanTotalRuns(event.target.value)}
+                                      className="form-input"
+                                    />
+                                  </div>
+                                  {renderAnnualRateField()}
+                                </div>
+                                {loanSchedulePreview ? (
+                                  <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+                                    {t(
+                                      repaymentMethod === EQUAL_PRINCIPAL_REPAYMENT_METHOD
+                                        ? "liabilityTx.opening.firstPeriodPayment"
+                                        : "liabilityTx.opening.periodPayment",
+                                      { amount: formatMoneyPreview(loanSchedulePreview.rows[0]?.payment ?? 0, language) },
+                                    )}
+                                  </div>
+                                ) : null}
+                                {renderLoanSchedulePreview()}
+                              </>
+                            ) : (
+                              <div className="rounded-md border border-slate-100 bg-slate-50 px-3 py-2 text-xs text-slate-500">
+                                {t("liabilityTx.freeRepaymentHint")}
+                              </div>
+                            )}
+                          </>
                         ) : (
                           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                             <div className="space-y-1">
@@ -3537,58 +3681,7 @@ export function LiabilityTransactionModal({
                               </div>
                             ) : null}
 
-                            {loanSchedulePreview ? (
-                              <div className="rounded-md border border-slate-200">
-                                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50 px-3 py-2 text-xs text-slate-600">
-                                  <span className="font-medium text-slate-700">
-                                    {t("liabilityTx.schedulePreviewTitle", {
-                                      count: loanSchedulePreview.rows.length,
-                                      interval: loanSchedulePreview.intervalMonths === 1 ? t("liabilityTx.everyMonth") : t("liabilityTx.everyNMonths", { n: loanSchedulePreview.intervalMonths }),
-                                      day: loanSchedulePreview.repaymentDay,
-                                    })}
-                                  </span>
-                                  <span className="tabular-nums">
-                                    {t("liabilityTx.scheduleSummary", {
-                                      principal: formatMoneyPreview(loanSchedulePreview.totalPrincipal, language),
-                                      interest: formatMoneyPreview(loanSchedulePreview.totalInterest, language),
-                                      total: formatMoneyPreview(loanSchedulePreview.totalPayment, language),
-                                    })}
-                                  </span>
-                                </div>
-                                <div className="max-h-56 overflow-auto">
-                                  <table className="min-w-full text-xs tabular-nums">
-                                    <thead className="sticky top-0 bg-white text-slate-500 shadow-[0_1px_0_0_#e2e8f0]">
-                                      <tr>
-                                        <th className="px-2 py-1 text-left font-medium">{t("txForm.periods")}</th>
-                                        <th className="px-2 py-1 text-left font-medium">{t("liabilityTx.colBillingDate")}</th>
-                                        <th className="px-2 py-1 text-left font-medium">
-                                          {autoDebit || isHomeLoanBorrow ? t("liabilityTx.autoDebitDate") : t("liabilityTx.colRepaymentDate")}
-                                        </th>
-                                        <th className="px-2 py-1 text-right font-medium">{t("liabilityShell.colPrincipal")}</th>
-                                        <th className="px-2 py-1 text-right font-medium">{t("liabilityShell.colInterest")}</th>
-                                        <th className="px-2 py-1 text-right font-medium">{t("txForm.dueAmount")}</th>
-                                      </tr>
-                                    </thead>
-                                    <tbody>
-                                      {loanSchedulePreview.rows.map((row) => (
-                                        <tr key={`${row.period}-${row.date}`} className="border-t border-slate-100">
-                                          <td className="px-2 py-1 text-slate-600">{row.period}/{loanTotalRuns}</td>
-                                          <td className="px-2 py-1 text-slate-600">
-                                            {!isHomeLoanBorrow && isValidDateInput(loanPlanFirstBillDate)
-                                              ? addMonthsInput(loanPlanFirstBillDate, (row.period - 1) * loanSchedulePreview.intervalMonths)
-                                              : row.date}
-                                          </td>
-                                          <td className="px-2 py-1 text-slate-600">{row.date}</td>
-                                          <td className="px-2 py-1 text-right text-slate-700">{formatMoneyPreview(row.principal, language)}</td>
-                                          <td className="px-2 py-1 text-right text-slate-700">{formatMoneyPreview(row.interest, language)}</td>
-                                          <td className="px-2 py-1 text-right font-medium text-slate-800">{formatMoneyPreview(row.payment, language)}</td>
-                                        </tr>
-                                      ))}
-                                    </tbody>
-                                  </table>
-                                </div>
-                              </div>
-                            ) : null}
+                            {renderLoanSchedulePreview()}
                           </>
                         ) : (
                           <div className="rounded-md border border-slate-100 bg-slate-50 px-3 py-2 text-xs text-slate-500">

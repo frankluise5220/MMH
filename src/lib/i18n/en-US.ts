@@ -3663,6 +3663,8 @@ const MESSAGES = {
     "liabilityTx.scheduleSummary": "Principal {principal} · Interest {interest} · Total {total}",
     "liabilityTx.colRepaymentDate": "Installment Date",
     "liabilityTx.freeRepaymentHint": "Free repayment does not generate a fixed repayment plan or record an agreed rate; enter the actual interest when repaying or collecting later.",
+    "liabilityTx.opening.periodPayment": "Payment per period: {amount}",
+    "liabilityTx.opening.firstPeriodPayment": "First payment: {amount}",
     "liabilityTx.hint.repayOut": "The repayment amount includes principal and interest; the debit card side shows one loan repayment, while the loan side splits it into principal and interest.",
     "liabilityTx.hint.prepayOut": "Prepayment only reduces principal and does not count toward the executed scheduled-task count; after saving, the remaining plan is adjusted per the selection above.",
     "liabilityTx.hint.lendOut": "Lending transfers out of the cash account and creates a lending balance.",

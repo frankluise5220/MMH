@@ -3666,6 +3666,8 @@ const MESSAGES = {
     "liabilityTx.scheduleSummary": "元金 {principal} · 利息 {interest} · 合計 {total}",
     "liabilityTx.colRepaymentDate": "分割日",
     "liabilityTx.freeRepaymentHint": "自由返済は固定返済計画を生成せず、約定金利も記録しません。後の返済または回収時に実際の利息を入力してください。",
+    "liabilityTx.opening.periodPayment": "毎期返済額：{amount}",
+    "liabilityTx.opening.firstPeriodPayment": "初回返済額：{amount}",
     "liabilityTx.hint.repayOut": "返済額には元金と利息が含まれます。デビットカード側にはローン返済 1 件として表示され、ローン側では元金と利息に分割されます。",
     "liabilityTx.hint.prepayOut": "繰上返済は元金のみ減額し、予定タスクの実行回数にはカウントされません。保存後、上の選択に従って以降の返済計画が調整されます。",
     "liabilityTx.hint.lendOut": "貸付は資金口座から振り出され、貸付残高が形成されます。",

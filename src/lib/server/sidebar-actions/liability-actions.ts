@@ -345,7 +345,8 @@ export async function createLiabilityTransaction(formData: FormData) {
   const mode = String(formData.get("mode") ?? "").trim();
   const loanFundingMode = String(formData.get("loanFundingMode") ?? "cash_disbursement").trim();
   const sourceValue = String(formData.get("source") ?? "").trim();
-  // 期初建账：无资金来源账户、单边分录（只挂负债账户一侧，金额带方向），不建还款计划。
+  // 期初建账：无资金来源账户、单边分录（只挂负债账户一侧，金额带方向）；
+  // 贷款可选填还款计划（账单制、无资金账户），往来款不建计划。
   const isOpening = sourceValue === "opening";
   const submittedEditEntryId = String(formData.get("editEntryId") ?? "").trim();
   const liabilityConversionEntryId = String(formData.get("liabilityConversionEntryId") ?? "").trim();
@@ -523,33 +524,49 @@ export async function createLiabilityTransaction(formData: FormData) {
   });
   const repaymentPlanAmount = calculatedPlanAmount;
 
-  if (mode === "borrow_in" && isFixedRepaymentMethod && !isOpening) {
-    if (annualRate == null || !Number.isFinite(annualRate) || annualRate < 0 || (!allowsZeroAnnualRate && annualRate <= 0)) {
-      return { ok: false as const, error: "固定还款方式需要填写年利率" };
-    }
-    if (!Number.isFinite(repaymentIntervalMonths) || repaymentIntervalMonths <= 0) {
-      return { ok: false as const, error: "固定还款方式需要填写还款周期" };
-    }
-    // 其他贷款期数 0 = 无固定还款计划（不生成计划任务），跳过计划相关校验。
-    const isPlanlessOtherLoan = isOtherLoanTypeValue && loanTotalRuns === 0;
-    if (!isPlanlessOtherLoan && (!Number.isFinite(loanTotalRuns) || loanTotalRuns <= 0)) {
-      return { ok: false as const, error: "固定还款方式需要填写总期数" };
-    }
-    if (!isPlanlessOtherLoan) {
+  if (mode === "borrow_in" && isFixedRepaymentMethod) {
+    if (isOpening) {
+      // 期初贷款：可建还款计划（账单制、无资金账户），只校验计划本身。
+      if (annualRate == null || !Number.isFinite(annualRate) || annualRate < 0 || (!allowsZeroAnnualRate && annualRate <= 0)) {
+        return { ok: false as const, error: "固定还款方式需要填写年利率" };
+      }
+      if (!Number.isFinite(loanTotalRuns) || loanTotalRuns <= 0) {
+        return { ok: false as const, error: "固定还款方式需要填写总期数" };
+      }
       if (!firstRepaymentDate) {
         return { ok: false as const, error: "固定还款方式需要填写首次还款日" };
       }
-      if (!autoDebit && !firstBillDate) {
-        return { ok: false as const, error: "A manual-payment loan requires a first bill date" };
-      }
-      if (autoDebit && !repaymentCashAccountId) {
-        return { ok: false as const, error: "Auto-debit requires a debit account" };
-      }
-      if (autoDebit && !autoDebitFirstDate) {
-        return { ok: false as const, error: "Auto-debit requires a debit date" };
-      }
       if (!repaymentPlanAmount || repaymentPlanAmount <= 0) {
         return { ok: false as const, error: "无法计算计划还款金额，请检查借款总额、利率和期数" };
+      }
+    } else {
+      if (annualRate == null || !Number.isFinite(annualRate) || annualRate < 0 || (!allowsZeroAnnualRate && annualRate <= 0)) {
+        return { ok: false as const, error: "固定还款方式需要填写年利率" };
+      }
+      if (!Number.isFinite(repaymentIntervalMonths) || repaymentIntervalMonths <= 0) {
+        return { ok: false as const, error: "固定还款方式需要填写还款周期" };
+      }
+      // 其他贷款期数 0 = 无固定还款计划（不生成计划任务），跳过计划相关校验。
+      const isPlanlessOtherLoan = isOtherLoanTypeValue && loanTotalRuns === 0;
+      if (!isPlanlessOtherLoan && (!Number.isFinite(loanTotalRuns) || loanTotalRuns <= 0)) {
+        return { ok: false as const, error: "固定还款方式需要填写总期数" };
+      }
+      if (!isPlanlessOtherLoan) {
+        if (!firstRepaymentDate) {
+          return { ok: false as const, error: "固定还款方式需要填写首次还款日" };
+        }
+        if (!autoDebit && !firstBillDate) {
+          return { ok: false as const, error: "A manual-payment loan requires a first bill date" };
+        }
+        if (autoDebit && !repaymentCashAccountId) {
+          return { ok: false as const, error: "Auto-debit requires a debit account" };
+        }
+        if (autoDebit && !autoDebitFirstDate) {
+          return { ok: false as const, error: "Auto-debit requires a debit date" };
+        }
+        if (!repaymentPlanAmount || repaymentPlanAmount <= 0) {
+          return { ok: false as const, error: "无法计算计划还款金额，请检查借款总额、利率和期数" };
+        }
       }
     }
   }
@@ -1218,7 +1235,6 @@ export async function createLiabilityTransaction(formData: FormData) {
         return;
       }
       const shouldCreateRepaymentPlan =
-        !isOpening &&
         mode === "borrow_in" &&
         createRepaymentPlan &&
         !!firstRepaymentDate &&
@@ -1367,12 +1383,15 @@ export async function createLiabilityTransaction(formData: FormData) {
             householdId,
           },
         });
-        await replaceLoanRateAdjustmentsForAccount(tx, {
-          householdId,
-          accountId: liabilityAccount.id,
-          regularInvestPlanId: plan.id,
-          adjustments: historicalLoanRateAdjustments,
-        });
+        // 期初建账不提交历次利率，别把复用账户上已有的利率调整记录清掉。
+        if (!isOpening || historicalLoanRateAdjustments.length > 0) {
+          await replaceLoanRateAdjustmentsForAccount(tx, {
+            householdId,
+            accountId: liabilityAccount.id,
+            regularInvestPlanId: plan.id,
+            adjustments: historicalLoanRateAdjustments,
+          });
+        }
         createdRepaymentPlanId = plan.id;
         await tx.txRecord.update({
           where: { id: createdBorrow.id },
@@ -1450,7 +1469,7 @@ export async function createLiabilityTransaction(formData: FormData) {
       ...affectedAccountIds,
     ]).catch(() => {});
     let historicalGenerationWarning: string | null = null;
-    if (createdRepaymentPlanId && createHistoricalRepaymentRecords && !isFinancedPurchase) {
+    if (createdRepaymentPlanId && createHistoricalRepaymentRecords && !isFinancedPurchase && !isOpening) {
       const createdPlan = await prisma.regularInvestPlan.findFirst({
         where: { id: createdRepaymentPlanId, householdId },
       });
