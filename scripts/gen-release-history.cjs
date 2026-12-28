@@ -48,14 +48,25 @@ function redactPersonNames(text) {
   return output;
 }
 
+// 面向用户的更新说明只写结果，不写开发过程或内部沟通；历史 tag 不改写，生成时清掉。
+const NOTE_TEXT_REWRITES = [
+  ["，示例改用虚构账户并移除敏感信息；", "，"],
+];
+
+function rewriteInternalNotes(text) {
+  let output = String(text || "");
+  for (const [from, to] of NOTE_TEXT_REWRITES) output = output.split(from).join(to);
+  return output;
+}
+
 const entries = [];
 const seenVersions = new Set();
 function pushEntry(version, source, date, prepend = false) {
   const notes = source.mmhReleaseNotesI18n || {};
   // 语言键统一成界面语言码（zh-CN / en-US / ja-JP），与 API 的 RELEASE_NOTES_LANGUAGES 一致；
   // package.json 里历史上可能写 "en"，一并接受。
-  const zh = redactPersonNames(notes["zh-CN"] || "").trim();
-  const en = redactPersonNames(notes["en-US"] || notes["en"] || "").trim();
+  const zh = rewriteInternalNotes(redactPersonNames(notes["zh-CN"] || "")).trim();
+  const en = rewriteInternalNotes(redactPersonNames(notes["en-US"] || notes["en"] || "")).trim();
   if (!zh && !en) return;
   const entry = { version: String(version), date, notes: {} };
   if (zh) entry.notes["zh-CN"] = zh;
