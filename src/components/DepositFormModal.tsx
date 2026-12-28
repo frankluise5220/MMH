@@ -2454,7 +2454,7 @@ export function DepositFormModal({
                 </div>
               )}
 
-              {!(isRedeem || isPayInterest) ? (
+              {!(isRedeem || isPayInterest) && !openingMode ? (
                 // 到期行为 + 取息相关控件统一铺满整宽、共用同一列宽，
                 // 每一行都填满、不留空白格：
                 //   到期一次付 → [到期行为][取息周期]

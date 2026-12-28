@@ -263,10 +263,11 @@ export function useHoldingEntryForm(options: UseHoldingEntryFormOptions) {
   );
 
   const selectableAccountList = useMemo(() => {
-    if (isHoldingAction || unrestrictedAccounts) return accountList;
+    // 期初建账没有资金来源账户，不能再按「资金来源的机构/组」过滤投资账户。
+    if (isHoldingAction || unrestrictedAccounts || openingMode) return accountList;
     if (!selectedCashAccount?.groupId) return [];
     return accountList.filter((account) => isInvestAccountAllowed(selectedCashAccount, account));
-  }, [isHoldingAction, selectedCashAccount, accountList, isInvestAccountAllowed, unrestrictedAccounts]);
+  }, [isHoldingAction, openingMode, selectedCashAccount, accountList, isInvestAccountAllowed, unrestrictedAccounts]);
   const selectableAccountIds = useMemo(
     () => new Set(selectableAccountList.map((account) => account.id)),
     [selectableAccountList],

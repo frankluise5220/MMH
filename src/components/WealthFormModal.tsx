@@ -1002,7 +1002,7 @@ export function WealthFormModal({
 
                   
 
-                  <div className={"grid grid-cols-1 gap-3 sm:grid-cols-3"}>
+                  <div className={`grid grid-cols-1 gap-3 ${openingMode ? "sm:grid-cols-2" : "sm:grid-cols-3"}`}>
                     {(
                       <>
                         <div className="space-y-1">
@@ -1013,10 +1013,12 @@ export function WealthFormModal({
                           <div className="form-label">{label("wealthForm.avgPrice")}</div>
                           <div className="form-input flex items-center justify-end text-xs tabular-nums text-slate-500">{parseNumber(units) > 0 && parseNumber(amount) > 0 ? (parseNumber(amount) / parseNumber(units)).toFixed(4) : "-"}</div>
                         </div>
-                        <div className="space-y-1">
-                          <div className="form-label">{label("wealthForm.annualRatePercent")}</div>
-                          <input inputMode="decimal" value={annualRate} onChange={(e) => setAnnualRate(e.target.value)} placeholder={label("wealthForm.rateExample")} className="form-input" />
-                        </div>
+                        {!openingMode && (
+                          <div className="space-y-1">
+                            <div className="form-label">{label("wealthForm.annualRatePercent")}</div>
+                            <input inputMode="decimal" value={annualRate} onChange={(e) => setAnnualRate(e.target.value)} placeholder={label("wealthForm.rateExample")} className="form-input" />
+                          </div>
+                        )}
                       </>
                     )}
                     <div className={"sm:col-span-2"}>
@@ -1025,7 +1027,7 @@ export function WealthFormModal({
                     </div>
                     {/* 债券的期限由起息日与到期日决定（到期日−购买日），与到期日重复，
                         故债券模式不显示期限天数；银行理财才用「180天期」这类期限表达。 */}
-                    {(
+                    {!openingMode && (
                       <div className="space-y-1">
                         <div className="form-label">{label("wealthForm.termDays")}</div>
                         <select

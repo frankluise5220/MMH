@@ -1617,7 +1617,7 @@ export function InsuranceFormModal({
                 /* ========== Buy mode ========== */
                 <>
                   {/* 1. Policyholder + 2. Cash account */}
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className={`grid gap-3 ${openingMode ? "grid-cols-1" : "grid-cols-2"}`}>
                     <div className="space-y-1">
                       <div className="form-label">{t("insuranceShell.colPolicyholder")}</div>
                       <SmartSelect
@@ -1689,7 +1689,7 @@ export function InsuranceFormModal({
                   </div>
 
                   {/* 4. Insured + 5. Beneficiary */}
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className={`grid gap-3 ${openingMode ? "grid-cols-1" : "grid-cols-2"}`}>
                     <div className="space-y-1">
                       <div className="form-label">{t("insuranceFormModal.insured")}</div>
                       <SmartSelect
@@ -1710,28 +1710,31 @@ export function InsuranceFormModal({
                         }}
                       />
                     </div>
-                    <div className="space-y-1">
-                      <div className="form-label">{t("insuranceFormModal.beneficiary")}</div>
-                      <SmartSelect
-                        mode="single"
-                        value={beneficiaryPersonId}
-                        onChange={setBeneficiaryPersonId}
-                        options={familyMemberOptions}
-                        placeholder={t("insuranceFormModal.selectBeneficiary")}
-                        behavior={{
-                          hierarchy: false,
-                          search: "auto",
-                          clearable: true,
-                          create: {
-                            type: "button",
-                            onClick: () => setNestedEntityType("family-member"),
-                            label: "+",
-                          },
-                        }}
-                      />
-                    </div>
+                    {!openingMode && (
+                      <div className="space-y-1">
+                        <div className="form-label">{t("insuranceFormModal.beneficiary")}</div>
+                        <SmartSelect
+                          mode="single"
+                          value={beneficiaryPersonId}
+                          onChange={setBeneficiaryPersonId}
+                          options={familyMemberOptions}
+                          placeholder={t("insuranceFormModal.selectBeneficiary")}
+                          behavior={{
+                            hierarchy: false,
+                            search: "auto",
+                            clearable: true,
+                            create: {
+                              type: "button",
+                              onClick: () => setNestedEntityType("family-member"),
+                              label: "+",
+                            },
+                          }}
+                        />
+                      </div>
+                    )}
                   </div>
 
+                  {!openingMode && (
                   <div className="grid grid-cols-3 gap-3">
                     <div className="space-y-1">
                       <div className="form-label">{t("insuranceShell.colPolicyNo")}</div>
@@ -1773,6 +1776,7 @@ export function InsuranceFormModal({
                       />
                     </div>
                   </div>
+                  )}
 
                   {/* 7. First purchase date + premium amount */}
                   <div className="grid grid-cols-2 gap-3">
@@ -1800,7 +1804,7 @@ export function InsuranceFormModal({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className={`grid gap-3 ${openingMode ? "grid-cols-1" : "grid-cols-2"}`}>
                     <div className="space-y-1">
                       <div className="form-label">{t("insuranceOverview.totalCoverage")}</div>
                       <CalcInput
@@ -1811,19 +1815,21 @@ export function InsuranceFormModal({
                         precision={2}
                       />
                     </div>
-                    <div className="space-y-1">
-                      <div className="form-label">{t("insuranceFormModal.coverageTermYears")}</div>
-                      <input
-                        type="number"
-                        inputMode="numeric"
-                        value={coverageTermYears}
-                        onChange={(event) => setCoverageTermYears(event.target.value)}
-                        min={1}
-                        max={30}
-                        placeholder="1-30"
-                        className="form-input"
-                      />
-                    </div>
+                    {!openingMode && (
+                      <div className="space-y-1">
+                        <div className="form-label">{t("insuranceFormModal.coverageTermYears")}</div>
+                        <input
+                          type="number"
+                          inputMode="numeric"
+                          value={coverageTermYears}
+                          onChange={(event) => setCoverageTermYears(event.target.value)}
+                          min={1}
+                          max={30}
+                          placeholder="1-30"
+                          className="form-input"
+                        />
+                      </div>
+                    )}
                   </div>
 
                   {/* 9. Note */}

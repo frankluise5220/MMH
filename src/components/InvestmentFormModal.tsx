@@ -2661,6 +2661,7 @@ export function InvestmentFormModal({
   }, [feeEdited, feeRate, feeRateEdited, mode, nav, open, productType, subtype, units]);
 
   useEffect(() => {
+    if (openingMode) return;
     if (mode !== "create") return;
     if (isRedeemLike(subtype)) return;
     if (!showFeeFor(subtype, productType) || feeEdited) return;
@@ -2670,9 +2671,10 @@ export function InvestmentFormModal({
         calculateBuyUnits(amount, computedFee);
       }
     }
-  }, [amount, computedFee, fee, feeEdited, mode, productType, subtype]);
+  }, [amount, computedFee, fee, feeEdited, mode, openingMode, productType, subtype]);
 
   useEffect(() => {
+    if (openingMode) return;
     if (mode !== "create") return;
     if (!isBuyLike(subtype) || productType === "metal" || unitsEditedRef.current) return;
     if (units !== computedUnits) setUnits(computedUnits);
@@ -2848,6 +2850,7 @@ export function InvestmentFormModal({
 
   useEffect(() => {
     const code = fundCode.trim();
+    if (openingMode) return;
     if (!confirmDate || !code || !showUnitsFor(subtype, productType)) return;
     if (productType === "metal") return;
     // 货基不取净值：接口返回的是每万份收益，填进净值框就会把份额算错。
@@ -2890,7 +2893,7 @@ export function InvestmentFormModal({
         .finally(() => setNavLoading(false));
     }, 500);
     return () => { if (navDebounce.current) clearTimeout(navDebounce.current); };
-  }, [amount, applyDate, arrivalAmount, buyResultStatus, confirmDate, fee, feeEdited, feeRate, feeRateEdited, fundCode, mode, productType, subtype, toAccountId]);
+  }, [amount, applyDate, arrivalAmount, buyResultStatus, confirmDate, fee, feeEdited, feeRate, feeRateEdited, fundCode, mode, openingMode, productType, subtype, toAccountId]);
 
   function resetForCreate(keepSubtype = false, options?: { preferDefaults?: boolean }) {
     setConversionEntry(false);
@@ -2999,7 +3002,7 @@ export function InvestmentFormModal({
       }
     }
 
-    if (!feeRateEdited) {
+    if (!openingMode && !feeRateEdited) {
       fetch(`/api/v1/fund/fee-rate?accountId=${encodeURIComponent(toAccountId)}&fundCode=${encodeURIComponent(code)}&feeType=${isRedeemLike(subtype) ? "redeem" : "buy"}${confirmDate ? `&effectiveDate=${encodeURIComponent(confirmDate)}` : ""}`)
         .then(r => r.json())
         .then(d => {
@@ -3145,16 +3148,33 @@ export function InvestmentFormModal({
       });
       return;
     }
-    const finalAmount = p(amount);
+    const openingCostPrice = productType === "money" ? MONEY_FUND_NAV : p(nav);
+    const openingCostAmount = Math.round(openingCostPrice * p(units) * 100) / 100;
+    const finalAmount = openingMode ? openingCostAmount : p(amount);
     // 基金 / 货币基金 / 贵金属只记份额（克数）也可以：赠送、实物交接、或导入后现金金额未知时，
     // 数量是唯一已知的事实，金额允许为 0（买入、赎回都适用）。提交前会再弹一次确认。
     const allowsZeroAmountEntry =
+      !openingMode &&
       (productType === "fund" || productType === "money" || productType === "metal") &&
       (subtype === "buy" || subtype === "redeem") &&
       p(units) > 0 &&
       finalAmount === 0;
     // Dividend reinvest changes fund-side units only; it does not create a cash amount.
-    if (isDividend(subtype) && subtype !== "dividend_cash") {
+    if (openingMode) {
+      // 期初建账：成本 = 成本价 × 份额，两项都要填；金额是派生值。
+      if (!fundCode.trim()) {
+        window.alert(t("investForm.alert.openingFundCodeRequired"));
+        return;
+      }
+      if (productType !== "money" && p(nav) <= 0) {
+        window.alert(t("investForm.alert.openingCostPriceRequired"));
+        return;
+      }
+      if (p(units) <= 0) {
+        window.alert(t("investForm.alert.openingUnitsRequired"));
+        return;
+      }
+    } else if (isDividend(subtype) && subtype !== "dividend_cash") {
       // Only validate units; do not block an empty amount.
     } else if (allowsZeroAmountEntry) {
       // 有了份额/克数就不校验金额（0 / 留空都按 0 处理）。
@@ -3162,7 +3182,7 @@ export function InvestmentFormModal({
       window.alert(t("investForm.alert.invalidAmount"));
       return;
     }
-    if (!isDividend(subtype) && confirmDate && confirmDate < applyDate) { window.alert(t("investForm.alert.confirmDateBeforeApply")); return; }
+    if (!openingMode && !isDividend(subtype) && confirmDate && confirmDate < applyDate) { window.alert(t("investForm.alert.confirmDateBeforeApply")); return; }
 
     const userClearedUnits =
       mode === "edit" &&
@@ -3266,6 +3286,7 @@ export function InvestmentFormModal({
     // 库里已有该基金的 T+N（只读）：本页的日期调整只写这笔记录，连 auto 写入也不发。
     // 只有「库里还没有行」时才可能首次赋值。
     const shouldWriteConfirmRule =
+      !openingMode &&
       !confirmRuleLocked &&
       !isDividend(subtype) &&
       (isCreateMode || confirmDaysEdited || arrivalDaysEditedRef.current);
@@ -3284,7 +3305,7 @@ export function InvestmentFormModal({
         : null;
 
     // Write the new rate for this confirm date only when the user edited the rate manually.
-    if (mode === "create" && feeRateEdited && !isDividend(subtype) && (productType === "fund" || productType === "money") && fundCode.trim() && showFeeFor(subtype, productType)) {
+    if (!openingMode && mode === "create" && feeRateEdited && !isDividend(subtype) && (productType === "fund" || productType === "money") && fundCode.trim() && showFeeFor(subtype, productType)) {
       fetch("/api/v1/fund/fee-rate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -3392,8 +3413,8 @@ export function InvestmentFormModal({
       if (shouldSubmitFundNavFields) {
         if (productType === "money") formData.set("fundNav", "1");
         else if (p(nav) > 0) formData.set("fundNav", String(p(nav)));
-        if (!isDividend(subtype)) formData.set("fundFee", finalFee > 0 ? String(finalFee) : "");
-        if (confirmDate) formData.set("fundConfirmDate", confirmDate);
+        if (!openingMode && !isDividend(subtype)) formData.set("fundFee", finalFee > 0 ? String(finalFee) : "");
+        if (!openingMode && confirmDate) formData.set("fundConfirmDate", confirmDate);
       }
       if (isDividend(subtype)) {
         if (arrivalDate) formData.set("fundArrivalDate", arrivalDate);
@@ -3405,7 +3426,7 @@ export function InvestmentFormModal({
         formData.set("refundAmount", p(arrivalAmount) > 0 ? String(p(arrivalAmount)) : "");
         formData.set("refundDate", arrivalDate || confirmDate || effectiveDate);
       }
-      formData.set('arrivalDays', String(arrivalDays));
+      if (!openingMode) formData.set('arrivalDays', String(arrivalDays));
     }
     formData.set("tagIds", JSON.stringify(selectedTagIds));
 
@@ -3641,6 +3662,8 @@ export function InvestmentFormModal({
   // 品种/单位/单价/手续费全部锁死，金额由服务端按平均成本重算并同步固定资产。
   const isMetalExtractEdit = mode === "edit" && entry?.source === "metal_extract";
   const showFee = showFeeFor(subtype, productType) && !isMetalExtractEdit;
+  // 期初建账的成本金额 = 成本价 × 份额（货基面值恒为 1）。
+  const openingCostAmount = Math.round((productType === "money" ? MONEY_FUND_NAV : p(nav)) * p(units) * 100) / 100;
   const productShortLabel = productType === "metal" ? t("investment.product.metal") : t("txForm.fund");
   const productAccountLabel = t("investForm.productAccount", { product: productShortLabel });
   const productCodeLabel = t("investForm.productCode", { product: productShortLabel });
@@ -3919,6 +3942,103 @@ export function InvestmentFormModal({
                       </div>
                     </div>
                   )}
+
+                  <div className="space-y-1">
+                    <div className="text-xs font-medium text-slate-600">{t("detail.column.remark")}</div>
+                    <ClearableNoteField
+                      value={memo}
+                      onValueChange={setMemo}
+                      placeholder={t("stockFee.optional")}
+                      className="form-input"
+                    />
+                  </div>
+                </>
+              ) : openingMode ? (
+                <>
+                  {/* 期初建账：只保留日期、基金账户、代码/名称、成本价、份额、成本（自动 = 成本价 × 份额）。 */}
+                  <div className={`grid grid-cols-1 gap-3 ${investmentAccounts && investmentAccounts.length > 0 ? "sm:grid-cols-2" : ""}`}>
+                    <div className="space-y-1">
+                      <div className="text-xs font-medium text-slate-600">{t("txForm.date")}</div>
+                      <DateStepper value={applyDate} onChange={changeApplyDate} className={REQUIRED_FIELD_CLASS} />
+                    </div>
+                    {investmentAccounts && investmentAccounts.length > 0 ? (
+                      <div className="space-y-1">
+                        <div className="text-xs font-medium text-slate-600">{productAccountLabel}</div>
+                        <div className={REQUIRED_FIELD_CLASS}>
+                          {renderInvestmentAccountSelect(t("investForm.selectProductAccount", { account: productAccountLabel }))}
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+
+                  <div className="grid grid-cols-[1fr_2fr] items-end gap-2">
+                    <div className="space-y-1">
+                      <div className="text-xs font-medium text-slate-600">{productCodeLabel}</div>
+                      <input
+                        value={fundCode}
+                        onChange={(e) => changeFundCode(e.target.value)}
+                        onBlur={handleFundCodeBlur}
+                        placeholder={productCodePlaceholder}
+                        className={`form-input ${REQUIRED_FIELD_CLASS}`}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <div className="text-xs font-medium text-slate-600">
+                        {productNameLabel}
+                        {nameLoading ? (
+                          <span className="ml-1 font-normal text-slate-400">{t("investForm.fetching")}</span>
+                        ) : null}
+                      </div>
+                      <input
+                        value={fundName}
+                        onChange={(e) => setFundName(e.target.value)}
+                        readOnly={productNameReadOnly}
+                        className="form-input"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <div className="text-xs font-medium text-slate-600">{t("investForm.openingCostPrice")}</div>
+                      <input
+                        inputMode="decimal"
+                        value={productType === "money" ? MONEY_FUND_NAV.toFixed(4) : nav}
+                        readOnly={productType === "money"}
+                        onChange={(e) => {
+                          if (productType === "money") return;
+                          setNav(e.target.value);
+                          navEditedRef.current = true;
+                        }}
+                        placeholder="1.2345"
+                        className={`form-input ${REQUIRED_FIELD_CLASS}`}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <div className="text-xs font-medium text-slate-600">{t("investForm.units")}</div>
+                      <CalcInput
+                        value={units}
+                        onChange={(v) => {
+                          if (p(v) !== p(units)) unitsEditedRef.current = true;
+                          setUnits(v);
+                        }}
+                        placeholder={formatUnits(0)}
+                        label={t("investForm.units")}
+                        precision={fundUnitsDecimals}
+                        className={REQUIRED_FIELD_CLASS}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="text-xs font-medium text-slate-600">{t("investForm.openingCost")}</div>
+                    <input
+                      value={openingCostAmount > 0 ? openingCostAmount.toFixed(2) : ""}
+                      readOnly
+                      placeholder="0.00"
+                      className="form-input bg-slate-50 text-slate-500"
+                    />
+                  </div>
 
                   <div className="space-y-1">
                     <div className="text-xs font-medium text-slate-600">{t("detail.column.remark")}</div>
@@ -4438,10 +4558,12 @@ export function InvestmentFormModal({
                 </>
               )}
 
-              <div className="space-y-1">
-                <div className="text-xs font-medium text-slate-600">{t("detail.column.remark")}</div>
-                <ClearableNoteField value={memo} onValueChange={setMemo} placeholder={t("stockFee.optional")} className="form-input" />
-              </div>
+              {!openingMode && (
+                <div className="space-y-1">
+                  <div className="text-xs font-medium text-slate-600">{t("detail.column.remark")}</div>
+                  <ClearableNoteField value={memo} onValueChange={setMemo} placeholder={t("stockFee.optional")} className="form-input" />
+                </div>
+              )}
               </>
               )}
               </>
