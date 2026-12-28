@@ -10,6 +10,7 @@ import { AdvancedDataTable, ROW_ACTION_BUTTON_BOX_CLASS, TRANSACTION_DATE_DESC_S
 import { DateStepper } from "./DateStepper";
 import { DebitBalanceReconcileButton } from "./DebitBalanceReconcileButton";
 import { useIsMobileDevice } from "./DeviceKindProvider";
+import { MobileCard } from "./mobile/MobileCard";
 import { dispatchEntryEdit, EntryRowActions } from "./EntryRowActions";
 import { ResizableVerticalSplit } from "./ResizableVerticalSplit";
 import {
@@ -2584,11 +2585,11 @@ function LiabilityMobileRowCards({
             ? t("liabilityShell.remainingTotal.receivable")
             : t("liabilityShell.remainingTotal.both");
         return (
-          <article
+          <MobileCard
             key={row.key}
+            tone={selected ? "selected" : row.parentKey ? "muted" : "default"}
             onClick={() => onSelect(row)}
             style={{ marginLeft: `${Math.max(0, row.depth ?? 0) * 10}px` }}
-            className={`rounded-lg border px-3 py-2.5 shadow-sm transition ${selected ? "border-blue-300 bg-blue-50/70" : row.parentKey ? "border-slate-200 bg-slate-50/70" : "border-slate-200 bg-white"}`}
           >
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0 flex-1">
@@ -2647,7 +2648,7 @@ function LiabilityMobileRowCards({
                 </button>
               </div>
             ) : null}
-          </article>
+          </MobileCard>
         );
       })}
     </div>
@@ -2688,8 +2689,10 @@ function LiabilityMobileEntryCards({
           : entry.flowFromLabel || entry.flowToLabel || entry.typeLabel;
         const amountMagnitude = formatMoney(Math.abs(entry.principal));
         return (
-          <article
+          <MobileCard
             key={entry.id}
+            tone={entry.repayGroupLeg ? "muted" : "default"}
+            className={entry.repayGroupLeg ? "ml-4" : ""}
             onClick={() => {
               if (summary) {
                 onToggleGroup(groupId);
@@ -2697,13 +2700,6 @@ function LiabilityMobileEntryCards({
               }
               onEdit(entry);
             }}
-            className={`rounded-lg border px-3 py-2.5 shadow-sm transition ${
-              entry.repayGroupLeg
-                ? "ml-4 border-slate-100 bg-slate-50/80"
-                : summary
-                  ? "border-slate-200 bg-white"
-                  : "border-slate-200 bg-white"
-            }`}
           >
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0 flex-1">
@@ -2741,28 +2737,30 @@ function LiabilityMobileEntryCards({
                 <div className={`text-sm font-semibold tabular-nums ${pnlClassFromRedUp(entry.principal, isRedUp, "strong")}`}>
                   {entry.principal === 0 ? "-" : amountMagnitude}
                 </div>
-                {entry.interest ? <div className="mt-0.5 text-[10px] text-amber-700">{t("liabilityShell.colInterest")} {formatMoney(entry.interest)}</div> : null}
-                {entry.paymentTotal != null ? (
-                  <div className="mt-0.5 text-[10px] text-slate-500">
-                    {isLoanTableView ? t("liabilityShell.colPaymentTotalLoan") : t("liabilityShell.colPaymentTotalInflow")} {formatMoney(entry.paymentTotal)}
-                  </div>
-                ) : null}
+                <div className={`mt-0.5 truncate text-[10px] ${entry.interest ? "text-amber-700" : "text-slate-300"}`}>
+                  {t("liabilityShell.colInterest")} {entry.interest ? formatMoney(entry.interest) : "-"}
+                </div>
+                <div className={`mt-0.5 truncate text-[10px] ${entry.paymentTotal != null ? "text-slate-500" : "text-slate-300"}`}>
+                  {isLoanTableView ? t("liabilityShell.colPaymentTotalLoan") : t("liabilityShell.colPaymentTotalInflow")} {entry.paymentTotal != null ? formatMoney(entry.paymentTotal) : "-"}
+                </div>
               </div>
             </div>
-            {(entry.note || entry.categoryLabel || entry.tagLabels.length > 0) ? (
-              <div className="mt-1.5 flex flex-wrap items-center gap-1 border-t border-slate-100 pt-1.5 text-[10px] text-slate-500">
-                {entry.categoryLabel ? <span className="rounded bg-slate-100 px-1.5 py-0.5">{entry.categoryLabel}</span> : null}
-                {entry.tagLabels.map((label) => (
-                  <span key={label} className="max-w-[7rem] truncate rounded-full bg-slate-100 px-1.5 py-0.5">{label}</span>
-                ))}
-                {entry.note ? <span className="min-w-0 flex-1 truncate" title={entry.note}>{entry.note}</span> : null}
-              </div>
-            ) : null}
+            <div className="mt-1.5 flex min-h-6 flex-wrap items-center gap-1 border-t border-slate-100 pt-1.5 text-[10px] text-slate-500">
+              {entry.categoryLabel ? <span className="rounded bg-slate-100 px-1.5 py-0.5">{entry.categoryLabel}</span> : null}
+              {entry.tagLabels.map((label) => (
+                <span key={label} className="max-w-[7rem] truncate rounded-full bg-slate-100 px-1.5 py-0.5">{label}</span>
+              ))}
+              {entry.note ? (
+                <span className="min-w-0 flex-1 truncate" title={entry.note}>{entry.note}</span>
+              ) : entry.categoryLabel || entry.tagLabels.length > 0 ? null : (
+                <span className="min-w-0 flex-1 truncate text-slate-300">-</span>
+              )}
+            </div>
             <div className="mt-1 flex items-center justify-between text-[10px] text-slate-400">
               <span>{t("liabilityShell.colBalance")} {formatMoney(entry.balance)}</span>
               {summary ? <span>{expanded ? t("common.collapse") : t("common.expand")}</span> : null}
             </div>
-          </article>
+          </MobileCard>
         );
       })}
     </div>
@@ -2787,11 +2785,9 @@ function LiabilityMobileScheduleCards({
         const isRate = row.rowType === "rate_adjustment";
         const paid = row.status === "paid";
         return (
-          <article
+          <MobileCard
             key={`${row.rowType}-${row.date}-${row.period}-${index}`}
-            className={`rounded-lg border px-3 py-2.5 shadow-sm ${
-              isRate ? "border-blue-200 bg-blue-50/70" : paid ? "border-emerald-100 bg-emerald-50/40" : "border-slate-200 bg-white"
-            }`}
+            tone={isRate ? "highlighted" : paid ? "positive" : "default"}
           >
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
@@ -2808,21 +2804,31 @@ function LiabilityMobileScheduleCards({
                 <div className={`text-base font-semibold tabular-nums ${isRate ? "text-blue-700" : "text-slate-800"}`}>
                   {isRate ? formatRate(row.annualRate, language) : formatMoney(row.payment)}
                 </div>
-                {isRate ? null : (
+                {isRate ? (
+                  <span className="mt-0.5 inline-block rounded-full px-2 py-0.5 text-[10px] font-medium text-transparent">-</span>
+                ) : (
                   <span className={`mt-0.5 inline-block rounded-full px-2 py-0.5 text-[10px] font-medium ${paid ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>
                     {paid ? t("liabilityShell.paid") : t("liabilityShell.planned")}
                   </span>
                 )}
               </div>
             </div>
-            {isRate ? null : (
-              <div className="mt-2 grid grid-cols-3 gap-x-3 gap-y-1.5">
-                <MobileMetric label={t("liabilityShell.colPrincipal")} value={formatMoney(row.principal)} valueClassName="text-emerald-700" />
-                <MobileMetric label={t("liabilityShell.colInterest")} value={formatMoney(row.interest)} valueClassName="text-amber-700" />
-                <MobileMetric label={t("liabilityShell.colRemainingPrincipal")} value={formatMoney(row.remainingPrincipal)} />
-              </div>
-            )}
-          </article>
+            <div className="mt-2 grid grid-cols-3 gap-x-3 gap-y-1.5">
+              {isRate ? (
+                <>
+                  <MobileMetric label={t("liabilityShell.colPrincipal")} value="-" />
+                  <MobileMetric label={t("liabilityShell.colInterest")} value="-" />
+                  <MobileMetric label={t("liabilityShell.colRemainingPrincipal")} value="-" />
+                </>
+              ) : (
+                <>
+                  <MobileMetric label={t("liabilityShell.colPrincipal")} value={formatMoney(row.principal)} valueClassName="text-emerald-700" />
+                  <MobileMetric label={t("liabilityShell.colInterest")} value={formatMoney(row.interest)} valueClassName="text-amber-700" />
+                  <MobileMetric label={t("liabilityShell.colRemainingPrincipal")} value={formatMoney(row.remainingPrincipal)} />
+                </>
+              )}
+            </div>
+          </MobileCard>
         );
       })}
     </div>

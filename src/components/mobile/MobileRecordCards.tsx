@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 
 import type { AdvancedDataTableColumn } from "../AdvancedDataTable";
 import { useI18n } from "@/lib/i18n";
+import { MobileCard, MobileCardFields } from "@/components/mobile/MobileCard";
 
 /**
  * 手机端把表格行渲染成卡片。
@@ -103,9 +104,10 @@ export function MobileRecordCards<T>({
           const highlighted = isRowHighlighted?.(row, index) ?? false;
           const selected = isRowSelected?.(row, index) ?? false;
           return (
-            <article
+            <MobileCard
               key={key}
               data-mobile-record-key={key}
+              tone={selected ? "selected" : highlighted || checked ? "highlighted" : "default"}
               onClick={(event) => {
                 if (isInteractiveTarget(event.target)) return;
                 onRowClick?.(row, index);
@@ -114,13 +116,6 @@ export function MobileRecordCards<T>({
                 if (isInteractiveTarget(event.target)) return;
                 onRowDoubleClick(row, index);
               } : undefined}
-              className={`rounded-lg border px-3 py-2.5 shadow-sm transition ${
-                selected
-                  ? "border-blue-300 bg-blue-50/70"
-                  : highlighted || checked
-                    ? "border-blue-200 bg-blue-50/40"
-                    : "border-slate-200 bg-white"
-              }`}
             >
               <div className="flex items-start gap-2">
                 {selectableRow ? (
@@ -132,7 +127,7 @@ export function MobileRecordCards<T>({
                     className="mt-0.5 h-4 w-4 shrink-0 accent-blue-600"
                   />
                 ) : null}
-                <div className="min-w-0 flex-1 text-sm font-semibold text-slate-800">
+                <div className="min-w-0 flex-1 truncate text-sm font-semibold text-slate-800">
                   {titleColumn ? (renderCell(titleColumn, row, index) ?? "-") : key}
                 </div>
                 {headlineColumn ? (
@@ -143,22 +138,16 @@ export function MobileRecordCards<T>({
                 {rowActions ? <div className="shrink-0">{rowActions(row, index)}</div> : null}
               </div>
               {fieldColumns.length > 0 ? (
-                <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1.5">
-                  {fieldColumns.map((column) => {
-                    const value = renderCell(column, row, index);
-                    if (value == null || value === "") return null;
-                    return (
-                      <div key={column.key} className="min-w-0">
-                        <div className="text-[10px] text-slate-400">{column.label}</div>
-                        <div className={`mt-0.5 truncate text-xs text-slate-700 ${column.align === "right" ? "tabular-nums" : ""}`}>
-                          {value}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                <MobileCardFields
+                  fields={fieldColumns.map((column) => ({
+                    key: column.key,
+                    label: column.label,
+                    value: renderCell(column, row, index),
+                    alignRight: column.align === "right",
+                  }))}
+                />
               ) : null}
-            </article>
+            </MobileCard>
           );
         })}
         {summary ? <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">{summary}</div> : null}

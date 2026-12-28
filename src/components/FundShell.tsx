@@ -27,6 +27,7 @@ import { useEntryReconcileState } from "@/lib/client/use-entry-reconcile-state";
 import { setEntryModalReconciledReadOnly } from "@/lib/client/entryModalLock";
 import { BasicDetailReconcileLockButton } from "@/components/BasicDetailSelection";
 import { useIsMobileDevice } from "@/components/DeviceKindProvider";
+import { MobileCard, MobileCardFields, MobileCardFooter, MobileCardHeader } from "@/components/mobile/MobileCard";
 
 import { ChartLine, Library, List, Package, Pencil, Settings2, SlidersHorizontal, Trash2, X } from "lucide-react";
 
@@ -205,31 +206,6 @@ function LinkStatusIcon({ active, title }: { active: boolean; title?: string }) 
     </span>
   );
 }
-
-function FundMobileDetailItem({
-  label,
-  value,
-  alignRight = false,
-  wide = false,
-  valueClassName = "text-slate-700",
-}: {
-  label: string;
-  value: string;
-  alignRight?: boolean;
-  wide?: boolean;
-  valueClassName?: string;
-}) {
-  return (
-    <div className={wide ? "col-span-2 min-w-0" : "min-w-0"}>
-      <div className="text-[11px] text-slate-400">{label}</div>
-      <div className={`mt-0.5 min-w-0 ${alignRight ? "text-right" : ""} break-words text-xs tabular-nums ${valueClassName}`}>
-        {value}
-      </div>
-    </div>
-  );
-}
-
-
 
 type Props = any;
 
@@ -4070,51 +4046,61 @@ export function FundShell(props: Props) {
                     const active = positionKey === fundCode;
                     const { displayMV, displayPnL, displayAnnualizedRate } = positionDisplayMetrics(p);
                     return (
-                      <article
+                      <MobileCard
                         key={positionKey || p.fundCode}
-                        className={`rounded-lg border bg-white px-3 py-3 shadow-sm ${
-                          active ? "border-blue-200 bg-blue-50/70" : "border-slate-200"
-                        }`}
+                        tone={active ? "selected" : "default"}
                         onClick={() => switchFund(positionKey)}
                         onDoubleClick={() => {
                           if (!isWealthAccount) openPositionEntryModal(p);
                         }}
                       >
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="min-w-0 flex-1">
-                            <div className={`truncate text-sm font-semibold ${active ? "text-blue-700" : "text-slate-900"}`} title={isWealthAccount ? p.name : `${p.name} ${p.fundCode}`}>
-                              {p.name}
-                            </div>
-                            {!isWealthAccount && p.fundCode !== p.name ? (
-                              <div className={`mt-1 text-[11px] tabular-nums ${pnl(displayPnL)}`}>{p.fundCode}</div>
-                            ) : null}
-                            {isWealthAccount ? <div className="mt-1 text-[11px] text-slate-400">{p.holdingDate || `${t("fundShell.col.holdingDate")} -`}</div> : null}
-                          </div>
-                          <div className="shrink-0 text-right">
-                            <div className={`text-base font-semibold tabular-nums ${pnl(displayMV)}`}>{formatMoney(displayMV)}</div>
-                            {/* 货基没有浮盈率（收益是每日结转，不是净值波动），这里连百分比都不显示。 */}
-                            {isMoneyAccount ? null : (
-                              <div className={`mt-0.5 text-[11px] tabular-nums ${isWealthAccount ? (displayAnnualizedRate != null ? "text-slate-500" : "text-slate-300") : displayAnnualizedRate != null ? pnl(displayAnnualizedRate) : "text-slate-300"}`}>
-                                {displayAnnualizedRate == null
-                                  ? "-"
-                                  : isWealthAccount
-                                    ? `${t("fundShell.col.agreedAnnualRate")} ${displayAnnualizedRate.toFixed(2)}%`
-                                    : `${displayAnnualizedRate.toFixed(2)}%`}
-                              </div>
-                            )}
-                          </div>
-                        </div>
-
-                        <div className={`mt-2 grid gap-x-2 ${isMoneyAccount ? "grid-cols-3" : "grid-cols-4"}`}>
-                          <FundMobileDetailItem label={isMetalAccount ? t("fundShell.col.quantity") : t("viewImport.units")} value={isWealthAccount && !p.hasUnits ? "-" : formatFundUnits(p.units)} alignRight />
-                          <FundMobileDetailItem label={t("fundShell.col.avgCost")} value={isWealthAccount && !p.hasUnits ? "-" : p.avgCost.toFixed(4)} alignRight />
-                          <FundMobileDetailItem label={t("fundShell.col.cost")} value={formatMoney(p.cost)} alignRight />
-                          {isMoneyAccount ? null : (
-                            <FundMobileDetailItem label={t("overview.profit")} value={formatMoney(displayPnL)} valueClassName={pnl(displayPnL)} alignRight />
-                          )}
-                        </div>
-
-                      </article>
+                        <MobileCardHeader
+                          title={p.name}
+                          titleClassName={active ? "text-blue-700" : "text-slate-900"}
+                          subtitle={isWealthAccount ? (p.holdingDate || `${t("fundShell.col.holdingDate")} -`) : (p.fundCode && p.fundCode !== p.name ? p.fundCode : "-")}
+                          subtitleClassName={isWealthAccount ? "text-slate-400" : pnl(displayPnL)}
+                          value={formatMoney(displayMV)}
+                          valueClassName={pnl(displayMV)}
+                          subvalue={displayAnnualizedRate == null
+                            ? "-"
+                            : isWealthAccount
+                              ? `${t("fundShell.col.agreedAnnualRate")} ${displayAnnualizedRate.toFixed(2)}%`
+                              : `${displayAnnualizedRate.toFixed(2)}%`}
+                          subvalueClassName={isWealthAccount
+                            ? (displayAnnualizedRate != null ? "text-slate-500" : "text-slate-300")
+                            : displayAnnualizedRate != null ? pnl(displayAnnualizedRate) : "text-slate-300"}
+                        />
+                        <MobileCardFields
+                          columns={4}
+                          fields={[
+                            {
+                              key: "units",
+                              label: isMetalAccount ? t("fundShell.col.quantity") : t("viewImport.units"),
+                              value: isWealthAccount && !p.hasUnits ? "-" : formatFundUnits(p.units),
+                              alignRight: true,
+                            },
+                            {
+                              key: "avgCost",
+                              label: t("fundShell.col.avgCost"),
+                              value: isWealthAccount && !p.hasUnits ? "-" : p.avgCost.toFixed(4),
+                              alignRight: true,
+                            },
+                            {
+                              key: "cost",
+                              label: t("fundShell.col.cost"),
+                              value: formatMoney(p.cost),
+                              alignRight: true,
+                            },
+                            {
+                              key: "profit",
+                              label: t("overview.profit"),
+                              value: isMoneyAccount ? "-" : formatMoney(displayPnL),
+                              valueClassName: isMoneyAccount ? "text-slate-300" : pnl(displayPnL),
+                              alignRight: true,
+                            },
+                          ]}
+                        />
+                      </MobileCard>
                     );
                   })}
                 </div>
@@ -4144,32 +4130,29 @@ export function FundShell(props: Props) {
                     const clearedKey = positionAssetKey(c);
                     const active = clearedKey === fundCode;
                     return (
-                      <article
+                      <MobileCard
                         key={clearedRowKey(c)}
-                        className={`rounded-lg border bg-white px-3 py-3 shadow-sm ${
-                          active ? "border-blue-200 bg-blue-50/70" : "border-slate-200"
-                        }`}
+                        tone={active ? "selected" : "default"}
                         onClick={() => switchFund(clearedKey)}
                       >
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="min-w-0 flex-1">
-                            <div className={`truncate text-sm font-semibold ${active ? "text-blue-700" : "text-slate-900"}`} title={hideAssetCode ? c.name : `${c.name} ${c.fundCode}`}>
-                              {c.name}
-                            </div>
-                            {!hideAssetCode && c.fundCode ? <div className="mt-1 text-[11px] tabular-nums text-slate-400">{c.fundCode}</div> : null}
-                          </div>
-                          <div className="shrink-0 text-right">
-                            <div className={`text-base font-semibold tabular-nums ${pnl(c.historicalProfit)}`}>{formatMoney(c.historicalProfit)}</div>
-                            <div className={`mt-0.5 text-[11px] tabular-nums ${pnl(c.returnRate)}`}>{(c.returnRate * 100).toFixed(2)}%</div>
-                          </div>
-                        </div>
-                        <div className="mt-3 grid grid-cols-2 gap-x-3 gap-y-2">
-                          <FundMobileDetailItem label={t("fundShell.col.firstBuy")} value={c.firstBuyDate || "-"} />
-                          <FundMobileDetailItem label={t("fundShell.col.clearedDate")} value={c.clearedDate || "-"} />
-                          <FundMobileDetailItem label={t("fundShell.col.buyAmount")} value={formatMoney(c.totalBuyAmount)} alignRight />
-                          <FundMobileDetailItem label={t("fundShell.col.redeemAmount")} value={formatMoney(c.totalRedeemAmount)} alignRight />
-                        </div>
-                      </article>
+                        <MobileCardHeader
+                          title={c.name}
+                          titleClassName={active ? "text-blue-700" : "text-slate-900"}
+                          subtitle={!hideAssetCode && c.fundCode ? c.fundCode : "-"}
+                          value={formatMoney(c.historicalProfit)}
+                          valueClassName={pnl(c.historicalProfit)}
+                          subvalue={`${(c.returnRate * 100).toFixed(2)}%`}
+                          subvalueClassName={pnl(c.returnRate)}
+                        />
+                        <MobileCardFields
+                          fields={[
+                            { key: "firstBuy", label: t("fundShell.col.firstBuy"), value: c.firstBuyDate || "-" },
+                            { key: "clearedDate", label: t("fundShell.col.clearedDate"), value: c.clearedDate || "-" },
+                            { key: "buyAmount", label: t("fundShell.col.buyAmount"), value: formatMoney(c.totalBuyAmount), alignRight: true },
+                            { key: "redeemAmount", label: t("fundShell.col.redeemAmount"), value: formatMoney(c.totalRedeemAmount), alignRight: true },
+                          ]}
+                        />
+                      </MobileCard>
                     );
                   })}
                   </div>
@@ -4519,67 +4502,59 @@ export function FundShell(props: Props) {
                 const unitsReconcileDeltaClass = e.fundSubtype === "redeem" ? downCls : upCls;
 
                 return (
-                  <article
+                  <MobileCard
                     key={e.id}
-                    className="rounded-lg border border-slate-200 bg-white shadow-sm transition-colors"
                     onDoubleClick={() => {
                       if (!isUnitsReconcile) openDetailEdit(e.id);
                     }}
                   >
-                    <div className="flex items-start justify-between gap-3 px-3 pt-3">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex min-w-0 items-center gap-2">
-                          <span className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium ${
-                            e.source === "dividend" || e.fundSubtype === "dividend_cash" ? `bg-emerald-50 ${upCls}` : info.cls
-                          }`}>
-                            {detailSubtypeLabel}
-                          </span>
-                          <span className="truncate text-sm font-semibold text-slate-900" title={displayFundName(e)}>
-                            {displayFundName(e)}
-                          </span>
-                        </div>
-                        {!hideAssetCode && e.fundCode && !isSingleNormalFundScope ? (
-                          <div className="mt-1 truncate text-[11px] tabular-nums text-slate-400">{e.fundCode}</div>
-                        ) : null}
-                      </div>
-                      <div className="shrink-0 text-right">
-                        <div className={`text-base font-semibold tabular-nums ${
-                          status === "buy_failed" ? "text-rose-600" : status === "buy_refund" ? "text-emerald-700" : "text-slate-900"
+                    <MobileCardHeader
+                      badge={(
+                        <span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${
+                          e.source === "dividend" || e.fundSubtype === "dividend_cash" ? `bg-emerald-50 ${upCls}` : info.cls
                         }`}>
-                          {isUnitsReconcile ? (
-                            <span className={unitsReconcileDeltaClass}>{unitsReconcileDeltaText}</span>
-                          ) : e.source === "dividend" || e.fundSubtype === "dividend_cash" ? (
-                            <span className={upCls}>+{formatMoney(Math.abs(amount))}</span>
-                          ) : formatMoney(amount < 0 ? amount : Math.abs(amount))}
-                        </div>
-                        <div className={`mt-0.5 text-[11px] ${status === "money_income" ? "text-slate-600" : status === "confirmed" || status === "buy_refund" ? "text-emerald-700" : status === "buy_failed" ? "text-rose-600" : "text-amber-600"}`}>
-                          {status === "money_income" ? t("fundShell.status.moneyIncome") : status === "confirmed" ? t("fundShell.status.confirmed") : status === "pending" ? t("fundShell.status.pending") : status === "buy_failed" ? t("fundShell.status.buyFailed") : status === "buy_refund" ? t("fundShell.status.buyRefund") : t("fundShell.status.partial")}
-                        </div>
-                      </div>
-                    </div>
+                          {detailSubtypeLabel}
+                        </span>
+                      )}
+                      title={displayFundName(e)}
+                      subtitle={!hideAssetCode && e.fundCode && !isSingleNormalFundScope ? e.fundCode : "-"}
+                      value={isUnitsReconcile ? (
+                        <span className={unitsReconcileDeltaClass}>{unitsReconcileDeltaText}</span>
+                      ) : e.source === "dividend" || e.fundSubtype === "dividend_cash" ? (
+                        <span className={upCls}>+{formatMoney(Math.abs(amount))}</span>
+                      ) : formatMoney(amount < 0 ? amount : Math.abs(amount))}
+                      valueClassName={status === "buy_failed" ? "text-rose-600" : status === "buy_refund" ? "text-emerald-700" : "text-slate-900"}
+                      subvalue={status === "money_income" ? t("fundShell.status.moneyIncome") : status === "confirmed" ? t("fundShell.status.confirmed") : status === "pending" ? t("fundShell.status.pending") : status === "buy_failed" ? t("fundShell.status.buyFailed") : status === "buy_refund" ? t("fundShell.status.buyRefund") : t("fundShell.status.partial")}
+                      subvalueClassName={status === "money_income" ? "text-slate-600" : status === "confirmed" || status === "buy_refund" ? "text-emerald-700" : status === "buy_failed" ? "text-rose-600" : "text-amber-600"}
+                    />
 
-                    <div className="mt-3 grid grid-cols-2 gap-x-3 gap-y-2 px-3 text-xs">
-                      <FundMobileDetailItem label={t("fundShell.col.applyDate")} value={fundApplyDateOf(e) || "-"} />
-                      <FundMobileDetailItem label={t("fundShell.col.arrivalDate")} value={e.fundArrivalDate ? fmtDate(e.fundArrivalDate) : "-"} />
-                      <FundMobileDetailItem label={navColumnLabel} value={nav != null ? nav.toFixed(4) : "-"} alignRight />
-                      <FundMobileDetailItem label={isMetalAccount ? t("fundShell.col.quantity") : t("viewImport.units")} value={units != null ? formatFundUnits(units) : "-"} alignRight />
-                      {!hideRemainingUnitsDetailColumn ? (
-                        <FundMobileDetailItem
-                          label={t("fundShell.col.remainingUnits")}
-                          value={(e.wealthRemainingUnits ?? e.fundRemainingUnits) != null
+                    <MobileCardFields
+                      className="mt-3"
+                      fields={[
+                        { key: "applyDate", label: t("fundShell.col.applyDate"), value: fundApplyDateOf(e) || "-" },
+                        { key: "arrivalDate", label: t("fundShell.col.arrivalDate"), value: e.fundArrivalDate ? fmtDate(e.fundArrivalDate) : "-" },
+                        { key: "nav", label: navColumnLabel, value: nav != null ? nav.toFixed(4) : "-", alignRight: true },
+                        { key: "units", label: isMetalAccount ? t("fundShell.col.quantity") : t("viewImport.units"), value: units != null ? formatFundUnits(units) : "-", alignRight: true },
+                        ...(!hideRemainingUnitsDetailColumn ? [{
+                          key: "remainingUnits",
+                          label: t("fundShell.col.remainingUnits"),
+                          value: (e.wealthRemainingUnits ?? e.fundRemainingUnits) != null
                             ? formatFundUnits(toNumber(e.wealthRemainingUnits ?? e.fundRemainingUnits))
-                            : "-"}
-                          alignRight
-                        />
-                      ) : null}
-                      {profit != null ? (
-                        <FundMobileDetailItem label={t("overview.profit")} value={formatMoney(profit)} valueClassName={pnl(profit)} alignRight />
-                      ) : null}
-                      <FundMobileDetailItem label={t("txForm.cashAccount")} value={cashInfo?.label ? cashInfo.label : "-"} wide />
-                    </div>
+                            : "-",
+                          alignRight: true,
+                        }] : []),
+                        {
+                          key: "profit",
+                          label: t("overview.profit"),
+                          value: profit != null ? formatMoney(profit) : "-",
+                          valueClassName: profit != null ? pnl(profit) : "text-slate-300",
+                          alignRight: true,
+                        },
+                        { key: "cashAccount", label: t("txForm.cashAccount"), value: cashInfo?.label ? cashInfo.label : "-", wide: true },
+                      ]}
+                    />
 
-                    <div
-                      className="mt-3 flex items-center justify-end border-t border-slate-100 px-3 py-2"
+                    <MobileCardFooter
                       onClick={(ev) => ev.stopPropagation()}
                       onDoubleClick={(ev) => ev.stopPropagation()}
                     >
@@ -4634,8 +4609,8 @@ export function FundShell(props: Props) {
                           <Trash2 />
                         </button>
                       </div>
-                    </div>
-                  </article>
+                    </MobileCardFooter>
+                  </MobileCard>
                 );
               })}
             </div>

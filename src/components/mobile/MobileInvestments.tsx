@@ -11,6 +11,7 @@ import { pnlClassFromRedUp } from "@/lib/client/colors";
 import { useI18n } from "@/lib/i18n";
 import { InvestmentsHideZeroToggle } from "@/components/InvestmentsHideZeroToggle";
 import { MobileInvestmentsTabs, type MobileInvestmentsTabKey } from "@/components/mobile/MobileInvestmentsTabs";
+import { mobileCardClass } from "@/components/mobile/MobileCard";
 
 type MobileInvestmentFundEntry = {
   id: string;
@@ -623,7 +624,7 @@ export function MobileInvestments({
                         data-account-card={row.id}
                         title={row.hoverTitle}
                         onClick={() => selectAccount(row)}
-                        className={`w-full rounded-lg border bg-white px-3 py-3 text-left shadow-sm transition ${active ? "border-indigo-300 ring-2 ring-indigo-100" : "border-slate-200"}`}
+                        className={mobileCardClass(active ? "indigo" : "default")}
                       >
                         <div className="flex items-start justify-between gap-3">
                           <div className="min-w-0">
@@ -639,7 +640,13 @@ export function MobileInvestments({
                             {row.expandable === false ? <ChevronRight size={14} className="shrink-0 text-slate-300" /> : null}
                           </div>
                         </div>
-                        {row.showPerformance === false ? null : (
+                        {row.showPerformance === false ? (
+                          <div className="mt-3 grid grid-cols-3 gap-2 border-t border-slate-100 pt-2 text-xs">
+                            <Metric label={t("mobileInvestments.cost")} value="-" valueClassName="text-slate-300" />
+                            <Metric label={t("overview.floatingPnL")} value="-" valueClassName="text-slate-300" />
+                            <Metric label={t("invest.floatingRate")} value="-" valueClassName="text-slate-300" alignRight />
+                          </div>
+                        ) : (
                           <div className="mt-3 grid grid-cols-3 gap-2 border-t border-slate-100 pt-2 text-xs">
                             <Metric label={t("mobileInvestments.cost")} value={formatMoneyYuan(row.totalCost)} />
                             <Metric label={t("overview.floatingPnL")} value={formatMoneyYuan(row.floatingPnL)} valueClassName={valueClass(row.floatingPnL)} />

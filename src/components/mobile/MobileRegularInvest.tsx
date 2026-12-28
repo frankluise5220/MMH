@@ -5,6 +5,7 @@ import { CalendarClock, ChevronDown, ChevronRight, Pause, Play, Repeat2 } from "
 import { formatMoneyYuan } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { MobileInvestmentsTabs } from "@/components/mobile/MobileInvestmentsTabs";
+import { MobileCard } from "@/components/mobile/MobileCard";
 import type { ScheduledTaskType } from "@/lib/scheduled-task";
 
 type MobilePlan = {
@@ -232,7 +233,7 @@ function PlanCard({ plan, busy, onToggleStatus }: { plan: MobilePlan; busy: bool
   const { t } = useI18n();
   const active = plan.status === "active";
   return (
-    <article className="rounded-lg border border-slate-200 bg-white px-3 py-3 shadow-sm">
+    <MobileCard>
       <div className="flex items-start gap-3">
         <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${active ? "bg-indigo-50 text-indigo-700" : "bg-slate-100 text-slate-500"}`}>
           <Repeat2 size={19} />
@@ -276,7 +277,7 @@ function PlanCard({ plan, busy, onToggleStatus }: { plan: MobilePlan; busy: bool
           <ChevronRight size={15} className="ml-auto shrink-0 text-slate-400" />
         </div>
       )}
-    </article>
+    </MobileCard>
   );
 }
 
