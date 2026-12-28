@@ -93,7 +93,7 @@ export function OpeningSetupButton({ view, accountId, investProductType, initial
     <button
       type="button"
       onClick={openOpeningForm}
-      className="inline-flex h-8 shrink-0 items-center rounded-md border border-slate-200 bg-white px-2.5 text-xs text-slate-600 shadow-sm transition-colors hover:bg-slate-50"
+      className="inline-flex h-7 shrink-0 items-center rounded-md border border-slate-200 bg-white px-2 text-xs text-slate-600 transition-colors hover:bg-blue-50 hover:text-blue-600"
     >
       {t("openingSetup.button")}
     </button>
