@@ -24,6 +24,7 @@ import { LiabilityTransactionModal } from "@/components/LiabilityTransactionModa
 import { RegularInvestForm } from "@/components/RegularInvestForm";
 import { DashboardOverview } from "@/components/DashboardOverview";
 import { UnifiedEntryLauncher } from "@/components/UnifiedEntryLauncher";
+import { OpeningSetupButton } from "@/components/OpeningSetupButton";
 import { MoneyFundHeaderButton } from "@/components/accounts/MoneyFundHeaderButton";
 import type { DetailEntry } from "@/components/DetailViewClient";
 import { BasicDetailPanel } from "@/components/BasicDetailPanel";
@@ -587,7 +588,7 @@ export default async function Home({
   const { hidFilter, householdId } = ctx;
   const baseCurrency = await getHouseholdBaseCurrency(householdId);
   // 明细默认观测窗口（设置 → 显示，单位年；0 = 不限）。
-  const { detailWindowYears } = await getHouseholdPreferences(householdId);
+  const { detailWindowYears, showOpeningSetupButton } = await getHouseholdPreferences(householdId);
   // Color helper.
   const pnlCls = (n: number) => pnlClassFromRedUp(n, isRedUp);
   // Common data: shared across accounts, cached across requests.
@@ -3360,7 +3361,15 @@ export default async function Home({
               {moneyFundWallet ? (
                 <MoneyFundHeaderButton account={moneyFundWallet} />
               ) : null}
-              {/* 「期初建账」入口已移入各投资视图卡片内（表格上方），此处不再渲染。 */}
+              {/* 「期初建账」：投资账户视图表头的存量持仓/保单录入入口；个性化可关。 */}
+              {selectedAccount ? (
+                <OpeningSetupButton
+                  view={view}
+                  accountId={selectedAccount.id}
+                  investProductType={selectedAccount.investProductType ?? null}
+                  initialVisible={showOpeningSetupButton}
+                />
+              ) : null}
               {/* 「胶囊菜单」（用户口径）：视图右上角的快捷记账入口，悬浮展开一级菜单、
                   行内 ▸ 再展开二级菜单（如 债券 ▸ 债券/逆回购借出/逆回购回款、
                   银行理财 ▸ 银行理财/投顾组合）。派发走下方 case "xxx" 的 CustomEvent

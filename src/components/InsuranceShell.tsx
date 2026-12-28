@@ -38,7 +38,6 @@ import {
 } from "./AdvancedDataTable";
 import { BusinessLinkActionButton } from "./BusinessLinkActionButton";
 import { ProductLibraryModal } from "./ProductLibraryModal";
-import { OpeningSetupButton } from "@/components/OpeningSetupButton";
 import {
   BasicDetailBatchDeleteButton,
   BasicDetailBatchDeleteMessage,
@@ -1362,7 +1361,6 @@ export function InsuranceShell({
                 }
                 toolbarRightContent={
                   <div className="flex items-center gap-2">
-                    <OpeningSetupButton view="insurance" accountId={accountId ?? ""} />
                     <button
                       type="button"
                       onClick={() => setProductLibraryOpen(true)}

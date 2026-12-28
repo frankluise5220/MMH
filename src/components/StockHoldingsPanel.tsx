@@ -31,7 +31,6 @@ import { useEntryReconcileState } from "@/lib/client/use-entry-reconcile-state";
 import { FOLDER_TAB_STRIP, FolderTabRuler, folderTabClass, folderTabNeighbors } from "@/app/login/FolderTabs";
 import { ResizableVerticalSplit } from "@/components/ResizableVerticalSplit";
 import { StockFeeRuleSettingsButton } from "@/components/StockFeeRuleSettingsButton";
-import { OpeningSetupButton } from "@/components/OpeningSetupButton";
 import {
   AdvancedDataTable,
   AdvancedDataTableSelectionBadge,
@@ -1788,7 +1787,6 @@ export function StockHoldingsPanel({
           repoOccupiedModeControl
         ) : (
           <>
-            <OpeningSetupButton view="investstock" accountId={accountId} />
             <ViewExcelImportMenuButton
               className={HANDSET_HIDDEN_CLASS}
               kind="stock"

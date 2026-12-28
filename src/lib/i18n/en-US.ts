@@ -6358,7 +6358,7 @@ const MESSAGES = {
     "settings.display.detailSelectOnRowClick": "Click Row to Select in Detail",
     "settings.display.detailSelectOnRowClickDesc": "When on, a single click toggles the row's checkbox and double-click opens the editor; when off, use the leading checkbox to select.",
     "settings.display.showOpeningSetupButton": "Show Opening Setup Button",
-    "settings.display.showOpeningSetupButtonDesc": "Shows the Opening Setup entry inside the holdings card (above the table) of investment account views for entering existing holdings and policies; turn off when no longer needed.",
+    "settings.display.showOpeningSetupButtonDesc": "Shows the Opening Setup entry in the header of investment account views for entering existing holdings and policies; turn off when no longer needed.",
     "openingSetup.button": "Opening Setup",
     "settings.display.rowHeight": "Table Row Height",
     "settings.display.rowHeightDesc": "Controls normal holding and transaction table rows with a 41/39/37/35/33/31px slider.",

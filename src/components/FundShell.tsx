@@ -35,7 +35,6 @@ import { FundProfileSettingsModal } from "@/components/FundProfileSettingsModal"
 import { openMetalExtract } from "@/lib/client/metal-extract-event";
 import type { FundProfileNavigationItem } from "@/components/FundProfileSettingsClient";
 import { InvestmentFormModal } from "@/components/InvestmentFormModal";
-import { OpeningSetupButton } from "@/components/OpeningSetupButton";
 import { allocateBuyFailedRefunds, findLinkedEntries, getConfirmedBuyAmount, getEffectiveBuyUnitsByRefunds, type RefundLinkableEntry } from "@/lib/fund/refund-link";
 
 import { WealthFormModal } from "@/components/WealthFormModal";
@@ -4055,10 +4054,6 @@ export function FundShell(props: Props) {
             铺满窗格、表格在卡片内滚动；「高度跟内容走」那套（默认 `flex: 0 1 auto`）是给记账
             弹窗用的。不填满时窗格底部会留一片空白，页签也曾顺着空白伸出卡片（见 FolderTabs 文件头第 9 条）。 */}
         <div className="ft-card-surface ft-card-surface-fill">
-
-        <div className="flex shrink-0 items-center justify-end gap-2 px-3 pt-2 empty:hidden">
-          <OpeningSetupButton view={view} accountId={accountId} investProductType={selectedAccount?.investProductType ?? null} />
-        </div>
 
         <div className="flex-1 min-h-0 overflow-hidden">
           {isMobileDevice && <div className="block h-full overflow-y-auto overscroll-contain px-3 pb-4 pt-2">

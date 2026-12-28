@@ -6377,7 +6377,7 @@ const MESSAGES = {
     "settings.display.detailSelectOnRowClick": "明細のクリックで選択",
     "settings.display.detailSelectOnRowClickDesc": "オンにすると行をクリックするだけでチェックが切り替わり、ダブルクリックで編集画面が開きます。オフの場合は先頭のチェックボックスで選択します。",
     "settings.display.showOpeningSetupButton": "期首構築ボタンを表示",
-    "settings.display.showOpeningSetupButtonDesc": "投資口座ビューの保有カード内（テーブル上部）に「期首構築」入口を表示し、既存の保有資産や保険を登録できます。不要になったらオフにできます。",
+    "settings.display.showOpeningSetupButtonDesc": "投資口座ビューのヘッダーに「期首構築」入口を表示し、既存の保有資産や保険を登録できます。不要になったらオフにできます。",
     "openingSetup.button": "期首構築",
     "settings.display.rowHeight": "表の行高",
     "settings.display.rowHeightDesc": "通常の保有表と取引明細表の行高を 41/39/37/35/33/31px のスライダーで調整します。",

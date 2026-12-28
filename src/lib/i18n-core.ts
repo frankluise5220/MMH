@@ -6422,7 +6422,7 @@ const I18N_MESSAGES = {
     "settings.display.detailSelectOnRowClick": "交易明细单击即复选",
     "settings.display.detailSelectOnRowClickDesc": "开启后单击明细行即勾选/取消勾选，双击打开编辑窗；关闭后只能用行首勾选框选择。",
     "settings.display.showOpeningSetupButton": "显示期初建账按钮",
-    "settings.display.showOpeningSetupButtonDesc": "投资账户视图的持仓卡片内（表格上方）显示「期初建账」入口，用于录入存量持仓/保单；不需要后可关闭。",
+    "settings.display.showOpeningSetupButtonDesc": "投资账户视图表头显示「期初建账」入口，用于录入存量持仓/保单；不需要后可关闭。",
     "openingSetup.button": "期初建账",
     "settings.display.rowHeight": "表格行高",
     "settings.display.rowHeightDesc": "控制普通持仓表和交易明细表的行高，可在 41/39/37/35/33/31px 间拖动。",
