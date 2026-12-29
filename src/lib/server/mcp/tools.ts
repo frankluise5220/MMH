@@ -150,29 +150,6 @@ const FUND_ACTION_TO_SUBTYPE: Record<string, string> = {
   buy_failed: "buy_failed",
 };
 
-/**
- * Translate a user-facing name into the id the route handler requires.
- *
- * The underlying `POST /api/v1/transactions/detail` only accepts ids, but agents
- * naturally work with names. Resolving here keeps the documented contract true
- * and keeps the ambiguity error actionable instead of a bare "account not found".
- */
-async function resolveAccountIdByName(ctx: McpToolContext, name: string | undefined): Promise<string | undefined> {
-  if (!name) return undefined;
-  const rows = await prisma.account.findMany({
-    where: { householdId: ctx.householdId, name, isActive: true, isPlaceholder: { not: true } },
-    select: { id: true },
-    take: 2,
-  });
-  if (rows.length === 0) {
-    throw new Error(`No account named "${name}". Call mmh_list_accounts to check the exact name.`);
-  }
-  if (rows.length > 1) {
-    throw new Error(`More than one account is named "${name}". Pass accountId instead.`);
-  }
-  return rows[0].id;
-}
-
 async function resolveCategoryIdByName(
   ctx: McpToolContext,
   name: string | undefined,
@@ -212,9 +189,8 @@ const ACCOUNT_CHOICE_SELECT = {
  * Investment records must never land in a guessed account, so the rule is
  * deterministic instead of prompt-dependent:
  * - an explicit id wins, but must still match the expected account domain;
- * - an explicit name must match exactly one account, otherwise the caller gets
- *   AMBIGUOUS_ACCOUNT with the candidates to ask the user about;
- * - with neither, a single matching account is used automatically and two or
+ * - a legacy name without an ID must never trigger automatic selection;
+ * - with no selection, a single eligible account is used automatically and two or
  *   more produce ACCOUNT_REQUIRED — the first one is never picked silently.
  */
 async function resolveMcpAccount(params: {
@@ -239,7 +215,8 @@ async function resolveMcpAccount(params: {
     return row;
   }
 
-  const candidates = await prisma.account.findMany({
+  if (params.name) throw new Error("ACCOUNT_ID_REQUIRED: select an ID from mmh_list_accounts.");
+  const matches = await prisma.account.findMany({
     where: {
       householdId: ctx.householdId,
       isActive: true,
@@ -251,11 +228,10 @@ async function resolveMcpAccount(params: {
     orderBy: { name: "asc" },
   });
 
-  const matches = params.name ? candidates.filter((row) => row.name === params.name) : candidates;
   // Keep error payloads readable: a household can hold a hundred cash accounts,
   // and the full list would crowd out the actual instruction.
   const MAX_LISTED_CANDIDATES = 12;
-  const describe = (rows: typeof candidates) => {
+  const describe = (rows: typeof matches) => {
     const shown = rows.slice(0, MAX_LISTED_CANDIDATES);
     const listed = shown
       .map((row) => `${row.name} (id=${row.id}${row.Institution?.name ? `, ${row.Institution.name}` : ""})`)
@@ -264,25 +240,12 @@ async function resolveMcpAccount(params: {
     return rest > 0 ? `${listed}; +${rest} more, call mmh_list_accounts` : listed;
   };
 
-  if (params.name) {
-    if (matches.length === 1) return { id: matches[0].id, name: matches[0].name };
-    if (matches.length === 0) {
-      throw new Error(
-        `ACCOUNT_NOT_FOUND: no ${label} is named "${params.name}". Candidates: ${describe(candidates) || "none"}.`,
-      );
-    }
-    throw new Error(
-      `AMBIGUOUS_ACCOUNT: ${matches.length} ${label}s are named "${params.name}". ` +
-        `Ask the user which one, then pass accountId. Candidates: ${describe(matches)}.`,
-    );
-  }
-
   if (matches.length === 1) return { id: matches[0].id, name: matches[0].name };
   if (matches.length === 0) {
     throw new Error(`ACCOUNT_REQUIRED: this ledger has no ${label}. Create one in the Web UI first.`);
   }
   throw new Error(
-    `ACCOUNT_REQUIRED: ${matches.length} ${label}s match. Ask the user which one, then pass accountId or accountName. ` +
+    `ACCOUNT_REQUIRED: ${matches.length} ${label}s match. Ask the user which one, then pass accountId. ` +
       `Candidates: ${describe(matches)}.`,
   );
 }
@@ -585,12 +548,10 @@ export const MCP_TOOLS: McpTool[] = [
       "category, maintains account balances and investment positions, and writes the billing cycle, so",
       "never compute a balance yourself.",
       "- amount is the absolute value; the sign comes from type, and a negative input is made absolute.",
-      "- accountId and accountName are alternatives, accountId wins. Names match exactly and an ambiguous",
-      "  name is rejected, so call mmh_list_accounts when unsure.",
+      "- Use account IDs from mmh_list_accounts. Account names are for display only.",
       "- categoryId and categoryName are alternatives, and the category must already exist; nothing is",
       "  created implicitly. Call mmh_list_categories when unsure.",
-      "- A transfer needs a source (fromAccountId, or accountId / accountName) and a destination",
-      "  (toAccountId, or toAccountName); they must differ.",
+      "- A transfer needs distinct source (fromAccountId or accountId) and destination (toAccountId) IDs.",
       "- Omitting date uses today; omitting postedAt uses date.",
       "- Loan, deposit, fund-cash, stock-cash, fund and wealth accounts cannot be the counterparty of an",
       "  ordinary transfer. Use the dedicated dialogs for those; this tool does not support them.",
@@ -604,10 +565,8 @@ export const MCP_TOOLS: McpTool[] = [
         date: { type: "string", description: "YYYY-MM-DD" },
         amount: { type: "number", exclusiveMinimum: 0, description: "Absolute amount" },
         accountId: { type: "string" },
-        accountName: { type: "string", description: "Exact account name; alternative to accountId" },
         fromAccountId: { type: "string", description: "Transfer source account id" },
         toAccountId: { type: "string", description: "Transfer destination account id" },
-        toAccountName: { type: "string", description: "Exact destination account name; alternative to toAccountId" },
         categoryId: { type: "string" },
         categoryName: { type: "string", description: "Exact category name; the category must already exist" },
         postedAt: { type: "string", description: "Posting date YYYY-MM-DD" },
@@ -618,8 +577,11 @@ export const MCP_TOOLS: McpTool[] = [
     },
     async invoke(args, ctx) {
       const type = str(args, "type");
-      const accountId = str(args, "accountId") ?? (await resolveAccountIdByName(ctx, str(args, "accountName")));
-      const toAccountId = str(args, "toAccountId") ?? (await resolveAccountIdByName(ctx, str(args, "toAccountName")));
+      const accountId = str(args, "accountId");
+      const toAccountId = str(args, "toAccountId");
+      if (type === "transfer" ? !toAccountId || !(str(args, "fromAccountId") || accountId) : !accountId) {
+        throw new Error("ACCOUNT_ID_REQUIRED: select account IDs from mmh_list_accounts.");
+      }
       const categoryId = str(args, "categoryId") ?? (await resolveCategoryIdByName(ctx, str(args, "categoryName"), type));
       return callRoute(txDetailPOST, ctx, "/api/v1/transactions/detail", {
         method: "POST",
@@ -808,14 +770,13 @@ export const MCP_TOOLS: McpTool[] = [
       "dividend-tax entry needs. tradeDate returns the position as of that date instead of today.",
       "Rows carry security id, market, stock code, name, quantity, cost, market price, market value and",
       "floating P&L; the response also carries totalMarketValue, totalCost and floatingPnL for the account.",
-      "Account selection: pass accountId or accountName. With neither, a single stock account is used;",
+      "Account selection: pass accountId. If omitted, a single stock account is used;",
       "two or more return ACCOUNT_REQUIRED with the candidates instead of picking one silently.",
     ].join("\n"),
     inputSchema: {
       type: "object",
       properties: {
         accountId: { type: "string", description: "Stock investment account id" },
-        accountName: { type: "string", description: "Exact stock account name; alternative to accountId" },
         includeZero: { type: "boolean", default: false, description: "Include positions already reduced to zero" },
         tradeDate: { type: "string", description: "YYYY-MM-DD; return holdings as of this date" },
       },
@@ -855,11 +816,11 @@ export const MCP_TOOLS: McpTool[] = [
       "securityId or stockCode identifies the security; a missing security row is created from",
       "stockCode / stockName / market. market is inferred from the code when omitted.",
       "cashAccountId is the funding / receiving cash account; omit it to use the stock account's brokerage",
-      "cash account. cashAccountId / cashAccountName are resolved with the same uniqueness rule.",
+      "cash account. Pass cashAccountId to select it.",
       "Fee fields may be omitted (calculated from rules) or given explicitly.",
       "externalLinkId makes the call idempotent for an imported broker trade: the same id returns the",
       "existing row with duplicate=true instead of creating a second one.",
-      "Account selection: pass accountId or accountName. With neither, a single stock account is used;",
+      "Account selection: pass accountId. If omitted, a single stock account is used;",
       "two or more return ACCOUNT_REQUIRED with the candidates, so ask the user instead of guessing.",
       "The response carries resolvedAccount / resolvedCashAccount and the row's stockAccountName /",
       "cashAccountName; repeat them back to the user so the booked account is visible.",
@@ -883,7 +844,6 @@ export const MCP_TOOLS: McpTool[] = [
         grossAmount: { type: "number", description: "Amount before fees for cash-only actions" },
         netAmount: { type: "number", description: "Cash amount actually settled" },
         cashAccountId: { type: "string", description: "Funding / receiving cash account; omit for the brokerage default" },
-        cashAccountName: { type: "string", description: "Exact cash account name; alternative to cashAccountId" },
         settleDate: { type: "string", description: "Settlement date YYYY-MM-DD" },
         fee: { type: "number" },
         commission: { type: "number" },
@@ -895,7 +855,6 @@ export const MCP_TOOLS: McpTool[] = [
         externalLinkId: { type: "string", description: "Broker / import id; same id returns the existing row" },
         brokerTradeId: { type: "string" },
         note: { type: "string" },
-        accountName: { type: "string", description: "Exact stock account name; alternative to accountId" },
       },
       required: ["action", "tradeDate"],
       additionalProperties: false,
@@ -998,9 +957,9 @@ export const MCP_TOOLS: McpTool[] = [
       "dividend_reinvest adds units without any cash movement, so amount may be 0 when units is given.",
       "fundCode is required; fundName is only a display fallback. Units, NAV and fee can be omitted when",
       "the caller does not know them, but then the position is recorded from the given amount only.",
-      "Account selection: pass accountId or accountName. With neither, a single fund / money account is",
+      "Account selection: pass accountId. If omitted, a single fund / money account is",
       "used; two or more return ACCOUNT_REQUIRED with the candidates instead of picking one silently.",
-      "The cash side follows the same rule (cashAccountId / cashAccountName, single account auto-used).",
+      "The cash side follows the same rule (cashAccountId, single account auto-used).",
       "This tool covers fund / money only; wealth, deposit, bond and precious metal have their own",
       "business tables and are not supported here.",
     ].join("\n"),
@@ -1008,9 +967,7 @@ export const MCP_TOOLS: McpTool[] = [
       type: "object",
       properties: {
         accountId: { type: "string", description: "Fund / money-market investment account id" },
-        accountName: { type: "string", description: "Exact fund account name; alternative to accountId" },
         cashAccountId: { type: "string", description: "Funding or receiving cash account id" },
-        cashAccountName: { type: "string", description: "Exact cash account name; alternative to cashAccountId" },
         action: {
           type: "string",
           enum: ["buy", "sell", "dividend_cash", "dividend_reinvest", "switch_in", "switch_out", "buy_failed"],

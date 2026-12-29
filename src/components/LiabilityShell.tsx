@@ -25,6 +25,7 @@ import {
 } from "./BasicDetailSelection";
 import type { BatchReplaceField } from "@/lib/client/batchReplaceEntries";
 import { formatMoney } from "@/lib/format";
+import { summarizeLiabilitySchedule } from "@/lib/liability";
 import { useI18n } from "@/lib/i18n";
 import { pnlClassFromRedUp } from "@/lib/client/colors";
 import { showConfirmDialog } from "@/lib/client/confirm-dialog";
@@ -70,6 +71,7 @@ const batchReplaceFields: BatchReplaceField[] = [
 ];
 
 type LiabilityRow = {
+  baseRate: number | null;
   key: string;
   name: string;
   objectType: string;
@@ -106,7 +108,7 @@ type LiabilityRow = {
   accountCount: number;
   parentKey?: string | null;
   depth?: number;
-  isGroup?: boolean;
+  isGroup: boolean;
   isLoan?: boolean;
   isConsumerLoan?: boolean | null;
   loanType?: LoanTypeValue | null;
@@ -531,7 +533,6 @@ export function LiabilityShell({
   selectedKey,
   entries,
   repaymentScheduleRows,
-  summaryRemainingTotal,
   isRedUp,
   accountOptions,
   categoryOptions,
@@ -543,7 +544,6 @@ export function LiabilityShell({
   selectedKey: string;
   entries: LiabilityEntry[];
   repaymentScheduleRows: RepaymentScheduleRow[];
-  summaryRemainingTotal: number;
   isRedUp: boolean;
   accountOptions: AccountOption[];
   categoryOptions: BasicDetailBatchCategoryOption[];
@@ -725,18 +725,7 @@ export function LiabilityShell({
       ?? periodRows[periodRows.length - 1];
     return repaymentScheduleRowKey(anchorRow);
   }, [showPaidScheduleRows, todayKey, visibleRepaymentScheduleRows]);
-  const liabilityRowSummary = useMemo(() => {
-    const summaryRows = baseRows.filter((row) => !row.parentKey);
-    const net = summaryRows.reduce((sum, row) => sum + row.net, 0);
-    return {
-      paidPrincipal: summaryRows.reduce((sum, row) => sum + Math.abs(row.paidPrincipal), 0),
-      paidInterest: summaryRows.reduce((sum, row) => sum + Math.abs(row.paidInterest), 0),
-      remainingPrincipal: Math.abs(net),
-      remainingInterest: summaryRows.reduce((sum, row) => sum + Math.abs(row.remainingInterest), 0),
-      remainingTotal: Math.abs(summaryRemainingTotal),
-      net,
-    };
-  }, [baseRows, summaryRemainingTotal]);
+  const liabilityRowSummary = useMemo(() => summarizeLiabilitySchedule(baseRows), [baseRows]);
   useEffect(() => {
     return () => {
       if (rowClickTimerRef.current) {
@@ -925,8 +914,8 @@ export function LiabilityShell({
     setLocalSelection({ key: row.key, entries: [], scheduleRows: [] });
     setDetailLoading(true);
     const requestParams = new URLSearchParams({ key: row.key });
-    const accountParam = urlParams.get("account");
-    if (accountParam) requestParams.set("account", accountParam);
+    const accountParam = urlParams.get("accountId");
+    if (accountParam) requestParams.set("accountId", accountParam);
     const loanTypeParam = urlParams.get("loanType");
     if (loanTypeParam) requestParams.set("loanType", loanTypeParam);
     fetch(`/api/v1/liability/detail?${requestParams.toString()}`)

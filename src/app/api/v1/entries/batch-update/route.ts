@@ -71,7 +71,7 @@ import {
  *     feeRate?: string | number;// fund fee rate percentage, e.g. 0.15
  *     cashAccountId?: string;  // cash account Account.id (lands on accountId/toAccountId by fundSubtype)
  *     fundAccountId?: string;  // fund account Account.id (lands on accountId/toAccountId by fundSubtype)
- *     accountName?: string;    // legacy call compat: source account name
+ *     accountId?: string;      // explicit ID alias for account
  *   }>;
  *   contextAccountId?: string; // current detail page account. Used when batch-editing the counterparty to preserve income/expense fund direction.
  *   contextAccountIds?: string[]; // current detail page account scope. Multi-account views such as combined credit card bills use it to tell which side is current.
@@ -88,6 +88,7 @@ type BatchUpdateItem = {
   inflow?: string | number;
   outflow?: string | number;
   account?: string;
+  accountId?: string;
   viewAccount?: string;
   toAccount?: string;
   viewAccountSide?: string;
@@ -147,6 +148,17 @@ export async function POST(req: NextRequest) {
 
     if (!Array.isArray(updates) || updates.length === 0) {
       return NextResponse.json({ ok: false, code: "BATCH_EMPTY", error: "没有更新数据" }, { status: 400 });
+    }
+    for (const item of updates) {
+      if (item.accountId !== undefined) {
+        if (item.account !== undefined && item.account !== item.accountId) {
+          return NextResponse.json({ ok: false, code: "ACCOUNT_ID_CONFLICT", error: "Conflicting account IDs." }, { status: 400 });
+        }
+        item.account = item.accountId;
+      }
+      if (item.accountName !== undefined && item.account === undefined) {
+        return NextResponse.json({ ok: false, code: "ACCOUNT_ID_REQUIRED", error: "Use accountId to change accounts." }, { status: 400 });
+      }
     }
 
     const ids = Array.from(new Set(updates.map((u) => String(u.id ?? "").trim()).filter(Boolean)));
@@ -479,16 +491,6 @@ export async function POST(req: NextRequest) {
           balanceAccountIds.add(account.id);
           changed.push({ id, date: ymd(existing.date), oldValue: existing.accountName ?? "-", newValue: account.name, field: "account" });
         }
-      } else if (item.accountName) {
-        const accountName = String(item.accountName).trim();
-        const account = await prisma.account.findFirst({ where: { name: accountName, ...hidFilter }, select: { id: true, name: true, kind: true, currency: true, liabilityDirection: true, investProductType: true, billingDay: true, billingDayTxPeriod: true, tradingCalendar: true, Institution: { select: { type: true } } } });
-        if (account) {
-          data.accountId = account.id;
-          accountById.set(account.id, account);
-        }
-        data.accountName = account?.name ?? accountName;
-        if (account?.id) balanceAccountIds.add(account.id);
-        changed.push({ id, date: ymd(existing.date), oldValue: existing.accountName ?? "-", newValue: account?.name ?? accountName, field: "account" });
       }
 
       if (item.viewAccount !== undefined) {
@@ -965,8 +967,7 @@ export async function POST(req: NextRequest) {
         || item.liabilityAccount !== undefined
         || item.counterpartyAccount !== undefined
         || item.outflowAccount !== undefined
-        || item.inflowAccount !== undefined
-        || Boolean(item.accountName);
+        || item.inflowAccount !== undefined;
       const typeChangedToIncomeExpense = item.type !== undefined && (finalType === TransactionType.expense || finalType === TransactionType.income);
       const incomeExpenseCategoryName = typeof data.categoryName === "string" ? data.categoryName : existing.categoryName;
       if (

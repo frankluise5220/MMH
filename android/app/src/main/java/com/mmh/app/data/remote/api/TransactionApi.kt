@@ -15,7 +15,7 @@ import retrofit2.http.*
  *   POST   /api/v1/entries/purge             - Purge multiple entries
  *
  * External endpoints (require authenticated session):
- *   GET    /api/v1/transactions?accountName=&limit=
+ *   GET    /api/v1/transactions?accountId=&limit=
  *
  * API: /api/v1/transactions/detail
  * Accepts entity types: TxRecord.id
@@ -51,7 +51,7 @@ interface TransactionApi {
     /** Get external transactions list */
     @GET("api/v1/transactions")
     suspend fun getExternalTransactions(
-        @Query("accountName") accountName: String? = null,
+        @Query("accountId") accountId: String? = null,
         @Query("limit") limit: Int = 200
     ): Response<SingleResponse<TransactionItemDto>>
 }

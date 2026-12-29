@@ -1,3 +1,11 @@
+import { isFixedAssetAccountLike } from "@/lib/fixed-asset";
+import {
+  isDepositAccount,
+  isLoanOrSettlementAccountKind,
+  isPureInvestmentAccount,
+  type AccountKindLike,
+} from "@/lib/account-kind-utils";
+
 type CurrencyRow = {
   kind: string;
   balance: number;
@@ -23,4 +31,67 @@ export function visibleCurrencyRows<T extends CurrencyRow>(rows: readonly T[], b
     const settlement = row.kind === "settlement" || (row.kind === "loan" && row.counterpartyId);
     return !settlement || !foreign(row) || row.balance !== 0;
   });
+}
+
+export type AccountDisplayDomain =
+  | "funds"
+  | "investment"
+  | "fixed_asset"
+  | "credit"
+  | "liability"
+  | "insurance"
+  | "other_asset";
+
+export type AccountDisplayBalanceLike = AccountKindLike & {
+  id: string;
+  balance?: unknown;
+  billingDay?: number | null;
+  currency?: string | null;
+};
+
+export type AccountDisplayBalanceSources = {
+  investment: ReadonlyMap<string, number>;
+  maintained: ReadonlyMap<string, number>;
+  aggregates?: ReadonlyMap<string, number>;
+  credit: ReadonlyMap<string, number>;
+  insurance: ReadonlyMap<string, number>;
+  liability: ReadonlyMap<string, number>;
+};
+
+export function getAccountDisplayDomain(account: AccountKindLike): AccountDisplayDomain {
+  if (isFixedAssetAccountLike(account)) return "fixed_asset";
+  if (isDepositAccount(account)) return "funds";
+  if (isPureInvestmentAccount(account)) return "investment";
+  if (account.kind === "bank_credit") return "credit";
+  if (isLoanOrSettlementAccountKind(account.kind)) return "liability";
+  if (account.kind === "insurance") return "insurance";
+  if (account.kind === "cash" || account.kind === "bank_debit" || account.kind === "ewallet") {
+    return "funds";
+  }
+  return "other_asset";
+}
+
+export function resolveAccountDisplayBalance(
+  account: AccountDisplayBalanceLike,
+  sources: AccountDisplayBalanceSources,
+): number {
+  const rawBalance = Number(account.balance ?? 0);
+  if (account.kind === "bank_credit") {
+    return sources.credit.get(account.id) ?? 0;
+  }
+  if (account.isAggregate === true) return sources.aggregates?.get(account.id) ?? rawBalance;
+
+  switch (getAccountDisplayDomain(account)) {
+    case "investment":
+    case "fixed_asset":
+      return sources.investment.get(account.id) ?? 0;
+    case "insurance":
+      return sources.insurance.get(account.id) ?? 0;
+    case "liability":
+      return sources.liability.get(account.id) ?? sources.maintained.get(account.id) ?? rawBalance;
+    case "funds":
+    case "other_asset":
+      return sources.maintained.get(account.id) ?? rawBalance;
+  }
+  return rawBalance;
 }

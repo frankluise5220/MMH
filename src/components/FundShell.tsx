@@ -17,6 +17,7 @@ import { toNumber } from "@/lib/date-utils";
 import { deleteEntriesWithLinkedPrompt, getDeleteRefreshAccountIds, getDeleteRefreshEntryIds } from "@/lib/api/entries-delete";
 import {
   dispatchFinanceDataChanged,
+  dispatchBatchEntryChange,
   financeChangeAffectsAccount,
   financeChangeNeedsRowRefresh,
   FINANCE_DATA_CHANGED_EVENT,
@@ -1717,8 +1718,8 @@ export function FundShell(props: Props) {
     if (code) void loadFundShellData(code, showClearedRef.current);
 
     // 净值 / 份额变了，市值必然变：广播一次，让左侧栏账户市值与顶部汇总跟着刷新。
-    dispatchFinanceDataChanged({ reason: "fund-nav-refilled" });
-  }, [loadFundShellData]);
+    dispatchFinanceDataChanged({ reason: "fund-nav-refilled", accountIds: [accountId] });
+  }, [accountId, loadFundShellData]);
 
   /**
    * 打开本页的「手工新增份额」窗口（买入页签，已经带好这只基金的代码 / 份额 / 费率）。
@@ -2947,7 +2948,7 @@ export function FundShell(props: Props) {
 
     });
 
-    dispatchFinanceDataChanged({ reason: "fund-batch-update" });
+    dispatchBatchEntryChange("fund-batch-update", data);
 
     const message = [
       t("stockPanel.updatedCount", { count: data.updatedCount ?? 0 }),
@@ -3044,7 +3045,7 @@ export function FundShell(props: Props) {
 
     });
 
-    dispatchFinanceDataChanged({ reason: "fund-batch-update" });
+    dispatchBatchEntryChange("fund-batch-update", data);
 
     return t("stockPanel.updatedCount", { count: data.updatedCount ?? 0 });
 
@@ -3179,7 +3180,7 @@ export function FundShell(props: Props) {
       setBatchDeleteMessage(t("fundShell.linkEstablished"));
       dispatchFinanceDataChanged({
         reason: "business-link-cash-flow",
-        accountIds: [entry.accountId, entry.toAccountId].filter(Boolean),
+        accountIds: data.accountIds,
         entryIds: [data.data?.cashEntryId, id].filter(Boolean),
       });
     } catch (error) {

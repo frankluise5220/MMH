@@ -5,13 +5,14 @@ import { isLoanOrSettlementAccountKind } from "@/lib/account-kind-utils";
 import { prisma } from "@/lib/db/prisma";
 import { resolveLoanTypeValue } from "@/lib/loan-type";
 import { shouldPreferLoanAutoDebitPlan, shouldPreferLoanScheduledPlan } from "@/lib/scheduled-task";
-import { getMaintainedAccountBalances } from "@/lib/server/account-balance";
+import { toNumber } from "@/lib/date-utils";
 import { loadLiabilityDbChain } from "@/lib/server/liability-db-chain";
 import {
   applyLiabilityRowEntryMetrics,
   buildLiabilityDetailEntriesViewData,
   buildLiabilityRepaymentScheduleRows,
   buildLiabilityRowsViewData,
+  settlementGroupKey,
 } from "@/lib/server/liability-view-data";
 
 /** 单个往来对象（/api/v1/liability/detail）的视图数据；行类型由构建函数推断。 */
@@ -25,8 +26,7 @@ export type LiabilityDetailForPerson = NonNullable<Awaited<ReturnType<typeof loa
  * - DB 链走 loadLiabilityDbChain（同一份查询与 tie-break）；
  * - 行/明细构建走 liability-view-data 的同一组纯函数；
  * - 账户标签/标题按「账户显示格式」设置渲染（与 page 的 accountOptions 同参）；
- * - 账户余额来自 Account.balance（getMaintainedAccountBalances 按账户独立读取，
- *   这里只传负债账户子集，结果与整账本调用一致）。
+ * - Schedule calculations start from principal, never from interest-inclusive display debt.
  */
 export async function loadLiabilityDetailForPerson(params: {
   householdId: string;
@@ -53,23 +53,19 @@ export async function loadLiabilityDetailForPerson(params: {
     },
     orderBy: [{ isActive: "desc" }, { name: "asc" }],
   });
-  const liabilityAccounts = accounts.filter(
-    (account) => isLoanOrSettlementAccountKind(account.kind) && account.isActive,
-  );
+  const key = params.liabilityPerson;
+  const liabilityAccounts = accounts.filter(account => {
+    if (!isLoanOrSettlementAccountKind(account.kind) || !account.isActive) return false;
+    if (key.startsWith("account:")) return key === `account:${account.id}`;
+    if (key.startsWith("settlement:")) return key === settlementGroupKey(account);
+    if (key.startsWith("counterparty:")) return !!account.counterpartyId && key === `counterparty:${account.counterpartyId}`;
+    if (key.startsWith("institution:")) return !!account.institutionId && key === `institution:${account.institutionId}`;
+    return false;
+  });
   if (liabilityAccounts.length === 0) return null;
 
-  const [chain, cashDisplayBalanceByAccountId] = await Promise.all([
-    loadLiabilityDbChain({ householdId: params.householdId, accounts }),
-    getMaintainedAccountBalances(
-      liabilityAccounts.map((account) => ({
-        id: account.id,
-        kind: account.kind,
-        investProductType: account.investProductType,
-        billingDay: account.billingDay,
-      })),
-      hid,
-    ),
-  ]);
+  const chain = await loadLiabilityDbChain({ householdId: params.householdId, accounts: liabilityAccounts });
+  const cashDisplayBalanceByAccountId = new Map(liabilityAccounts.map(account => [account.id, toNumber(account.balance)]));
   if (!chain) return null;
 
   const loanRepaymentPlans = chain.loanRepaymentPlans;
@@ -88,8 +84,8 @@ export async function loadLiabilityDetailForPerson(params: {
       loanAutoDebitPlanByAccountId.set(plan.accountId, plan);
     }
   }
-  const selectedAccount = params.selectedAccountId
-    ? accounts.find((account) => account.id === params.selectedAccountId) ?? null
+  const selectedAccount = key.startsWith("account:") ? liabilityAccounts[0] : params.selectedAccountId
+    ? liabilityAccounts.find((account) => account.id === params.selectedAccountId) ?? null
     : null;
   const {
     liabilityRows,
@@ -142,12 +138,11 @@ export async function loadLiabilityDetailForPerson(params: {
     loanRepaymentPlans,
     loanRepaymentPlanByAccountId,
     loanRateAdjustmentsByAccountId,
-    displayAccountId: params.selectedAccountId,
+    displayAccountId: selectedAccount?.id,
   });
   const selectedLiabilityAccountIds = new Set(selectedLiabilityRow?.accountIds ?? ordinaryLiabilityAccountIds);
   const accountDisplaySettings = accountRenderSettings(params.accountLabelFields, params.baseCurrency);
   const accountOptions = accounts
-    .filter((account) => account.name !== "未指定账户")
     .map((account) => buildAccountDisplayOption(
       {
         id: account.id,
@@ -196,8 +191,7 @@ export async function loadLiabilityDetailForPerson(params: {
     accountTitleById,
     liabilityDirectionByAccountId,
     accountFactsById,
-    displayAccountId: params.selectedAccountId
-      || (params.liabilityPerson.startsWith("account:") ? params.liabilityPerson.slice("account:".length) : null),
+    displayAccountId: selectedAccount?.id,
     reimbursementLinkByEntryId,
     tagNameById: liabilityTagNameById,
   });

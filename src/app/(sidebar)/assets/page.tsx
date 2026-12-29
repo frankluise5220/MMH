@@ -1,9 +1,14 @@
 import { prisma } from "@/lib/db/prisma";
 import { AccountKind } from "@prisma/client";
-import { formatMoney } from "@/lib/format";
+import { formatCurrencyMoney } from "@/lib/format";
 import { kindLabel } from "@/lib/account-kinds";
 import { pnlClassFromRedUp } from "@/lib/client/colors";
-import { getMaintainedAccountBalances } from "@/lib/server/account-balance";
+import { accountRenderSettings, accountTableCell } from "@/lib/account-display";
+import { loadAccountDisplayBalances } from "@/lib/server/account-display-balances";
+import { getServerAccountLabelFields } from "@/lib/server/account-label-fields";
+import { convertCurrencyAmounts, getHouseholdBaseCurrency } from "@/lib/server/fx-rates";
+import { normalizeCurrency } from "@/lib/currency";
+import { normalizeUserFacingAccountKind } from "@/lib/account-kind-utils";
 import { getHouseholdScope } from "@/lib/server/household-scope";
 import { getServerT } from "@/lib/server/i18n";
 import { cookies } from "next/headers";
@@ -19,7 +24,11 @@ export default async function AssetsPage() {
   const ctx = await getHouseholdScope();
   const { hidFilter } = ctx;
   const t = await getServerT();
-  const cookieStore = await cookies();
+  const [cookieStore, baseCurrency, accountLabelFields] = await Promise.all([
+    cookies(),
+    getHouseholdBaseCurrency(ctx.householdId),
+    getServerAccountLabelFields(),
+  ]);
   const isRedUp = (cookieStore.get("colorScheme")?.value ?? "red_up_green_down") === "red_up_green_down";
   const pnlCls = (n: number) => pnlClassFromRedUp(n, isRedUp);
 
@@ -38,18 +47,19 @@ export default async function AssetsPage() {
     orderBy: [{ name: "asc" }],
   });
 
-  const displayBalanceByAccountId = await getMaintainedAccountBalances(
-    accounts.map((account) => ({
-      id: account.id,
-      kind: account.kind,
-      investProductType: account.investProductType,
-      billingDay: account.billingDay,
-    })),
-    hidFilter,
-  );
-
-  const total = accounts.reduce((sum, account) => sum + (displayBalanceByAccountId.get(account.id) ?? Number(account.balance)), 0);
-
+  const displayBalances = await loadAccountDisplayBalances(ctx, accounts);
+  const conversion = await convertCurrencyAmounts({
+    householdId: ctx.householdId,
+    toCurrency: baseCurrency,
+    refreshMissing: false,
+    amounts: accounts
+      .filter((account) => !account.parentId)
+      .map((account) => ({
+        amount: displayBalances.balanceByAccountId.get(account.id) ?? Number(account.balance),
+        currency: account.currency,
+      })),
+  });
+  const renderSettings = accountRenderSettings(accountLabelFields, baseCurrency);
 
   return (
     <div className="flex-1 min-h-0 flex flex-col p-6 max-w-2xl overflow-y-auto">
@@ -66,15 +76,16 @@ export default async function AssetsPage() {
       <div className="page-card overflow-hidden mb-6">
         <div className="page-card-header">
           <span className="page-title">{t("assets.total")}</span>
-          <span className={`text-xl font-bold tabular-nums ${pnlCls(total)}`}>{formatMoney(total)}</span>
+          <span className={`text-xl font-bold tabular-nums ${pnlCls(conversion.total)}`}>{formatCurrencyMoney(conversion.total, baseCurrency)}</span>
         </div>
       </div>
 
       <div className="space-y-3">
         {accounts.map(a => {
-          const bal = displayBalanceByAccountId.get(a.id) ?? Number(a.balance);
-          const instLabel = a.Institution?.name?.trim() || "";
-          const prefix = instLabel ? `${instLabel}·` : "";
+          const bal = displayBalances.balanceByAccountId.get(a.id) ?? Number(a.balance);
+          const currency = normalizeCurrency(a.currency);
+          const display = accountTableCell(a, renderSettings);
+          const kind = normalizeUserFacingAccountKind(a);
           return (
             <a
               key={a.id}
@@ -82,18 +93,17 @@ export default async function AssetsPage() {
               // but has to carry the gateway prefix itself (next/link would, an
               // <a> does not).
               href={withBasePath(`/?accountId=${a.id}&view=${a.kind === AccountKind.deposit || a.investProductType === "deposit" ? "deposit" : "detail"}`)}
+              title={display.title || undefined}
               className="block page-card px-6 py-4 transition-all"
             >
               <div className="flex justify-between items-center">
                 <div>
-                  <div className="font-semibold text-foreground">{prefix}{a.name}</div>
+                  <div className="font-semibold text-foreground">{display.label}</div>
                   <div className="text-xs text-slate-400 mt-0.5">
-                    {a.kind === AccountKind.investment || a.investProductType === "deposit"
-                      ? t("account.kind.deposit")
-                      : kindLabel(a.kind, t)}
+                    {kindLabel(kind, t)}
                   </div>
                 </div>
-                <div className={`text-lg font-bold tabular-nums ${pnlCls(bal)}`}>{formatMoney(bal)}</div>
+                <div className={`text-lg font-bold tabular-nums ${pnlCls(bal)}`}>{formatCurrencyMoney(bal, currency)}</div>
               </div>
             </a>
           );

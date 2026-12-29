@@ -31,6 +31,7 @@ const eslintConfig = defineConfig([
     "next-env.d.ts",
 
     // Local scratch / IDE
+    ".mh8/_ana/**",
     ".obsidian/**",
     ".kombai/**",
     ".workbuddy-ai/**",

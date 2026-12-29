@@ -2123,7 +2123,7 @@ export async function createTransaction(formData: FormData) {
     // 一次「确认新增」= 一条撤销记录。投资分支的 id 可能是业务单 id，不能混进来。
     if (type !== "investment" && createdEntryId) createdInvestmentEntryIds.push(createdEntryId);
     await saveCreatedEntryUndo(prisma, ctx, createdInvestmentEntryIds, "create", "新增明细");
-    return { ok: true as const, data: createdEntryId ? { id: createdEntryId } : undefined };
+    return { ok: true as const, accountIds: touchedAccountIds.filter(Boolean), data: createdEntryId ? { id: createdEntryId } : undefined };
   } catch (e) {
     const msg = e instanceof Error ? e.message : t("txForm.alert.saveFailed");
     return { ok: false as const, error: msg };
@@ -3380,15 +3380,12 @@ export async function editInvestment(formData: FormData) {
       await setFundFeeRateByDate(finalInvestmentAccId, fundCode, feeRate, fundConfirmDate ?? date, redeemLike ? "redeem" : "buy").catch(() => {});
     }
 
-    await invalidateCreditCardCycleCacheForAccountIds([
-      oldInvestmentAccId,
-      finalInvestmentAccId,
-      oldCashAccId,
-      cashAccountId,
-    ]).catch(() => {});
+    const accountIds = [...new Set([oldInvestmentAccId, finalInvestmentAccId, oldCashAccId, cashAccountId]
+      .filter((id): id is string => Boolean(id)))];
+    await invalidateCreditCardCycleCacheForAccountIds(accountIds).catch(error => console.error("Investment billing refresh failed", error));
     if (isFundShellProductType(formData)) revalidateAfterFundShellChange();
-    else revalidateAfterInvestChange();
-    return { ok: true as const };
+    else revalidateAfterInvestChange({ skipHomePath: fundProductType === "deposit" });
+    return { ok: true as const, accountIds };
   } catch (e) {
     return { ok: false as const, error: e instanceof Error ? e.message : t("investForm.alert.saveFailed") };
   }
@@ -3426,7 +3423,7 @@ export async function editInvestment(formData: FormData) {
  */
 export async function renewDeposit(
   formData: FormData,
-): Promise<{ ok: true; newLotId: string | null } | { ok: false; error: string }> {
+): Promise<{ ok: true; newLotId: string | null; accountIds: string[] } | { ok: false; error: string }> {
   "use server";
   const t = await getServerT();
   const { householdId } = await getHouseholdScope();
@@ -3699,10 +3696,11 @@ export async function renewDeposit(
     if (payoutAccount && payoutAccount.id !== depositAccount.id) {
       await recalcAndSaveAccountBalance(payoutAccount.id).catch(() => {});
     }
-    await invalidateCreditCardCycleCacheForAccountIds([depositAccount.id]).catch(() => {});
-    revalidateAfterInvestChange();
+    const accountIds = [...new Set([depositAccount.id, ...(payoutAccount ? [payoutAccount.id] : [])])];
+    await invalidateCreditCardCycleCacheForAccountIds(accountIds).catch(error => console.error("Deposit billing refresh failed", error));
+    revalidateAfterInvestChange({ skipHomePath: true });
     // newLotId 让自动到期任务能沿着续存链继续补跑后续期数。
-    return { ok: true as const, newLotId };
+    return { ok: true as const, newLotId, accountIds };
   } catch (e) {
     console.error("renewDeposit failed:", e);
     return { ok: false as const, error: e instanceof Error ? e.message : t("txForm.alert.saveFailed") };
@@ -3861,8 +3859,8 @@ export async function payDepositInterest(formData: FormData) {
       ...(interestEntryId ? [{ entryId: interestEntryId }] : []),
       ...(transferEntryId ? [{ entryId: transferEntryId }] : []),
     ]).catch(() => {});
-    revalidateAfterInvestChange();
-    return { ok: true as const };
+    revalidateAfterInvestChange({ skipHomePath: true });
+    return { ok: true as const, accountIds: [depositAccount.id, cashAccount.id] };
   } catch (e) {
     console.error("payDepositInterest failed:", e);
     return { ok: false as const, error: e instanceof Error ? e.message : t("txForm.alert.saveFailed") };

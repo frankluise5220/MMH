@@ -1,5 +1,6 @@
 "use client";
 
+import { invalidateBalanceRequests, type ScopedAccountBalancesPayload } from "@/lib/client/account-balances-fetch";
 import type { EntryEditField } from "@/lib/entry-edit-refresh";
 
 export const FINANCE_DATA_CHANGED_EVENT = "mmh:finance:changed";
@@ -18,6 +19,7 @@ export type FinanceDataChangedDetail = {
   accountIds?: string[];
   /** Accounts whose balances actually changed; omitted means `accountIds`. */
   balanceAccountIds?: string[];
+  balances?: ScopedAccountBalancesPayload;
   entryIds?: string[];
   deletedEntryIds?: string[];
   statementMonth?: string;
@@ -59,8 +61,20 @@ export function compactFinanceAccountIds(ids: Array<string | null | undefined>) 
   return Array.from(new Set(ids.map((id) => String(id ?? "").trim()).filter(Boolean)));
 }
 
+export function balanceRefreshScope(detail?: FinanceDataChangedDetail): string[] | "full" {
+  if (detail?.balanceChanged === false) return [];
+  const ids = detail?.balanceAccountIds ?? detail?.accountIds;
+  return ids == null ? "full" : compactFinanceAccountIds(ids);
+}
+
 export function dispatchFinanceDataChanged(detail: FinanceDataChangedDetail = {}) {
+  invalidateBalanceRequests(balanceRefreshScope(detail));
   window.dispatchEvent(new CustomEvent(FINANCE_DATA_CHANGED_EVENT, { detail }));
+}
+
+export function dispatchBatchEntryChange(reason: string, result: FinanceDataChangedDetail) {
+  const { accountIds, balanceAccountIds, balanceChanged, editFields } = result;
+  dispatchFinanceDataChanged({ reason, accountIds, balanceAccountIds, balanceChanged, editFields });
 }
 
 export function dispatchOptimisticDetailRowPatch(detail: OptimisticDetailRowPatchDetail) {
@@ -108,19 +122,14 @@ export function financeChangeNeedsRowRefresh(detail: FinanceDataChangedDetail): 
   return true;
 }
 
-/**
- * 事件是否命中某个账户视图。
- *
- * `accountIds` 缺省 / 为空 = 影响域未知，按全局处理（保守刷新）；带账户时只有
- * 明确命中的视图才刷，避免「在 A 账户记一笔，B 账户也跟着重取」。
- */
+// An omitted scope is unknown; an explicitly empty scope has no affected rows.
 export function financeChangeAffectsAccount(
   detail: FinanceDataChangedDetail,
   accountId: string,
   scopeAccountIds?: readonly string[] | null,
 ): boolean {
-  const ids = detail.accountIds ?? [];
-  if (ids.length === 0) return true;
+  const ids = detail.accountIds;
+  if (!ids) return true;
   if (ids.includes(accountId)) return true;
   return !!scopeAccountIds?.some((id) => ids.includes(id));
 }

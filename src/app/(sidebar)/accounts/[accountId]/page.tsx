@@ -4,13 +4,14 @@ import { AccountKind } from "@prisma/client";
 import { MobileTransactionForm } from "@/components/mobile/MobileTransactionForm";
 import { MobileTransactions, type MobileTransactionRow } from "@/components/mobile/MobileTransactions";
 import { prisma } from "@/lib/db/prisma";
-import { loadCreditCardBillGroupBalances } from "@/lib/server/credit-card-display-balance";
+import { normalizeUserFacingAccountKind } from "@/lib/account-kind-utils";
 import { toNumber, formatDateUtc } from "@/lib/date-utils";
 import { buildAccountDisplayOption, formatAccountTableLabel, accountRenderSettings } from "@/lib/account-display";
-import { getMaintainedAccountBalances } from "@/lib/server/account-balance";
+import { loadAccountDisplayBalances } from "@/lib/server/account-display-balances";
 import { getHouseholdScope } from "@/lib/server/household-scope";
 import { getServerAccountLabelFields } from "@/lib/server/account-label-fields";
 import { getHouseholdBaseCurrency } from "@/lib/server/fx-rates";
+import { normalizeCurrency } from "@/lib/currency";
 import { getServerT } from "@/lib/server/i18n";
 import { txRecordAccountScopeWhere } from "@/lib/transaction-account-scope";
 import { categoryOrderBy } from "@/lib/category-order";
@@ -65,7 +66,7 @@ export default async function MobileAccountDetailPage({ params }: { params: Prom
   ]);
   if (!account) notFound();
 
-  const [entries, balances, creditBillGroup] = await Promise.all([
+  const [entries, displayBalances] = await Promise.all([
     prisma.txRecord.findMany({
       where: {
         deletedAt: null,
@@ -87,10 +88,7 @@ export default async function MobileAccountDetailPage({ params }: { params: Prom
         note: true,
       },
     }),
-    getMaintainedAccountBalances([account], hidFilter),
-    account.kind === AccountKind.bank_credit
-      ? loadCreditCardBillGroupBalances([account.id])
-      : Promise.resolve({ balanceByAccountId: new Map<string, number>(), billStorageIdByAccountId: new Map<string, string>() }),
+    loadAccountDisplayBalances({ householdId, hidFilter, user: null }, [account]),
   ]);
 
   const accountDisplayById = new Map(
@@ -121,10 +119,8 @@ export default async function MobileAccountDetailPage({ params }: { params: Prom
       note: entry.note ?? "",
     };
   });
-  const balance = account.kind === AccountKind.bank_credit
-    ? -(creditBillGroup.balanceByAccountId.get(account.id) ?? toNumber(account.balance))
-    : balances.get(account.id) ?? toNumber(account.balance);
-  const kind = String(account.kind);
+  const balance = displayBalances.balanceByAccountId.get(account.id) ?? toNumber(account.balance);
+  const kind = normalizeUserFacingAccountKind(account);
 
   return (
     <>
@@ -132,9 +128,14 @@ export default async function MobileAccountDetailPage({ params }: { params: Prom
         <MobileTransactions
           entries={rows}
           accountSummary={{
+            id: account.id,
+            displayMultiplier: account.kind === AccountKind.bank_credit ? -1 : 1,
+            creditBillStorageId: displayBalances.creditBillStorageIdByAccountId.get(account.id),
+            isAggregate: account.isAggregate,
             title: account.name,
             subtitle: `${t(KIND_LABEL_KEYS[kind] ?? "account.kind.other")}${account.AccountGroup?.name ? ` · ${account.AccountGroup.name}` : ""}`,
             balance,
+            currency: normalizeCurrency(account.currency),
             balanceLabel: kind === "bank_credit" ? t("mobile.detail.balanceDue") : t("mobile.detail.balance"),
             backHref: "/accounts",
           }}

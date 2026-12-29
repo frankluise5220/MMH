@@ -36,7 +36,7 @@ class TransactionListViewModel @Inject constructor(
 
     fun loadTransactions(accountId: String? = null, accountName: String? = null) {
         val previous = _uiState.value
-        val switchingAccount = previous.accountId != accountId || previous.accountName != accountName
+        val switchingAccount = previous.accountId != accountId
 
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
@@ -51,11 +51,11 @@ class TransactionListViewModel @Inject constructor(
 
             if (accountId.isNullOrBlank()) {
                 when (val result = transactionRepository.getExternalTransactions(
-                    accountName = accountName,
+                    accountId = accountId,
                     limit = 200
                 )) {
                     is Resource.Success -> {
-                        if (_uiState.value.accountId != accountId || _uiState.value.accountName != accountName) return@launch
+                        if (_uiState.value.accountId != accountId) return@launch
                         _uiState.value = _uiState.value.copy(
                             isLoading = false,
                             transactions = result.data,
@@ -63,7 +63,7 @@ class TransactionListViewModel @Inject constructor(
                         )
                     }
                     is Resource.Error -> {
-                        if (_uiState.value.accountId != accountId || _uiState.value.accountName != accountName) return@launch
+                        if (_uiState.value.accountId != accountId) return@launch
                         _uiState.value = _uiState.value.copy(
                             isLoading = false,
                             error = result.message
@@ -79,7 +79,7 @@ class TransactionListViewModel @Inject constructor(
                 pageSize = 200
             )) {
                 is Resource.Success -> {
-                    if (_uiState.value.accountId != accountId || _uiState.value.accountName != accountName) return@launch
+                    if (_uiState.value.accountId != accountId) return@launch
                     val items = result.data.entries.map { it.toListItem() }
                     _uiState.value = _uiState.value.copy(
                         isLoading = false,
@@ -88,7 +88,7 @@ class TransactionListViewModel @Inject constructor(
                     )
                 }
                 is Resource.Error -> {
-                    if (_uiState.value.accountId != accountId || _uiState.value.accountName != accountName) return@launch
+                    if (_uiState.value.accountId != accountId) return@launch
                     _uiState.value = _uiState.value.copy(
                         isLoading = false,
                         error = result.message

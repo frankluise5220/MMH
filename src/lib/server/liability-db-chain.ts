@@ -1,4 +1,4 @@
-import { RegularInvestStatus } from "@prisma/client";
+import { type Prisma, RegularInvestStatus } from "@prisma/client";
 
 import { formatDateUtc } from "@/lib/date-utils";
 import { listLoanRateAdjustmentsByAccountIds } from "@/lib/server/loan-rate-adjustments";
@@ -19,26 +19,9 @@ export function parseMortgageLprDiscountFromText(value?: string | null) {
 /** 往来款 / 贷款视图的 DB 链结果（行类型交给 Prisma 推断，与 page.tsx 原查询完全一致）。 */
 export type LiabilityDbChain = NonNullable<Awaited<ReturnType<typeof loadLiabilityDbChain>>>;
 
-/**
- * 往来款 / 贷款视图的 DB 链：还款计划、LPR 折扣流水、全部负债流水、标签、报销关联。
- * 只依赖 accounts + householdId，与余额计算互不依赖——page.tsx 里它与余额并发执行
- * （2026-12-10，切换往来对象慢的服务端成因），/api/v1/liability/detail 单独调用。
- *
- * 计划/利率/流水三段的依赖关系：利率调整要计划账户 id、负债流水要计划 id，
- * 因此先取计划，其余并行；标签与报销关联表很小，整账本取全。
- */
-export async function loadLiabilityDbChain(params: {
-  householdId: string;
-  accounts: Array<{ id: string; kind: string; isActive: boolean }>;
-}) {
-  const hid = { householdId: params.householdId };
-  const chainLiabilityAccounts = params.accounts.filter(
-    (account) => isLoanOrSettlementAccountKind(account.kind) && account.isActive,
-  );
-  if (chainLiabilityAccounts.length === 0) return null;
-  const chainAccountIds = chainLiabilityAccounts.map((account) => account.id);
-
-  const loanRepaymentPlansPromise = prisma.regularInvestPlan.findMany({
+export async function loadLoanTerms(householdId: string, chainAccountIds: string[], plansOnly = false) {
+  const hid = { householdId };
+  const loanRepaymentPlans = await prisma.regularInvestPlan.findMany({
     where: {
       ...hid,
       accountId: { in: chainAccountIds },
@@ -63,54 +46,77 @@ export async function loadLiabilityDbChain(params: {
     },
     orderBy: [{ status: "asc" }, { nextRunDate: "asc" }],
   });
-  const lprDiscountEntriesPromise = prisma.txRecord.findMany({
-    where: {
-      deletedAt: null,
-      ...hid,
-      source: { in: ["liability_borrow_in", "liability_financed_purchase"] },
-      accountId: { in: chainAccountIds },
-    },
-    select: { accountId: true, date: true, note: true, toNote: true },
-    orderBy: [{ date: "desc" }, { createdAt: "desc" }],
-  });
-  const liabilityTagsPromise = prisma.tag.findMany({
-    where: readableTagWhere(params.householdId),
-    select: { id: true, name: true },
-  });
-  const reimbursementLinksPromise = prisma.reimbursementTransaction.findMany({
-    where: { Reimbursement: { ...hid, deletedAt: null } },
-    select: {
-      txRecordId: true,
-      Reimbursement: { select: { id: true, title: true, approvedAmount: true, paymentTxRecordId: true } },
-    },
-  });
-
-  const chainLoanRepaymentPlans = await loanRepaymentPlansPromise;
-  const [
-    chainLoanRateAdjustments,
-    chainLiabilityEntriesRaw,
-    chainLiabilityTags,
-    chainReimbursementLinks,
-    chainLprDiscountEntries,
-  ] = await Promise.all([
-    chainLoanRepaymentPlans.length > 0
-      ? listLoanRateAdjustmentsByAccountIds({
-          householdId: params.householdId,
-          accountIds: chainLoanRepaymentPlans.map((plan) => plan.accountId),
-        })
+  const planAccountIds = [...new Set(loanRepaymentPlans.map(plan => plan.accountId))];
+  const borrowIds = plansOnly ? planAccountIds : chainAccountIds;
+  const [loanRateAdjustmentsByAccountId, chainLprDiscountEntries] = await Promise.all([
+    planAccountIds.length
+      ? listLoanRateAdjustmentsByAccountIds({ householdId, accountIds: planAccountIds })
       : new Map<string, Array<{ effectiveDate: string; annualRate: number }>>(),
-    prisma.txRecord.findMany({
+    borrowIds.length ? prisma.txRecord.findMany({
       where: {
         deletedAt: null,
         ...hid,
-        OR: [
-          { accountId: { in: chainAccountIds } },
-          { toAccountId: { in: chainAccountIds } },
-          ...(chainLoanRepaymentPlans.length > 0
-            ? [{ regularInvestPlanId: { in: chainLoanRepaymentPlans.map((plan) => plan.id) } }]
-            : []),
-        ],
+        source: { in: ["liability_borrow_in", "liability_financed_purchase"] },
+        accountId: { in: borrowIds },
       },
+      select: { accountId: true, date: true, note: true, toNote: true },
+      orderBy: [{ date: "desc" }, { createdAt: "desc" }],
+    }) : [],
+  ]);
+  const liabilityBorrowLprDiscountByAccountId = new Map<string, number>();
+  const liabilityBorrowStartDateByAccountId = new Map<string, string>();
+  for (const entry of chainLprDiscountEntries) {
+    const discount = parseMortgageLprDiscountFromText(entry.note) ?? parseMortgageLprDiscountFromText(entry.toNote);
+    if (discount != null && !liabilityBorrowLprDiscountByAccountId.has(entry.accountId)) {
+      liabilityBorrowLprDiscountByAccountId.set(entry.accountId, discount);
+    }
+    const dateKey = formatDateUtc(entry.date);
+    const existingDate = liabilityBorrowStartDateByAccountId.get(entry.accountId);
+    if (!existingDate || dateKey < existingDate) liabilityBorrowStartDateByAccountId.set(entry.accountId, dateKey);
+  }
+  return { loanRepaymentPlans, loanRateAdjustmentsByAccountId, liabilityBorrowLprDiscountByAccountId, liabilityBorrowStartDateByAccountId };
+}
+
+export async function loadLiabilityDbChain(params: {
+  householdId: string;
+  accounts: Array<{ id: string; kind: string; isActive: boolean }>;
+}) {
+  const chainLiabilityAccounts = params.accounts.filter(
+    (account) => isLoanOrSettlementAccountKind(account.kind) && account.isActive,
+  );
+  if (chainLiabilityAccounts.length === 0) return null;
+  const chainAccountIds = chainLiabilityAccounts.map((account) => account.id);
+  const terms = await loadLoanTerms(params.householdId, chainAccountIds);
+  const ledger = await loadLiabilityLedger(params.householdId, chainAccountIds, [], terms.loanRepaymentPlans);
+  return { ...terms, ...ledger };
+}
+
+export async function loadLiabilityLedger(
+  householdId: string,
+  detailIds: string[],
+  visibleIds: string[],
+  plans: readonly { id: string; accountId: string }[],
+) {
+  const selected = new Set(detailIds);
+  const metricIds = new Set(visibleIds.filter(id => !selected.has(id)));
+  if (!selected.size && !metricIds.size) return { liabilityEntriesRaw: [], liabilityTags: [], reimbursementLinks: [] };
+  const scope = (ids: Set<string>): Prisma.TxRecordWhereInput => ({ OR: [
+    { accountId: { in: [...ids] } },
+    { toAccountId: { in: [...ids] } },
+    { regularInvestPlanId: { in: plans.filter(plan => ids.has(plan.accountId)).map(plan => plan.id) } },
+  ] });
+  const detailScope = scope(selected);
+  const conditions = [detailScope];
+  // Unselected rows need repayments and interest only, never their entire ledger.
+  if (metricIds.size) conditions.push({ AND: [scope(metricIds), { OR: [
+    { type: "transfer", source: { in: ["liability_repay_out", "liability_prepay_out", "scheduled_task"] } },
+    { type: { not: "transfer" }, OR: [
+      { source: { contains: "interest" } }, { categoryName: { contains: "利息" } }, { note: { contains: "利息" } },
+    ] },
+  ] }] });
+  const pageSize = 1000;
+  const readPage = (cursor?: string) => prisma.txRecord.findMany({
+      where: { deletedAt: null, householdId, OR: conditions },
       select: {
         id: true,
         // 合并还款批次：同一次还款的几笔转账在「往来款 / 贷款」明细里折叠成一行。
@@ -146,40 +152,30 @@ export async function loadLiabilityDbChain(params: {
       // 就会和余额折叠顺序（compareDetailEntriesAsc）打架。口径与
       // detail-entry-order 的降序比较器一致。
       orderBy: [{ date: "desc" }, { createdAt: "desc" }, { id: "desc" }],
-      // 负债流水随自动扣款/账单逐月增长（默认账本已 4500+ 条），上限过低会按日期截断最老历史，
-      // 导致还款计划表早期期次「消失」（2026-09-14 实证：3000 条只覆盖到 2018-12，期次 1-19 不显示）。
-      take: 50000,
-    }),
-    liabilityTagsPromise,
-    reimbursementLinksPromise,
-    lprDiscountEntriesPromise,
+      take: pageSize,
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+    });
+  const readLinks = (txIds: string[]) => prisma.reimbursementTransaction.findMany({
+    where: { Reimbursement: { householdId, deletedAt: null }, txRecordId: { in: txIds } },
+    select: {
+      txRecordId: true,
+      Reimbursement: { select: { id: true, title: true, approvedAmount: true, paymentTxRecordId: true } },
+    },
+  });
+
+  const [firstPage, liabilityTags] = await Promise.all([
+    readPage(),
+    prisma.tag.findMany({ where: readableTagWhere(householdId), select: { id: true, name: true } }),
   ]);
-
-  const liabilityBorrowLprDiscountByAccountId = new Map<string, number>();
-  const liabilityBorrowStartDateByAccountId = new Map<string, string>();
-  for (const entry of chainLprDiscountEntries) {
-    const discount = parseMortgageLprDiscountFromText(entry.note) ?? parseMortgageLprDiscountFromText(entry.toNote);
-    if (discount != null && !liabilityBorrowLprDiscountByAccountId.has(entry.accountId)) {
-      liabilityBorrowLprDiscountByAccountId.set(entry.accountId, discount);
-    }
-    const dateKey = formatDateUtc(entry.date);
-    const existingDate = liabilityBorrowStartDateByAccountId.get(entry.accountId);
-    if (!existingDate || dateKey < existingDate) {
-      liabilityBorrowStartDateByAccountId.set(entry.accountId, dateKey);
-    }
+  const liabilityEntriesRaw: typeof firstPage = [];
+  const reimbursementLinks: Awaited<ReturnType<typeof readLinks>> = [];
+  let page = firstPage;
+  while (page.length) {
+    liabilityEntriesRaw.push(...page);
+    const txIds = page.filter(entry => selected.has(entry.accountId) || selected.has(entry.toAccountId ?? "")).map(entry => entry.id);
+    if (txIds.length) reimbursementLinks.push(...await readLinks(txIds));
+    if (page.length < pageSize) break;
+    page = await readPage(page[page.length - 1].id);
   }
-
-  return {
-    liabilityAccounts: chainLiabilityAccounts,
-    loanRepaymentPlans: chainLoanRepaymentPlans,
-    loanRateAdjustmentsByAccountId: chainLoanRateAdjustments,
-    liabilityBorrowLprDiscountEntries: chainLprDiscountEntries,
-    liabilityEntriesRaw: chainLiabilityEntriesRaw,
-    liabilityTags: chainLiabilityTags,
-    reimbursementLinks: chainReimbursementLinks,
-    /** 账户 id → 借款备注里解析出的 LPR 折扣（bp）。 */
-    liabilityBorrowLprDiscountByAccountId,
-    /** 账户 id → 最早借款日（YYYY-MM-DD）。 */
-    liabilityBorrowStartDateByAccountId,
-  };
+  return { liabilityEntriesRaw, liabilityTags, reimbursementLinks };
 }

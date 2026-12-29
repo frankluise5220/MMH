@@ -1,4 +1,3 @@
-import { loadFundAggregateBalances } from "@/lib/server/account-display-balances";
 import { Suspense } from "react";
 import { connection } from "next/server";
 import { cookies } from "next/headers";
@@ -7,15 +6,12 @@ import { AccountKind } from "@prisma/client";
 import { SidebarClient } from "@/components/layout/SidebarClient";
 import { accountRenderSettings, buildAccountDisplayOption, SIDEBAR_CREDIT_CARD_LABEL_TEMPLATE, normalizeCreditCardLabelTemplate } from "@/lib/account-display";
 import { prisma } from "@/lib/db/prisma";
-import { computeInsuranceAccountDisplayBalances } from "@/lib/insurance/balance";
-import { getMaintainedAccountBalances } from "@/lib/server/account-balance";
 import { loadInvestBalances } from "@/lib/server/cached-data";
-import { computeLiabilityDisplaySummary } from "@/lib/server/liability-display-summary";
+import { loadAccountDisplayBalances } from "@/lib/server/account-display-balances";
 import { getCachedHouseholdScope } from "@/lib/server/household-scope";
-import { isDepositAccount, isLoanOrSettlementAccountKind, isPureInvestmentAccount } from "@/lib/account-kind-utils";
+import { isLoanOrSettlementAccountKind } from "@/lib/account-kind-utils";
 import { dominantFixedAssetType } from "@/lib/fixed-asset";
 import type { SidebarGroupMode } from "@/lib/client/appPreferences";
-import { loadCreditCardBillGroupBalances } from "@/lib/server/credit-card-display-balance";
 import { creditBillGroupKey } from "@/lib/server/credit-card-institution-settings";
 import { convertCurrencyAmounts } from "@/lib/server/fx-rates";
 import { normalizeCurrency } from "@/lib/currency";
@@ -39,7 +35,7 @@ async function getSidebarData() {
       select: { id: true, name: true, baseCurrency: true },
     }),
     prisma.account.findMany({
-      where: { isPlaceholder: { not: true }, name: { not: "未指定账户" }, ...hidFilter, isActive: true },
+      where: { isPlaceholder: { not: true }, ...hidFilter, isActive: true },
       include: {
         AccountGroup: true,
         Institution: true,
@@ -59,54 +55,13 @@ async function getSidebarData() {
     // 以前这里每次导航都重算一遍（实测 142ms），而且和页面上那份可能不是一个数。
     loadInvestBalances(JSON.stringify(hidFilter)),
   ]);
-  const investBalByAccountId = new Map(Object.entries(investBalances));
-
-  const cashBalanceAccounts = accounts
-    .filter((account) => !isPureInvestmentAccount(account))
-    .map((account) => ({
-      id: account.id,
-      kind: account.kind,
-      investProductType: account.investProductType,
-      billingDay: account.billingDay,
-    }));
-  const creditIds = accounts
-    .filter((account) => account.kind === AccountKind.bank_credit)
-    .map((account) => account.id);
-  const insuranceAccountIds = accounts
-    .filter((account) => account.kind === AccountKind.insurance)
-    .map((account) => account.id);
-  const cashDisplayBalancePromise = getMaintainedAccountBalances(cashBalanceAccounts, hidFilter);
-  const creditBillGroupPromise = loadCreditCardBillGroupBalances(creditIds);
-  const insuranceDisplayBalancePromise = computeInsuranceAccountDisplayBalances(insuranceAccountIds, hidFilter);
-  const liabilityDisplaySummaryPromise = computeLiabilityDisplaySummary(ctx);
-  const [cashDisplayBalanceByAccountId, creditBillGroup, insuranceDisplayBalanceByAccountId, liabilityDisplaySummary] = await Promise.all([
-    cashDisplayBalancePromise,
-    creditBillGroupPromise,
-    insuranceDisplayBalancePromise,
-    liabilityDisplaySummaryPromise,
-  ]);
-  const currentCreditBalanceByAccountId = creditBillGroup.balanceByAccountId;
-  const creditBillStorageIdByAccountId = creditBillGroup.billStorageIdByAccountId;
+  const displayBalances = await loadAccountDisplayBalances(ctx, accounts, {
+    investmentBalances: new Map(Object.entries(investBalances)),
+  });
+  const creditBillStorageIdByAccountId = displayBalances.creditBillStorageIdByAccountId;
   const baseCurrency = normalizeCurrency(household?.baseCurrency);
-  const aggregates = await loadFundAggregateBalances(ctx, accounts);
   const rawItems = accounts.map((account) => {
-    const isInvest = isPureInvestmentAccount(account);
-    const investDetail = isInvest ? investBalByAccountId.get(account.id) : null;
-    const balance = account.kind === AccountKind.bank_credit
-      // 信用卡（含多币种父卡）余额取账单显示余额；父卡已按子户折算汇总。
-      ? (currentCreditBalanceByAccountId.get(account.id) ?? cashDisplayBalanceByAccountId.get(account.id) ?? Number(account.balance))
-      : account.isAggregate
-      // 聚合账户（父账户）没有明细：余额只能用子户折本位币后维护进 `balance` 列的值。
-      ? (aggregates.get(account.id) ?? Number(account.balance))
-      : isInvest
-      ? (investDetail?.marketValue ?? 0)
-      : account.kind === AccountKind.insurance
-        ? (insuranceDisplayBalanceByAccountId.get(account.id) ?? 0)
-      : isDepositAccount(account)
-        ? (cashDisplayBalanceByAccountId.get(account.id) ?? Number(account.balance))
-      : isLoanOrSettlementAccountKind(account.kind)
-        ? (liabilityDisplaySummary.balanceByAccountId.get(account.id) ?? cashDisplayBalanceByAccountId.get(account.id) ?? Number(account.balance))
-        : (cashDisplayBalanceByAccountId.get(account.id) ?? Number(account.balance));
+    const balance = displayBalances.balanceByAccountId.get(account.id) ?? Number(account.balance);
     const display = buildAccountDisplayOption({
       id: account.id,
       name: account.name,

@@ -4,11 +4,12 @@ import { useEffect, useRef, useState } from "react";
 import { resolveAccountCurrencyDisplayValue } from "@/lib/account-currency-display";
 import { formatCurrencyMoney } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
-import { FINANCE_DATA_CHANGED_EVENT, type FinanceDataChangedDetail } from "@/lib/client/refresh";
+import { balanceRefreshScope, FINANCE_DATA_CHANGED_EVENT, type FinanceDataChangedDetail } from "@/lib/client/refresh";
 import {
+  type ScopedAccountBalancesPayload,
+  coversBalanceScope,
   fetchInternalAccountBalances,
   fetchScopedAccountBalances,
-  seedTotalConvertedBalance,
 } from "@/lib/client/account-balances-fetch";
 
 function pnlCls(value: number, isRedUp: boolean) {
@@ -25,7 +26,10 @@ function liabilityCls(value: number, isRedUp: boolean) {
 
 export function LiveAccountBalance({
   accountId,
+  creditBillStorageId,
+  isAggregate,
   initialValue,
+  netWorthById,
   isRedUp,
   mode,
   semantic = "default",
@@ -34,112 +38,89 @@ export function LiveAccountBalance({
   accountDisplayMode = "converted",
 }: {
   accountId?: string | null;
+  creditBillStorageId?: string;
+  isAggregate?: boolean | null;
   initialValue: number;
+  netWorthById?: Record<string, number>;
   isRedUp: boolean;
   mode: "total" | "account";
-  semantic?: "default" | "liability";
+  semantic?: "default" | "liability" | "inherit";
   displayMultiplier?: 1 | -1;
   baseCurrency?: string;
   accountDisplayMode?: "converted" | "original";
 }) {
   const { t } = useI18n();
   const [value, setValue] = useState(initialValue);
+  const contributions = useRef(netWorthById ?? {});
   const [displayCurrency, setDisplayCurrency] = useState(baseCurrency);
   const [missingFxRate, setMissingFxRate] = useState(false);
   const refreshTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const refreshBusy = useRef(false);
-  const refreshPending = useRef(false);
   const pendingScopedAccountIds = useRef<string[] | "full" | null>(null);
 
   useEffect(() => {
-    if (mode === "total") seedTotalConvertedBalance(initialValue);
+    contributions.current = netWorthById ?? {};
     setValue(initialValue);
     setDisplayCurrency(baseCurrency);
     setMissingFxRate(false);
-  }, [accountId, baseCurrency, initialValue, mode]);
+  }, [accountId, baseCurrency, initialValue, mode, netWorthById]);
 
   useEffect(() => {
+    let disposed = false;
+    let busy = false;
+    const applyScoped = (scoped: ScopedAccountBalancesPayload) => {
+      if (mode === "total") {
+        contributions.current = { ...contributions.current, ...scoped.netWorthById };
+        setValue(Object.values(contributions.current).reduce((sum, amount) => sum + amount, 0));
+        setDisplayCurrency(scoped.baseCurrency);
+      } else {
+        const matched = scoped.data.find(account => account.id === accountId)
+          ?? (creditBillStorageId && scoped.data.find(account => account.creditBillStorageId === creditBillStorageId));
+        if (!matched) return;
+        const resolved = resolveAccountCurrencyDisplayValue(matched, scoped.baseCurrency, accountDisplayMode);
+        setDisplayCurrency(resolved.currency);
+        setMissingFxRate(resolved.value == null);
+        setValue(resolved.value ?? 0);
+      }
+    };
     const debouncedRefresh = () => {
       if (refreshTimer.current) clearTimeout(refreshTimer.current);
       refreshTimer.current = setTimeout(async () => {
-        if (refreshBusy.current) {
-          refreshPending.current = true;
-          return;
-        }
+        if (busy) return;
         const pendingIds = pendingScopedAccountIds.current;
         pendingScopedAccountIds.current = null;
-        refreshBusy.current = true;
+        busy = true;
         try {
-          if (Array.isArray(pendingIds) && pendingIds.length > 0) {
-            if (mode === "account" && accountId && !pendingIds.includes(accountId)) return;
-            const scoped = await fetchScopedAccountBalances(pendingIds);
-            if (scoped?.ok) {
-              if (mode === "total") {
-                if (scoped.totalConvertedBalance != null) {
-                  setDisplayCurrency(String(scoped.baseCurrency || baseCurrency));
-                  setMissingFxRate(false);
-                  setValue(scoped.totalConvertedBalance);
-                  return;
-                }
-                // Seed is incomplete (first load / missing account). Fall through to full recompute.
-              } else {
-                const matched = scoped.data.find((account) => account.id === accountId);
-                if (matched) {
-                  const resolved = resolveAccountCurrencyDisplayValue(matched, String(scoped.baseCurrency || baseCurrency), accountDisplayMode);
-                  setDisplayCurrency(resolved.currency);
-                  setMissingFxRate(resolved.value == null);
-                  setValue(resolved.value ?? 0);
-                }
-                return;
-              }
-            }
-          }
-          const data = await fetchInternalAccountBalances();
-          if (!data?.ok || !Array.isArray(data.accounts)) return;
-          const accounts = data.accounts as Array<{
-            id?: string | null;
-            balance?: number | string | null;
-            convertedBalance?: number | string | null;
-            currency?: string | null;
-            baseCurrency?: string | null;
-            fxRateMissing?: boolean;
-          }>;
-          if (mode === "total") {
-            const total = Number(data.totalConvertedBalance);
-            setDisplayCurrency(String(data.baseCurrency || baseCurrency));
-            setMissingFxRate(false);
-            setValue(Number.isFinite(total)
-              ? total
-              : accounts.reduce((sum, account) => {
-                  const resolved = resolveAccountCurrencyDisplayValue(account, String(data.baseCurrency || baseCurrency), "converted");
-                  return sum + (resolved.value ?? 0);
-                }, 0));
+          const ids = Array.isArray(pendingIds) ? pendingIds : mode === "account" && accountId ? [accountId] : [];
+          if (ids.length) {
+            const scoped = await fetchScopedAccountBalances(ids);
+            if (!scoped?.ok || disposed) return;
+            applyScoped(scoped);
             return;
           }
-          const matched = accounts.find((account) => account.id === accountId);
-          if (matched) {
-            const resolved = resolveAccountCurrencyDisplayValue(matched, String(data.baseCurrency || baseCurrency), accountDisplayMode);
-            setDisplayCurrency(resolved.currency);
-            setMissingFxRate(resolved.value == null);
-            setValue(resolved.value ?? 0);
-          }
-        } catch {
+          if (mode !== "total" || pendingIds !== "full") return;
+          const data = await fetchInternalAccountBalances();
+          if (disposed || !data?.ok || !data.netWorthById || data.totalConvertedBalance == null) return;
+          contributions.current = data.netWorthById;
+          setDisplayCurrency(data.baseCurrency ?? baseCurrency);
+          setValue(data.totalConvertedBalance);
+        } catch (error) {
+          console.warn("Balance refresh failed", error);
         } finally {
-          refreshBusy.current = false;
-          if (refreshPending.current) {
-            refreshPending.current = false;
-            debouncedRefresh();
-          }
+          busy = false;
+          if (!disposed && pendingScopedAccountIds.current) debouncedRefresh();
         }
       }, 80);
     };
     const refresh = (event: Event) => {
       const detail = (event as CustomEvent<FinanceDataChangedDetail>).detail;
-      // Remark-only edits do not change balances: skip the top-summary refresh.
-      if (detail?.balanceChanged === false) return;
-      const scopedIds = Array.from(new Set((detail?.balanceAccountIds ?? detail?.accountIds ?? []).map((id) => String(id ?? "").trim()).filter(Boolean)));
-      if (mode === "account" && accountId && scopedIds.length > 0 && !scopedIds.includes(accountId)) return;
-      if (scopedIds.length > 0) {
+      const scopedIds = balanceRefreshScope(detail);
+      if (scopedIds !== "full") {
+        if (!scopedIds.length) return;
+        if (mode === "account" && accountId && !creditBillStorageId && !isAggregate && !scopedIds.includes(accountId)) return;
+        if (!busy && pendingScopedAccountIds.current === null && coversBalanceScope(detail.balances, scopedIds)) {
+          applyScoped(detail.balances);
+          return;
+        }
         if (pendingScopedAccountIds.current !== "full") {
           const current = pendingScopedAccountIds.current;
           pendingScopedAccountIds.current = Array.from(new Set([...(Array.isArray(current) ? current : []), ...scopedIds]));
@@ -154,11 +135,13 @@ export function LiveAccountBalance({
     return () => {
       window.removeEventListener(FINANCE_DATA_CHANGED_EVENT, refresh);
       if (refreshTimer.current) clearTimeout(refreshTimer.current);
-      refreshPending.current = false;
+      disposed = true;
+      pendingScopedAccountIds.current = null;
     };
-  }, [accountDisplayMode, accountId, baseCurrency, mode]);
+  }, [accountDisplayMode, accountId, baseCurrency, creditBillStorageId, isAggregate, mode]);
 
   const displayValue = value * displayMultiplier;
+  if (semantic === "inherit" && !missingFxRate) return <>{formatCurrencyMoney(displayValue, displayCurrency)}</>;
   const cls = missingFxRate ? "text-amber-700" : semantic === "liability" ? liabilityCls(displayValue, isRedUp) : pnlCls(displayValue, isRedUp);
   return <span className={`tabular-nums font-semibold ${cls}`}>{missingFxRate ? t("sidebar.balance.missingFxRate") : formatCurrencyMoney(displayValue, displayCurrency)}</span>;
 }

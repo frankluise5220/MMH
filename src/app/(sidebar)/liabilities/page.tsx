@@ -1,4 +1,3 @@
-import { visibleCurrencyRows } from "@/lib/account-display-policy";
 import { AccountKind } from "@prisma/client";
 import { ArrowLeftRight, Building2, CreditCard, HandCoins, Landmark } from "lucide-react";
 import { cookies } from "next/headers";
@@ -12,9 +11,10 @@ import { institutionFullName } from "@/lib/institution-display";
 import { toNumber } from "@/lib/date-utils";
 import { prisma } from "@/lib/db/prisma";
 import { formatCurrencyMoney } from "@/lib/format";
-import { loadCreditCardBillGroupBalances } from "@/lib/server/credit-card-display-balance";
+import { visibleCurrencyRows } from "@/lib/account-display-policy";
+import { loadAccountDisplayBalances } from "@/lib/server/account-display-balances";
 import { isCreditCardMonthEndBillingDay } from "@/lib/credit/rules";
-import { getMaintainedAccountBalances } from "@/lib/server/account-balance";
+import { summarizeLiabilityBalances } from "@/lib/server/liability-display-summary";
 import { createLiabilityTransaction } from "@/lib/server/sidebar-actions/liability-actions";
 import { buildFxConverter } from "@/lib/server/fx-rates";
 import { getHouseholdScope } from "@/lib/server/household-scope";
@@ -123,7 +123,10 @@ export default async function LiabilitiesPage({
   const accounts = allAccounts.filter(
     (account) => LIABILITY_KINDS.includes(account.kind) && !(account.kind === AccountKind.bank_credit && account.parentId),
   );
-  const fx = await buildFxConverter(householdScope.householdId, accounts.map(account => account.currency));
+  const [fx, { netValueByAccountId, creditBillStorageIdByAccountId }] = await Promise.all([
+    buildFxConverter(householdScope.householdId, accounts.map(account => account.currency)),
+    loadAccountDisplayBalances(householdScope, accounts),
+  ]);
   const { baseCurrency } = fx;
   const accountOptions = allAccounts.map((account) => {
     const display = buildAccountDisplayOption({
@@ -197,21 +200,6 @@ export default async function LiabilitiesPage({
     return [...groupHeaders, ...groupedItems, ...ungroupedItems];
   }
 
-  const loanDisplayBalanceByAccountId = await getMaintainedAccountBalances(
-    accounts
-      .filter((account) => account.kind === AccountKind.loan || account.kind === AccountKind.settlement)
-      .map((account) => ({
-        id: account.id,
-        kind: account.kind,
-        investProductType: account.investProductType,
-        billingDay: account.billingDay,
-      })),
-    hidFilter,
-  );
-  const creditIds = accounts.filter((account) => account.kind === AccountKind.bank_credit).map((account) => account.id);
-  const creditBillGroup = await loadCreditCardBillGroupBalances(creditIds);
-  const currentCreditBalanceByAccountId = creditBillGroup.balanceByAccountId;
-  const creditBillStorageIdByAccountId = creditBillGroup.billStorageIdByAccountId;
   const accountLinkedCounterparties = counterparties.filter((counterparty) => isSettlementCounterpartyType(counterparty.type));
   const liabilityObjectOptions: SmartSelectOptionLike[] = [
     ...(accountLinkedCounterparties.length > 0
@@ -283,20 +271,15 @@ export default async function LiabilitiesPage({
     });
   const counterpartyGuideRows = counterparties.map((counterparty) => {
     const relatedAccounts = allAccounts.filter((account) => (account.kind === AccountKind.loan || account.kind === AccountKind.settlement) && account.counterpartyId === counterparty.id);
-    const totals = relatedAccounts.reduce((acc, account) => {
-      const balance = loanDisplayBalanceByAccountId.get(account.id) ?? toNumber(account.balance);
-      if (balance >= 0) acc.receivable += Math.abs(balance);
-      else acc.payable += Math.abs(balance);
-      return acc;
-    }, { payable: 0, receivable: 0 });
+    const totals = summarizeLiabilityBalances(relatedAccounts, netValueByAccountId, fx);
     return {
       id: counterparty.id,
       name: counterparty.name,
       shortName: counterparty.shortName,
       type: counterparty.type,
       accountCount: relatedAccounts.length,
-      payable: totals.payable,
-      receivable: totals.receivable,
+      payable: totals.totalPayable,
+      receivable: totals.totalReceivable,
     };
   });
   const nestedFieldData = {
@@ -328,9 +311,7 @@ export default async function LiabilitiesPage({
   }
 
   const rows = visibleCurrencyRows(accounts.map((account) => {
-    const balance = account.kind === AccountKind.bank_credit
-      ? currentCreditBalanceByAccountId.get(account.id) ?? toNumber(account.balance)
-      : loanDisplayBalanceByAccountId.get(account.id) ?? toNumber(account.balance);
+    const balance = netValueByAccountId.get(account.id) ?? 0;
     const direction = directionOf(account.kind, balance);
     const amount = Math.abs(balance);
     const display = buildAccountDisplayOption({
@@ -344,10 +325,10 @@ export default async function LiabilitiesPage({
       AccountGroup: account.AccountGroup,
       Counterparty: account.Counterparty,
     }, creditCardLabelTemplate, accountRenderSettings(accountLabelFields, baseCurrency));
-    const institutionName = display.institutionName || t("liabilities.noCounterparty");
-    const liabilityPersonKey = institutionName
-      ? `institution:${account.institutionId ?? institutionName}`
-      : `account:${account.id}`;
+    const institutionName = account.Counterparty?.shortName || account.Counterparty?.name || display.institutionName || t("liabilities.noCounterparty");
+    const liabilityPersonKey = `account:${account.id}`;
+    const groupKey = account.counterpartyId ? `counterparty:${account.counterpartyId}`
+      : account.institutionId ? `institution:${account.institutionId}` : liabilityPersonKey;
     return {
       id: account.id,
       name: display.label,
@@ -366,6 +347,7 @@ export default async function LiabilitiesPage({
       numberMasked: account.numberMasked,
       liabilityPersonKey,
       counterpartyId: account.counterpartyId,
+      groupKey,
       currency: account.currency ?? baseCurrency,
       baseAmount: fx.convertForTotal(amount, account.currency),
       // 合并账单组内每张卡显示同一份账单余额，合计按它去重。
@@ -395,18 +377,18 @@ export default async function LiabilitiesPage({
     const map = new Map<string, { key: string; name: string; payable: number; receivable: number; count: number }>();
     // 卡数按全部账户算，金额按账单组去重后算。
     for (const row of rows) {
-      const current = map.get(row.institutionName) ?? {
-        key: row.liabilityPersonKey,
+      const current = map.get(row.groupKey) ?? {
+        key: row.groupKey,
         name: row.institutionName,
         payable: 0,
         receivable: 0,
         count: 0,
       };
       current.count += 1;
-      map.set(row.institutionName, current);
+      map.set(row.groupKey, current);
     }
     for (const row of billGroupDedupedRows) {
-      const current = map.get(row.institutionName);
+      const current = map.get(row.groupKey);
       if (!current) continue;
       if (row.direction === "receivable") current.receivable += row.baseAmount;
       else current.payable += row.baseAmount;
@@ -482,7 +464,7 @@ export default async function LiabilitiesPage({
               {rows.length > 0 ? (
                 rows.map((row) => {
                   const Icon = row.kind === AccountKind.bank_credit ? CreditCard : HandCoins;
-                  const href = row.kind === AccountKind.loan
+                  const href = row.kind !== AccountKind.bank_credit
                     ? `/?view=liability&liabilityPerson=${encodeURIComponent(row.liabilityPersonKey)}`
                     : `/?accountId=${row.id}&view=bill`;
                   return (

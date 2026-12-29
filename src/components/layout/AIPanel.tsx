@@ -76,6 +76,7 @@ type UpdatePreview = {
 };
 
 type ConfirmTarget = {
+  accountId?: string;
   id?: string;
   transactionId?: string;
   date: string;
@@ -99,7 +100,7 @@ type ConfirmDialog = {
 
 type DeletePreviewFilters = {
   text: string;
-  accountName: string;
+  accountId: string;
   type: "all" | "expense" | "income" | "transfer" | "investment";
   selection: "all" | "selected" | "unselected";
 };
@@ -370,6 +371,12 @@ export function AIPanel({
   const [mounted, setMounted] = useState(false);
   const [enabled, setEnabled] = useState(() => getAiPanelEnabledPreference());
   const [input, setInput] = useState("");
+  const [selection, setSelection] = useState<{
+    source: boolean; destination: boolean; selectedSourceId?: string; newAccountId?: string;
+    options: Array<{ id: string; label: string; subLabel?: string; title?: string }>;
+  } | null>(null);
+  const needsSelection = Boolean(selection && ((selection.source && !selection.selectedSourceId)
+    || (selection.destination && !selection.newAccountId)));
   const [messages, setMessages] = useState<Message[]>(() =>
     aiPanelMessagesCache ?? [{ role: "assistant", text: t("aiPanel.welcome") }],
   );
@@ -382,7 +389,7 @@ export function AIPanel({
   /** 最近一次成功导入：用于精确撤销并把候选行放回可修改状态。 */
   const [lastImport, setLastImport] = useState<{ items: ParsedItem[]; undoOperationId: string | null } | null>(null);
   const [undoBusy, setUndoBusy] = useState(false);
-  const [deletePreviewFilters, setDeletePreviewFilters] = useState<DeletePreviewFilters>({ text: "", accountName: "", type: "all", selection: "all" });
+  const [deletePreviewFilters, setDeletePreviewFilters] = useState<DeletePreviewFilters>({ text: "", accountId: "", type: "all", selection: "all" });
   const [deletePreviewColumnFilters, setDeletePreviewColumnFilters] = useState<Partial<Record<DeletePreviewColumn, string[]>>>({});
   const [activeDeletePreviewFilterColumn, setActiveDeletePreviewFilterColumn] = useState<DeletePreviewColumn | null>(null);
 
@@ -430,6 +437,7 @@ export function AIPanel({
       const detail = (event as CustomEvent<{ text?: string }>).detail ?? {};
       const text = typeof detail.text === "string" ? detail.text : "";
       if (!text.trim()) return;
+      setSelection(null);
       setInput(text);
       setCollapsedPersist(false);
     };
@@ -595,11 +603,11 @@ export function AIPanel({
 
   function getViewAccountContext() {
     const accountId = searchParams.get("accountId")?.trim() || undefined;
-    const accountName = searchParams.get("account")?.trim() || defaultAccountName?.trim() || undefined;
+    const accountName = defaultAccountName?.trim() || undefined;
     return { accountId, accountName };
   }
 
-  async function parseStatement(payload: { text?: string; imageDataUrl?: string; accountName?: string }) {
+  async function parseStatement(payload: { text?: string; imageDataUrl?: string; selectedSourceId?: string; newAccountId?: string; confirmUpdate?: boolean }) {
     const cfg = modelConfigs[activeModel];
     const fundContext = getFundContext();
     const viewAccount = getViewAccountContext();
@@ -608,8 +616,7 @@ export function AIPanel({
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         ...payload,
-        accountId: payload.accountName ? undefined : viewAccount.accountId,
-        accountName: payload.accountName ?? viewAccount.accountName,
+        accountId: viewAccount.accountId,
         baseUrl: cfg?.baseUrl?.trim() || undefined,
         apiKey: cfg?.apiKey?.trim() || undefined,
         modelName: cfg?.model || undefined,
@@ -792,12 +799,19 @@ export function AIPanel({
 
   async function onSend() {
     const text = input.trim();
-    if (!text || loading) return;
+    if (!text || loading || needsSelection) return;
     setInput("");
+    setSelection(null);
     setLoading(true);
-    setMessages((m) => [...m, { role: "user", text }]);
+    if (!selection) setMessages((m) => [...m, { role: "user", text }]);
     try {
-      const parsed = await parseStatement({ text });
+      const parsed = await parseStatement({ text, selectedSourceId: selection?.selectedSourceId, newAccountId: selection?.newAccountId });
+      if (parsed.operation === "selectAccounts") {
+        setSelection({ source: parsed.source, destination: parsed.destination, options: parsed.options,
+          selectedSourceId: selection?.selectedSourceId, newAccountId: selection?.newAccountId });
+        setInput(text);
+        return;
+      }
 
       if ("operation" in parsed && parsed.operation === "delete") {
         if (parsed.stage === "confirm") {
@@ -815,7 +829,7 @@ export function AIPanel({
             selectedTargetIds: new Set(targetIds),
             selectAll: targetIds.length > 0 && targetIds.length === targets.length,
           });
-          setDeletePreviewFilters({ text: "", accountName: "", type: "all", selection: "all" });
+          setDeletePreviewFilters({ text: "", accountId: "", type: "all", selection: "all" });
           setDeletePreviewColumnFilters({});
           setActiveDeletePreviewFilterColumn(null);
           setMessages((m) => [...m, { role: "assistant", text: t("aiPanel.hitConfirm", { count: parsed.deletedCount }), trace: parsed.trace }]);
@@ -839,12 +853,14 @@ export function AIPanel({
 
       if ("operation" in parsed && parsed.operation === "update") {
         if (parsed.stage === "confirm") {
-          setConfirmDialog({ kind: "update", label: t("aiPanel.updatePreviewTitle"), count: parsed.count, payload: { sourceText: text }, tip: t("aiPanel.willUpdate", { count: parsed.count }), targets: parsed.targets ?? [], preview: parsed.preview });
+          setConfirmDialog({ kind: "update", label: t("aiPanel.updatePreviewTitle"), count: parsed.count,
+            payload: { sourceText: text, selectedSourceId: parsed.selectedSourceId, newAccountId: parsed.newAccountId },
+            tip: t("aiPanel.willUpdate", { count: parsed.count }), targets: parsed.targets ?? [], preview: parsed.preview });
           setMessages((m) => [...m, { role: "assistant", text: t("aiPanel.hitUpdateConfirm", { count: parsed.count }), trace: parsed.trace }]);
           return;
         }
         setMessages((m) => [...m, { role: "assistant", text: t("aiPanel.updated", { count: parsed.updatedCount }), trace: parsed.trace }]);
-        dispatchFinanceDataChanged({ reason: "ai-entry-update" });
+        dispatchFinanceDataChanged({ reason: "ai-entry-update", accountIds: parsed.accountIds });
         return;
       }
 
@@ -961,11 +977,16 @@ export function AIPanel({
         return;
       }
       const src = String(confirmDialog.payload.sourceText ?? "").trim();
-      const parsed = await parseStatement({ text: `${src}，确认执行` });
+      const parsed = await parseStatement(confirmDialog.kind === "update" ? {
+        text: src, confirmUpdate: true,
+        selectedSourceId: String(confirmDialog.payload.selectedSourceId || "") || undefined,
+        newAccountId: String(confirmDialog.payload.newAccountId || "") || undefined,
+      } : { text: `${src}，确认执行` });
+      if (parsed.operation !== confirmDialog.kind || parsed.stage === "confirm") throw new Error(t("aiPanel.parseFailed"));
       if (parsed.ok) {
         setMessages((m) => [...m, { role: "assistant", text: t("aiPanel.confirmedExecuted", { count: parsed.deletedCount || parsed.restoredCount || parsed.updatedCount || 0 }), trace: parsed.trace }]);
         setConfirmDialog(null);
-        dispatchFinanceDataChanged({ reason: "ai-confirmed-operation" });
+        dispatchFinanceDataChanged({ reason: "ai-confirmed-operation", accountIds: parsed.accountIds });
       }
     } catch (e: any) {
       setMessages((m) => [...m, { role: "assistant", text: t("aiPanel.executionFailed", { message: e.message }) }]);
@@ -1010,7 +1031,7 @@ export function AIPanel({
     const selectedIds = dialog.selectedTargetIds ?? new Set<string>();
     return (dialog.targets ?? []).filter((target) => {
       const id = targetIdOf(target);
-      if (deletePreviewFilters.accountName && target.accountName !== deletePreviewFilters.accountName) return false;
+      if (deletePreviewFilters.accountId && target.accountId !== deletePreviewFilters.accountId) return false;
       if (deletePreviewFilters.type !== "all" && target.type !== deletePreviewFilters.type) return false;
       if (deletePreviewFilters.selection === "selected" && !selectedIds.has(id)) return false;
       if (deletePreviewFilters.selection === "unselected" && selectedIds.has(id)) return false;
@@ -1063,13 +1084,13 @@ export function AIPanel({
   }
 
   function deletePreviewAccountOptions(dialog = confirmDialog) {
-    const names = new Set<string>();
+    const accounts = new Map<string, string>();
     if (dialog?.kind === "delete") {
       for (const target of dialog.targets ?? []) {
-        if (target.accountName) names.add(target.accountName);
+        if (target.accountId) accounts.set(target.accountId, target.accountName);
       }
     }
-    return Array.from(names).sort((a, b) => a.localeCompare(b, "zh-Hans-CN"));
+    return Array.from(accounts).sort((a, b) => a[1].localeCompare(b[1], "zh-Hans-CN"));
   }
 
   function updateConfirmDialogSelection(nextIds: Set<string>) {
@@ -2405,12 +2426,12 @@ export function AIPanel({
                           className="col-span-2 h-8 rounded-lg border border-foreground/10 bg-surface-white px-2 text-[11px] outline-none focus:border-accent-green/30"
                         />
                         <select
-                          value={deletePreviewFilters.accountName}
-                          onChange={(e) => setDeletePreviewFilters({ ...deletePreviewFilters, accountName: e.target.value })}
+                          value={deletePreviewFilters.accountId}
+                          onChange={(e) => setDeletePreviewFilters({ ...deletePreviewFilters, accountId: e.target.value })}
                           className="h-8 rounded-lg border border-foreground/10 bg-surface-white px-2 text-[11px] outline-none focus:border-accent-green/30"
                         >
                           <option value="">{t("statistics.allAccounts")}</option>
-                          {accountOptions.map((name) => <option key={name} value={name}>{name}</option>)}
+                          {accountOptions.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
                         </select>
                         <select
                           value={deletePreviewFilters.type}
@@ -2434,7 +2455,7 @@ export function AIPanel({
                         </select>
                         <button
                           type="button"
-                          onClick={() => setDeletePreviewFilters({ text: "", accountName: "", type: "all", selection: "all" })}
+                          onClick={() => setDeletePreviewFilters({ text: "", accountId: "", type: "all", selection: "all" })}
                           className="h-8 rounded-lg border border-foreground/10 bg-surface-white px-2 text-[11px] font-bold text-foreground/50 hover:text-foreground"
                         >
                           {t("table.clearFilters")}
@@ -2560,19 +2581,33 @@ export function AIPanel({
       {/* Input area */}
       <div className="shrink-0 px-4 pb-4 pt-3 border-t border-foreground/5">
 
+        {selection && (["selectedSourceId", "newAccountId"] as const).map(field => {
+          const source = field === "selectedSourceId";
+          if (!(source ? selection.source : selection.destination)) return null;
+          const label = t(source ? "common.account" : "regularInvest.account.targetAccount");
+          return <label key={field} className="mb-2 block text-xs">{label}
+            <select className="mt-1 block w-full rounded border border-foreground/15 bg-background p-2 text-sm"
+              value={selection[field] ?? ""} onChange={event => setSelection({ ...selection, [field]: event.target.value })}>
+              <option value="">{t("txForm.alert.selectAccount")}</option>
+              {selection.options.map(option => <option key={option.id} value={option.id} title={option.title}>
+                {[option.label, option.subLabel].filter(Boolean).join(" ")}
+              </option>)}
+            </select>
+          </label>;
+        })}
         {/* Input + send button */}
         <div className="relative">
           <input
             className="w-full pl-3 pr-10 py-2.5 bg-background/50 rounded-xl outline-none text-sm placeholder-foreground/20 border border-transparent focus:border-accent-green/30 focus:bg-surface-white transition-all font-medium text-foreground"
             value={input}
-            onChange={(e) => setInput(e.target.value)}
+            onChange={(e) => { setSelection(null); setInput(e.target.value); }}
             onKeyDown={(e) => e.key === "Enter" && onSend()}
             onPaste={onPaste}
             placeholder={t("aiPanel.inputPlaceholder")}
           />
           <button
             onClick={onSend}
-            disabled={loading || !input.trim()}
+            disabled={loading || needsSelection || !input.trim()}
             className="absolute right-1.5 top-1/2 -translate-y-1/2 w-7 h-7 bg-foreground text-background rounded-lg flex items-center justify-center hover:bg-accent-green transition-all duration-300 disabled:opacity-20"
           >
             <Send size={14} />

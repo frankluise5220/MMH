@@ -254,7 +254,10 @@ type InvestmentRow = {
   productType: string;
   /** 产品类型（fund / wealth / bond / stock / metal / property…），决定展开后拉哪套流水。 */
   investProductType?: string | null;
+  institutionId?: string;
   institutionName: string;
+  baseMarketValue: number;
+  baseFloatingPnL: number;
   marketValue: number;
   totalCost: number;
   floatingPnL: number;
@@ -273,8 +276,8 @@ type MobileGroupMode = "type" | "institution";
 
 const GROUP_MODE_STORAGE_KEY = "mmh_investments_group_mode";
 const COLLAPSED_STORAGE_KEYS: Record<MobileGroupMode, string> = {
-  type: "mmh_investments_collapsed_types",
-  institution: "mmh_investments_collapsed_institutions",
+  type: "mmh_investments_collapsed_type_ids",
+  institution: "mmh_investments_collapsed_institution_ids",
 };
 
 export function MobileInvestments({
@@ -329,11 +332,11 @@ export function MobileInvestments({
       // 隐私模式写不进去，忽略。
     }
   }
-  function toggleGroup(label: string) {
+  function toggleGroup(id: string) {
     setCollapsedGroups((prev) => {
       // 首次操作时先把「默认全部收起」落成显式列表，再翻转这一组。
-      const list = prev[groupMode] ?? groups.map((group) => group.label);
-      const next = list.includes(label) ? list.filter((value) => value !== label) : [...list, label];
+      const list = prev[groupMode] ?? groups.map((group) => group.id);
+      const next = list.includes(id) ? list.filter((value) => value !== id) : [...list, id];
       try {
         window.localStorage.setItem(COLLAPSED_STORAGE_KEYS[groupMode], JSON.stringify(next));
       } catch {
@@ -409,25 +412,28 @@ export function MobileInvestments({
     const labelOf = (row: InvestmentRow) => (groupMode === "type" ? row.productType : row.institutionName);
     const map = new Map<string, InvestmentRow[]>();
     for (const row of rows) {
-      const label = labelOf(row);
-      const list = map.get(label) ?? [];
+      const id = groupMode === "type"
+        ? (row.showPerformance === false ? "insurance" : row.investProductType ?? "other")
+        : row.institutionId ?? "";
+      const list = map.get(id) ?? [];
       list.push(row);
-      map.set(label, list);
+      map.set(id, list);
     }
     return [...map.entries()]
-      .map(([label, groupRows]) => ({
-        label,
+      .map(([id, groupRows]) => ({
+        id,
+        label: labelOf(groupRows[0]),
         rows: groupRows
           .slice()
           .sort((a, b) => Math.abs(b.marketValue) - Math.abs(a.marketValue) || a.label.localeCompare(b.label, "zh-Hans-CN")),
-        marketValue: groupRows.reduce((sum, row) => sum + row.marketValue, 0),
-        floatingPnL: groupRows.reduce((sum, row) => sum + row.floatingPnL, 0),
+        marketValue: groupRows.reduce((sum, row) => sum + row.baseMarketValue, 0),
+        floatingPnL: groupRows.reduce((sum, row) => sum + row.baseFloatingPnL, 0),
       }))
       .sort((a, b) => Math.abs(b.marketValue) - Math.abs(a.marketValue) || a.label.localeCompare(b.label, "zh-Hans-CN"));
   }, [rows, groupMode]);
 
   // 没有本地记录时默认全部收起，只先露出各组的汇总行。
-  const collapsedList = collapsedGroups[groupMode] ?? groups.map((group) => group.label);
+  const collapsedList = collapsedGroups[groupMode] ?? groups.map((group) => group.id);
 
   function selectAccount(row: InvestmentRow) {
     // 保险这类没有持仓列表的账户仍进各自视图。
@@ -589,13 +595,13 @@ export function MobileInvestments({
                 </div>
               </div>
               {groups.map((group) => {
-                const collapsed = collapsedList.includes(group.label);
+                const collapsed = collapsedList.includes(group.id);
                 return (
-                <div key={group.label} className="space-y-2">
+                <div key={group.id} className="space-y-2">
                   <button
                     type="button"
-                    data-group={group.label}
-                    onClick={() => toggleGroup(group.label)}
+                    data-group={group.id}
+                    onClick={() => toggleGroup(group.id)}
                     aria-expanded={!collapsed}
                     className="flex min-h-11 w-full items-end justify-between gap-2 px-1 pt-1 text-left"
                   >

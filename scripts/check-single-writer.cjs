@@ -44,18 +44,22 @@ const rel = (file) => path.relative(PROJECT_ROOT, file).replace(/\\/g, "/");
  * 常量表：NAME -> 字面量。同名但不同值的一律丢掉（宁可少解析，不可认错 key）。
  */
 const constTable = new Map();
+const constantsByFile = new Map();
 const conflicted = new Set();
 for (const file of files) {
   const text = fs.readFileSync(file, "utf8");
+  const local = new Map();
+  constantsByFile.set(file, local);
   const re = /(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*(["'`])([^"'`$\n]*)\2/g;
   for (const m of text.matchAll(re)) {
+    local.set(m[1], local.has(m[1]) && local.get(m[1]) !== m[3] ? null : m[3]);
     if (constTable.has(m[1]) && constTable.get(m[1]) !== m[3]) conflicted.add(m[1]);
     else constTable.set(m[1], m[3]);
   }
 }
 for (const name of conflicted) constTable.delete(name);
 
-function resolveKey(expr) {
+function resolveKey(expr, file) {
   const t = expr.trim();
   let m = /^(["'])([^"']*)\1$/.exec(t);
   if (m) return m[2];
@@ -64,6 +68,8 @@ function resolveKey(expr) {
   m = /^[A-Za-z_$][\w$]*(?:\.[\w$]+)*$/.exec(t);
   if (m) {
     const name = t.split(".").pop();
+    const local = constantsByFile.get(file);
+    if (t === name && local?.has(name)) return local.get(name);
     if (constTable.has(name)) return constTable.get(name);
     // 解析不到的常量用 ⟨名字⟩ 兜底：同一常量名在多处写，仍然算同一个 key。
     // 小写标识符是 `query.set(key, value)` 这种转发，没有固定 key，跳过。
@@ -107,7 +113,7 @@ for (const file of files) {
     const lineNo = index + 1;
     for (const { kind, re } of PATTERNS) {
       const m = re.exec(line);
-      if (m) add(kind, resolveKey(m[1]), file, lineNo, line);
+      if (m) add(kind, resolveKey(m[1], file), file, lineNo, line);
     }
     const assign = COOKIE_ASSIGN.exec(line);
     if (assign) add("cookie", cookieNameFrom(assign[1]), file, lineNo, line);

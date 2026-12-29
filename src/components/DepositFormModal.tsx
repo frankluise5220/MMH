@@ -42,6 +42,8 @@ import {
   type DepositInterestPayoutUnit,
 } from "@/lib/deposit-interest-payout";
 
+type DepositAction = (formData: FormData) => Promise<{ ok: true; accountIds?: string[] } | { ok: false; error: string }>;
+
 type Entry = {
   id?: string;
   transactionId?: string;
@@ -208,18 +210,18 @@ export function DepositFormModal({
   redeemLotOptions?: RedeemLotOption[];
   allRedeemLotOptions?: RedeemLotOption[];
   nestedFieldData?: NestedFieldData;
-  createAction: (formData: FormData) => Promise<{ ok: true } | { ok: false; error: string }>;
-  editAction?: (formData: FormData) => Promise<{ ok: true } | { ok: false; error: string }>;
+  createAction: DepositAction;
+  editAction?: DepositAction;
   /**
    * 存单续存：弹窗以「存款存入」表单预填新存单要素，提交时改走续存动作
    * （旧存单在取出日结清，同时建出一张新存单）。不传则续存入口不可用。
    */
-  renewAction?: (formData: FormData) => Promise<{ ok: true } | { ok: false; error: string }>;
+  renewAction?: DepositAction;
   /**
    * 「记利息」页签（2026-12-23 用户裁定：存款操作收进存款窗口，一个入口全包含）。
    * 走 payDepositInterest 服务端动作；不传则该页签隐藏。
    */
-  payInterestAction?: (formData: FormData) => Promise<{ ok: true } | { ok: false; error: string }>;
+  payInterestAction?: DepositAction;
   /** 嵌入统一「期初建账」窗口：不画自己的整窗外壳，直接以「期初建账」口径打开表单（无资金账户、单边分录）。 */
   embedded?: boolean;
 }) {
@@ -1660,7 +1662,7 @@ export function DepositFormModal({
       reset();
       requestAnimationFrame(() => {
         recordRecentAccounts([cashAccountId, depositAccountId]);
-        dispatchFinanceDataChanged({ reason: "deposit-pay-interest" });
+        dispatchFinanceDataChanged({ reason: "deposit-pay-interest", accountIds: res.accountIds ?? [cashAccountId, depositAccountId] });
       });
     } catch (err) {
       setSubmitting(false);
@@ -1781,6 +1783,7 @@ export function DepositFormModal({
       if (!keepOpen) setOpen(false);
       setSubmitting(false);
       if (keepOpen) resetAfterKeepAdding();
+      let affectedIds = [cashAccountId, depositAccountId, initCashAccountId, initDepositAccountId].filter(Boolean);
       runBackgroundCommit({
         id: `deposit-save:${saveKind}:${entry?.id || editEntryId || renewSource?.lotId || `new:${Date.now()}`}`,
         title: mode === "edit" ? t("depositForm.title.edit") : t("depositForm.title.create"),
@@ -1793,6 +1796,7 @@ export function DepositFormModal({
                 : saveKind === "edit"
                   ? (editAction ? await editAction(fd) : { ok: false as const, error: t("wealthForm.alert.missingEditAction") })
                   : await createAction(fd);
+              if (res.ok && res.accountIds) affectedIds = res.accountIds;
               return res.ok ? { ok: true } : { ok: false, error: res.error };
             },
           },
@@ -1808,7 +1812,7 @@ export function DepositFormModal({
           if (!keepOpen && mode === "create") reset();
           requestAnimationFrame(() => {
             recordRecentAccounts([cashAccountId, depositAccountId]);
-            dispatchFinanceDataChanged({ reason: "deposit-save" });
+            dispatchFinanceDataChanged({ reason: "deposit-save", accountIds: affectedIds });
           });
         },
         onFailure: (errorCode) => {

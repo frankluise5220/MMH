@@ -1,5 +1,3 @@
-import { visibleCurrencyRows } from "@/lib/account-display-policy";
-import { loadFundAggregateBalances } from "@/lib/server/account-display-balances";
 import { AccountKind } from "@prisma/client";
 import { Banknote, Coins, CreditCard, HandCoins, Landmark, PiggyBank, Wallet } from "lucide-react";
 import type { Prisma } from "@prisma/client";
@@ -16,10 +14,12 @@ import { prisma } from "@/lib/db/prisma";
 import { formatCurrencyMoney } from "@/lib/format";
 import { pnlClassFromRedUp } from "@/lib/client/colors";
 import { creditCardDisplayBalanceFromCurrentCycle } from "@/lib/credit/billing";
-import { loadCreditCardBillGroupBalances, loadForeignBillConvertedByAccountMonth } from "@/lib/server/credit-card-display-balance";
+import { loadForeignBillConvertedByAccountMonth } from "@/lib/server/credit-card-display-balance";
 import { creditBillGroupKey as buildCreditBillGroupKey } from "@/lib/server/credit-card-institution-settings";
 import { isCreditCardMonthEndBillingDay } from "@/lib/credit/rules";
-import { getMaintainedAccountBalances } from "@/lib/server/account-balance";
+import { loadAccountDisplayBalances } from "@/lib/server/account-display-balances";
+import { getAccountDisplayDomain, visibleCurrencyRows } from "@/lib/account-display-policy";
+import { normalizeUserFacingAccountKind } from "@/lib/account-kind-utils";
 import { getHouseholdBaseCurrency, convertCurrencyAmounts } from "@/lib/server/fx-rates";
 import { normalizeCurrency } from "@/lib/currency";
 import { getHouseholdScope } from "@/lib/server/household-scope";
@@ -48,8 +48,6 @@ const MONEY_KINDS: AccountKind[] = [
   AccountKind.ewallet,
   AccountKind.cash,
   "deposit" as AccountKind,
-  AccountKind.settlement,
-  AccountKind.loan,
   AccountKind.other,
 ];
 const CREDIT_KINDS: AccountKind[] = [AccountKind.bank_credit];
@@ -126,13 +124,29 @@ export default async function AccountsPage({ searchParams }: { searchParams: Sea
   const colorScheme = (cookieStore.get("colorScheme")?.value ?? "red_up_green_down") as "red_up_green_down" | "green_up_red_down";
   const isRedUp = colorScheme === "red_up_green_down";
 
-  const [accounts, insuranceProductCount] = await Promise.all([
+  const [accounts, insuranceProductCount, liabilityCount] = await Promise.all([
     prisma.account.findMany({
-      where: { isActive: true, isPlaceholder: { not: true }, kind: { in: [...MONEY_KINDS, ...CREDIT_KINDS] }, ...hidFilter },
+      where: {
+        isActive: true,
+        isPlaceholder: { not: true },
+        ...hidFilter,
+        OR: [
+          { kind: { in: [...MONEY_KINDS, ...CREDIT_KINDS] } },
+          { kind: AccountKind.investment, investProductType: "deposit" },
+        ],
+      },
       include: { AccountGroup: true, Institution: true, Counterparty: true },
       orderBy: [{ kind: "asc" }, { name: "asc" }],
     }),
     prisma.insuranceProduct.count({ where: hidFilter }),
+    prisma.account.count({
+      where: {
+        ...hidFilter,
+        isActive: true,
+        isPlaceholder: { not: true },
+        kind: { in: [AccountKind.settlement, AccountKind.loan] },
+      },
+    }),
   ]);
 
   const creditIds = accounts.filter((account) => account.kind === AccountKind.bank_credit).map((account) => account.id);
@@ -153,44 +167,36 @@ export default async function AccountsPage({ searchParams }: { searchParams: Sea
           },
         })
       : Promise.resolve([]);
-  const [displayBalanceByAccountId, currentCycles, creditBillGroup] = await Promise.all([
-    getMaintainedAccountBalances(
-      accounts
-        .filter((account) => account.kind !== AccountKind.bank_credit)
-        .map((account) => ({
-          id: account.id,
-          kind: account.kind,
-          investProductType: account.investProductType,
-          billingDay: account.billingDay,
-        })),
-      hidFilter,
-    ),
+  const [displayBalances, currentCycles] = await Promise.all([
+    loadAccountDisplayBalances(ctx, accounts),
     currentCyclesPromise,
-    loadCreditCardBillGroupBalances(creditIds),
   ]);
-  const foreignBillConvertedByAccountId = await loadForeignBillConvertedByAccountMonth({
-    accountIds: Array.from(new Set([...creditIds, ...creditBillGroup.billStorageIdByAccountId.values()])),
-    householdIdByAccountId: new Map(accounts.map((account) => [account.id, account.householdId])),
-    accountCurrencyById: new Map(accounts.map((account) => [account.id, normalizeCurrency(account.currency)])),
-  });
-  const currentCreditBalanceByAccountId = creditBillGroup.balanceByAccountId;
-  const creditBillStorageIdByAccountId = creditBillGroup.billStorageIdByAccountId;
-  const cycleByAccountId = new Map<string, CurrentCreditCycle>(currentCycles.map((cycle) => [cycle.accountId, cycle]));
-
-  const creditFxConversion = await convertCurrencyAmounts({
+  const displayBalanceByAccountId = displayBalances.balanceByAccountId;
+  const currentCreditBalanceByAccountId = displayBalances.creditBalanceByAccountId;
+  const creditBillStorageIdByAccountId = displayBalances.creditBillStorageIdByAccountId;
+  const accountFxConversion = await convertCurrencyAmounts({
     householdId: ctx.householdId,
     toCurrency: baseCurrency,
     refreshMissing: false,
     amounts: accounts.map((account) => ({ amount: 0, currency: account.currency })),
   });
-  const creditFxRateByCurrency = new Map(creditFxConversion.rates.map((rate) => [rate.fromCurrency, rate]));
+  const creditFxRateByCurrency = new Map(accountFxConversion.rates.map((rate) => [rate.fromCurrency, rate]));
   const convertCreditToBase = (amount: number, currency: string) => {
     const rate = creditFxRateByCurrency.get(currency)?.rate;
     return rate == null ? 0 : amount * rate;
   };
-  const aggregates = await loadFundAggregateBalances(ctx, accounts);
+  const foreignBillConvertedByAccountId = await loadForeignBillConvertedByAccountMonth({
+    accountIds: Array.from(new Set([...creditIds, ...creditBillStorageIdByAccountId.values()])),
+    householdIdByAccountId: new Map(accounts.map((account) => [account.id, account.householdId])),
+    accountCurrencyById: new Map(accounts.map((account) => [account.id, normalizeCurrency(account.currency)])),
+  });
+  const cycleByAccountId = new Map<string, CurrentCreditCycle>(currentCycles.map((cycle) => [cycle.accountId, cycle]));
+
   const moneyRows = accounts
-    .filter((account) => MONEY_KINDS.includes(account.kind))
+    .filter((account) => {
+      const domain = getAccountDisplayDomain(account);
+      return domain === "funds" || domain === "other_asset";
+    })
     .map((account) => {
       const display = buildAccountDisplayOption({
         id: account.id,
@@ -208,12 +214,12 @@ export default async function AccountsPage({ searchParams }: { searchParams: Sea
         id: account.id,
         name: display.label,
         hoverTitle: display.hoverTitle,
-        kind: account.kind,
+        kind: normalizeUserFacingAccountKind(account) as AccountKind,
         groupName: account.AccountGroup?.name?.trim() || t("batchImport.ownerUnset"),
-        balance: aggregates.get(account.id) ?? displayBalanceByAccountId.get(account.id) ?? toNumber(account.balance),
+        balance: displayBalanceByAccountId.get(account.id) ?? toNumber(account.balance),
         currency: normalizeCurrency(account.currency),
         convertedBalance: (() => {
-          const balance = aggregates.get(account.id) ?? displayBalanceByAccountId.get(account.id) ?? toNumber(account.balance);
+          const balance = displayBalanceByAccountId.get(account.id) ?? toNumber(account.balance);
           const rate = creditFxRateByCurrency.get(normalizeCurrency(account.currency))?.rate;
           return rate == null ? null : balance * rate;
         })(),
@@ -348,11 +354,8 @@ export default async function AccountsPage({ searchParams }: { searchParams: Sea
     });
 
   const assetTotal = moneyAccounts
-    .filter((account) => !account.parentId && account.kind !== AccountKind.loan && account.kind !== AccountKind.settlement)
+    .filter((account) => !account.parentId)
     .reduce((sum, account) => sum + (account.convertedBalance ?? 0), 0);
-  const loanTotal = moneyAccounts
-    .filter((account) => account.kind === AccountKind.loan || account.kind === AccountKind.settlement)
-    .reduce((sum, account) => sum + Math.abs(Math.min(0, account.convertedBalance ?? 0)), 0);
   // 合并账单组内每张卡显示同一份账单余额，合计按账单组去重（组额度仍是每张卡各算）；
   // 多币种子户已由父卡汇总代表，合计只统计根账户，避免双计。
   const creditBillGroupLeaders = (() => {
@@ -386,14 +389,14 @@ export default async function AccountsPage({ searchParams }: { searchParams: Sea
         groups={groupedMoneyAccounts.map((group) => ({
           kind: String(group.kind),
           label: group.label,
-          accounts: group.accounts.map((account) => ({ ...account, kind: String(account.kind) })),
+        accounts: group.accounts.map((account) => ({ ...account, kind: String(account.kind) })),
         }))}
         baseCurrency={baseCurrency}
         creditAccounts={creditAccounts.map((account) => ({ ...account, kind: String(account.kind) }))}
         activeTab={tab}
         initialMergeConsolidatedCreditCards={cookieStore.get("sidebar_merge_consolidated_credit_cards")?.value === "true"}
         insuranceCount={insuranceProductCount}
-        liabilityCount={moneyAccounts.filter((account) => account.kind === AccountKind.loan || account.kind === AccountKind.settlement).length}
+        liabilityCount={liabilityCount}
         isRedUp={isRedUp}
       />
     </div>
@@ -420,11 +423,10 @@ export default async function AccountsPage({ searchParams }: { searchParams: Sea
               <h1 className="text-2xl font-semibold tracking-tight text-slate-900">{t("accountsPage.title")}</h1>
               <p className="text-sm text-slate-500">{t("accountsPage.description")}</p>
             </div>
-            <div className="grid grid-cols-2 gap-3 md:min-w-[420px]">
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-3 md:min-w-[540px]">
               <SummaryCard label={t("accountsPage.availableAssets")} value={formatCurrencyMoney(assetTotal, baseCurrency)} />
               <SummaryCard label={t("accountsPage.creditUsed")} value={formatCurrencyMoney(creditUsedTotal, baseCurrency)} />
               <SummaryCard label={t("accountsPage.creditAvailable")} value={formatCurrencyMoney(creditAvailableTotal, baseCurrency)} />
-              <SummaryCard label={t("overview.loanBalance")} value={formatCurrencyMoney(loanTotal, baseCurrency)} />
             </div>
           </div>
           <div className="border-t border-slate-100 bg-slate-50/70 px-4 py-3">

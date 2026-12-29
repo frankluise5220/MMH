@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import Link from "next/link";
 import { ArrowDownLeft, ArrowLeft, ArrowLeftRight, ArrowUpRight, ChevronUp, MoreHorizontal, Pencil, ReceiptText, Trash2, TrendingUp } from "lucide-react";
+import { LiveAccountBalance } from "@/components/LiveAccountBalance";
 import { formatMoneyYuan } from "@/lib/format";
 import { showConfirmDialog } from "@/lib/client/confirm-dialog";
 import { dispatchFinanceDataChanged } from "@/lib/client/refresh";
@@ -33,9 +34,14 @@ export type MobileTransactionRow = {
 type Filter = "all" | "expense" | "income" | "transfer" | "investment";
 
 type AccountSummary = {
+  id: string;
+  displayMultiplier: 1 | -1;
+  creditBillStorageId?: string;
+  isAggregate?: boolean | null;
   title: string;
   subtitle: string;
   balance: number;
+  currency?: string;
   balanceLabel: string;
   backHref?: string;
 };
@@ -173,7 +179,14 @@ export function MobileTransactions({ entries, accountSummary }: { entries: Mobil
           </div>
           <div className="mt-2 rounded-lg bg-indigo-600 px-4 py-3 text-white shadow-sm">
             <div className="text-xs text-indigo-100">{accountSummary.balanceLabel}</div>
-            <div className="mt-1 break-all text-2xl font-bold tabular-nums">{formatMoneyYuan(accountSummary.balance)}</div>
+            <div className="mt-1 break-all text-2xl font-bold tabular-nums">
+              <LiveAccountBalance
+                mode="account" accountId={accountSummary.id} initialValue={accountSummary.balance}
+                creditBillStorageId={accountSummary.creditBillStorageId} isAggregate={accountSummary.isAggregate}
+                displayMultiplier={accountSummary.displayMultiplier} accountDisplayMode="original"
+                baseCurrency={accountSummary.currency} semantic="inherit" isRedUp={false}
+              />
+            </div>
           </div>
         </section>
       ) : null}

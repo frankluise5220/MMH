@@ -31,7 +31,7 @@ export function DepositPayInterestModal({
   onClose: () => void;
   lot: PayInterestLotInfo | null;
   cashAccounts: Array<{ id: string; label: string }>;
-  payInterestAction: (formData: FormData) => Promise<{ ok: true } | { ok: false; error: string }>;
+  payInterestAction: (formData: FormData) => Promise<{ ok: true; accountIds: string[] } | { ok: false; error: string }>;
 }) {
   const { t } = useI18n();
   const today = todayDateLocalYmd();
@@ -88,7 +88,7 @@ export function DepositPayInterestModal({
       fd.set("cashAccountId", cashAccountId);
       const res = await payInterestAction(fd);
       if (!res.ok) throw new Error(res.error);
-      dispatchFinanceDataChanged({ reason: "deposit-pay-interest" });
+      dispatchFinanceDataChanged({ reason: "deposit-pay-interest", accountIds: res.accountIds });
       onClose();
     } catch (err) {
       window.alert(err instanceof Error ? err.message : t("txForm.alert.saveFailed"));

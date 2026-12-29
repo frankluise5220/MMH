@@ -17,11 +17,13 @@ type InternalAccountBalancesPayload = {
   ok?: boolean;
   baseCurrency?: string;
   totalConvertedBalance?: number;
+  netWorthById?: Record<string, number>;
   missingFxCurrencies?: string[];
   accounts?: Array<Record<string, unknown>>;
 } | null;
 
 export type ScopedAccountBalance = {
+  creditBillStorageId?: string | null;
   id: string;
   balance: number;
   kind: string;
@@ -33,68 +35,30 @@ export type ScopedAccountBalance = {
   fxRateMissing?: boolean;
 };
 
-type ScopedAccountBalancesPayload = {
+export type ScopedAccountBalancesPayload = {
   ok: true;
   baseCurrency: string;
   data: ScopedAccountBalance[];
-  totalConvertedBalance: number | null;
-} | null;
-
-type ConvertedSeedItem = {
-  id?: string | null;
-  convertedBalance?: number | null;
-  /** 分组节点（固定资产小类、往来款汇总行）。 */
-  children?: ConvertedSeedItem[];
-  /** 多币种子账户：必须一起进折余额索引，否则子账户余额补丁会让总额增量失效。 */
-  subAccounts?: ConvertedSeedItem[];
+  netWorthById: Record<string, number>;
 };
 
+export function coversBalanceScope(
+  payload: ScopedAccountBalancesPayload | undefined, ids: string[],
+): payload is ScopedAccountBalancesPayload {
+  return !!payload?.ok && ids.length > 0 && ids.every(id => payload.data.some(row => row.id === id));
+}
+
 let inFlight: Promise<InternalAccountBalancesPayload> | null = null;
-const scopedInFlight = new Map<string, Promise<ScopedAccountBalancesPayload>>();
-const convertedBalanceById = new Map<string, number | null>();
-let seededTotalConvertedBalance: number | null = null;
+type ScopedRequest = Promise<ScopedAccountBalancesPayload | null>;
+const scopedInFlight = new Map<string, ScopedRequest>();
 
-function finiteOrNull(value: number | null | undefined) {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
-}
-
-function isSyntheticSidebarId(id: string) {
-  return id.startsWith("__");
-}
-
-export function seedTotalConvertedBalance(total: number | null | undefined) {
-  // Header net worth is the only valid total. Do not seed from a sidebar
-  // subset — that would make incremental patches start from the wrong base.
-  if (typeof total === "number" && Number.isFinite(total)) {
-    seededTotalConvertedBalance = total;
+// A request started before a write must not satisfy the post-write refresh.
+export function invalidateBalanceRequests(ids: string[] | "full") {
+  if (ids !== "full" && !ids.length) return;
+  inFlight = null;
+  for (const key of scopedInFlight.keys()) {
+    if (ids === "full" || key.split(",").some(id => ids.includes(id))) scopedInFlight.delete(key);
   }
-}
-
-export function seedConvertedBalances(items: ConvertedSeedItem[], totalConvertedBalance?: number | null) {
-  const walk = (item: ConvertedSeedItem) => {
-    const id = String(item.id ?? "").trim();
-    if (id && !isSyntheticSidebarId(id)) {
-      convertedBalanceById.set(id, finiteOrNull(item.convertedBalance ?? null));
-    }
-    for (const child of item.children ?? []) walk(child);
-    for (const child of item.subAccounts ?? []) walk(child);
-  };
-  for (const item of items) walk(item);
-  seedTotalConvertedBalance(totalConvertedBalance);
-}
-
-function applyScopedConvertedBalanceDelta(accounts: ScopedAccountBalance[]): number | null {
-  if (seededTotalConvertedBalance == null) return null;
-  if (accounts.some((account) => !convertedBalanceById.has(account.id))) return null;
-  let nextTotal = seededTotalConvertedBalance;
-  for (const account of accounts) {
-    const previous = finiteOrNull(convertedBalanceById.get(account.id) ?? null) ?? 0;
-    const next = finiteOrNull(account.convertedBalance ?? null) ?? 0;
-    nextTotal += next - previous;
-    convertedBalanceById.set(account.id, finiteOrNull(account.convertedBalance ?? null));
-  }
-  seededTotalConvertedBalance = nextTotal;
-  return nextTotal;
 }
 
 export function fetchInternalAccountBalances(): Promise<InternalAccountBalancesPayload> {
@@ -105,28 +69,25 @@ export function fetchInternalAccountBalances(): Promise<InternalAccountBalancesP
       const contentType = res.headers.get("content-type") || "";
       if (!res.ok || !contentType.includes("application/json")) return null;
       const payload = (await res.json()) as InternalAccountBalancesPayload;
-      if (payload?.ok && Array.isArray(payload.accounts)) {
-        seedConvertedBalances(payload.accounts as ConvertedSeedItem[], payload.totalConvertedBalance);
-      }
       return payload;
-    } catch {
+    } catch (error) {
+      console.warn("Account summary refresh failed", error);
       return null;
-    } finally {
-      inFlight = null;
     }
-  })();
+  })().finally(() => {
+    if (inFlight === request) inFlight = null;
+  });
   inFlight = request;
   return request;
 }
 
 export function fetchScopedAccountBalances(
   accountIds: string[],
-): Promise<ScopedAccountBalancesPayload> {
+): ScopedRequest {
   const ids = Array.from(new Set(accountIds.map((id) => String(id ?? "").trim()).filter(Boolean)));
   if (ids.length === 0) return Promise.resolve(null);
   const idKey = ids.slice().sort().join(",");
-  const key = idKey;
-  const existing = scopedInFlight.get(key);
+  const existing = scopedInFlight.get(idKey);
   if (existing) return existing;
   const query = `/api/v1/accounts/balances?ids=${encodeURIComponent(idKey)}`;
   const request = (async () => {
@@ -138,20 +99,22 @@ export function fetchScopedAccountBalances(
         ok?: boolean;
         baseCurrency?: string;
         data?: ScopedAccountBalance[];
+        netWorthById?: Record<string, number>;
       };
       if (!payload?.ok || !Array.isArray(payload.data)) return null;
       return {
         ok: true as const,
         baseCurrency: String(payload.baseCurrency || "CNY"),
         data: payload.data,
-        totalConvertedBalance: applyScopedConvertedBalanceDelta(payload.data),
+        netWorthById: payload.netWorthById ?? {},
       };
-    } catch {
+    } catch (error) {
+      console.warn("Scoped balance refresh failed", error);
       return null;
-    } finally {
-      scopedInFlight.delete(key);
     }
-  })();
-  scopedInFlight.set(key, request);
+  })().finally(() => {
+    if (scopedInFlight.get(idKey) === request) scopedInFlight.delete(idKey);
+  });
+  scopedInFlight.set(idKey, request);
   return request;
 }

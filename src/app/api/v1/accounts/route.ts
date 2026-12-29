@@ -27,19 +27,16 @@ import {
   canChangeAccountKindWithRecords,
   defaultAllowForeignCurrency,
   isDepositAccount,
-  isPureInvestmentAccount,
   normalizeUserFacingAccountKind,
   resolveRequestedUserFacingAccountKind,
   supportsMultiCurrencyHierarchy,
 } from "@/lib/account-kind-utils";
-import { computeInvestBalances } from "@/lib/invest-balance";
-import { computeInsuranceAccountDisplayBalances } from "@/lib/insurance/balance";
-import { getMaintainedAccountBalances, recalcAndSaveAccountBalance } from "@/lib/server/account-balance";
+import { recalcAndSaveAccountBalance } from "@/lib/server/account-balance";
+import { loadAccountDisplayBalances } from "@/lib/server/account-display-balances";
 import {
   CREDIT_CARD_MAX_REPAYMENT_OFFSET_DAYS,
   CREDIT_CARD_MONTH_END_BILLING_DAY,
 } from "@/lib/credit/billing";
-import { loadCreditCardBillGroupBalances } from "@/lib/server/credit-card-display-balance";
 import {
   accountSupportsNumberMasked,
   assertAccountIdentityUnique,
@@ -1826,29 +1823,8 @@ export async function GET(req: Request) {
     },
     orderBy: [{ kind: "asc" }, { name: "asc" }],
   });
-  const [investBalByAccountId, displayBalanceByAccountId, creditBillGroup, insuranceDisplayBalanceByAccountId] = await Promise.all([
-    computeInvestBalances(scope),
-    getMaintainedAccountBalances(
-      rows
-        .filter((account) => !isPureInvestmentAccount(account))
-        .map((account) => ({
-          id: account.id,
-          kind: account.kind,
-          investProductType: account.investProductType,
-          billingDay: account.billingDay,
-        })),
-      scope.hidFilter,
-    ),
-    loadCreditCardBillGroupBalances(
-      rows.filter((account) => account.kind === AccountKind.bank_credit).map((account) => account.id),
-    ),
-    computeInsuranceAccountDisplayBalances(
-      rows.filter((account) => account.kind === AccountKind.insurance).map((account) => account.id),
-      scope.hidFilter,
-    ),
-  ]);
-  const currentCreditBalanceByAccountId = creditBillGroup.balanceByAccountId;
-  const creditBillStorageIdByAccountId = creditBillGroup.billStorageIdByAccountId;
+  const displayBalances = await loadAccountDisplayBalances(scope, rows);
+  const creditBillStorageIdByAccountId = displayBalances.creditBillStorageIdByAccountId;
 
   const accounts = rows
     .map((account) => ({
@@ -1856,13 +1832,7 @@ export async function GET(req: Request) {
       name: account.name,
       parentId: account.parentId ?? null,
       isAggregate: account.isAggregate === true,
-      balance: isPureInvestmentAccount(account)
-        ? investBalByAccountId.get(account.id)?.marketValue ?? 0
-        : account.kind === AccountKind.insurance
-          ? insuranceDisplayBalanceByAccountId.get(account.id) ?? 0
-          : account.kind === AccountKind.bank_credit
-            ? currentCreditBalanceByAccountId.get(account.id) ?? toNumber(account.balance)
-            : displayBalanceByAccountId.get(account.id) ?? toNumber(account.balance),
+      balance: displayBalances.balanceByAccountId.get(account.id) ?? toNumber(account.balance),
       count: 0,
       kind: account.kind,
       investProductType: account.investProductType,

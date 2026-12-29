@@ -95,9 +95,9 @@ export function MobileOverviewDashboard({
   const netLiabilityAmount = Math.abs(netLiabilities);
   // 多币种子户已由父卡行汇总代表，合计与列表都只统计根账户，避免双计。
   const creditRootAccounts = creditAccountList.filter((account) => !account.parentId);
-  const creditUsed = creditRootAccounts.reduce((sum, account) => sum + Math.max(0, account.convertedBalance ?? account.balance), 0);
-  const creditAvailable = creditRootAccounts.reduce((sum, account) => sum + Math.max(0, account.availableLimit), 0);
-  const creditBill = creditRootAccounts.reduce((sum, account) => sum + Math.max(0, account.convertedCurrentBill ?? account.currentBill), 0);
+  const creditUsed = totals.creditUsed;
+  const creditAvailable = totals.creditAvailable;
+  const creditBill = totals.creditCurrentBill;
   const creditCardsWithBills = creditRootAccounts
     .filter((account) => account.currentBill > 0 && daysUntil(account.dueDate) != null && daysUntil(account.dueDate)! >= 0 && daysUntil(account.dueDate)! <= 10)
     .sort((a, b) => (daysUntil(a.dueDate) ?? 999) - (daysUntil(b.dueDate) ?? 999))

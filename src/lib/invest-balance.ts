@@ -227,6 +227,16 @@ function isMissingStockHoldingsTableError(error: unknown) {
   );
 }
 
+function indexHoldings<T extends { accountId: string }>(rows: readonly T[]) {
+  const byId = new Map<string, T[]>();
+  for (const row of rows) {
+    const bucket = byId.get(row.accountId);
+    if (bucket) bucket.push(row);
+    else byId.set(row.accountId, [row]);
+  }
+  return byId;
+}
+
 async function loadStockHoldingsForInvestSummary(accountIds: string[]) {
   if (accountIds.length === 0) return [];
   try {
@@ -426,6 +436,7 @@ export function resetWealthHoldingBucket(bucket: { principal?: number; units?: n
 export const computeInvestBalances = cache(
   async (ctx: HouseholdContext, accountIds?: readonly string[]): Promise<Map<string, InvestBalanceDetail>> => {
   const scopedIds = Array.from(new Set((accountIds ?? []).map((id) => String(id ?? "").trim()).filter(Boolean)));
+  if (accountIds !== undefined && scopedIds.length === 0) return new Map();
   const accounts = await prisma.account.findMany({
     where: {
       kind: AccountKind.investment,
@@ -458,20 +469,20 @@ export const computeInvestBalances = cache(
   const nonFundAccountIds = new Set([...metalAccountIds, ...wealthAccountIds, ...bondAccountIds, ...stockAccountIds, ...exchangeFundAccountIds, ...propertyAccountIds]);
   const fundAccountIds = investIds.filter((id) => !nonFundAccountIds.has(id));
 
-  const allHoldings = await prisma.fundHolding.findMany({
+  const allHoldings = fundAccountIds.length ? await prisma.fundHolding.findMany({
     where: { accountId: { in: fundAccountIds } },
-  });
-  const allMetalHoldings = await prisma.preciousMetalHolding.findMany({
+  }) : [];
+  const allMetalHoldings = metalAccountIds.length ? await prisma.preciousMetalHolding.findMany({
     where: { accountId: { in: metalAccountIds } },
-  });
-  const allWealthTransactions = await prisma.wealthTransaction.findMany({
+  }) : [];
+  const allWealthTransactions = wealthAccountIds.length ? await prisma.wealthTransaction.findMany({
     where: { accountId: { in: wealthAccountIds }, deletedAt: null },
     include: { WealthProduct: true },
-  });
-  const allBondTransactions = await prisma.bondTransaction.findMany({
+  }) : [];
+  const allBondTransactions = bondAccountIds.length ? await prisma.bondTransaction.findMany({
     where: { accountId: { in: bondAccountIds }, deletedAt: null },
     include: { BondProduct: true },
-  });
+  }) : [];
   const allStockHoldings = await loadStockHoldingsForInvestSummary(stockAccountIds);
   const allExchangeFundHoldings = exchangeFundAccountIds.length > 0
     ? await prisma.exchangeFundHolding.findMany({ where: { accountId: { in: exchangeFundAccountIds } } })
@@ -479,15 +490,13 @@ export const computeInvestBalances = cache(
   const allPropertyAssets = await loadPropertyAssetsForInvestSummary(propertyAccountIds);
 
   const productTypeByAccountId = new Map(accounts.map((account) => [account.id, account.investProductType]));
-  const holdingsByAccountId = new Map<string, typeof allHoldings>();
-  for (const holding of allHoldings) {
-    const holdings = holdingsByAccountId.get(holding.accountId);
-    if (holdings) {
-      holdings.push(holding);
-    } else {
-      holdingsByAccountId.set(holding.accountId, [holding]);
-    }
-  }
+  const holdingsByAccountId = indexHoldings(allHoldings);
+  const metalById = indexHoldings(allMetalHoldings);
+  const wealthById = indexHoldings(allWealthTransactions);
+  const bondById = indexHoldings(allBondTransactions);
+  const stockById = indexHoldings(allStockHoldings);
+  const propertyById = indexHoldings(allPropertyAssets);
+  const exchangeFundById = indexHoldings(allExchangeFundHoldings);
 
   const fundCodes = [...new Set(allHoldings.map(h => h.fundCode))];
   const displayPendingByHoldingKey = await loadDisplayPendingCostByHoldingKey(ctx, fundAccountIds);
@@ -555,7 +564,7 @@ export const computeInvestBalances = cache(
   }
 
   for (const acctId of metalAccountIds) {
-    const holdings = allMetalHoldings.filter((holding) => holding.accountId === acctId);
+    const holdings = metalById.get(acctId) ?? [];
     const marketValue = holdings.reduce((sum, holding) => sum + toNumber(holding.marketValue), 0);
     const totalCost = holdings.reduce((sum, holding) => sum + toNumber(holding.cost), 0);
     result.set(acctId, { marketValue, totalCost, floatingPnL: marketValue - totalCost });
@@ -564,9 +573,10 @@ export const computeInvestBalances = cache(
   for (const acctId of [...wealthAccountIds, ...bondAccountIds]) {
     // 债券与理财各有独立交易表：债券读 bond_transactions，理财读 wealth_transactions。
     // 债券无份额/净值，映射成理财交易形状后复用同一套本金累计逻辑。
-    const acctTransactions = bondAccountIds.includes(acctId)
-      ? allBondTransactions.map((row) => ({ ...row, wealthProductId: row.bondProductId, units: null, nav: null }))
-      : allWealthTransactions;
+    const wealthRows = wealthById.get(acctId) ?? [];
+    const acctTransactions = productTypeByAccountId.get(acctId) === "bond" ? (bondById.get(acctId) ?? []).map(row => ({
+      ...row, wealthProductId: row.bondProductId, units: null, nav: null,
+    })) : wealthRows;
     const buckets = new Map<string, { principal: number; units: number; cycleHasUnits: boolean }>();
     const events: Array<{
       key: string;
@@ -580,7 +590,7 @@ export const computeInvestBalances = cache(
     // Manual NAV (unit value) entered by the user per wealth product, keyed the
     // same way as the holding buckets so market value follows the manual NAV.
     const wealthManualNavByKey = new Map<string, number>();
-    for (const row of allWealthTransactions) {
+    for (const row of wealthRows) {
       const wp = row.WealthProduct;
       if (!wp || wp.manualNav == null) continue;
       const nav = toNumber(wp.manualNav);
@@ -590,7 +600,6 @@ export const computeInvestBalances = cache(
     }
 
     for (const row of acctTransactions) {
-      if (row.accountId !== acctId) continue;
       const gross = Math.abs(toNumber(row.grossAmount));
       const productKey = row.wealthProductId ?? row.productName ?? `wealth:${row.id}`;
       events.push({
@@ -649,16 +658,14 @@ export const computeInvestBalances = cache(
     // 不能再叠加 Account.balance：那是账户流水折叠出来的历史残值，
     // 证券现金另有同券商的「证券资金账户」独立记账，叠进来既不等于持仓市值、
     // 也会和资金账户重复计入净资产。
-    const holdings = allStockHoldings.filter(
-      (holding) => holding.accountId === acctId && toNumber(holding.quantity) > 0.000001,
-    );
+    const holdings = (stockById.get(acctId) ?? []).filter(holding => toNumber(holding.quantity) > 0.000001);
     const marketValue = holdings.reduce((sum, holding) => sum + toNumber(holding.marketValue), 0);
     const totalCost = holdings.reduce((sum, holding) => sum + toNumber(holding.cost), 0);
     result.set(acctId, { marketValue, totalCost, floatingPnL: marketValue - totalCost });
   }
 
   for (const acctId of propertyAccountIds) {
-    const assets = allPropertyAssets.filter((asset) => asset.accountId === acctId && asset.status !== "sold" && asset.status !== "disposed");
+    const assets = (propertyById.get(acctId) ?? []).filter(asset => asset.status !== "sold" && asset.status !== "disposed");
     const marketValue = assets.reduce((sum, asset) => sum + toNumber(asset.marketValue), 0);
     const totalCost = assets.reduce((sum, asset) => sum + toNumber(asset.cost), 0);
     result.set(acctId, { marketValue, totalCost, floatingPnL: marketValue - totalCost });
@@ -666,9 +673,7 @@ export const computeInvestBalances = cache(
 
   // 场内基金与股票同一口径：只按未清仓持仓的市值/成本汇总，不叠加 Account.balance。
   for (const acctId of exchangeFundAccountIds) {
-    const holdings = allExchangeFundHoldings.filter(
-      (holding) => holding.accountId === acctId && toNumber(holding.quantity) > 0.000001,
-    );
+    const holdings = (exchangeFundById.get(acctId) ?? []).filter(holding => toNumber(holding.quantity) > 0.000001);
     const marketValue = holdings.reduce((sum, holding) => sum + toNumber(holding.marketValue), 0);
     const totalCost = holdings.reduce((sum, holding) => sum + toNumber(holding.cost), 0);
     result.set(acctId, { marketValue, totalCost, floatingPnL: marketValue - totalCost });

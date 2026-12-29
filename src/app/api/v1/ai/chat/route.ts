@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/db/prisma";
+import { accountOptionRow, accountRenderSettings } from "@/lib/account-display";
+import { getServerAccountLabelFields } from "@/lib/server/account-label-fields";
+import { getHouseholdBaseCurrency } from "@/lib/server/fx-rates";
+import { getServerT } from "@/lib/server/i18n";
 import { getHouseholdTimeZone } from "@/lib/server/household-preferences";
 import { Prisma, TransactionType } from "@prisma/client";
 import { corsHeaders, joinBaseUrl } from "@/lib/http";
@@ -45,7 +49,6 @@ import {
 import { businessTodayUtcStart, todayDateBusinessYmd } from "@/lib/date-utils";
 import { enrichAiParsedItems } from "@/lib/statement/ai-import-enrichment";
 import { recalcAndSaveAccountBalance } from "@/lib/server/account-balance";
-import { softDeleteEntriesByIds } from "@/lib/server/entry-delete";
 import { restoreDeletedEntries } from "@/lib/server/entry-restore";
 import { prepareEntryUndo, saveEntryUndo } from "@/lib/server/entry-undo";
 import { invalidateCreditCardCycleCacheForAccountIds } from "@/lib/server/credit-card-cycle-cache";
@@ -279,13 +282,13 @@ async function enrichPreviewAccountNames(items: ParsedItem[], hidFilter: Record<
     if (!tail) return item;
     const matchesTail = (account: (typeof accounts)[number]) => {
       const masked = String(account.numberMasked ?? "").replace(/\D/g, "");
-      const nameDigits = String(account.name ?? "").replace(/\D/g, "");
-      return masked.endsWith(tail) || nameDigits.endsWith(tail);
+      return masked.endsWith(tail);
     };
+    const matches = accounts.filter(matchesTail);
     const matched =
       requestAccount && matchesTail(requestAccount)
         ? requestAccount
-        : accounts.find(matchesTail) ?? null;
+        : matches.length === 1 ? matches[0] : null;
     if (!matched) return item;
     return {
       ...item,
@@ -332,34 +335,19 @@ function parseBatchEditCommand(text: string, currentYear: number = Number(todayD
   };
 }
 
-async function executeBatchEditPlan(plan: { year: number; month?: number; day?: number; accountKeyword?: string }, hidFilter: Record<string, string>, householdId: string | null) {
-  const where: Record<string, unknown> = { deletedAt: null, ...hidFilter };
+async function executeBatchEditPlan(plan: { year: number; month?: number; day?: number }, hidFilter: Record<string, string>, accountId?: string) {
+  const where: Prisma.TxRecordWhereInput = { deletedAt: null, ...hidFilter };
 
   if (plan.day) {
     const start = new Date(Date.UTC(plan.year, (plan.month ?? 1) - 1, plan.day, 0, 0, 0));
     const end = new Date(Date.UTC(plan.year, (plan.month ?? 1) - 1, plan.day + 1, 0, 0, 0));
-    where.transaction = { date: { gte: start as Date, lt: end as Date }, deletedAt: null };
+    where.date = { gte: start, lt: end };
   } else if (plan.month) {
     const start = new Date(Date.UTC(plan.year, plan.month - 1, 1, 0, 0, 0));
     const end = new Date(Date.UTC(plan.year, plan.month, 1, 0, 0, 0));
-    where.transaction = { date: { gte: start as Date, lt: end as Date }, deletedAt: null };
-  } else {
-    where.transaction = { deletedAt: null };
+    where.date = { gte: start, lt: end };
   }
-
-  if (plan.accountKeyword) {
-    const accounts = await prisma.account.findMany({
-      where: { isActive: true, ...hidFilter },
-      include: { Institution: true },
-      take: 300,
-    });
-    const matchedAccountIds = accounts
-      .filter((account) => accountMatches(account, plan.accountKeyword ?? ""))
-      .map((account) => account.id);
-    where.OR = matchedAccountIds.length > 0
-      ? [{ accountId: { in: matchedAccountIds } }, { toAccountId: { in: matchedAccountIds } }]
-      : [{ id: "__no_matching_account__" }];
-  }
+  if (accountId) where.OR = [{ accountId }, { toAccountId: accountId }];
 
   const entries = await prisma.txRecord.findMany({
     where,
@@ -404,18 +392,21 @@ function dateRangeToWhere(range?: ParsedDateRange) {
   return { gte: start, lt: end };
 }
 
-function accountQueryParts(query: string) {
-  return query
-    .replace(/[·・.\s_-]/g, "")
-    .match(/\d+|[A-Za-z]+|[\u4e00-\u9fa5]+/g) ?? [];
-}
+type CommandAccount = { id: string; name: string };
 
-function accountMatches(account: { name: string; Institution?: { name: string } | null }, query: string) {
-  const normalizedQuery = query.replace(/[·・.\s_-]/g, "");
-  const label = `${account.Institution?.name ?? ""}${account.name}`.replace(/[·・.\s_-]/g, "");
-  if (account.name.replace(/[·・.\s_-]/g, "").includes(normalizedQuery) || label.includes(normalizedQuery)) return true;
-  const parts = accountQueryParts(query);
-  return parts.length > 0 && parts.every((part) => label.includes(part));
+async function requestAccountSelection(ctx: HouseholdContext, source: boolean, destination: boolean) {
+  const [accounts, fields, currency] = await Promise.all([
+    prisma.account.findMany({
+      where: { ...ctx.hidFilter, isActive: true, isPlaceholder: { not: true }, isAggregate: false },
+      select: { id: true, name: true, kind: true, currency: true, numberMasked: true, investProductType: true,
+        Institution: { select: { name: true, shortName: true } }, AccountGroup: { select: { id: true, name: true } } },
+      orderBy: [{ name: "asc" }, { id: "asc" }],
+    }),
+    getServerAccountLabelFields(), getHouseholdBaseCurrency(ctx.householdId),
+  ]);
+  const settings = accountRenderSettings(fields, currency);
+  const options = accounts.map(account => ({ id: account.id, ...accountOptionRow(account, settings) }));
+  return NextResponse.json({ ok: true, operation: "selectAccounts", source, destination, options }, { headers: corsHeaders() });
 }
 
 function parsedDateRangeFromIso(startDate?: string, endDate?: string): ParsedDateRange | undefined {
@@ -482,29 +473,13 @@ function buildUpdatePreview(plan: ParsedUpdateCommand, count: number, accountNam
   };
 }
 
-async function executeUpdatePlan(plan: ParsedUpdateCommand, apply: boolean, ctx: HouseholdContext, accountName?: string, hidFilter: Record<string, string> = {}, householdId: string | null = null) {
-  const accounts = await prisma.account.findMany({
-    where: { isActive: true, ...hidFilter },
-    include: { Institution: true },
-    take: 300,
-  });
-
-  const findSingleAccount = (query: string, label: string) => {
-    const matches = accounts.filter((account) => accountMatches(account, query));
-    if (matches.length === 0) return { error: `未找到${label}：${query}` };
-    if (matches.length > 1) return { error: `${label}“${query}”匹配到多个账户：${matches.slice(0, 5).map((a) => `${a.Institution?.name ? `${a.Institution.name}·` : ""}${a.name}`).join("、")}` };
-    return { account: matches[0] };
-  };
-
+async function executeUpdatePlan(plan: ParsedUpdateCommand, apply: boolean, ctx: HouseholdContext, current: CommandAccount, destination?: CommandAccount | null) {
+  const { householdId, hidFilter } = ctx;
   const dateWhere = dateRangeToWhere(plan.timeRange);
 
-  if (plan.replaceAccountEverywhere && plan.oldAccountName && plan.newAccountName) {
-    const oldResult = findSingleAccount(plan.oldAccountName, "原账户");
-    if (oldResult.error || !oldResult.account) return { ok: false, error: oldResult.error ?? "原账户匹配失败" };
-    const newResult = findSingleAccount(plan.newAccountName, "新账户");
-    if (newResult.error || !newResult.account) return { ok: false, error: newResult.error ?? "新账户匹配失败" };
-    const oldAccount = oldResult.account;
-    const newAccount = newResult.account;
+  if (plan.replaceAccountEverywhere && destination) {
+    const oldAccount = current;
+    const newAccount = destination;
     const where = {
       deletedAt: null,
       ...hidFilter,
@@ -563,27 +538,16 @@ async function executeUpdatePlan(plan: ParsedUpdateCommand, apply: boolean, ctx:
     return {
       ok: true,
       updatedCount: sourceResult.count + targetResult.count,
+      accountIds: [oldAccount.id, newAccount.id],
       accountName: newAccount.name,
       requiresConfirm: false,
     };
   }
 
-  let accountId: string | undefined = undefined;
-  let accountFullName = "";
-  if (plan.newAccountName) {
-    const accountResult = findSingleAccount(plan.newAccountName, "账户");
-    if (accountResult.error || !accountResult.account) return { ok: false, error: accountResult.error ?? `未找到账户：${plan.newAccountName}` };
-    accountId = accountResult.account.id;
-    accountFullName = accountResult.account.name;
-  }
-  let filterAccountId: string | undefined = undefined;
-  let filterAccountName = accountName ?? "";
-  if (accountName) {
-    const accountResult = findSingleAccount(accountName, "筛选账户");
-    if (accountResult.error || !accountResult.account) return { ok: false, error: accountResult.error ?? `未找到账户：${accountName}` };
-    filterAccountId = accountResult.account.id;
-    filterAccountName = accountResult.account.name;
-  }
+  const accountId = destination?.id;
+  const accountFullName = destination?.name ?? "";
+  const filterAccountId = current.id;
+  const filterAccountName = current.name;
 
   const where: Record<string, unknown> = { deletedAt: null, ...hidFilter };
   if (plan.remarkKeyword) where.note = { contains: plan.remarkKeyword };
@@ -660,6 +624,7 @@ async function executeUpdatePlan(plan: ParsedUpdateCommand, apply: boolean, ctx:
   return {
     ok: true,
     updatedCount: result.count,
+    accountIds: [...affectedAccountIds],
     accountName: accountFullName,
     requiresConfirm: false,
   };
@@ -856,65 +821,16 @@ function parseDeleteCommand(text: string): DeletePlan | null {
   };
 }
 
-async function executeDeletePlan(
+async function previewDeletePlan(
   plan: DeletePlan,
-  apply: boolean,
   ctx: HouseholdContext,
-  viewAccount?: { accountId?: string; accountName?: string },
+  viewAccount: CommandAccount | null,
 ) {
   const { hidFilter } = ctx;
   const start = plan.hasMonth ? new Date(Date.UTC(plan.year as number, (plan.month as number) - 1, plan.startDay, 0, 0, 0)) : null;
   const end = plan.hasMonth ? new Date(Date.UTC(plan.year as number, (plan.month as number) - 1, plan.endDay + 1, 0, 0, 0)) : null;
-  let accountName = "全部账户";
-  let accountId: string | undefined;
-  const hasExplicitAccountQuery = Boolean(plan.accountQuery?.trim());
-
-  if (!hasExplicitAccountQuery && !plan.allAccounts && viewAccount?.accountId) {
-    const currentAccount = await prisma.account.findFirst({
-      where: { id: viewAccount.accountId, ...hidFilter },
-      select: { id: true, name: true },
-    });
-    if (currentAccount) {
-      accountId = currentAccount.id;
-      accountName = currentAccount.name;
-    }
-  } else if (!hasExplicitAccountQuery && !plan.allAccounts && viewAccount?.accountName) {
-    accountName = viewAccount.accountName;
-  }
-
-  if (hasExplicitAccountQuery) {
-    const explicitAccountQuery = plan.accountQuery?.trim() ?? "";
-    const accounts = await prisma.account.findMany({
-      where: { isActive: true, ...hidFilter },
-      include: { Institution: true },
-      orderBy: { name: "asc" },
-      take: 300,
-    });
-
-    const q = explicitAccountQuery;
-    const candidates = accounts.filter((a) => {
-      const inst = (a.Institution?.name ?? "").trim();
-      const label = inst ? `${inst}·${a.name}` : a.name;
-      return a.name.includes(q) || inst.includes(q) || label.includes(q) || q.includes(a.name);
-    });
-
-    const picked = candidates.find((a) => a.name === q) ?? candidates[0] ?? null;
-    if (!picked) {
-      return { ok: false as const, error: `未找到账户：${plan.accountQuery}` };
-    }
-    accountId = picked.id;
-    accountName = picked.name;
-  } else if (!accountId && accountName !== "全部账户") {
-    const matched = await prisma.account.findFirst({
-      where: { name: accountName, isActive: true, ...hidFilter },
-      select: { id: true, name: true },
-    });
-    if (matched) {
-      accountId = matched.id;
-      accountName = matched.name;
-    }
-  }
-
+  const accountId = viewAccount?.id;
+  const accountName = viewAccount?.name ?? "全部账户";
   const txType = plan.type === "expense"
     ? TransactionType.expense
     : plan.type === "income"
@@ -928,8 +844,6 @@ async function executeDeletePlan(
   ];
   if (accountId) {
     andFilters.push({ OR: [{ accountId }, { toAccountId: accountId }] });
-  } else if (accountName !== "全部账户") {
-    return { ok: false as const, error: `未找到账户：${accountName}` };
   }
   if (plan.amountRange) andFilters.push(amountRangeToWhere(plan.amountRange));
   if (plan.remarkCondition?.keyword) andFilters.push({ note: { contains: plan.remarkCondition.keyword } });
@@ -955,14 +869,15 @@ async function executeDeletePlan(
   }
 
   const preview = await prisma.txRecord.findMany({
-    where: { id: { in: ids } },
-    select: { id: true, date: true, accountName: true, amount: true, note: true, type: true, account: { select: { name: true } } },
+    where: { ...hidFilter, deletedAt: null, id: { in: ids } },
+    select: { id: true, date: true, accountId: true, accountName: true, amount: true, note: true, type: true, account: { select: { name: true } } },
     orderBy: [{ date: "desc" }, { dayOrder: "desc" }, { createdAt: "desc" }],
   });
 
   const targets = preview.map((tx) => {
     return {
       transactionId: tx.id,
+      accountId: tx.accountId,
       date: tx.date.toISOString().slice(0, 10),
       accountName: tx.account?.name ?? tx.accountName,
       amount: Number(tx.amount),
@@ -971,12 +886,7 @@ async function executeDeletePlan(
     };
   });
 
-  if (!apply) {
-    return { ok: true as const, deletedCount: ids.length, accountName, requiresConfirm: true as const, targets };
-  }
-
-  const res = await softDeleteEntriesByIds(ctx, ids, `AI 删除 ${ids.length} 条明细`);
-  return { ok: true as const, deletedCount: res.deletedCount, accountName, requiresConfirm: false as const, targets };
+  return { ok: true as const, deletedCount: targets.length, accountName, requiresConfirm: true as const, targets };
 }
 
 function parseRestoreCommand(text: string) {
@@ -1055,39 +965,16 @@ function parseQueryCommand(text: string) {
   return { mode: "recycle_recent" as const, take };
 }
 
-async function executeStatsPlan(plan: { metric: "count" | "sum"; type: TransactionType; year?: number; month?: number; accountKeyword?: string }, hidFilter: Record<string, string> = {}) {
-  // TxRecord 本身就是流水行（date/type/deletedAt 都在它自己身上），
-  // 不存在 `transaction` 关联。旧代码写成 where.transaction.{...} → Prisma 直接抛错，
-  // 被上层 catch {} 吞掉后「统计…」全部静默掉进记账分支（issue #22 的 ¥10 就是这样来的）。
-  const where: any = {
-    ...hidFilter,
-    deletedAt: null,
-    type: plan.type,
-  };
-
-  if (plan.year) {
-    const start = new Date(plan.year, (plan.month ?? 1) - 1, 1);
-    const end = plan.month
-      ? new Date(plan.year, plan.month, 1)
-      : new Date(plan.year + 1, 0, 1);
-    where.date = { gte: start, lt: end };
-  }
-
-  if (plan.accountKeyword) {
-    where.OR = [
-      { account: { name: { contains: plan.accountKeyword }, ...hidFilter } },
-      { account: { Institution: { name: { contains: plan.accountKeyword } }, ...hidFilter } },
-    ];
-  }
-
-  const rows = await prisma.txRecord.findMany({
-    where,
-    select: { amount: true },
-    take: 50000,
-  });
-  const count = rows.length;
-  const sum = rows.reduce((acc, r) => acc + Math.abs(Number(r.amount ?? 0)), 0);
-  return { count, sum };
+async function executeStatsPlan(plan: { type: TransactionType; year?: number; month?: number }, ctx: HouseholdContext, accountId?: string) {
+  const where: Prisma.TxRecordWhereInput = { ...ctx.hidFilter, deletedAt: null, type: plan.type };
+  if (plan.year) where.date = dateRangeToWhere({ year: plan.year, startMonth: plan.month });
+  if (accountId) where.OR = [{ accountId }, { toAccountId: accountId }];
+  // Preserve the sum of absolute movements without fetching a capped list of transactions.
+  const totals = await prisma.$transaction([{ lt: 0 }, { gte: 0 }].map(amount => prisma.txRecord.aggregate({
+    where: { ...where, amount }, _sum: { amount: true }, _count: true,
+  })));
+  return { count: totals[0]._count + totals[1]._count,
+    sum: Math.abs(Number(totals[0]._sum.amount ?? 0)) + Number(totals[1]._sum.amount ?? 0) };
 }
 
 async function executeQueryPlan(plan: { mode: "recycle_recent"; take: number }, hidFilter: Record<string, string> = {}) {
@@ -1129,6 +1016,9 @@ export async function POST(req: Request) {
       modelName: z.string().optional(),
       apiMode: z.enum(["chat", "responses"]).optional(),
       accountId: z.string().optional(),
+      selectedSourceId: z.string().trim().min(1).optional(),
+      newAccountId: z.string().trim().min(1).optional(),
+      confirmUpdate: z.boolean().optional(),
       accountName: z.string().optional(),
       fundContext: z.object({
         fundCode: z.string(),
@@ -1147,14 +1037,23 @@ export async function POST(req: Request) {
   const baseUrl = (parse.data.baseUrl ?? "").trim();
   const apiKey = (parse.data.apiKey ?? "").trim();
   const modelName = (parse.data.modelName ?? "").trim();
-  const accountId = (parse.data.accountId ?? "").trim();
-  const accountName = (parse.data.accountName ?? "").trim();
+  const { selectedSourceId, newAccountId } = parse.data;
+  const accountId = selectedSourceId ?? (parse.data.accountId ?? "").trim();
   const currentAccount = accountId
     ? await prisma.account.findFirst({
         where: { id: accountId, ...hidFilter, isActive: true, isPlaceholder: { not: true } },
         select: { id: true, name: true, kind: true },
       })
     : null;
+  const invalidSelection = async () => NextResponse.json({ ok: false, code: "INVALID_ACCOUNT_SELECTION",
+    error: (await getServerT())("txForm.alert.selectAccount") }, { status: 422, headers: corsHeaders() });
+  const commandFailure = async (code: string, error: unknown) => {
+    console.error("[ai/chat]", code, error);
+    return NextResponse.json({ ok: false, code, error: (await getServerT())("aiPanel.parseFailed") },
+      { status: 500, headers: corsHeaders() });
+  };
+  if (accountId && !currentAccount) return invalidSelection();
+  const accountName = currentAccount?.name;
   const defaultSpendableAccount = isSpendableAccount(currentAccount)
     ? currentAccount
     : await prisma.account.findFirst({
@@ -1165,7 +1064,7 @@ export async function POST(req: Request) {
           OR: [{ kind: "cash" }, { kind: "bank_debit" }, { kind: "ewallet" }, { kind: "bank_credit" }],
         },
         select: { id: true, name: true, kind: true },
-        orderBy: { name: "asc" },
+        orderBy: { id: "asc" },
       });
 
   if (!text && !imageDataUrl) {
@@ -1193,7 +1092,7 @@ export async function POST(req: Request) {
     });
 
     const restorePlan = parseRestoreCommand(text);
-    if (restorePlan) {
+    if (restorePlan && !parse.data.confirmUpdate) {
       try {
         const applyNow = /确认|继续|执行|立即/.test(text);
         const r = await executeRestorePlan(restorePlan, applyNow, ctx, hidFilter, householdId);
@@ -1214,19 +1113,35 @@ export async function POST(req: Request) {
           targets: r.targets ?? [],
           trace: [`识别为恢复指令：恢复最近 ${restorePlan.take} 条`, `命中 ${r.restoredCount} 条记录`],
         }, { headers: corsHeaders() });
-      } catch { /* continue */ }
+      } catch (error) {
+        return commandFailure("RESTORE_PLAN_FAILED", error);
+      }
     }
 
     const updatePlan = analyzedToUpdateCommand(normalizedCommand) ?? await parseUpdateCommand(text);
+    if (parse.data.confirmUpdate && (!updatePlan || !selectedSourceId || Boolean(updatePlan.newAccountName) !== Boolean(newAccountId))) {
+      return invalidSelection();
+    }
     if (updatePlan) {
       try {
-        const applyNow = /确认|继续|执行|立即/.test(text);
-        const result = await executeUpdatePlan(updatePlan, applyNow, ctx, accountName, hidFilter, householdId);
+        const needsSource = !currentAccount || Boolean(updatePlan.oldAccountName && !selectedSourceId);
+        const needsDestination = Boolean(updatePlan.newAccountName && !newAccountId);
+        if (!currentAccount || needsSource || needsDestination) return requestAccountSelection(ctx, needsSource, needsDestination);
+        const destination = updatePlan.newAccountName && newAccountId ? await prisma.account.findFirst({
+          where: { ...hidFilter, id: newAccountId, isActive: true, isAggregate: false, isPlaceholder: { not: true } },
+          select: { id: true, name: true },
+        }) : null;
+        if (updatePlan.newAccountName && (!destination || destination.id === currentAccount.id)) return invalidSelection();
+        if (destination) updatePlan.newAccountName = destination.name;
+        if (updatePlan.oldAccountName) updatePlan.oldAccountName = currentAccount.name;
+        const applyNow = parse.data.confirmUpdate === true;
+        const result = await executeUpdatePlan(updatePlan, applyNow, ctx, currentAccount, destination);
         if (!result.ok) return NextResponse.json({ ok: false, code: "UPDATE_PLAN_FAILED", error: (result as { error: string }).error }, { status: 422, headers: corsHeaders() });
         if (applyNow) {
           return NextResponse.json({
             ok: true,
             operation: "update",
+            accountIds: result.accountIds,
             updatedCount: (result as { updatedCount: number }).updatedCount,
             accountName: (result as { accountName: string }).accountName,
             trace: [`已确认执行更新：修改 ${(result as { updatedCount: number }).updatedCount} 条记录。`],
@@ -1236,6 +1151,8 @@ export async function POST(req: Request) {
           ok: true,
           operation: "update",
           stage: "confirm",
+          selectedSourceId: currentAccount.id,
+          newAccountId: destination?.id,
           count: (result as { count: number }).count,
           accountName: (result as { accountName: string }).accountName,
           remarkKeyword: updatePlan.remarkKeyword,
@@ -1250,19 +1167,16 @@ export async function POST(req: Request) {
             `命中 ${(result as { count: number }).count} 条记录，需要确认后执行。`,
           ],
         }, { headers: corsHeaders() });
-      } catch {
-        // Database unavailable, fall through to the next step
+      } catch (error) {
+        return commandFailure("UPDATE_PLAN_FAILED", error);
       }
     }
 
     const batchEditPlan = parseBatchEditCommand(text, await businessYearFor(householdId));
     if (batchEditPlan) {
       try {
-        const planToExecute = {
-          ...batchEditPlan,
-          accountKeyword: batchEditPlan.accountKeyword || accountName || undefined,
-        };
-        const result = await executeBatchEditPlan(planToExecute, hidFilter, householdId);
+        if (!currentAccount || (batchEditPlan.accountKeyword && !selectedSourceId)) return requestAccountSelection(ctx, true, false);
+        const result = await executeBatchEditPlan(batchEditPlan, hidFilter, currentAccount.id);
         return NextResponse.json(
           {
             ok: true,
@@ -1277,30 +1191,18 @@ export async function POST(req: Request) {
           },
           { headers: corsHeaders() },
         );
-      } catch {
-        // Database unavailable, fall through to the next step
+      } catch (error) {
+        return commandFailure("BATCH_EDIT_PLAN_FAILED", error);
       }
     }
 
     const plan = parseDeleteCommand(text);
     if (plan) {
       try {
-        const applyNow = /确认|继续|执行|立即/.test(text);
-        const result = await executeDeletePlan(plan, applyNow, ctx, { accountId, accountName });
+        const allAccounts = plan.allAccounts && !plan.accountQuery;
+        if (!allAccounts && (!currentAccount || (plan.accountQuery && !selectedSourceId))) return requestAccountSelection(ctx, true, false);
+        const result = await previewDeletePlan(plan, ctx, allAccounts ? null : currentAccount);
         if (!result.ok) return NextResponse.json({ ok: false, code: "DELETE_PLAN_FAILED", error: result.error }, { status: 422, headers: corsHeaders() });
-        if (applyNow) {
-          return NextResponse.json({
-            ok: true,
-            operation: "delete",
-            deletedCount: result.deletedCount,
-            accountName: result.accountName,
-            targets: result.targets,
-            trace: [
-              `已确认执行删除：${result.accountName} ${describeAmountRange(plan.amountRange)}`,
-              `已删除 ${result.deletedCount} 条记录`,
-            ],
-          }, { headers: corsHeaders() });
-        }
         const scopeText = plan.hasMonth
           ? `${plan.year}-${String(plan.month).padStart(2, "0")}-${String(plan.startDay).padStart(2, "0")} 到 ${String(plan.endDay).padStart(2, "0")}`
           : `全部时间`;
@@ -1317,15 +1219,16 @@ export async function POST(req: Request) {
             `命中 ${result.deletedCount} 条记录`,
           ],
         }, { headers: corsHeaders() });
-      } catch {
-        // Database unavailable, fall through to the next step
+      } catch (error) {
+        return commandFailure("DELETE_PLAN_FAILED", error);
       }
     }
 
     const statsPlan = parseStatsCommand(text);
     if (statsPlan) {
       try {
-        const s = await executeStatsPlan(statsPlan, hidFilter);
+        if (statsPlan.accountKeyword && !selectedSourceId) return requestAccountSelection(ctx, true, false);
+        const s = await executeStatsPlan(statsPlan, ctx, selectedSourceId);
         return NextResponse.json(
           {
             ok: true,

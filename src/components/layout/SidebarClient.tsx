@@ -41,11 +41,11 @@ import { formatCurrencyMoney, isDisplayZeroMoney, roundDisplayNumber } from "@/l
 import { matchesPinyinInitials } from "@/lib/pinyin-initials";
 import { resolveAccountCurrencyDisplayValue } from "@/lib/account-currency-display";
 import { accountRenderSettings, buildAccountDisplayOption, SIDEBAR_CREDIT_CARD_LABEL_TEMPLATE } from "@/lib/account-display";
-import { FINANCE_DATA_CHANGED_EVENT, type FinanceDataChangedDetail } from "@/lib/client/refresh";
+import { balanceRefreshScope, FINANCE_DATA_CHANGED_EVENT, type FinanceDataChangedDetail } from "@/lib/client/refresh";
 import {
+  coversBalanceScope,
   fetchInternalAccountBalances,
   fetchScopedAccountBalances,
-  seedConvertedBalances,
   type ScopedAccountBalance,
 } from "@/lib/client/account-balances-fetch";
 import {
@@ -386,13 +386,14 @@ function normalizeSidebarItems(items: AccountItem[], t: (key: string, params?: R
 function patchSidebarAccountBalances(items: AccountItem[], updates: ScopedAccountBalance[]): { next: AccountItem[]; changed: boolean } {
   if (updates.length === 0) return { next: items, changed: false };
   const byId = new Map(updates.map((row) => [row.id, row]));
+  const byBill = new Map(updates.filter(row => row.creditBillStorageId).map(row => [row.creditBillStorageId, row]));
   let changed = false;
   const apply = (item: AccountItem): AccountItem => {
     const children = item.children?.map(apply);
     const subAccounts = item.subAccounts?.map(apply);
     const childrenChanged = Boolean(children && children.some((child, index) => child !== item.children![index]));
     const subAccountsChanged = Boolean(subAccounts && subAccounts.some((child, index) => child !== item.subAccounts![index]));
-    const update = item.id ? byId.get(item.id) : undefined;
+    const update = (item.id ? byId.get(item.id) : undefined) ?? (item.creditBillStorageId ? byBill.get(item.creditBillStorageId) : undefined);
     if (!update && !childrenChanged && !subAccountsChanged) return item;
     changed = true;
     let next: AccountItem = update
@@ -413,7 +414,7 @@ function patchSidebarAccountBalances(items: AccountItem[], updates: ScopedAccoun
     // 父账户（聚合账户）自己没有明细：子账户余额变了，父行余额必须按
     // 「子户折本位币之和」重算（与 `recomputeAggregateAccountBalance` 同口径），
     // 否则父行会一直显示改动前的折合总额。
-    if (subAccountsChanged && subAccounts && subAccounts.length > 0) {
+    if (!update && subAccountsChanged && subAccounts && subAccounts.length > 0) {
       const convertedValues = subAccounts
         .map((child) => child.convertedBalance)
         .filter((value): value is number => typeof value === "number" && Number.isFinite(value));
@@ -421,7 +422,7 @@ function patchSidebarAccountBalances(items: AccountItem[], updates: ScopedAccoun
       const convertedTotal = convertedValues.reduce((sum, value) => sum + value, 0);
       next = {
         ...next,
-        balance: allConverted ? convertedTotal : subAccounts.reduce((sum, child) => sum + child.balance, 0),
+        balance: allConverted ? convertedTotal : item.balance,
         convertedBalance: allConverted ? convertedTotal : null,
         currency: allConverted ? (next.baseCurrency ?? item.currency) : (subAccounts[0]?.currency ?? item.currency),
         fxRateMissing: !allConverted,
@@ -596,7 +597,6 @@ export function SidebarClient({
     return query ? `${pathname}?${query}` : pathname;
   }, [pathname, searchParams]);
   const selectedAccountId = (searchParams.get("accountId") ?? "").trim();
-  const selectedAccount = (searchParams.get("account") ?? "").trim();
   const rawSelectedView = (searchParams.get("view") ?? "").trim();
   // 2026-10-06 口径定版：视图值 debt → liability，旧值永久保留为别名。
   const selectedView = rawSelectedView === "debt" ? "liability" : rawSelectedView;
@@ -640,7 +640,6 @@ export function SidebarClient({
   const [hideFirstUseGuide, setHideFirstUseGuide] = useState(() => initialPreferences?.sidebarHideInitialData ?? getAppPreferences().sidebarHideInitialData);
   const [items, setItems] = useState(() => {
     const normalized = normalizeSidebarItems(initialItems, t);
-    seedConvertedBalances(normalized);
     return normalized;
   });
   // 费用报销入口以「报销页真的有条目可列」为前提，条件与 /reimbursements 的查询完全一致：
@@ -772,9 +771,6 @@ export function SidebarClient({
   useEffect(() => {
     startTransition(() => {
       const normalized = normalizeSidebarItems(initialItems, t);
-      // Only seed per-account converted balances. The header net-worth total
-      // is owned by LiveAccountBalance; the sidebar subset must not overwrite it.
-      seedConvertedBalances(normalized);
       setItems(normalized);
     });
   }, [initialItems, t]);
@@ -794,7 +790,6 @@ export function SidebarClient({
           const patched = patchSidebarAccountBalances(prev, rows);
           if (!patched.changed) return prev;
           const next = normalizeSidebarItems(patched.next, t);
-          seedConvertedBalances(next);
           return next;
         });
       });
@@ -813,19 +808,19 @@ export function SidebarClient({
           if (Array.isArray(pendingIds) && pendingIds.length > 0) {
             const scoped = await fetchScopedAccountBalances(pendingIds);
             const rows: ScopedAccountBalance[] = scoped?.ok ? scoped.data : [];
-            if (rows.length > 0) {
-              applyScopedRows(rows);
-              return;
-            }
+            if (rows.length > 0) applyScopedRows(rows);
+            return;
           }
+          if (pendingIds !== "full") return;
           const data = await fetchInternalAccountBalances();
           const freshAccounts = data?.ok && Array.isArray(data.accounts) ? data.accounts : null;
           if (freshAccounts) {
             startTransition(() => {
               setItems(prev => {
+                const { creditCardSidebarLabelTemplate } = getAppPreferences();
                 const fresh: AccountItem[] = normalizeSidebarItems(freshAccounts
                   .filter((a: any) => a.isActive !== false)
-                  .map((a: any) => toSidebarAccountItem(a, t, getAppPreferences().creditCardSidebarLabelTemplate)), t);
+                  .map((a: any) => toSidebarAccountItem(a, t, creditCardSidebarLabelTemplate)), t);
                 // Merge: only update items whose data actually changed
                 // Unchanged items keep their object reference → React skips re-render
                 let changed = false;
@@ -845,15 +840,14 @@ export function SidebarClient({
                   }
                 }
                 if (next.length !== fresh.length) {
-                  seedConvertedBalances(fresh);
                   return fresh;
                 }
-                if (changed) seedConvertedBalances(next);
                 return changed ? next : prev;
               });
             });
           }
-        } catch {
+        } catch (error) {
+          console.warn("Sidebar balance refresh failed", error);
         } finally {
           sidebarRefreshBusy.current = false;
           if (sidebarRefreshPending.current) {
@@ -865,10 +859,13 @@ export function SidebarClient({
     };
     const onFinanceChanged = (event: Event) => {
       const detail = (event as CustomEvent<FinanceDataChangedDetail>).detail;
-      // Remark-only edits do not change balances: skip the sidebar refresh.
-      if (detail?.balanceChanged === false) return;
-      const scopedIds = Array.from(new Set((detail?.balanceAccountIds ?? detail?.accountIds ?? []).map((id) => String(id ?? "").trim()).filter(Boolean)));
-      if (scopedIds.length > 0) {
+      const scopedIds = balanceRefreshScope(detail);
+      if (scopedIds !== "full") {
+        if (!scopedIds.length) return;
+        if (!sidebarRefreshBusy.current && pendingScopedAccountIds.current === null && coversBalanceScope(detail.balances, scopedIds)) {
+          applyScopedRows(detail.balances.data);
+          return;
+        }
         if (pendingScopedAccountIds.current !== "full") {
           const current = pendingScopedAccountIds.current;
           pendingScopedAccountIds.current = Array.from(new Set([...(Array.isArray(current) ? current : []), ...scopedIds]));
@@ -918,7 +915,6 @@ export function SidebarClient({
             const patched = patchSidebarAccountBalances(prev, scoped.data);
             if (!patched.changed) return prev;
             const next = normalizeSidebarItems(patched.next, t);
-            seedConvertedBalances(next);
             return next;
           });
         });
@@ -1089,8 +1085,8 @@ export function SidebarClient({
     const seen = new Set<string>();
     let total = 0;
     for (const item of list) {
-      const key = item.creditBillStorageId || item.id || `${item.kind}\u0000${item.label}`;
-      if (seen.has(key)) continue;
+      const key = item.creditBillStorageId || item.id;
+      if (!key || seen.has(key)) continue;
       seen.add(key);
       total += displayBalance(item);
     }
@@ -1456,14 +1452,14 @@ export function SidebarClient({
           : "";
         return selectedView === "investproperty" && itemType === selectedFixedAssetType;
       }
-      return selectedView === "investproperty" && !selectedAccountId && !selectedAccount;
+      return selectedView === "investproperty" && !selectedAccountId;
     }
     if (item.creditBillGroupAccountIds?.includes(selectedAccountId)) return true;
-    if (item.id ? selectedAccountId === item.id : !selectedAccountId && selectedAccount === item.name) return true;
+    if (item.id && selectedAccountId === item.id) return true;
     // 选中的是多币种子账户时，父账户行、所属分区/子分组也必须算「选中」，
     // 否则打开子账户后侧边栏会把当前分区折叠掉、滚动位置也找不到它。
     return (item.subAccounts ?? []).some((child) =>
-      child.id ? selectedAccountId === child.id : !selectedAccountId && selectedAccount === child.name,
+      child.id && selectedAccountId === child.id,
     );
   }
 
@@ -1490,8 +1486,8 @@ export function SidebarClient({
       return `/?${q.toString()}`;
     }
     const q = new URLSearchParams();
-    if (it.id) q.set("accountId", it.id);
-    else q.set("account", it.name);
+    if (!it.id) return "/overview";
+    q.set("accountId", it.id);
     const view = it.kind.startsWith("investment")
       ? getInvestmentAccountView(it)
       : it.kind === "deposit"

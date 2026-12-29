@@ -25,6 +25,7 @@ import { ResizableVerticalSplit } from "./ResizableVerticalSplit";
 import { deleteEntriesWithLinkedPrompt, getDeleteRefreshAccountIds, getDeleteRefreshEntryIds } from "@/lib/api/entries-delete";
 import {
   dispatchFinanceDataChanged,
+  dispatchBatchEntryChange,
   financeChangeAffectsAccount,
   financeChangeNeedsRowRefresh,
   FINANCE_DATA_CHANGED_EVENT,
@@ -388,7 +389,7 @@ export function DepositShell({
     const data = await res.json().catch(() => ({ ok: false, error: t("stockPanel.error.batchUpdateFailed") }));
     if (!res.ok || !data.ok) throw new Error(data.error ?? t("stockPanel.error.batchUpdateFailed"));
     setSelectedEntryIds(new Set());
-    dispatchFinanceDataChanged({ reason: "deposit-batch-update" });
+    dispatchBatchEntryChange("deposit-batch-update", data);
     return t("stockPanel.updatedCount", { count: data.updatedCount ?? 0 });
   }
 
@@ -427,7 +428,7 @@ export function DepositShell({
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.ok) throw new Error(data?.error ?? t("depositShell.error.linkFailed"));
-      dispatchFinanceDataChanged({ reason: "deposit-link-cash-flow", entryIds: [data.data?.cashEntryId, id].filter(Boolean) });
+      dispatchFinanceDataChanged({ reason: "deposit-link-cash-flow", accountIds: data.accountIds, entryIds: [data.data?.cashEntryId, id].filter(Boolean) });
     } catch (error) {
       window.alert(error instanceof Error ? error.message : t("depositShell.error.linkFailed"));
     } finally {
@@ -925,7 +926,7 @@ export function DepositShell({
         family="deposit"
         defaultInstitutionId={institutionId ?? null}
         onClose={() => setProductLibraryOpen(false)}
-        onChanged={() => dispatchFinanceDataChanged({ reason: "product-library-save" })}
+        onChanged={() => dispatchFinanceDataChanged({ reason: "product-library-save", accountIds: [accountId] })}
       />
     </div>
   );

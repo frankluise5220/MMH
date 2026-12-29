@@ -12,10 +12,8 @@ import { futureConfirmHoldingKey, loadFutureConfirmedBuyMap, loadFutureConfirmed
 import { signedFundAmount } from "@/lib/fund/transactions";
 import { formatMoney, formatPercent } from "@/lib/format";
 import { pnlClassFromRedUp } from "@/lib/client/colors";
-import type { InvestBalanceDetail } from "@/lib/invest-balance";
-import { loadInvestBalances } from "@/lib/server/cached-data";
-import { computeInsuranceAccountDisplayBalances } from "@/lib/insurance/balance";
-import { getHouseholdBaseCurrency } from "@/lib/server/fx-rates";
+import { loadAccountDisplayBalances } from "@/lib/server/account-display-balances";
+import { buildFxConverter } from "@/lib/server/fx-rates";
 import { getCachedHouseholdScope } from "@/lib/server/household-scope";
 import { resolveHouseholdTimeZone } from "@/lib/server/business-time-zone";
 import { ACCOUNT_LABEL_FIELDS_COOKIE, accountLabelFieldsFromCookieValue } from "@/lib/server/account-label-fields";
@@ -70,23 +68,16 @@ export async function InvestmentsAccountsView({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
   scope: InvestmentsAccountsScope;
 }) {
-  // 首屏这几样彼此没有数据依赖，全是「读请求上下文」：searchParams / 显示语言 / 账簿作用域 /
-  // cookie / 本位币。串行 await 时每一步都要等上一步的往返结束才发下一步，手机弱网下被逐段
-  // 放大；一次 Promise.all 并发发出，总耗时取决于最慢的那一个而不是五个之和。
-  // 本位币依赖 ctx.householdId，所以链在 ctx 后面（同一批内完成，不额外多一个串行往返）。
-  // 必须用 getCachedHouseholdScope：裸 getHouseholdScope 没有 cache() 包装，同请求内并发调两次
-  // 会让作用域查询（getCurrentUser + prisma.household）跑两遍。
-  const [params, t, ctx, cookieStore, baseCurrency] = await Promise.all([
+  const [params, t, ctx, cookieStore] = await Promise.all([
     searchParams,
     getServerT(),
     getCachedHouseholdScope(),
     cookies(),
-    getCachedHouseholdScope().then((scope) => getHouseholdBaseCurrency(scope.householdId)),
   ]);
   const { hidFilter } = ctx;
   // 时区不用 getRequestTimeZone()：它内部调的是「裸」的 getHouseholdScope()，并发时作用域查询
   // 会再跑一遍。这里直接用已有的 ctx 解析时区，少一次查库。
-  const timeZone = await resolveHouseholdTimeZone(ctx.householdId);
+  const zone = resolveHouseholdTimeZone(ctx.householdId);
   const groupByParam = typeof params.groupBy === "string" ? params.groupBy : "group";
   const groupBy = GROUP_MODES.some((mode) => mode.key === groupByParam) ? (groupByParam as GroupMode) : "group";
   const accountLabelFields = accountLabelFieldsFromCookieValue(cookieStore.get(ACCOUNT_LABEL_FIELDS_COOKIE)?.value);
@@ -100,35 +91,7 @@ export async function InvestmentsAccountsView({
   );
   const pnlCls = (n: number) => pnlClassFromRedUp(n, isRedUp);
 
-  const [accounts, investBalById] = await Promise.all([
-    prisma.account.findMany({
-      where: {
-        isActive: true,
-        isPlaceholder: { not: true },
-        kind: { in: INVEST_KINDS },
-        ...(scope === "invest"
-          ? { investProductType: { in: INVEST_PAGE_PRODUCT_TYPES } }
-          : { investProductType: FundProductType.property }),
-        ...hidFilter,
-      },
-      select: {
-        id: true,
-        name: true,
-        kind: true,
-        currency: true,
-        investProductType: true,
-        AccountGroup: { select: { id: true, name: true, sortOrder: true } },
-        Institution: { select: { id: true, name: true } },
-        User: { select: { id: true, name: true } },
-      },
-      orderBy: [{ AccountGroup: { sortOrder: "asc" } }, { name: "asc" }],
-    }),
-    loadInvestBalances(JSON.stringify(hidFilter)),
-  ]);
-
-  // 「其他」页还要列保险：保险现值走现金价值台账，不适用投资的成本/浮盈口径。
-  const insuranceAccounts = scope === "other" ? await prisma.account.findMany({
-    where: { isActive: true, isPlaceholder: { not: true }, kind: AccountKind.insurance, ...hidFilter },
+  const accountQuery = {
     select: {
       id: true,
       name: true,
@@ -139,16 +102,30 @@ export async function InvestmentsAccountsView({
       Institution: { select: { id: true, name: true } },
       User: { select: { id: true, name: true } },
     },
-    orderBy: [{ AccountGroup: { sortOrder: "asc" } }, { name: "asc" }],
-  }) : [];
-  const insuranceDisplayBalances = insuranceAccounts.length > 0
-    ? await computeInsuranceAccountDisplayBalances(insuranceAccounts.map((account) => account.id), hidFilter)
-    : new Map<string, number>();
-
-  const balanceMap = new Map(Object.entries(investBalById) as [string, InvestBalanceDetail][]);
+    orderBy: [{ AccountGroup: { sortOrder: "asc" as const } }, { name: "asc" as const }],
+  };
+  const active = { ...hidFilter, isActive: true, isPlaceholder: { not: true } };
+  const [accounts, insuranceAccounts, timeZone] = await Promise.all([
+    prisma.account.findMany({
+      ...accountQuery,
+      where: {
+        ...active,
+        kind: { in: INVEST_KINDS },
+        investProductType: scope === "invest" ? { in: INVEST_PAGE_PRODUCT_TYPES } : FundProductType.property,
+      },
+    }),
+    scope === "other" ? prisma.account.findMany({ ...accountQuery, where: { ...active, kind: AccountKind.insurance } }) : [],
+    zone,
+  ]);
+  const allAccounts = [...accounts, ...insuranceAccounts];
+  const [{ investmentByAccountId, balanceByAccountId }, fx] = await Promise.all([
+    loadAccountDisplayBalances(ctx, allAccounts),
+    buildFxConverter(ctx.householdId, allAccounts.map(account => account.currency)),
+  ]);
+  const { baseCurrency } = fx;
   const investmentRows = accounts.map((account) => {
-    const detail = balanceMap.get(account.id);
-    const marketValue = detail?.marketValue ?? 0;
+    const detail = investmentByAccountId.get(account.id);
+    const marketValue = balanceByAccountId.get(account.id) ?? 0;
     const totalCost = detail?.totalCost ?? 0;
     // 货基成本只记本金，市值 − 成本是累计结转收益（已实现），不算浮盈。
     const moneyIncome = detail?.moneyFund ? detail.moneyFund.marketValue - detail.moneyFund.totalCost : 0;
@@ -174,6 +151,9 @@ export async function InvestmentsAccountsView({
       id: account.id,
       label: accountLabel,
       hoverTitle: display.hoverTitle,
+      institutionId: account.Institution?.id,
+      ownerId: account.User?.id,
+      groupId: account.AccountGroup?.id,
       groupName,
       groupSort: account.AccountGroup?.sortOrder ?? 9999,
       institutionName,
@@ -183,6 +163,9 @@ export async function InvestmentsAccountsView({
       marketValue,
       totalCost,
       floatingPnL,
+      baseMarketValue: fx.convertForTotal(marketValue, account.currency),
+      baseCost: fx.convertForTotal(totalCost, account.currency),
+      baseFloatingPnL: fx.convertForTotal(floatingPnL, account.currency),
       floatingRate: totalCost > 0 ? floatingPnL / totalCost : 0,
       showPerformance: true,
       // 所有投资账户都可以在移动端卡片下方就地展开持仓（非基金账户按需取数）。
@@ -207,13 +190,19 @@ export async function InvestmentsAccountsView({
       id: account.id,
       label: display.label,
       hoverTitle: display.hoverTitle,
+      institutionId: account.Institution?.id,
+      ownerId: account.User?.id,
+      groupId: account.AccountGroup?.id,
       groupName: account.AccountGroup?.name?.trim() || t("investments.noOwner"),
       groupSort: account.AccountGroup?.sortOrder ?? 9999,
       institutionName: display.institutionFullName || t("investments.noInstitution"),
       ownerName: account.User?.name?.trim() || t("investments.unspecified"),
       productType: t("account.kind.insurance"),
       investProductType: account.investProductType,
-      marketValue: insuranceDisplayBalances.get(account.id) ?? 0,
+      marketValue: balanceByAccountId.get(account.id) ?? 0,
+      baseMarketValue: fx.convertForTotal(balanceByAccountId.get(account.id) ?? 0, account.currency),
+      baseCost: 0,
+      baseFloatingPnL: 0,
       totalCost: 0,
       floatingPnL: 0,
       floatingRate: 0,
@@ -375,22 +364,20 @@ export async function InvestmentsAccountsView({
     return { accountId, holdings, cleared };
   });
 
-  const total = rows.reduce((sum, row) => sum + row.marketValue, 0);
-  const totalFloatingPnL = rows.reduce((sum, row) => sum + row.floatingPnL, 0);
-  const totalCost = rows.reduce((sum, row) => sum + row.totalCost, 0);
-  const totalFloatingRate = totalCost > 0 ? totalFloatingPnL / totalCost : 0;
+  const { marketValue: total, floatingPnL: totalFloatingPnL, totalCost, floatingRate: totalFloatingRate } = groupTotal(rows);
 
-  const grouped = new Map<string, { label: string; sort: number; rows: typeof rows }>();
+  const grouped = new Map<string, { id: string; label: string; sort: number; rows: typeof rows }>();
   for (const row of visibleRows) {
     const label =
       groupBy === "institution" ? row.institutionName :
       groupBy === "owner" ? row.ownerName :
       groupBy === "none" ? t("investments.allAccounts") :
       row.groupName;
-    const sort = groupBy === "group" ? row.groupSort : label === t("investments.unspecified") || label === t("investments.noInstitution") || label === t("investments.noOwner") ? 9999 : 0;
-    const current = grouped.get(label);
+    const id = (groupBy === "institution" ? row.institutionId : groupBy === "owner" ? row.ownerId : groupBy === "none" ? "all" : row.groupId) ?? "";
+    const sort = groupBy === "group" ? row.groupSort : id ? 0 : 9999;
+    const current = grouped.get(id);
     if (current) current.rows.push(row);
-    else grouped.set(label, { label, sort, rows: [row] });
+    else grouped.set(id, { id, label, sort, rows: [row] });
   }
 
   const groups = Array.from(grouped.values()).sort((a, b) => a.sort - b.sort || a.label.localeCompare(b.label, "zh-Hans-CN"));
@@ -405,9 +392,9 @@ export async function InvestmentsAccountsView({
   }
 
   function groupTotal(groupRows: typeof rows) {
-    const marketValue = groupRows.reduce((sum, row) => sum + row.marketValue, 0);
-    const totalCost = groupRows.reduce((sum, row) => sum + row.totalCost, 0);
-    const floatingPnL = groupRows.reduce((sum, row) => sum + row.floatingPnL, 0);
+    const marketValue = groupRows.reduce((sum, row) => sum + row.baseMarketValue, 0);
+    const totalCost = groupRows.reduce((sum, row) => sum + row.baseCost, 0);
+    const floatingPnL = groupRows.reduce((sum, row) => sum + row.baseFloatingPnL, 0);
     const floatingRate = totalCost > 0 ? floatingPnL / totalCost : 0;
     return { marketValue, totalCost, floatingPnL, floatingRate };
   }
@@ -482,7 +469,7 @@ export async function InvestmentsAccountsView({
           {groups.map((group) => {
             const gt = groupTotal(group.rows);
             return (
-              <details key={group.label} className="group overflow-hidden rounded-lg border border-slate-200 bg-white">
+              <details key={group.id} className="group overflow-hidden rounded-lg border border-slate-200 bg-white">
                 <summary className="flex cursor-pointer select-none list-none flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2.5 transition-colors hover:bg-slate-100 [&::-webkit-details-marker]:hidden">
                   <div className="min-w-0">
                     <div className="truncate text-sm font-semibold text-slate-800">{group.label}</div>

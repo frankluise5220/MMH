@@ -1,15 +1,39 @@
+import { AccountKind } from "@prisma/client";
 import type { HouseholdContext } from "@/lib/server/household-scope";
+import { computeInvestBalances, type InvestBalanceDetail } from "@/lib/invest-balance";
+import { computeInsuranceAccountDisplayBalances } from "@/lib/insurance/balance";
+import {
+  getAccountDisplayDomain,
+  resolveAccountDisplayBalance,
+  type AccountDisplayBalanceLike,
+} from "@/lib/account-display-policy";
+import { getMaintainedAccountBalances } from "@/lib/server/account-balance";
+import { loadCreditCardBillGroupBalances } from "@/lib/server/credit-card-display-balance";
+import { loadLoanBalanceOverrides } from "@/lib/server/liability-display-summary";
 import { normalizeCurrency } from "@/lib/currency";
 import { prisma } from "@/lib/db/prisma";
 import { getConversionRate, sumCurrencyAmounts } from "@/lib/server/fx-rates";
 
+type InvestmentBalanceMap = ReadonlyMap<string, InvestBalanceDetail>;
+
+export function netWorthContributions(
+  accounts: readonly { id: string; parentId?: string | null; isActive: boolean; isPlaceholder?: boolean | null; currency?: string | null }[],
+  balances: Pick<Awaited<ReturnType<typeof loadAccountDisplayBalances>>, "netValueByAccountId" | "creditBillStorageIdByAccountId">,
+  rates: ReadonlyMap<string, { rate: number | null }>,
+) {
+  const byId = new Map<string, number>();
+  for (const account of accounts) {
+    if (account.parentId || !account.isActive || account.isPlaceholder) continue;
+    const id = balances.creditBillStorageIdByAccountId.get(account.id) ?? account.id;
+    const rate = rates.get(normalizeCurrency(account.currency))?.rate;
+    if (!byId.has(id)) byId.set(id, (balances.netValueByAccountId.get(account.id) ?? 0) * (rate ?? 0));
+  }
+  return Object.fromEntries(byId);
+}
+
 // Stored parent balances reflect the last posting, not necessarily today's FX rates.
 // Fetch all siblings even on scoped refresh, and look up each currency pair once.
-export async function loadFundAggregateBalances(
-  ctx: HouseholdContext,
-  accounts: readonly { id: string; kind: string; isAggregate?: boolean; currency?: string | null }[],
-) {
-  const parents = accounts.filter(account => account.isAggregate && account.kind !== "bank_credit");
+async function loadFundAggregateBalances(ctx: HouseholdContext, parents: AccountDisplayBalanceLike[]) {
   const totals = new Map<string, number>();
   if (!parents.length) return totals;
   const children = await prisma.account.findMany({
@@ -37,4 +61,75 @@ export async function loadFundAggregateBalances(
     totals.set(parent.id, conversion.total);
   }));
   return totals;
+}
+
+export async function loadAccountDisplayBalances(
+  ctx: HouseholdContext,
+  accounts: readonly AccountDisplayBalanceLike[],
+  options: { investmentBalances?: InvestmentBalanceMap } = {},
+) {
+  const investments: AccountDisplayBalanceLike[] = [];
+  const credits: AccountDisplayBalanceLike[] = [];
+  const insurance: AccountDisplayBalanceLike[] = [];
+  const loanIds: string[] = [];
+  const maintained: AccountDisplayBalanceLike[] = [];
+  for (const account of accounts) {
+    const domain = getAccountDisplayDomain(account);
+    if (domain === "investment" || domain === "fixed_asset") investments.push(account);
+    else if (domain === "credit") credits.push(account);
+    else if (domain === "insurance") insurance.push(account);
+    else {
+      if (account.kind === AccountKind.loan) loanIds.push(account.id);
+      maintained.push(account);
+    }
+  }
+  const investmentIds = investments.map((account) => account.id);
+
+  const [investmentByAccountId, maintainedByAccountId, creditGroup, insuranceByAccountId, aggregates] =
+    await Promise.all([
+      options.investmentBalances ?? (investmentIds.length > 0
+        ? computeInvestBalances(ctx, investmentIds)
+        : Promise.resolve(new Map<string, InvestBalanceDetail>())),
+      maintained.length > 0
+        ? getMaintainedAccountBalances(
+            maintained.map((account) => ({
+              id: account.id,
+              kind: account.kind as AccountKind,
+              investProductType: account.investProductType,
+              billingDay: account.billingDay,
+            })),
+            ctx.hidFilter,
+          )
+        : Promise.resolve(new Map<string, number>()),
+      loadCreditCardBillGroupBalances(credits.map((account) => account.id)),
+      insurance.length > 0
+        ? computeInsuranceAccountDisplayBalances(insurance.map((account) => account.id), ctx.hidFilter)
+        : Promise.resolve(new Map<string, number>()),
+      loadFundAggregateBalances(ctx, maintained.filter(account => account.isAggregate && account.currency)),
+    ]);
+
+  const balanceSources = {
+    investment: new Map(Array.from(investmentByAccountId, ([id, value]) => [id, value.marketValue] as const)),
+    maintained: maintainedByAccountId,
+    aggregates,
+    credit: creditGroup.balanceByAccountId,
+    insurance: insuranceByAccountId,
+    liability: await loadLoanBalanceOverrides(ctx.householdId, loanIds, maintainedByAccountId),
+  };
+
+  const balanceByAccountId = new Map(accounts.map(account => [account.id, resolveAccountDisplayBalance(account, balanceSources)]));
+  const netValueByAccountId = new Map(balanceByAccountId);
+  for (const card of credits) {
+    netValueByAccountId.set(card.id, -Math.max(0, creditGroup.outstandingByAccountId.get(card.id) ?? 0));
+  }
+  return {
+    investmentByAccountId,
+    maintainedByAccountId,
+    balanceByAccountId,
+    netValueByAccountId,
+    creditOutstandingByAccountId: creditGroup.outstandingByAccountId,
+    creditBalanceByAccountId: creditGroup.balanceByAccountId,
+    foreignConvertedByAccountId: creditGroup.foreignConvertedByAccountId,
+    creditBillStorageIdByAccountId: creditGroup.billStorageIdByAccountId,
+  };
 }

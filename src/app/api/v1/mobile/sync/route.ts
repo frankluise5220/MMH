@@ -5,11 +5,7 @@ import { formatDateUtc, toNumber } from "@/lib/date-utils";
 import { getEffectiveLatestFundNavMap, getLatestFundNav, refreshLatestFundNav } from "@/lib/fund/navCache";
 import { getFundProfileNameMap, normalizeFundDisplayName } from "@/lib/fund/fundProfile";
 import { getApiHouseholdScope } from "@/lib/server/api-auth";
-import { isPureInvestmentAccount } from "@/lib/account-kind-utils";
-import { computeInvestBalances } from "@/lib/invest-balance";
-import { computeInsuranceAccountDisplayBalances } from "@/lib/insurance/balance";
-import { getMaintainedAccountBalances } from "@/lib/server/account-balance";
-import { loadCreditCardBillGroupBalances } from "@/lib/server/credit-card-display-balance";
+import { loadAccountDisplayBalances } from "@/lib/server/account-display-balances";
 import { optionalPrismaFindMany } from "@/lib/server/optional-prisma-delegate";
 import { categoryOrderBy } from "@/lib/category-order";
 import { decodeScheduledTaskMemo, isSystemManagedScheduledTask, normalizeScheduledTaskType, scheduledTaskTypeLabel } from "@/lib/scheduled-task";
@@ -533,29 +529,7 @@ export async function GET(req: Request) {
       fundFeeRates.length > limit ||
       regularInvestPlans.length > limit ||
       fundNav.length > limit;
-    const [investBalByAccountId, displayBalanceByAccountId, creditBillGroup, insuranceDisplayBalanceByAccountId] = await Promise.all([
-      computeInvestBalances(scope),
-      getMaintainedAccountBalances(
-        accountBatch
-          .filter((account) => !isPureInvestmentAccount(account))
-          .map((account) => ({
-            id: account.id,
-            kind: account.kind,
-            investProductType: account.investProductType,
-            billingDay: account.billingDay,
-          })),
-        scope.hidFilter,
-      ),
-      loadCreditCardBillGroupBalances(
-        accountBatch.filter((account) => account.kind === AccountKind.bank_credit).map((account) => account.id),
-      ),
-      computeInsuranceAccountDisplayBalances(
-        accountBatch.filter((account) => account.kind === AccountKind.insurance).map((account) => account.id),
-        scope.hidFilter,
-      ),
-    ]);
-    const currentCreditBalanceByAccountId = creditBillGroup.balanceByAccountId;
-    const creditBillStorageIdByAccountId = creditBillGroup.billStorageIdByAccountId;
+    const { balanceByAccountId, creditBillStorageIdByAccountId } = await loadAccountDisplayBalances(scope, accountBatch);
 
     return NextResponse.json(
       {
@@ -566,13 +540,7 @@ export async function GET(req: Request) {
           id: account.id,
           name: account.name,
           note: account.note,
-          balance: isPureInvestmentAccount(account)
-            ? investBalByAccountId.get(account.id)?.marketValue ?? 0
-            : account.kind === AccountKind.insurance
-              ? insuranceDisplayBalanceByAccountId.get(account.id) ?? 0
-              : account.kind === AccountKind.bank_credit
-                ? currentCreditBalanceByAccountId.get(account.id) ?? toNumber(account.balance)
-                : displayBalanceByAccountId.get(account.id) ?? toNumber(account.balance),
+          balance: balanceByAccountId.get(account.id) ?? 0,
           kind: account.kind,
           liabilityDirection: account.liabilityDirection,
           // 2026-10-06 口径定版：字段改名 liabilityDirection；已发布的移动端仍读

@@ -649,7 +649,7 @@ export function InsuranceShell({
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.ok) throw new Error(data?.error ?? t("insuranceShell.linkFailed"));
       await refreshInsuranceData();
-      dispatchFinanceDataChanged({ reason: "insurance-link-cash-flow", accountIds: [accountId], entryIds: [data.data?.cashEntryId, id].filter(Boolean) });
+      dispatchFinanceDataChanged({ reason: "insurance-link-cash-flow", accountIds: data.accountIds, entryIds: [data.data?.cashEntryId, id].filter(Boolean) });
     } catch (error) {
       window.alert(error instanceof Error ? error.message : t("insuranceShell.linkFailed"));
     } finally {
@@ -659,7 +659,7 @@ export function InsuranceShell({
         return next;
       });
     }
-  }, [accountId, linkingIds, t, refreshInsuranceData]);
+  }, [linkingIds, t, refreshInsuranceData]);
 
   useEffect(() => {
     setRefreshedEntries(null);

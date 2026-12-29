@@ -63,6 +63,7 @@ export async function POST(req: Request) {
     }
 
     const touchedAccountIds = new Set<string>();
+    const wealthAccountsToRecalc = new Set<string>();
     const stockAccountsToRecalc = new Set<string>();
     const exchangeFundAccountsToRecalc = new Set<string>();
     const result = await prisma.$transaction(async (tx) => {
@@ -160,6 +161,7 @@ export async function POST(req: Request) {
           metadata: { splitRecord: true, independentBusinessTransaction: true, repairedBy: "link-cash-flow" },
         });
 
+        wealthAccountsToRecalc.add(row.accountId);
         touchedAccountIds.add(row.accountId);
         touchedAccountIds.add(row.cashAccountId);
         return { cashEntryId: cashEntry.id, businessTransactionId: row.id };
@@ -564,14 +566,16 @@ export async function POST(req: Request) {
     for (const id of exchangeFundAccountsToRecalc) {
       await recalcExchangeFundPositions(id).catch(() => undefined);
     }
+    for (const id of wealthAccountsToRecalc) {
+      await recalcWealthPositions(id).catch(error => console.error("Linked wealth position refresh failed", id, error));
+    }
     for (const id of touchedAccountIds) {
-      await recalcWealthPositions(id).catch(() => undefined);
-      await recalcAndSaveAccountBalance(id).catch(() => undefined);
+      await recalcAndSaveAccountBalance(id).catch(error => console.error("Linked account balance refresh failed", id, error));
     }
     await invalidateCreditCardCycleCacheForAccountIds(touchedAccountIds).catch(() => undefined);
     revalidateAfterInvestChange();
 
-    return NextResponse.json({ ok: true, data: result });
+    return NextResponse.json({ ok: true, data: result, accountIds: [...touchedAccountIds] });
   } catch (error) {
     return NextResponse.json(
       { ok: false, code: "LINK_CASH_FLOW_FAILED", error: error instanceof Error ? error.message : "建立关联失败" },

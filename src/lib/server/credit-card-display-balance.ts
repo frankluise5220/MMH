@@ -104,6 +104,8 @@ export type CreditCardCycleBalanceRow = {
 };
 
 export type CreditCardBillGroupBalances = {
+  outstandingByAccountId: Map<string, number>;
+  foreignConvertedByAccountId: ForeignBillConvertedByAccountMonth;
   /** 每张卡的显示余额；合并账单组内所有卡共享同一份。 */
   balanceByAccountId: Map<string, number>;
   /**
@@ -159,9 +161,10 @@ export async function loadCreditCardBillGroupBalances(
   accountIds: readonly string[],
 ): Promise<CreditCardBillGroupBalances> {
   const balanceByAccountId = new Map<string, number>();
+  const outstandingByAccountId = new Map<string, number>();
   const billStorageIdByAccountId = new Map<string, string>();
   const ids = Array.from(new Set(accountIds.map((id) => String(id ?? "").trim()).filter(Boolean)));
-  if (ids.length === 0) return { balanceByAccountId, billStorageIdByAccountId };
+  if (ids.length === 0) return { balanceByAccountId, outstandingByAccountId, billStorageIdByAccountId, foreignConvertedByAccountId: new Map() };
 
   const accountSelect = {
     id: true,
@@ -271,23 +274,24 @@ export async function loadCreditCardBillGroupBalances(
     }
   }
 
+  const cycleIds = [...allCycleAccountIds].filter(id => !snapshotById.get(id)?.isAggregate);
   const rows = await prisma.creditCardCycle.findMany({
-    where: { accountId: { in: Array.from(allCycleAccountIds) } },
+    where: { accountId: { in: cycleIds }, isCurrentCycle: true },
     select: CREDIT_CARD_CYCLE_BALANCE_SELECT,
   });
+  const currentIds = new Set(rows.map(row => row.accountId));
+  const missingIds = cycleIds.filter(id => !currentIds.has(id));
+  if (missingIds.length) {
+    rows.push(...await prisma.creditCardCycle.findMany({
+      where: { accountId: { in: missingIds } },
+      orderBy: { statementMonth: "desc" },
+      distinct: ["accountId"],
+      select: CREDIT_CARD_CYCLE_BALANCE_SELECT,
+    }));
+  }
   const balanceByCycleAccountId = creditCardDisplayBalancesFromCycles(rows);
   // 外币账单（如华夏美元账单）折成账单币种后并入显示余额：取与该期 cycle 同一账单月的外币折算额。
-  const chosenCycleByCycleAccountId = new Map<string, { month: string; isCurrent: boolean }>();
-  for (const row of rows) {
-    const accountId = String(row.accountId ?? "").trim();
-    if (!accountId) continue;
-    const previous = chosenCycleByCycleAccountId.get(accountId);
-    if (row.isCurrentCycle) {
-      chosenCycleByCycleAccountId.set(accountId, { month: row.statementMonth, isCurrent: true });
-    } else if (!previous || (!previous.isCurrent && row.statementMonth > previous.month)) {
-      chosenCycleByCycleAccountId.set(accountId, { month: row.statementMonth, isCurrent: false });
-    }
-  }
+  const chosenCycleByCycleAccountId = new Map(rows.map(row => [row.accountId, row]));
   const storageIds = new Set<string>();
   for (const group of groupByAccountId.values()) {
     if (group.isAggregateParent) {
@@ -302,26 +306,15 @@ export async function loadCreditCardBillGroupBalances(
     accountCurrencyById: ledgerCurrencyById,
   });
 
-  const resolveLedgerValue = (storageId: string, memberIds: string[]): number | null => {
-    let value = balanceByCycleAccountId.get(storageId);
-    let valueMonth = chosenCycleByCycleAccountId.get(storageId)?.month;
-    let ledgerAccountId = storageId;
-    if (value == null) {
-      for (const memberId of memberIds) {
-        const candidate = balanceByCycleAccountId.get(memberId);
-        if (candidate != null) {
-          value = candidate;
-          valueMonth = chosenCycleByCycleAccountId.get(memberId)?.month;
-          ledgerAccountId = memberId;
-          break;
-        }
-      }
-    }
-    if (value == null) return null;
-    const foreignConverted = valueMonth
-      ? foreignConvertedByAccountId.get(ledgerAccountId)?.get(valueMonth) ?? 0
-      : 0;
-    return value + foreignConverted;
+  const resolveLedgerValue = (storageId: string, memberIds: string[]) => {
+    const id = chosenCycleByCycleAccountId.has(storageId) ? storageId : memberIds.find(id => chosenCycleByCycleAccountId.has(id));
+    if (!id) return null;
+    const cycle = chosenCycleByCycleAccountId.get(id)!;
+    const foreign = foreignConvertedByAccountId.get(id)?.get(cycle.statementMonth) ?? 0;
+    return {
+      balance: (balanceByCycleAccountId.get(id) ?? 0) + foreign,
+      outstanding: toNumber(cycle.cumulativeRemain) - toNumber(cycle.cumulativeOverpaid) + foreign,
+    };
   };
 
   for (const id of ids) {
@@ -329,10 +322,13 @@ export async function loadCreditCardBillGroupBalances(
     if (!group) continue;
     if (group.isAggregateParent) {
       billStorageIdByAccountId.set(id, id);
-      const childBalances: Array<{ amount: number; currency: string }> = [];
+      const childBalances: Array<{ amount: number; outstanding: number; currency: string }> = [];
+      const counted = new Set<string>();
       for (const child of group.children ?? []) {
+        if (counted.has(child.storageId)) continue;
+        counted.add(child.storageId);
         const value = resolveLedgerValue(child.storageId, child.memberIds);
-        if (value != null) childBalances.push({ amount: value, currency: child.currency });
+        if (value) childBalances.push({ amount: value.balance, outstanding: value.outstanding, currency: child.currency });
       }
       if (childBalances.length > 0 && group.parentHouseholdId && group.parentCurrency) {
         const conversion = await convertCurrencyAmounts({
@@ -342,15 +338,21 @@ export async function loadCreditCardBillGroupBalances(
           refreshMissing: true,
         });
         balanceByAccountId.set(id, Math.round(conversion.total * 100) / 100);
+        const rates = new Map(conversion.rates.map(row => [row.fromCurrency, row.rate]));
+        const debt = childBalances.reduce((sum, child) => sum + child.outstanding * (rates.get(child.currency) ?? 0), 0);
+        outstandingByAccountId.set(id, Math.round(debt * 100) / 100);
       }
       continue;
     }
     billStorageIdByAccountId.set(id, group.storageId);
     const value = resolveLedgerValue(group.storageId, group.memberIds);
-    if (value != null) balanceByAccountId.set(id, value);
+    if (value) {
+      balanceByAccountId.set(id, value.balance);
+      outstandingByAccountId.set(id, value.outstanding);
+    }
   }
 
-  return { balanceByAccountId, billStorageIdByAccountId };
+  return { balanceByAccountId, outstandingByAccountId, billStorageIdByAccountId, foreignConvertedByAccountId };
 }
 
 /**

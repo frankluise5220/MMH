@@ -56,10 +56,10 @@ const CreditBillDetailPanel = nextDynamic(() =>
 
 import { calculateWealthCashDividendProfit, recalcWealthPositions } from "@/lib/wealth-position";
 import { computeDepositCashValueByAccount } from "@/lib/server/deposit-lot-balance";
-import { computeDepositNonCertificateBalances, getMaintainedAccountBalances } from "@/lib/server/account-balance";
+import { computeDepositNonCertificateBalances } from "@/lib/server/account-balance";
 import { resolveStockFundingAccount } from "@/lib/server/brokerage-cash-account";
-import { computeLiabilityDisplaySummary } from "@/lib/server/liability-display-summary";
-import { loadLiabilityDbChain, type LiabilityDbChain } from "@/lib/server/liability-db-chain";
+import { loadAccountDisplayBalances, netWorthContributions } from "@/lib/server/account-display-balances";
+import { loadLiabilityLedger, loadLoanTerms } from "@/lib/server/liability-db-chain";
 import {
   applyLiabilityRowEntryMetrics,
   buildLiabilityDetailEntriesViewData,
@@ -95,7 +95,6 @@ import { getInsuranceDetailCategoryName, getInsuranceDetailNote } from "@/lib/in
 import { systemCategoryLabel } from "@/lib/system-category-labels";
 import { repoCategoryLabel } from "@/lib/bond-entry-display";
 import { compareCategoryOrder, sortCategorySources } from "@/components/categorySmartSelect";
-import { computeInsuranceAccountDisplayBalances } from "@/lib/insurance/balance";
 import { getInsuranceAction, insuranceCashValueDelta, isInsuranceCashInAction } from "@/lib/insurance/transaction";
 import { loadCommonData, loadSelectedAccount, loadEntriesForAccount, loadEntriesPageForAccount, loadInvestAccountData, loadInvestBalances, loadFixedAssetPositionDisplay, loadFixedAssetTransactionEntries } from "@/lib/server/cached-data";
 import { locateDetailEntryPage } from "@/lib/server/detail-page-query";
@@ -442,11 +441,10 @@ export default async function Home({
   const rawViewParamValue = typeof params.view === "string" ? params.view.trim() : "";
   const viewParamValue = rawViewParamValue === "debt" ? "liability" : rawViewParamValue;
   const accountId = typeof params?.accountId === "string" ? params.accountId.trim() : "";
-  const accountName = typeof params?.account === "string" ? params.account.trim() : "";
   const tagIdParam = typeof params?.tagId === "string" ? params.tagId.trim() : "";
   const fixedAssetTypeParam = typeof params?.fixedAssetType === "string" ? params.fixedAssetType.trim() : "";
   // If no account is selected, default to the overview page.
-  if (!accountId && !accountName && !tagIdParam && viewParamValue !== "liability" && viewParamValue !== "investproperty" && viewParamValue !== "allcash") {
+  if (!accountId && !tagIdParam && viewParamValue !== "liability" && viewParamValue !== "investproperty" && viewParamValue !== "allcash") {
     redirect("/overview");
   }
   const viewParam = tagIdParam
@@ -651,7 +649,7 @@ export default async function Home({
       }
     : null;
   const isDepositView = selectedAccount ? isDepositAccount(selectedAccount) : false;
-  const isOverview = !viewParam && !accountId && !accountName;
+  const isOverview = !viewParam && !accountId;
   const isInsuranceView = selectedAccount?.kind === AccountKind.insurance;
   // 投资族视图只能由账户自身的 investProductType 决定，URL 里的陈旧值不得覆盖：
   // 旧版本（债券还没有 investbond 视图时）会给债券账户生成 view=investfund，
@@ -704,16 +702,6 @@ export default async function Home({
 
   const hid = { householdId };
 
-  // 往来款/贷款视图的 DB 链（还款计划、LPR 折扣流水、全部负债流水、标签、报销关联）
-  // 只依赖 accounts + householdId，与余额计算互不依赖。提前并发启动，让这几段查询与
-  // getMaintainedAccountBalances 等并行执行——此前它们全部串行叠在余额之后，是切换
-  // 往来对象时服务端耗时的大头；在负债段（liabilityAccounts 附近）await 回来。
-  // 查询本体在 src/lib/server/liability-db-chain.ts，与 /api/v1/liability/detail 共用同一口径。
-  const liabilityDbChainPromise: Promise<LiabilityDbChain | null> =
-    view === "liability" ? loadLiabilityDbChain({ householdId, accounts }) : Promise.resolve(null);
-  // 链在后台并发执行；若中途失败而主流程尚未 await 到它，先标记已处理，避免误报 unhandledRejection。
-  liabilityDbChainPromise.catch(() => {});
-
   const where = isAllCashView
     ? cashLedgerAccountIds.length > 0
       ? {
@@ -731,9 +719,7 @@ export default async function Home({
         deletedAt: null,
         ...hid,
       }
-    : accountName
-      ? { accountName: accountName, deletedAt: null, ...hid }
-      : tagIdParam
+    : tagIdParam
         ? {
             deletedAt: null,
             ...hid,
@@ -1148,7 +1134,7 @@ export default async function Home({
   const normalExportRows = [detailExportHeader(t), ...normalExportEntryRows.map((item) => item.row)];
   const normalExportRowsByEntryId = Object.fromEntries(normalExportEntryRows.map((item) => [item.id, item.row]));
   const normalExportFilename = t("sidebar.export.filename", {
-    name: isAllCashView ? t("nav.allCashEntries") : selectedAccount?.name || accountName || t("statistics.allAccounts"),
+    name: isAllCashView ? t("nav.allCashEntries") : selectedAccount?.name || t("statistics.allAccounts"),
   });
 
   const expenseCategories = categories
@@ -1228,74 +1214,35 @@ export default async function Home({
     color: tag.color,
   }));
 
-  const [cashDisplayBalanceByAccountId, insuranceDisplayBalanceByAccountId, liabilityDisplaySummary, investBalances] = await Promise.all([
-    getMaintainedAccountBalances(
-      accounts
-        .filter((account) => !isPureInvestmentAccount(account) && account.kind !== AccountKind.insurance)
-        .map((account) => ({
-          id: account.id,
-          kind: account.kind,
-          investProductType: account.investProductType,
-          billingDay: account.billingDay,
-        })),
-      hidFilter,
-    ),
-    computeInsuranceAccountDisplayBalances(
-      accounts
-        .filter((account) => account.kind === AccountKind.insurance)
-        .map((account) => account.id),
-      hidFilter,
-    ),
-    computeLiabilityDisplaySummary(ctx),
-    loadInvestBalances(JSON.stringify(hidFilter)),
+  const liabilityAccounts = accounts.filter(account => isLoanOrSettlementAccountKind(account.kind) && account.isActive);
+  const balanceAccounts = view === "liability"
+    ? liabilityAccounts
+    : selectedAccount && !isOverview ? [selectedAccount] : accounts.filter(account => account.isActive);
+  const cachedInvestments = !selectedAccount && balanceAccounts.some(isPureInvestmentAccount)
+    ? new Map(Object.entries(await loadInvestBalances(JSON.stringify(hidFilter))))
+    : undefined;
+  const [displayBalances, loanTerms] = await Promise.all([
+    loadAccountDisplayBalances(ctx, balanceAccounts, { investmentBalances: cachedInvestments }),
+    view === "liability" && liabilityAccounts.length ? loadLoanTerms(householdId, liabilityAccounts.map(account => account.id)) : null,
   ]);
-  const investBalByAccountId = new Map(Object.entries(investBalances));
-
-  const accountDisplayValueById = new Map<string, number>();
-  for (const account of accounts) {
-    // 信用卡余额来自账单周期，这份汇总里一律不计（与单卡口径一致，见
-    // getMaintainedAccountBalances）；多币种信用卡父卡也不能退到 account.balance，
-    // 否则升级后净值会凭空多出一份欠款。
-    const value = account.kind === AccountKind.bank_credit
-      ? 0
-      // 父账户（聚合账户）没有明细：余额只能用子户按本位币折算后维护进去的
-      // `account.balance`，明细口径会把它算成 0（2026-10-18）。
-      : account.isAggregate
-      ? toNumber(account.balance)
-      // 投资账户没有「余额」这回事（2026-12-09 用户口径）：资金账户才有余额，
-      // 投资账户一律是市值。`Account.balance` 对投资账户没有意义，绝不能兜底，
-      // 否则一个历史残值会以「市值」的面目出现在表头（曾出现 ¥15,283,349.26）。
-      : isPureInvestmentAccount(account)
-      ? investBalByAccountId.get(account.id)?.marketValue ?? 0
-      : account.kind === AccountKind.insurance
-        ? insuranceDisplayBalanceByAccountId.get(account.id) ?? 0
-        : isLoanOrSettlementAccountKind(account.kind)
-          ? liabilityDisplaySummary.balanceByAccountId.get(account.id) ?? cashDisplayBalanceByAccountId.get(account.id) ?? toNumber(account.balance)
-          : cashDisplayBalanceByAccountId.get(account.id) ?? toNumber(account.balance);
-    accountDisplayValueById.set(account.id, value);
-  }
+  const { balanceByAccountId: accountDisplayValueById, maintainedByAccountId: cashDisplayBalanceByAccountId } = displayBalances;
   const netWorthConversion = await convertCurrencyAmounts({
     householdId,
-    // 只统计根账户：子账户已被父账户代表，计入就是双计（2026-10-18 用户裁定）。
-    amounts: accounts
-      .filter((account) => !account.parentId)
-      .map((account) => ({
-        amount: accountDisplayValueById.get(account.id) ?? 0,
-        currency: account.currency,
-      })),
+    amounts: balanceAccounts.map(account => ({ amount: accountDisplayValueById.get(account.id) ?? 0, currency: account.currency })),
     toCurrency: baseCurrency,
     refreshMissing: true,
   });
   const fxRateByCurrency = new Map(netWorthConversion.rates.map((rate) => [rate.fromCurrency, rate]));
   const convertedAccountValueById = new Map<string, number | null>();
-  for (const account of accounts) {
+  for (const account of balanceAccounts) {
     const rate = fxRateByCurrency.get(normalizeCurrency(account.currency));
     convertedAccountValueById.set(
       account.id,
       rate?.rate == null ? null : (accountDisplayValueById.get(account.id) ?? 0) * rate.rate,
     );
   }
-  const totalNetWorthValue = netWorthConversion.total;
+  const netWorthById = netWorthContributions(balanceAccounts, displayBalances, fxRateByCurrency);
+  const totalNetWorthValue = Object.values(netWorthById).reduce((sum, amount) => sum + amount, 0);
   const missingFxCurrencies = netWorthConversion.missingCurrencies;
   const monthGrowthValue = 0; // TODO: Real calculation
 
@@ -1320,7 +1267,6 @@ export default async function Home({
   const accountDropdownGroupBy = await getServerAccountDropdownGroupBy();
 
   const accountOptions = accounts
-    .filter(a => a.name !== "未指定账户")
     .map((a) => {
     const display = buildAccountDisplayOption({
       id: a.id,
@@ -1851,17 +1797,15 @@ export default async function Home({
     merchantId: counterparties.filter((it) => it.type === "merchant").map((it) => ({ id: it.id, name: it.shortName?.trim() || it.name })),
   };
 
-  const liabilityAccounts = accounts.filter((account) => isLoanOrSettlementAccountKind(account.kind) && account.isActive);
   const liabilityAccountEditData = liabilityAccounts.map(toAccountQuickEditValue);
-  const liabilityDbChain = await liabilityDbChainPromise;
-  const loanRepaymentPlans = liabilityDbChain?.loanRepaymentPlans ?? [];
+  const loanRepaymentPlans = loanTerms?.loanRepaymentPlans ?? [];
   const loanRateAdjustmentsByAccountId =
-    liabilityDbChain?.loanRateAdjustmentsByAccountId
+    loanTerms?.loanRateAdjustmentsByAccountId
     ?? new Map<string, Array<{ effectiveDate: string; annualRate: number }>>();
   const liabilityBorrowLprDiscountByAccountId =
-    liabilityDbChain?.liabilityBorrowLprDiscountByAccountId ?? new Map<string, number>();
+    loanTerms?.liabilityBorrowLprDiscountByAccountId ?? new Map<string, number>();
   const liabilityBorrowStartDateByAccountId =
-    liabilityDbChain?.liabilityBorrowStartDateByAccountId ?? new Map<string, string>();
+    loanTerms?.liabilityBorrowStartDateByAccountId ?? new Map<string, string>();
   const loanRepaymentPlanByAccountId = new Map<string, (typeof loanRepaymentPlans)[number]>();
   const loanAutoDebitPlanByAccountId = new Map<string, (typeof loanRepaymentPlans)[number]>();
   for (const plan of loanRepaymentPlans) {
@@ -1880,7 +1824,6 @@ export default async function Home({
     selectedLiabilityKey,
     selectedLiabilityRow,
     selectedLiabilityObjectValue,
-    ordinaryLiabilityAccountIds,
   } = buildLiabilityRowsViewData({
     liabilityAccounts,
     cashDisplayBalanceByAccountId,
@@ -1935,7 +1878,7 @@ export default async function Home({
       const group = isLoanOrSettlementAccountKind(selectedAccount.kind) ? "" : (selectedAccount.AccountGroup?.name ?? "").trim();
       return [group, accountLabel].filter(Boolean).join(" / ");
     }
-    return accountName || "";
+    return "";
   })();
   // 导出/导入模板里的账户写法：带所有人、机构、尾号/名称与类型，避免同名账户匹配不上。
   const selectedAccountExportLabel = selectedAccount ? exportAccountLabel(selectedAccount) : "";
@@ -1945,16 +1888,19 @@ export default async function Home({
     timeZone: await getRequestTimeZone(),
   });
 
-  const liabilityEntriesRaw = liabilityDbChain?.liabilityEntriesRaw ?? [];
+  const visibleLiabilityIds = new Set(liabilityRowsForShell.flatMap(row => row.accountIds));
+  const selectedLiabilityAccountIds = new Set(selectedLiabilityRow?.accountIds ?? []);
+  const liabilityLedger = view === "liability"
+    ? await loadLiabilityLedger(householdId, [...selectedLiabilityAccountIds], [...visibleLiabilityIds], loanRepaymentPlans)
+    : null;
+  const liabilityEntriesRaw = liabilityLedger?.liabilityEntriesRaw ?? [];
   // 往来明细的「标签」列与批量改标签要显示同一个名字：Tag 表很小，按账本一次取全。
   const liabilityTagNameById = new Map<string, string>();
-  for (const tag of liabilityDbChain?.liabilityTags ?? []) {
+  for (const tag of liabilityLedger?.liabilityTags ?? []) {
     liabilityTagNameById.set(tag.id, tag.name);
   }
-  // 往来款明细要标出「这笔已被报销单关联」：关联表本身很小，按账本一次取全，
-  // 避免拿 5 万条流水 id 去拼 IN 查询。
   const reimbursementLinkByEntryId = new Map<string, { id: string; title: string; stage: "submitted" | "approved" | "paid" }>();
-  for (const link of liabilityDbChain?.reimbursementLinks ?? []) {
+  for (const link of liabilityLedger?.reimbursementLinks ?? []) {
     // 三步进度与报销单生命周期一致：建单即「已填报」，审批金额确认即「已审核」，打款流水生成即「已回款」。
     const stage = link.Reimbursement.paymentTxRecordId
       ? "paid"
@@ -1975,15 +1921,10 @@ export default async function Home({
     loanRateAdjustmentsByAccountId,
     displayAccountId: accountId,
   });
-  const liabilityShellRemainingTotal = liabilityRowsForShell.filter((row) => !row.parentKey).reduce((sum, row) => sum + row.remainingTotal, 0);
-  // 负债视图表头金额跟随「贷款欠款是否包含未付利息」口径；表格里的「待还金额 / 未来利息」
-  // 列仍固定按现金流口径展示，不受开关影响。
-  const { loanDebtIncludesUnpaidInterest } = await getHouseholdPreferences(householdId);
-  const liabilityDisplaySummaryValue = loanDebtIncludesUnpaidInterest
-    ? liabilityShellRemainingTotal
-    : liabilityRowsForShell.filter((row) => !row.parentKey)
-      .reduce((sum, row) => sum + Math.round((Number.isFinite(row.net) ? row.net : 0) * 100) / 100, 0);
-  const selectedLiabilityAccountIds = new Set(selectedLiabilityRow?.accountIds ?? ordinaryLiabilityAccountIds);
+  const liabilityCurrencyById = new Map(liabilityAccounts.map(account => [account.id, normalizeCurrency(account.currency)]));
+  const liabilityDisplaySummaryValue = Array.from(visibleLiabilityIds).reduce(
+    (sum, id) => sum + (convertedAccountValueById.get(id) ?? 0), 0,
+  );
   // 负债/贷款账户名同样按「账户显示格式」渲染（机构全称手工拼接会忽略设置）。
   const liabilityAccountLabelById = new Map(
     liabilityAccounts.map((account) => [
@@ -2061,7 +2002,6 @@ export default async function Home({
     lastRepayFromAccountId,
     creditBillSummaryRows,
     selectedCreditBillMonth,
-    creditBillBalanceValue,
     creditCardBillDetails,
     currentPage,
     billListPageSize,
@@ -2094,16 +2034,7 @@ export default async function Home({
     selectedAccount?.kind === AccountKind.bank_credit &&
     !creditBillingDay;
 
-  const selectedAccountRawBalanceValue = selectedAccount
-    ? (isPureInvestmentAccount(selectedAccount)
-      // 同上：投资账户只认市值，不读 `Account.balance`（它不是投资账户的概念）。
-      ? investBalByAccountId.get(selectedAccount.id)?.marketValue ?? 0
-      : selectedAccount.kind === AccountKind.bank_credit
-        ? creditBillBalanceValue
-      : isLoanOrSettlementAccountKind(selectedAccount.kind)
-        ? liabilityDisplaySummary.balanceByAccountId.get(selectedAccount.id) ?? cashDisplayBalanceByAccountId.get(selectedAccount.id) ?? toNumber(selectedAccount.balance)
-        : cashDisplayBalanceByAccountId.get(selectedAccount.id) ?? toNumber(selectedAccount.balance))
-    : 0;
+  const selectedAccountRawBalanceValue = selectedAccount ? accountDisplayValueById.get(selectedAccount.id) ?? 0 : 0;
   const selectedAccountFxRate = selectedAccount ? fxRateByCurrency.get(normalizeCurrency(selectedAccount.currency)) : null;
   const selectedAccountCurrency = selectedAccount ? normalizeCurrency(selectedAccount.currency) : baseCurrency;
   const showSelectedAccountFxInline = !!selectedAccount && selectedAccountCurrency !== baseCurrency;
@@ -2253,7 +2184,6 @@ export default async function Home({
 
   const baseQuery = new URLSearchParams();
   if (accountId) baseQuery.set("accountId", accountId);
-  else if (accountName) baseQuery.set("account", accountName);
   const detailLinkedWealthIds = Array.from(new Set((filteredEntries2 || []).flatMap((entry: any) =>
     [...(entry.EntryBusinessLinkCash ?? []), ...(entry.EntryBusinessLinkBusiness ?? [])]
       .map((link: any) => link.wealthTransactionId)
@@ -3349,13 +3279,15 @@ export default async function Home({
                   {formatCurrencyMoney(investpropertyFilteredData.totalMarketValue, selectedAccountCurrency)}
                 </span>
               ) : !selectedAccount ? (
-                <LiveAccountBalance mode="total" initialValue={totalNetWorthValue} isRedUp={isRedUp} baseCurrency={baseCurrency} />
+                <LiveAccountBalance mode="total" initialValue={totalNetWorthValue} netWorthById={netWorthById} isRedUp={isRedUp} baseCurrency={baseCurrency} />
               ) : showDerivedViewHeaderAmount ? (
                 <span className={`tabular-nums font-semibold ${pnlCls(selectedViewHeaderAmount)}`}>{formatCurrencyMoney(selectedViewHeaderAmount, selectedAccountCurrency)}</span>
               ) : (
                 <LiveAccountBalance
                   mode="account"
                   accountId={selectedAccount.id}
+                  creditBillStorageId={displayBalances.creditBillStorageIdByAccountId.get(selectedAccount.id)}
+                  isAggregate={selectedAccount.isAggregate}
                   initialValue={selectedAccountRawBalanceValue}
                   isRedUp={isRedUp}
                   semantic={selectedAccount.kind === AccountKind.bank_credit ? "liability" : "default"}
@@ -4097,6 +4029,7 @@ export default async function Home({
                 itemName: row.itemName,
                 accountId: row.accountId,
                 accountIds: row.accountIds,
+                baseRate: fxRateByCurrency.get(liabilityCurrencyById.get(row.accountId) ?? baseCurrency)?.rate ?? null,
                 institutionId: row.institutionId,
                 counterpartyId: row.counterpartyId,
                 counterpartyReimbursementEnabled: row.counterpartyReimbursementEnabled,
@@ -4133,7 +4066,6 @@ export default async function Home({
               selectedLoanType={liabilityLoanTypeParam}
               entries={liabilityDetailEntries}
               repaymentScheduleRows={finalRepaymentScheduleRows}
-              summaryRemainingTotal={liabilityShellRemainingTotal}
               isRedUp={isRedUp}
               accountOptions={accountOptions}
               categoryOptions={categoryBatchReplaceOptions}

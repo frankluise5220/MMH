@@ -28,23 +28,18 @@ export async function GET(req: Request) {
   }
 
   const url = new URL(req.url);
-  const accountName = (url.searchParams.get("accountName") ?? "").trim();
+  const accountId = url.searchParams.get("accountId")?.trim();
+  if (!accountId && (url.searchParams.has("accountId") || url.searchParams.has("accountName"))) {
+    return NextResponse.json(
+      { ok: false, code: "ACCOUNT_ID_REQUIRED", error: "Use accountId to filter transactions." },
+      { status: 400, headers: corsHeaders() },
+    );
+  }
   const limit = Math.min(Math.max(Number(url.searchParams.get("limit") ?? "200") || 200, 1), 1000);
-  const matchedAccountIds = accountName
-    ? (
-        await prisma.account.findMany({
-          where: { ...scope.hidFilter, name: accountName },
-          select: { id: true },
-        })
-      ).map((account) => account.id)
-    : [];
   const where = {
     ...scope.hidFilter,
-    ...(accountName
-      ? matchedAccountIds.length > 0
-        ? { OR: [{ accountId: { in: matchedAccountIds } }, { toAccountId: { in: matchedAccountIds } }] }
-        : { id: "__no_matching_account__" }
-      : {}),
+    deletedAt: null,
+    ...(accountId ? { OR: [{ accountId }, { toAccountId: accountId }] } : {}),
   };
 
   const entries = await prisma.txRecord.findMany({

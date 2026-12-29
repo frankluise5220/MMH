@@ -24,18 +24,18 @@ class TransactionRepository @Inject constructor(
 ) {
 
     suspend fun getExternalTransactions(
-        accountName: String? = null,
+        accountId: String? = null,
         limit: Int = 200
     ): Resource<List<TransactionItemDto>> {
         return try {
-            if (accountName.isNullOrBlank()) {
+            if (accountId == null) {
                 val cached = transactionCacheDao.getRecent(limit)
                 if (cached.isNotEmpty()) {
                     return Resource.Success(cached.map { it.toListItem() })
                 }
             }
 
-            val response = transactionApi.getExternalTransactions(accountName, limit)
+            val response = transactionApi.getExternalTransactions(accountId, limit)
             if (response.isSuccessful && response.body()?.ok == true) {
                 Resource.Success(response.body()?.items ?: emptyList())
             } else {
@@ -43,8 +43,8 @@ class TransactionRepository @Inject constructor(
             }
         } catch (e: Exception) {
             Timber.e(e, "Failed to fetch external transactions")
-            val cached = transactionCacheDao.getRecent(limit)
-            if (accountName.isNullOrBlank() && cached.isNotEmpty()) {
+            val cached = if (accountId == null) transactionCacheDao.getRecent(limit) else emptyList()
+            if (cached.isNotEmpty()) {
                 Resource.Success(cached.map { it.toListItem() })
             } else {
                 Resource.Error(e.message ?: "Network error")

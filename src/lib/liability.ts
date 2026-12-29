@@ -10,6 +10,27 @@ export type LiabilityAccountFact = {
 
 export const ORDINARY_TRANSFER_SOURCE = "ordinary_transfer_explicit";
 
+type ScheduleAmounts = {
+  net: number;
+  paidPrincipal: number;
+  paidInterest: number;
+  remainingInterest: number;
+  remainingTotal: number;
+};
+
+export function summarizeLiabilitySchedule(rows: readonly (ScheduleAmounts & { isGroup: boolean; baseRate: number | null })[]) {
+  let net = 0, paidPrincipal = 0, paidInterest = 0, remainingInterest = 0, remainingTotal = 0;
+  for (const row of rows) {
+    if (row.isGroup || row.baseRate == null) continue;
+    net += row.net * row.baseRate;
+    paidPrincipal += Math.abs(row.paidPrincipal) * row.baseRate;
+    paidInterest += Math.abs(row.paidInterest) * row.baseRate;
+    remainingInterest += Math.abs(row.remainingInterest) * row.baseRate;
+    remainingTotal += row.remainingTotal * row.baseRate;
+  }
+  return { paidPrincipal, paidInterest, remainingPrincipal: Math.abs(net), remainingInterest, remainingTotal: Math.abs(remainingTotal) };
+}
+
 export type LiabilityActivityEntryLike = {
   type?: string | null;
   source?: string | null;

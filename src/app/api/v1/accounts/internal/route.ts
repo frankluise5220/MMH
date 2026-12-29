@@ -1,17 +1,8 @@
-import { loadFundAggregateBalances } from "@/lib/server/account-display-balances";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db/prisma";
 import { AccountKind } from "@prisma/client";
 import { getHouseholdScope } from "@/lib/server/household-scope";
-import { computeInvestBalances } from "@/lib/invest-balance";
-import { computeInsuranceAccountDisplayBalances } from "@/lib/insurance/balance";
-import { getMaintainedAccountBalances } from "@/lib/server/account-balance";
-import { computeLiabilityDisplaySummary } from "@/lib/server/liability-display-summary";
-import { isDepositAccount, isPureInvestmentAccount } from "@/lib/account-kind-utils";
-import {
-  loadCreditCardBillGroupBalances,
-  sumCreditBalancesByBillGroup,
-} from "@/lib/server/credit-card-display-balance";
+import { loadAccountDisplayBalances, netWorthContributions } from "@/lib/server/account-display-balances";
 import { creditBillGroupKey as buildCreditBillGroupKey } from "@/lib/server/credit-card-institution-settings";
 import { buildAccountDisplayOption, type AccountLabelField, type AccountRenderSettings, accountRenderSettings } from "@/lib/account-display";
 import { getServerAccountLabelFields } from "@/lib/server/account-label-fields";
@@ -125,57 +116,16 @@ export async function GET(request: Request) {
       return NextResponse.json({ ok: true, baseCurrency, accounts: accounts.map((account) => withRecordCounts(withAccountDisplayFields(account, accountRenderSettings(accountLabelFields, baseCurrency)))), groups, institutions: institutionsWithCounts, counterparties: counterpartiesWithCounts, users });
     }
 
-    // For investment accounts, use market value instead of raw balance
-    const investBalByAccountId = await computeInvestBalances({ hidFilter, householdId: hidFilter.householdId ?? "", user: null });
-    const cashDisplayBalanceByAccountId = await getMaintainedAccountBalances(
-      accounts
-        .filter((account) => !isPureInvestmentAccount(account))
-        .map((account) => ({
-          id: account.id,
-          kind: account.kind,
-          investProductType: account.investProductType,
-          billingDay: account.billingDay,
-        })),
-      hidFilter,
-    );
-    const creditIds = accounts
-      .filter((account) => account.kind === AccountKind.bank_credit)
-      .map((account) => account.id);
-    const creditBillGroup = await loadCreditCardBillGroupBalances(creditIds);
-    const currentCreditBalanceByAccountId = creditBillGroup.balanceByAccountId;
-    const creditBillStorageIdByAccountId = creditBillGroup.billStorageIdByAccountId;
-    const insuranceAccountIds = accounts
-      .filter((account) => account.kind === AccountKind.insurance)
-      .map((account) => account.id);
-    const insuranceDisplayBalanceByAccountId = await computeInsuranceAccountDisplayBalances(
-      insuranceAccountIds,
-      hidFilter,
-    );
-    const liabilityDisplaySummary = await computeLiabilityDisplaySummary(ctx);
-    const aggregates = await loadFundAggregateBalances(ctx, accounts);
+    const displayBalances = await loadAccountDisplayBalances(ctx, accounts);
+    const creditBillStorageIdByAccountId = displayBalances.creditBillStorageIdByAccountId;
     const enrichedAccounts = accounts.map((a) => {
-      // 聚合账户（父账户）没有明细，按明细折叠会被算成 0；它的 `balance`
-      // 已经是子户折本位币之和，直接用列值。多币种信用卡父卡例外：余额由
-      // loadCreditCardBillGroupBalances 按各币种子户账单折算汇总，需走下面的分支。
-      if (a.isAggregate && a.kind !== AccountKind.bank_credit) return { ...a, balance: aggregates.get(a.id) ?? Number(a.balance) };
-      if (isPureInvestmentAccount(a)) {
-        const detail = investBalByAccountId.get(a.id);
-        if (detail) return { ...a, balance: detail.marketValue };
-      }
-      if (a.kind === AccountKind.insurance) {
-        return { ...a, balance: insuranceDisplayBalanceByAccountId.get(a.id) ?? 0 };
-      }
-      if (isDepositAccount(a)) {
-        const displayBalance = cashDisplayBalanceByAccountId.get(a.id);
-        return displayBalance == null ? a : { ...a, balance: displayBalance };
-      }
+      const balance = displayBalances.balanceByAccountId.get(a.id) ?? Number(a.balance);
       if (a.kind === AccountKind.bank_credit) {
         // 合并账单组内每张卡都返回同一份账单余额；`creditBillStorageId` 让客户端
         // 汇总时按账单组去重（组内 N 张卡只算一次）。
-        const creditDisplayBalance = currentCreditBalanceByAccountId.get(a.id);
         return {
           ...a,
-          balance: creditDisplayBalance ?? a.balance,
+          balance,
           creditBillStorageId: creditBillStorageIdByAccountId.get(a.id) ?? a.id,
           // 侧边栏折叠「机构·信用卡」以这个键分组：余额刷新重建列表时必须
           // 原样带回，否则折叠立刻退化成逐张卡（RSC 首屏有、刷新后没了）。
@@ -184,12 +134,7 @@ export async function GET(request: Request) {
           creditBillGroupKey: a.creditBillMode === "consolidated" ? buildCreditBillGroupKey(a) : null,
         };
       }
-      if (a.kind === AccountKind.loan || a.kind === AccountKind.settlement) {
-        const liabilityDisplayBalance = liabilityDisplaySummary.balanceByAccountId.get(a.id);
-        if (liabilityDisplayBalance != null) return { ...a, balance: liabilityDisplayBalance };
-      }
-      const displayBalance = cashDisplayBalanceByAccountId.get(a.id);
-      return displayBalance == null ? a : { ...a, balance: displayBalance };
+      return { ...a, balance };
     });
     const conversion = await convertCurrencyAmounts({
       householdId,
@@ -218,17 +163,14 @@ export async function GET(request: Request) {
     // 总额只统计根账户：多币种子账户已被父账户折算代表，再计入就是双计
     // （2026-10-18 用户裁定）。父账户余额本身是「子户折本位币之和」。
     // 合并账单组内每张卡余额相同，只计一次，否则负债会算成「卡张数 × 账单」。
-    const totalConvertedBalance = sumCreditBalancesByBillGroup(
-      convertedAccounts
-        .filter((account) => !account.parentId && account.convertedBalance != null)
-        .map((account) => ({ accountId: account.id, amount: account.convertedBalance as number })),
-      creditBillStorageIdByAccountId,
-    );
+    const netWorthById = netWorthContributions(accounts, displayBalances, rateByCurrency);
+    const totalConvertedBalance = Object.values(netWorthById).reduce((sum, value) => sum + value, 0);
 
     return NextResponse.json({
       ok: true,
       baseCurrency,
       totalConvertedBalance,
+      netWorthById,
       missingFxCurrencies: conversion.missingCurrencies,
       rates: conversion.rates,
       accounts: convertedAccounts.map((account) => withRecordCounts(withAccountDisplayFields(account, accountRenderSettings(accountLabelFields, baseCurrency)))),

@@ -1589,7 +1589,7 @@ export function DetailViewClient({
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.ok) throw new Error(data?.error ?? t("detailView.alert.linkFailed"));
-      dispatchFinanceDataChanged({ reason: "detail-link-cash-flow", entryIds: [data.data?.cashEntryId, id].filter(Boolean) });
+      dispatchFinanceDataChanged({ reason: "detail-link-cash-flow", accountIds: data.accountIds, entryIds: [data.data?.cashEntryId, id].filter(Boolean) });
     } catch (error) {
       window.alert(error instanceof Error ? error.message : t("detailView.alert.linkFailed"));
     } finally {

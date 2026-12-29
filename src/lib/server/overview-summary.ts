@@ -1,5 +1,3 @@
-import { visibleCurrencyRows } from "@/lib/account-display-policy";
-import { loadFundAggregateBalances } from "@/lib/server/account-display-balances";
 import { AccountKind, TransactionType } from "@prisma/client";
 
 import { buildAccountDisplayOption,
@@ -9,22 +7,15 @@ import { normalizeCurrency } from "@/lib/currency";
 import { toNumber, todayDateBusinessYmd } from "@/lib/date-utils";
 import { resolveHouseholdTimeZone } from "@/lib/server/business-time-zone";
 import { prisma } from "@/lib/db/prisma";
-import { isFixedAssetAccountLike } from "@/lib/fixed-asset";
+import { getAccountDisplayDomain, visibleCurrencyRows } from "@/lib/account-display-policy";
 import { translate } from "@/lib/i18n-core";
 // Registers en-US / ja-JP for the overview copy this module renders directly.
 import "@/lib/server/i18n-catalogs";
 import { loadInvestmentProfitReport } from "@/lib/server/investment-profit-report";
-import { computeInvestBalances } from "@/lib/invest-balance";
-import { computeInsuranceAccountDisplayBalances } from "@/lib/insurance/balance";
-import { getMaintainedAccountBalances } from "@/lib/server/account-balance";
-import { computeLiabilityDisplaySummary } from "@/lib/server/liability-display-summary";
+import { loadAccountDisplayBalances } from "@/lib/server/account-display-balances";
+import { summarizeLiabilityBalances } from "@/lib/server/liability-display-summary";
 import { loadAssetMonthEndLevels } from "@/lib/server/asset-flow-trend";
 import { buildFxConverter } from "@/lib/server/fx-rates";
-import { loadForeignBillConvertedByAccountMonth } from "@/lib/server/credit-card-display-balance";
-import {
-  createCreditBillAccountResolver,
-  type CreditBillAccountInput,
-} from "@/lib/server/credit-card-institution-settings";
 import type { HouseholdContext } from "@/lib/server/household-scope";
 import { isLegacyDepositAccount, isPureInvestmentAccount } from "@/lib/account-kind-utils";
 import { getIncomeExpenseStatisticAmount } from "@/lib/transaction-statistics";
@@ -357,35 +348,15 @@ export async function computeOverviewSummary(
   const currencyOf = (account: { currency?: string | null }) => normalizeCurrency(account.currency);
 
   const legacyDepositAccounts = accounts.filter(isLegacyDepositAccount);
-  const pureInvestmentAccounts = accounts.filter(isPureInvestmentAccount);
-  // Fixed assets are stored as investment + property accounts for compatibility, but they
-  // are shown in their own overview card instead of being mixed into the investment totals.
-  const fixedAssetAccounts = pureInvestmentAccounts.filter(isFixedAssetAccountLike);
-  const investmentOnlyAccounts = pureInvestmentAccounts.filter((account) => !isFixedAssetAccountLike(account));
-  const creditAccounts = accounts.filter((account) => account.kind === AccountKind.bank_credit);
-  // 「往来款净额」卡的明细：往来款（settlement）与贷款（loan）同为负债类，一起列进这张卡
-  // （2026-11-12 用户：「往来款应该显示在往来款净额这个卡片里」，此前只有 loan 进列表，
-  // 往来款账户反倒被塞进了资金账户卡）。卡片上的应收/应付数字本来就来自
-  // `computeLiabilityDisplaySummary`，那个查询一直是 settlement + loan，改这里只是把明细对齐。
-  const liabilityAccounts = accounts.filter(
-    (account) => account.kind === AccountKind.loan || account.kind === AccountKind.settlement,
-  );
-  const insuranceAccounts = accounts.filter((account) => account.kind === AccountKind.insurance);
-
-  // 资金账户：现金 / 借记卡 / 钱包 / 存款这类「日常收支能用它结账」的账户。
-  // **往来款（kind=settlement）不算资金账户**——它有自己的「往来款净额」卡
-  // （2026-11-12 用户：「日常账户改成资金账户，只显示资金账户，不显示往来款」）。
-  // 以前 settlement 混在这里，卡片副标题还会把 kind 原值 `settlement` 直接印在界面上。
-  const dailyBaseAccounts = accounts.filter(
-    (account) =>
-      !isPureInvestmentAccount(account) &&
-      !isLegacyDepositAccount(account) &&
-      account.kind !== AccountKind.bank_credit &&
-      account.kind !== AccountKind.loan &&
-      account.kind !== AccountKind.settlement &&
-      account.kind !== AccountKind.insurance,
-  );
-
+  const fixedAssetAccounts = accounts.filter(account => getAccountDisplayDomain(account) === "fixed_asset");
+  const investmentOnlyAccounts = accounts.filter(account => getAccountDisplayDomain(account) === "investment");
+  const creditAccounts = accounts.filter(account => getAccountDisplayDomain(account) === "credit");
+  const liabilityAccounts = accounts.filter(account => getAccountDisplayDomain(account) === "liability");
+  const insuranceAccounts = accounts.filter(account => getAccountDisplayDomain(account) === "insurance");
+  const dailyBaseAccounts = accounts.filter(account => {
+    const domain = getAccountDisplayDomain(account);
+    return (domain === "funds" || domain === "other_asset") && !isLegacyDepositAccount(account);
+  });
   const dailyAccounts = [
     ...dailyBaseAccounts.map((account) => ({ ...account, summaryKind: account.kind as string })),
     ...legacyDepositAccounts.map((account) => ({ ...account, summaryKind: "deposit" })),
@@ -411,16 +382,11 @@ export async function computeOverviewSummary(
   const monthlyStatCurrencyByAccountId = new Map(
     monthlyStatAccounts.map((account) => [account.id, currencyOf(account)]),
   );
-  const dailyAndLiabilityDisplayBalanceByAccountId = await getMaintainedAccountBalances(
-    [...dailyAccounts, ...liabilityAccounts].map((account) => ({
-      id: account.id,
-      kind: account.kind,
-      investProductType: account.investProductType,
-      billingDay: account.billingDay,
-    })),
-    hidFilter,
-  );
-  const liabilityDisplaySummary = await computeLiabilityDisplaySummary(ctx, fx);
+  const {
+    balanceByAccountId, creditOutstandingByAccountId, investmentByAccountId: investBalByAccountId,
+    creditBillStorageIdByAccountId: creditStorageIdByAccountId, foreignConvertedByAccountId,
+  } = await loadAccountDisplayBalances(ctx, accounts);
+  const liabilityDisplaySummary = summarizeLiabilityBalances(liabilityAccounts, balanceByAccountId, fx);
 
   // 近 12 个月收支：与「本月收入/支出」同一遍统计（分桶后本月桶就是原来的两个数字），
   // 所以窗口从当月扩到滚动 12 个月，而不是另写一套口径 —— 否则柱形图和卡片会对不上。
@@ -492,7 +458,6 @@ export async function computeOverviewSummary(
     monthExpense = currentMonth?.expense ?? 0;
   }
 
-  const aggregates = await loadFundAggregateBalances(ctx, dailyAccounts);
   const dailyRows = dailyAccounts.map((account) => {
     const display = buildAccountDisplayOption(
       {
@@ -511,11 +476,7 @@ export async function computeOverviewSummary(
     );
 
     const accountCurrency = currencyOf(account);
-    // 父账户没有明细：余额只能用子户折算后维护进去的 `balance`，
-    // 取明细口径的 display balance 会把它变成 0。
-    const balance = account.isAggregate
-      ? (aggregates.get(account.id) ?? toNumber(account.balance))
-      : dailyAndLiabilityDisplayBalanceByAccountId.get(account.id) ?? toNumber(account.balance);
+    const balance = balanceByAccountId.get(account.id) ?? 0;
     const rate = fx.rateOf(accountCurrency);
 
     return {
@@ -538,56 +499,8 @@ export async function computeOverviewSummary(
 
   const dailyAccountList = visibleCurrencyRows(dailyRows, fx.baseCurrency);
 
-  // 合并账单的分组键是「机构 + 所有人 + 币种」。同一家银行里不同家庭成员的信用卡
-  // 各出一份账单，不能因为机构相同就合并（账单周期、额度、当期应还都会串人）；
-  // 多币种信用卡的币种子户各记各的币种账单。分组口径统一交给 resolver，
-  // 避免这里再手写一套与账单页/侧边栏分叉的规则。
-  const creditSnapshot = await prisma.account.findMany({
-    where: { ...hidFilter, kind: AccountKind.bank_credit },
-    select: {
-      id: true,
-      householdId: true,
-      institutionId: true,
-      groupId: true,
-      kind: true,
-      creditBillMode: true,
-      cardRole: true,
-      primaryCardId: true,
-      currency: true,
-      isAggregate: true,
-      parentId: true,
-      createdAt: true,
-    },
-  });
-  const creditSnapshotById = new Map(creditSnapshot.map((account) => [account.id, account]));
   const creditAccountById = new Map(creditAccounts.map((account) => [account.id, account]));
-  const resolveCreditBillAccountIds = createCreditBillAccountResolver(creditSnapshot);
-  const creditStorageIdByAccountId = new Map(
-    creditAccounts.map((account) => {
-      // 多币种信用卡父卡（聚合账户）不存账单：单独一行展示折算后的汇总余额，
-      // 不能并到默认币种子户里，否则父行会丢掉其它币种子户。
-      if (account.isAggregate) return [account.id, account.id] as const;
-      const snapshotAccount = creditSnapshotById.get(account.id);
-      const resolverInput: CreditBillAccountInput = snapshotAccount ?? {
-        id: account.id,
-        householdId: ctx.householdId,
-        institutionId: account.institutionId,
-        kind: account.kind,
-        creditBillMode: account.creditBillMode,
-        cardRole: account.cardRole,
-        groupId: account.groupId,
-        primaryCardId: account.primaryCardId,
-        currency: account.currency,
-        isAggregate: account.isAggregate,
-        parentId: account.parentId,
-      };
-      const memberIds = resolveCreditBillAccountIds(resolverInput);
-      return [account.id, memberIds[0] ?? account.id] as const;
-    }),
-  );
-  const creditIds = Array.from(new Set(creditStorageIdByAccountId.values()));
-  // 父卡自身没有 CreditCardCycle / BillOverride，只查真正存账单的账户。
-  const cycleAccountIds = creditIds.filter((id) => !creditSnapshotById.get(id)?.isAggregate);
+  const cycleAccountIds = [...new Set(creditStorageIdByAccountId.values())].filter(id => !creditAccountById.get(id)?.isAggregate);
   const currentCycles =
     cycleAccountIds.length > 0
       ? await prisma.creditCardCycle.findMany({
@@ -596,15 +509,6 @@ export async function computeOverviewSummary(
         })
       : [];
   const cycleByAccountId = new Map(currentCycles.map((cycle) => [cycle.accountId, cycle]));
-  const foreignConvertedByAccountId = cycleAccountIds.length > 0
-    ? await loadForeignBillConvertedByAccountMonth({
-        accountIds: cycleAccountIds,
-        householdIdByAccountId: new Map(cycleAccountIds.map((id) => [id, ctx.householdId])),
-        accountCurrencyById: new Map(
-          creditSnapshot.map((account) => [account.id, currencyOf(account)]),
-        ),
-      })
-    : new Map<string, Map<string, number>>();
 
   const creditAccountsByStorageId = new Map<string, typeof creditAccounts>();
   for (const account of creditAccounts) {
@@ -642,9 +546,7 @@ export async function computeOverviewSummary(
     const foreignConverted = cycle?.statementMonth
       ? foreignConvertedByAccountId.get(storageId)?.get(cycle.statementMonth) ?? 0
       : 0;
-    const balance = cycle
-      ? toNumber(cycle.cumulativeRemain) - toNumber(cycle.cumulativeOverpaid) + foreignConverted
-      : groupAccounts.reduce((sum, account) => sum + toNumber(account.balance), 0);
+    const balance = creditOutstandingByAccountId.get(storageAccount.id) ?? 0;
     creditMetricsByStorageId.set(storageId, {
       currency: groupCurrency,
       cycle,
@@ -695,12 +597,11 @@ export async function computeOverviewSummary(
       };
       const parentCurrency = currencyOf(storageAccount);
       const parentRate = fx.rateOf(parentCurrency)?.rate ?? null;
-      const baseBalance = sumBase((metrics) => metrics.balance) ?? 0;
       const baseCurrentBill = sumBase((metrics) => metrics.currentBill) ?? 0;
       const baseCurrentAmount = sumBase((metrics) => metrics.currentAmount) ?? 0;
       const basePaid = sumBase((metrics) => metrics.paid) ?? 0;
       const toParent = (baseAmount: number) => (parentRate == null || parentRate === 0 ? baseAmount : baseAmount / parentRate);
-      const balance = toParent(baseBalance);
+      const balance = creditOutstandingByAccountId.get(storageAccount.id) ?? 0;
       const currentBill = toParent(baseCurrentBill);
       const currentAmount = toParent(baseCurrentAmount);
       const paid = toParent(basePaid);
@@ -715,7 +616,7 @@ export async function computeOverviewSummary(
         groupName: storageAccount.AccountGroup?.name?.trim() || translate(language, "invest.noOwner"),
         institutionName,
         currency: parentCurrency,
-        convertedBalance: sumBase((metrics) => metrics.balance),
+        convertedBalance: convert(balance),
         fxRate: groupRate?.rate ?? null,
         fxRateDate: groupRate?.rateDate ?? null,
         fxRateMissing: fx.isMissing(parentCurrency) || childMetrics.some((metrics) => fx.isMissing(metrics.currency)),
@@ -796,10 +697,7 @@ export async function computeOverviewSummary(
       accountRenderSettings(accountLabelFields, fx.baseCurrency),
     );
     const accountCurrency = currencyOf(account);
-    const balance =
-      liabilityDisplaySummary.balanceByAccountId.get(account.id) ??
-      dailyAndLiabilityDisplayBalanceByAccountId.get(account.id) ??
-      toNumber(account.balance);
+    const balance = balanceByAccountId.get(account.id) ?? 0;
     const rate = fx.rateOf(accountCurrency);
 
     return {
@@ -832,8 +730,6 @@ export async function computeOverviewSummary(
   const deposit = sumConverted(dailyAccountList, (account) => account.kind === "deposit");
   const other = sumConverted(dailyAccountList, (account) => account.kind === AccountKind.other);
 
-  // 贷款/往来款负债按剩余本金（不含未来计划利息）扣减：totalPayable / totalReceivable
-  // 已是 row.net 口径，与资产侧当前余额/市值及 stats.assetFlow.note 一致。
   const loan = liabilityDisplaySummary.totalPayable;
   const loanReceivable = liabilityDisplaySummary.totalReceivable;
 
@@ -854,7 +750,6 @@ export async function computeOverviewSummary(
   const dailyAccountsTotal = cash + bankDebit + ewallet + deposit;
   const dailyAssetDistribution = buildDistribution(dailyAccountList, language);
 
-  const investBalByAccountId = await computeInvestBalances(ctx);
   const investmentAccountList: TopPositionRow[] = investmentOnlyAccounts
     .map((account) => {
       const detail = investBalByAccountId.get(account.id);
@@ -1007,12 +902,8 @@ export async function computeOverviewSummary(
   const fixedAssetFloatingPnL = fixedAssetMarketValue - fixedAssetCost;
   const fixedAssetFloatingPnLRate = fixedAssetCost > 0 ? fixedAssetFloatingPnL / fixedAssetCost : 0;
 
-  const insuranceDisplayBalanceByAccountId = await computeInsuranceAccountDisplayBalances(
-    insuranceAccounts.map((account) => account.id),
-    hidFilter,
-  );
   const insuranceAsset = insuranceAccounts.reduce(
-    (sum, account) => sum + fx.convertForTotal(insuranceDisplayBalanceByAccountId.get(account.id) ?? 0, currencyOf(account)),
+    (sum, account) => sum + fx.convertForTotal(balanceByAccountId.get(account.id) ?? 0, currencyOf(account)),
     0,
   );
   const totalNetWorth = dailyNetWorth + investmentMarketValue + fixedAssetMarketValue + insuranceAsset;

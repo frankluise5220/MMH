@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { visibleCurrencyRows } from "../src/lib/account-display-policy";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+import {
+  getAccountDisplayDomain,
+  visibleCurrencyRows,
+  resolveAccountDisplayBalance,
+  type AccountDisplayBalanceSources,
+} from "../src/lib/account-display-policy";
 
 import { creditCardSelectionId, isCreditCardCurrencyChild, isIncomeExpenseOptionSourceAccount, isIncomeExpensePostingAccount, isTransferOptionSourceAccount } from "../src/lib/account-kind-utils";
 
@@ -35,5 +43,69 @@ for (const kind of ["cash", "bank_debit", "ewallet", "settlement", "bank_credit"
 }
 const payable = { kind: "settlement", currency: "USD", balance: -10, counterpartyId: "vendor" };
 assert.deepEqual(visibleCurrencyRows([payable, { ...payable, balance: 0 }], "JPY"), [payable]);
+
+const sources: AccountDisplayBalanceSources = {
+  investment: new Map([["fund", 82.5], ["property", 950]]),
+  maintained: new Map([["cash", 24], ["credit", 0], ["deposit", 60], ["loan", -18], ["settlement", 31]]),
+  credit: new Map([["credit", -45]]),
+  insurance: new Map([["insurance", 0]]),
+  liability: new Map([["loan", -19], ["settlement", 32]]),
+};
+
+const account = (id: string, kind: string, extra: Record<string, unknown> = {}) => ({
+  id,
+  kind,
+  balance: 999,
+  ...extra,
+});
+
+assert.equal(getAccountDisplayDomain(account("deposit", "investment", { investProductType: "deposit" })), "funds");
+assert.equal(getAccountDisplayDomain(account("wallet", "ewallet")), "funds");
+assert.equal(getAccountDisplayDomain(account("bank", "bank_debit")), "funds");
+assert.equal(getAccountDisplayDomain(account("credit", "bank_credit")), "credit");
+assert.equal(getAccountDisplayDomain(account("insurance", "insurance")), "insurance");
+assert.equal(getAccountDisplayDomain(account("settlement", "settlement")), "liability");
+assert.equal(getAccountDisplayDomain(account("fixed", "investment", { investProductType: "property" })), "fixed_asset");
+assert.equal(resolveAccountDisplayBalance(account("fund", "investment"), sources), 82.5);
+assert.equal(resolveAccountDisplayBalance(account("missing-investment", "investment"), sources), 0);
+assert.equal(resolveAccountDisplayBalance(account("property", "investment", { investProductType: "property" }), sources), 950);
+assert.equal(resolveAccountDisplayBalance(account("deposit", "investment", { investProductType: "deposit" }), sources), 60);
+assert.equal(resolveAccountDisplayBalance(account("cash", "cash"), sources), 24);
+assert.equal(resolveAccountDisplayBalance(account("credit", "bank_credit"), sources), -45);
+assert.equal(resolveAccountDisplayBalance(account("credit", "bank_credit", { isAggregate: true }), sources), -45);
+assert.equal(resolveAccountDisplayBalance(account("cash-parent", "cash", { isAggregate: true }), sources), 999);
+assert.equal(resolveAccountDisplayBalance(account("loan", "loan"), sources), -19);
+assert.equal(resolveAccountDisplayBalance(account("settlement", "settlement"), sources), 32);
+assert.equal(resolveAccountDisplayBalance(account("insurance", "insurance"), sources), 0);
+assert.equal(resolveAccountDisplayBalance(account("unloaded-cash", "cash"), sources), 999);
+
+const projectRoot = resolve(__dirname, "..");
+for (const [file, loader] of [
+  ["src/app/api/v1/accounts/balances/route.ts", "loadScopedAccountBalances"],
+]) {
+  assert.ok(readFileSync(resolve(projectRoot, file), "utf8").includes(loader + "("), file + " must use " + loader);
+}
+const sharedBalanceConsumers = [
+  "src/components/layout/Sidebar.tsx",
+  "src/components/investments/InvestmentsAccountsView.tsx",
+  "src/app/(sidebar)/invest/page.tsx",
+  "src/app/(sidebar)/statistics/page.tsx",
+  "src/app/api/v1/accounts/internal/route.ts",
+  "src/lib/server/scoped-account-balances.ts",
+  "src/app/api/v1/accounts/route.ts",
+  "src/app/(sidebar)/accounts/[accountId]/page.tsx",
+  "src/app/(sidebar)/accounts/page.tsx",
+  "src/app/(sidebar)/assets/page.tsx",
+  "src/app/(sidebar)/liabilities/page.tsx",
+  "src/app/(sidebar)/page.tsx",
+  "src/app/api/v1/transactions/detail/route.ts",
+  "src/app/api/v1/mobile/sync/route.ts",
+  "src/lib/server/overview-summary.ts",
+];
+for (const file of sharedBalanceConsumers) {
+  const source = readFileSync(resolve(projectRoot, file), "utf8");
+  assert.match(source, /\bloadAccountDisplayBalances\s*\(/, `${file} must use the shared display balance loader`);
+  assert.doesNotMatch(source, /\b(?:getMaintainedAccountBalances|computeInvestBalances|computeInsuranceAccountDisplayBalances|loadCreditCardBillGroupBalances|resolveAccountDisplayBalance)\s*\(/, `${file} must not bypass the shared balance loader`);
+}
 
 console.log("account display policy regressions passed");

@@ -32,7 +32,7 @@ export const revalidate = 0;
 export async function GET(request: Request) {
   const url = new URL(request.url);
   const key = (url.searchParams.get("key") ?? "").trim();
-  const account = (url.searchParams.get("account") ?? "").trim();
+  const account = (url.searchParams.get("accountId") ?? url.searchParams.get("account") ?? "").trim();
   const loanType = (url.searchParams.get("loanType") ?? "").trim();
   if (!key) {
     return NextResponse.json({ ok: false, code: "MISSING_KEY", error: "key is required" }, { status: 400 });

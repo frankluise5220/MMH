@@ -14,7 +14,7 @@ import { StatementImportPreviewDialog, type StatementImportPreviewItem } from "@
 import { sortCategorySources } from "@/components/categorySmartSelect";
 import { useAccountSSFilter } from "@/components/accountSSFilter";
 import { buildAccountDisplayOption, buildGroupedAccountOptions, formatAccountTableLabel, formatAccountTableTitle } from "@/lib/account-display";
-import { createImportAccountResolver, encodeImportAccountId, parseImportAccountId } from "@/lib/account-import-match";
+import { encodeImportAccountId, parseImportAccountId } from "@/lib/account-import-match";
 import {
   getColorSchemeFromCookie,
   importPreviewFlowAmountColorFor,
@@ -1198,7 +1198,7 @@ export function EmailSettingsPanel({
       ? importPreview.items
           .filter((row) => importPreview.selectedKeys.has(row.key) && row.ready)
           .map((row) => {
-            const statementAccountName = selectedPreviewAccountName(row) ?? row.item.account;
+            const statementAccountName = selectedPreviewAccountRef(row) ?? row.item.account;
             if (row.item.type === "transfer") {
               return {
                 ...row.item,
@@ -1282,8 +1282,8 @@ export function EmailSettingsPanel({
         const serverAccountIds = Array.isArray(data.accountIds)
           ? data.accountIds.filter((id: unknown): id is string => typeof id === "string" && id.length > 0)
           : [];
-        const refreshIds = Array.from(new Set([...refreshAccountIds, ...serverAccountIds]));
-        dispatchFinanceDataChanged({ reason: "email-bill-import", accountIds: refreshIds.length > 0 ? refreshIds : undefined });
+        const refreshIds = Array.from(new Set([...lockedAccountIds, ...(Array.isArray(data.accountIds) ? serverAccountIds : selectedAccountIds)]));
+        dispatchFinanceDataChanged({ reason: "email-bill-import", accountIds: refreshIds });
       }
       else {
         postImportDebugLog(traceId, "email_import_failed", {
@@ -1320,7 +1320,6 @@ export function EmailSettingsPanel({
     // 自己的 onClose，于是外层永远停在隐形状态 —— 用户看到的现象就是：导入成功一单后，
     // 再点「邮箱导入」什么窗口都不弹（其实窗口一直在，只是透明且点不到）。
     onStatementPreviewClosed?.();
-    dispatchFinanceDataChanged({ reason: "email-bill-import", accountIds: targetAccountId ? [targetAccountId] : undefined });
     if (targetAccountId) {
       const account = bookAccounts.find((item) => item.id === targetAccountId);
       const view = account?.kind === "bank_credit" ? "bill" : "detail";
@@ -1376,29 +1375,6 @@ export function EmailSettingsPanel({
     return missing;
   }
 
-  function accountNameFromId(accountId?: string | null) {
-    if (!accountId) return undefined;
-    return bookAccounts.find((account) => account.id === accountId)?.name;
-  }
-
-  function accountIdFromName(accountName: string) {
-    const name = cleanOptionalText(accountName);
-    if (!name) return undefined;
-    // 预览是按行调用的：先用账户全名精确命中，避免每行都跑一次模糊匹配（约 2ms/行）。
-    const exact = bookAccounts.find((account) => account.name === name);
-    if (exact?.id) return exact.id;
-    const nameKey = normalizedKey(name);
-    const resolver = createImportAccountResolver(bookAccounts);
-    const found = resolver(name);
-    if (found?.id) return found.id;
-    const fallback = bookAccounts.find((account) => normalizedKey(account.name) === nameKey);
-    return fallback?.id;
-  }
-
-  function isDebitOrEwalletAccount(account: BookAccount) {
-    return account.kind === "bank_debit" || account.kind === "ewallet";
-  }
-
   function transferCounterAccountName(item: ParsedItem) {
     return cleanOptionalText(item.fromAccount) || cleanOptionalText(item.toAccount);
   }
@@ -1408,48 +1384,13 @@ export function EmailSettingsPanel({
     if (!hasResolvedAccount) missing.push(t("batchImport.field.account"));
     if (item.type === "transfer") {
       const counterAccount = transferCounterAccountName(item);
-      if (!counterAccount || !accountIdFromName(counterAccount)) missing.push(t("batchImport.field.counterAccount"));
+      if (!parseImportAccountId(counterAccount)) missing.push(t("batchImport.field.counterAccount"));
     }
     return Array.from(new Set(missing));
   }
 
   function isPreviewRowReady(item: ParsedItem, hasResolvedAccount: boolean) {
     return isRowReadyForImport(item) && getPreviewMissingFields(item, hasResolvedAccount).length === 0;
-  }
-
-  function guessDebitTransferAccountName(item: ParsedItem) {
-    const source = [item.remark, item.counterparty, item.category, item.rawText]
-      .map((value) => cleanOptionalText(value))
-      .filter(Boolean)
-      .join(" ");
-    const sourceKey = normalizedKey(source);
-    if (!sourceKey) return undefined;
-
-    const debitAccounts = bookAccounts.filter(isDebitOrEwalletAccount);
-    for (const account of debitAccounts) {
-      const accountKeys = [
-        account.name,
-        stripOwnerPrefix(account.name),
-        account.Institution?.name,
-        account.Institution?.shortName,
-      ].map(normalizedKey).filter((key) => key.length >= 2);
-      if (accountKeys.some((key) => sourceKey.includes(key))) return account.name;
-    }
-
-    const digitSource = source.replace(/\D/g, "");
-    const last4Matches = debitAccounts.filter((account) => {
-      const last4 = String(account.numberMasked ?? "").replace(/\D/g, "");
-      return last4.length >= 4 && digitSource.includes(last4);
-    });
-    if (last4Matches.length === 1) return last4Matches[0].name;
-
-    const institutionMatches = debitAccounts.filter((account) => {
-      const institutionKeys = [account.Institution?.name, account.Institution?.shortName]
-        .map(normalizedKey)
-        .filter((key) => key.length >= 2);
-      return institutionKeys.some((key) => sourceKey.includes(key));
-    });
-    return institutionMatches.length === 1 ? institutionMatches[0].name : undefined;
   }
 
   function openDebitAccountDraft(rowKey: string) {
@@ -1469,7 +1410,7 @@ export function EmailSettingsPanel({
   }
 
   function primaryAccountNameForItem(item: ParsedItem, row?: ImportPreviewItem) {
-    return (row ? selectedPreviewAccountName(row) : null) ?? cleanOptionalText(item.account) ?? cleanOptionalText(item.fromAccount);
+    return (row ? selectedPreviewAccountRef(row) : null) ?? cleanOptionalText(item.account) ?? cleanOptionalText(item.fromAccount);
   }
 
   function previewTransferDirection(item: ParsedItem): "in" | "out" {
@@ -1545,7 +1486,7 @@ export function EmailSettingsPanel({
       outflow: outflow || undefined,
       transferDirection: item.transferDirection,
       account: cleanOptionalText(item.account),
-      fromAccount: treatAsTransfer ? (cleanOptionalText(item.fromAccount) || guessDebitTransferAccountName(item)) : cleanOptionalText(item.fromAccount),
+      fromAccount: cleanOptionalText(item.fromAccount),
       toAccount: treatAsTransfer ? undefined : cleanOptionalText(item.toAccount),
       category: treatAsTransfer
         ? undefined
@@ -1592,7 +1533,7 @@ export function EmailSettingsPanel({
       ...resolvePreviewAccount(item),
     }));
     const accountIds = Array.from(new Set(baseRows.map((row) => row.selectedAccountId ?? row.matchedAccountId).filter(Boolean)));
-    const statementAccountId = accountIds.length === 1 ? accountIds[0] : undefined;
+    const statementAccountId = accountIds.length === 1 && baseRows.every(row => row.selectedAccountId) ? accountIds[0] : undefined;
     const rows = baseRows.map((row) => {
       const hasAccount = Boolean(row.selectedAccountId || row.matchedAccountId || statementAccountId);
       // 只算一次缺失字段：它内部会对对向账户再跑一次匹配，140 行重复两遍纯属浪费。
@@ -1657,42 +1598,12 @@ export function EmailSettingsPanel({
     return Boolean(item._meta?.institutionName || item._meta?.cardNumberMasked || /\u4fe1\u7528\u5361/.test(accountLabel(item)));
   }
 
+  // Keep external statement text for the shared import preview. Never guess a ledger ID from a label.
   function resolvePreviewAccount(item: ParsedItem) {
-    const accountsForMatch = bookLookupsRef.current.accounts;
-    const label = accountLabel(item);
-    const credit = isCreditStatement(item);
+    const id = parseImportAccountId(item.account);
     const last4 = String(item._meta?.cardNumberMasked ?? "").trim();
-    const bank = item._meta?.institutionName;
-    const resolver = createImportAccountResolver(accountsForMatch);
-    const candidates = Array.from(new Set([
-      label,
-      item.account,
-      stripOwnerPrefix(label),
-      bank && `${bank}\u4fe1\u7528\u5361`,
-      bank && last4 ? `${bank}\u4fe1\u7528\u5361(${last4})` : "",
-      bank && last4 ? `${bank}\u4fe1\u7528\u5361${last4}` : "",
-    ].filter((value): value is string => Boolean(value?.trim()))));
-    let found: BookAccount | null = null;
-    let looseFound: BookAccount | null = null;
-    for (const candidate of candidates) {
-      const matched = resolver(candidate);
-      if (!matched) continue;
-      if (credit && matched.kind !== "bank_credit") continue;
-      // 账单带卡号尾号时，账本账户尾号对不上（或压根没填）只能算「宽松命中」：
-      // 「机构名 + 通用账户名（信用卡）」拼出的键很容易撞上别的户主名下那种通用账户。
-      if (last4 && String(matched.numberMasked ?? "").trim() !== last4) {
-        looseFound = looseFound ?? matched;
-        continue;
-      }
-      found = matched;
-      break;
-    }
-    // 不能精准定位时退而匹配当前视图的账户；只有不知道当前视图账户时才回退宽松命中。
-    if (!found) {
-      const contextAccount = resolveContextAccount(credit, last4);
-      if (contextAccount) found = contextAccount;
-      else if (!contextAccountId) found = looseFound;
-    }
+    const found = id ? bookLookupsRef.current.accounts.find(account => account.id === id)
+      : resolveContextAccount(isCreditStatement(item), last4);
     return { matchedAccountId: found?.id, selectedAccountId: found?.id };
   }
 
@@ -1710,11 +1621,6 @@ export function EmailSettingsPanel({
     return account;
   }
 
-  function stripOwnerPrefix(value: string) {
-    const match = value.trim().match(/^(.+?)\u7684(.+)$/);
-    return match?.[2]?.trim() || value.trim();
-  }
-
   function recomputePreviewState(items: ImportPreviewItem[]): ImportPreviewState {
     const selectedKeys = new Set(items.filter((row) => row.ready).map((row) => row.key));
     const accountIds = Array.from(new Set(items.map((row) => row.selectedAccountId ?? row.matchedAccountId).filter(Boolean)));
@@ -1722,14 +1628,14 @@ export function EmailSettingsPanel({
       items,
       selectedKeys,
       selectAll: items.length > 0 && selectedKeys.size === items.length,
-      statementAccountId: accountIds.length === 1 ? accountIds[0] : importPreview?.statementAccountId,
+      statementAccountId: accountIds.length === 1 && items.every(row => row.selectedAccountId) ? accountIds[0] : undefined,
     };
   }
 
-  const selectedPreviewAccountName = useCallback((row: ImportPreviewItem) => {
+  const selectedPreviewAccountRef = useCallback((row: ImportPreviewItem) => {
     const accountId = row.selectedAccountId ?? row.matchedAccountId ?? importPreview?.statementAccountId;
-    return bookAccounts.find((account) => account.id === accountId)?.name ?? null;
-  }, [bookAccounts, importPreview?.statementAccountId]);
+    return accountId ? encodeImportAccountId(accountId) : undefined;
+  }, [importPreview?.statementAccountId]);
   const previewAccountDisplayOptions = useMemo(
     () => bookAccounts
       .map((account) => buildBookAccountDisplayOption(account))
@@ -1957,16 +1863,6 @@ export function EmailSettingsPanel({
     ];
   }, [hasImportPreview, importPreviewFieldLabels, previewTypeOptions, previewAccountReplaceOptions, previewCategoryReplaceOptions, previewDebitAccountReplaceOptions, t]);
 
-  const previewDebitAccountIdFromName = useCallback((accountName: string) => {
-    return accountIdFromName(accountName);
-  }, [bookAccounts]);
-
-  const previewDebitAccountDisplayLabelByName = useCallback((accountName: string) => {
-    const accountId = previewDebitAccountIdFromName(accountName);
-    if (!accountId) return cleanOptionalText(accountName) || null;
-    return previewAccountDisplayLabelById(accountId) || cleanOptionalText(accountName) || null;
-  }, [previewAccountDisplayLabelById, previewDebitAccountIdFromName]);
-
   function recomputePreviewRow(row: ImportPreviewItem, itemPatch: Partial<ParsedItem>, accountId?: string | null): ImportPreviewItem {
     let item = { ...row.item, ...itemPatch };
     if ("postedDate" in itemPatch) {
@@ -2040,11 +1936,10 @@ export function EmailSettingsPanel({
       changed++;
       if (field === "type") return recomputePreviewRow(row, { type: value as ParsedItem["type"] });
       if (field === "account") {
-        const nextName = accountNameFromId(value) ?? undefined;
-        return recomputePreviewRow(row, { account: nextName }, value || null);
+        return recomputePreviewRow(row, { account: value ? encodeImportAccountId(value) : undefined }, value || null);
       }
       if (field === "counterAccount") {
-        const nextName = accountNameFromId(value) ?? undefined;
+        const nextName = value ? encodeImportAccountId(value) : undefined;
         const direction = previewTransferDirection(row.item);
         return recomputePreviewRow(row, direction === "in"
           ? { fromAccount: nextName, transferDirection: "in", inflow: row.item.inflow || row.item.amount, outflow: undefined }
@@ -2063,56 +1958,16 @@ export function EmailSettingsPanel({
   }
 
   function updatePreviewAccount(rowKey: string, accountId: string) {
-    if (!importPreview) return;
-    const target = importPreview.items.find((row) => row.key === rowKey);
-    const account = bookAccounts.find((item) => item.id === accountId);
-    if (!target || !account) return;
-    const targetLabel = accountLabel(target.item);
-    const nextItems = importPreview.items.map((row) => {
-      if (accountLabel(row.item) !== targetLabel) return row;
-      const item = { ...row.item, account: account.name };
-      const missingFields = getPreviewMissingFields(item, true);
-      const ready = isPreviewRowReady(item, true);
-      return { ...row, item, selectedAccountId: account.id, matchedAccountId: account.id, missingFields, ready };
-    });
-    setImportPreview(recomputePreviewState(nextItems));
-    setParsedItems((current) => current.map((item) => accountLabel(item) === targetLabel ? { ...item, account: account.name } : item));
+    const account = bookAccounts.find(item => item.id === accountId);
+    if (account) applyPreviewAccountFromCreated(rowKey, account);
   }
 
   function applyPreviewAccountFromCreated(rowKey: string, account: BookAccount) {
-    if (!importPreview) return;
-    const target = importPreview.items.find((row) => row.key === rowKey);
-    if (!target) return;
-    const targetLabel = accountLabel(target.item);
-    const nextItems = importPreview.items.map((row) => {
-      if (accountLabel(row.item) !== targetLabel) return row;
-      const item = { ...row.item, account: account.name };
-      const missingFields = getPreviewMissingFields(item, true);
-      const ready = isPreviewRowReady(item, true);
-      return { ...row, item, selectedAccountId: account.id, matchedAccountId: account.id, missingFields, ready };
-    });
-    setImportPreview(recomputePreviewState(nextItems));
-    setParsedItems((current) => current.map((item) => accountLabel(item) === targetLabel ? { ...item, account: account.name } : item));
+    updatePreviewRow(rowKey, { account: encodeImportAccountId(account.id) }, account.id);
   }
 
   function clearPreviewAccount(rowKey: string) {
-    if (!importPreview) return;
-    const target = importPreview.items.find((row) => row.key === rowKey);
-    if (!target) return;
-    const targetLabel = accountLabel(target.item);
-    const nextItems = importPreview.items.map((row) => {
-      if (accountLabel(row.item) !== targetLabel) return row;
-      const item = { ...row.item, account: undefined };
-      return {
-        ...row,
-        item,
-        selectedAccountId: undefined,
-        matchedAccountId: undefined,
-        ready: false,
-        missingFields: getPreviewMissingFields(item, false),
-      };
-    });
-    setImportPreview(recomputePreviewState(nextItems));
+    updatePreviewRow(rowKey, { account: undefined }, null);
   }
 
   function openAccountDraft(row: ImportPreviewItem) {
@@ -2343,9 +2198,9 @@ export function EmailSettingsPanel({
             {editingPreviewCell?.rowKey === row.key && editingPreviewCell.field === "counterAccount" ? (
               <SmartSelect
                 mode="single"
-                value={previewDebitAccountIdFromName(item.fromAccount ?? item.toAccount ?? "") ?? ""}
+                value={parseImportAccountId(item.fromAccount ?? item.toAccount ?? "")}
                 onChange={(accountId) => {
-                  const nextName = accountNameFromId(accountId);
+                  const nextName = accountId ? encodeImportAccountId(accountId) : undefined;
                   const direction = previewTransferDirection(item);
                   const nextItems = importPreview!.items.map((previewRow) =>
                     previewRow.key === row.key
@@ -2379,7 +2234,7 @@ export function EmailSettingsPanel({
               />
             ) : (
               <span className="block truncate cursor-pointer rounded px-1 py-0.5 text-slate-700 hover:bg-slate-100" title={t("statementImportPreview.doubleClickEdit", { field: t("batchImport.field.counterAccount") })}>
-                {previewDebitAccountDisplayLabelByName(cleanOptionalText(item.fromAccount) || cleanOptionalText(item.toAccount) || "") || cleanOptionalText(item.fromAccount) || cleanOptionalText(item.toAccount) || "-"}
+                {previewAccountDisplayLabelById(parseImportAccountId(transferCounterAccountName(item))) || transferCounterAccountName(item) || "-"}
               </span>
             )}
           </div>
@@ -2779,7 +2634,7 @@ export function EmailSettingsPanel({
         title={t("viewImport.previewTitle")}
         items={statementPreviewItems}
         defaultAccountName=""
-        sourceAccountId={importPreview?.statementAccountId ?? selectedId ?? null}
+        sourceAccountId={importPreview?.statementAccountId ?? contextAccountId ?? null}
         mailImport
         busy={importing}
         onClose={() => {

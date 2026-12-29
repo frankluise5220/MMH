@@ -53,8 +53,7 @@ import { getApiHouseholdScope } from "@/lib/server/api-auth";
 import { recalcFundPositions } from "@/lib/fund/recalcPosition";
 import { recalcPreciousMetalPositions } from "@/lib/metal/recalcPosition";
 import { calculateWealthCashDividendProfit, recalcWealthPositions } from "@/lib/wealth-position";
-import { computeInvestBalances } from "@/lib/invest-balance";
-import { computeInsuranceAccountDisplayBalances } from "@/lib/insurance/balance";
+import { loadAccountDisplayBalances } from "@/lib/server/account-display-balances";
 import { normalizeFundUnitsDecimals, resolveQuantityDecimals, roundFundUnits } from "@/lib/fund/unit-precision";
 import {
   applyEntryChangesToAccountBalances,
@@ -63,7 +62,6 @@ import {
   type EntryBalanceChange,
 } from "@/lib/server/account-balance";
 import { createPlainLedgerEntry } from "@/lib/server/ledger-entry-create";
-import { loadCreditCardBillGroupBalances } from "@/lib/server/credit-card-display-balance";
 import { fundArrivalDate as computeFundArrivalDate, resolveFundDates } from "@/lib/fund/confirmDays";
 import { getFundFeeRateByDate } from "@/lib/fund/feeRate";
 import { toNumber, startOfDayUtc, formatDateUtc, parseDateTimeInputToUtc, preserveTimeOfDayUtc, resolvePostedAtUtc } from "@/lib/date-utils";
@@ -291,33 +289,6 @@ async function resolveFundTransactionFeeRate(row: {
   const feeType = redeemLike ? "redeem" : "buy";
   const feeDate = row.confirmDate ?? row.applyDate;
   return getFundFeeRateByDate(row.fundAccountId, fundCode, feeDate, feeType).catch(() => null);
-}
-
-async function resolveAccountDisplayBalance(
-  account: { id: string; kind: AccountKind; balance: unknown; investProductType?: string | null; billingDay?: number | null },
-  hidFilter: { householdId?: string },
-) {
-  if (isPureInvestmentAccount(account)) {
-    const householdId = hidFilter.householdId;
-    // 投资账户只有市值，没有余额（2026-12-09 用户口径）：`Account.balance`
-    // 对投资账户没有意义，不能当兜底值返回给表头 / 侧边栏。
-    if (!householdId) return 0;
-    const balances = await computeInvestBalances({ hidFilter: { householdId }, householdId, user: null });
-    return balances.get(account.id)?.marketValue ?? 0;
-  }
-
-  if (account.kind === AccountKind.insurance) {
-    const balances = await computeInsuranceAccountDisplayBalances([account.id], hidFilter);
-    return balances.get(account.id) ?? toNumber(account.balance);
-  }
-
-  if (account.kind === AccountKind.bank_credit) {
-    // 合并账单组内每张卡都要显示同一份账单余额（不只是主卡）。
-    const balances = await loadCreditCardBillGroupBalances([account.id]);
-    return balances.balanceByAccountId.get(account.id) ?? toNumber(account.balance);
-  }
-
-  return toNumber(account.balance);
 }
 
 function insurancePremiumTotalCycles(paymentTermYears: unknown, premiumFrequencyMonths: number) {
@@ -2022,7 +1993,8 @@ export async function GET(req: Request) {
   const wantsFacets = url.searchParams.get("facets") === "1";
 
   try {
-    const { hidFilter } = await getApiHouseholdScope(req);
+    const scope = await getApiHouseholdScope(req);
+    const { hidFilter } = scope;
 
     // 合并还款整组：资金账户明细里只看到自己那条腿，编辑时要取回同一批次的全部腿，
     // 才能按合并还款页签回填（否则会退化成普通转账 / 借入借出窗口）。
@@ -2332,7 +2304,7 @@ export async function GET(req: Request) {
         });
       }
     } else {
-      account = await prisma.account.findUnique({ where: { id: accountId } });
+      account = await prisma.account.findUnique({ where: { id: accountId, ...hidFilter } });
       if (!account) {
         return NextResponse.json({ ok: false, code: "ACCOUNT_NOT_FOUND", error: "账户不存在" }, { status: 404 });
       }
@@ -2472,7 +2444,7 @@ export async function GET(req: Request) {
       }
       if (projection === "cash") {
         const result = await queryDetailPage({
-          accountIds: [account.id], householdId: hidFilter.householdId ?? "", page, pageSize,
+          accountIds: [account.id], householdId: scope.householdId, page, pageSize,
           sortAccountId: account.id, includeRunningBalances: true, includeRowVersions: true,
           filters: detailFilters, dateRange: detailDateRange, sort: detailSort,
         });
@@ -2512,21 +2484,20 @@ export async function GET(req: Request) {
       return detailNotModifiedResponse(listEtag);
     }
 
-    const accountDisplayBalancePromise = account && !gapIds
-      ? resolveAccountDisplayBalance(account, hidFilter)
-      : Promise.resolve(0);
-
-    const pageData = gapIds ? { pageIds: gapIds, runningBalanceById: {}, page: 1, totalCount: gapIds.length } : await queryDetailPage({
-      accountIds: normalizedListAccountIds,
-      householdId: hidFilter.householdId ?? "",
-      page,
-      pageSize,
-      sortAccountId,
-      includeRunningBalances: !allCashScope,
-      filters: detailFilters,
-      dateRange: detailDateRange,
-      sort: detailSort,
-    });
+    const [pageData, displayBalances] = await Promise.all([
+      gapIds ? { pageIds: gapIds, runningBalanceById: {}, page: 1, totalCount: gapIds.length } : queryDetailPage({
+        accountIds: normalizedListAccountIds,
+        householdId: scope.householdId,
+        page,
+        pageSize,
+        sortAccountId,
+        includeRunningBalances: !allCashScope,
+        filters: detailFilters,
+        dateRange: detailDateRange,
+        sort: detailSort,
+      }),
+      account && !gapIds ? loadAccountDisplayBalances(scope, [account]) : null,
+    ]);
     const pageRows = pageData.pageIds.length > 0
       ? await prisma.txRecord.findMany({
           where: {
@@ -2869,7 +2840,7 @@ export async function GET(req: Request) {
       return NextResponse.json({ ok: true, data: { accountId, entries: entries.map(pickListEntryFields) } },
         { headers: { "Cache-Control": "private, no-store" } });
     }
-    const accountDisplayBalance = await accountDisplayBalancePromise;
+    const accountDisplayBalance = displayBalances?.balanceByAccountId.get(accountId) ?? 0;
 
     // 列表响应带 ETag：同一账户 + 同一范围/筛选/排序/页码，数据没变就回 304，
     // 浏览器直接拿本地那份（「全部」一次十几 MB，省下的是整份 SQL 重算 + 传输）。

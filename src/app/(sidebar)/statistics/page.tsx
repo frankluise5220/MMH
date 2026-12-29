@@ -1,7 +1,7 @@
 import { prisma } from "@/lib/db/prisma";
 import { cookies } from "next/headers";
 import { TransactionType } from "@prisma/client";
-import { computeInvestBalances } from "@/lib/invest-balance";
+import { loadAccountDisplayBalances } from "@/lib/server/account-display-balances";
 import { toNumber, businessTodayUtcStart } from "@/lib/date-utils";
 import { getRequestTimeZone } from "@/lib/server/business-time-zone";
 import { loadHouseholdAvailableYears } from "@/lib/server/available-years";
@@ -121,7 +121,7 @@ export default async function StatisticsPage({ searchParams }: { searchParams: P
   const [allAccounts, accountKindRows, categories, allInstitutions, ownerGroups, ownerMembers, availableYears] = await Promise.all([
     prisma.account.findMany({
       where: { ...hidFilter, isActive: true, counterpartyId: null, kind: { not: "insurance" } },
-      select: { id: true, name: true, kind: true, userId: true, groupId: true, accountGroup: true, counterpartyId: true, numberMasked: true, Institution: { select: { id: true, name: true, type: true } } },
+      select: { id: true, name: true, kind: true, investProductType: true, userId: true, groupId: true, accountGroup: true, counterpartyId: true, numberMasked: true, Institution: { select: { id: true, name: true, type: true } } },
       orderBy: { name: "asc" },
     }),
     // 负债本金判定必须覆盖挂往来对象/已停用账户。筛选下拉那份 allAccounts
@@ -506,14 +506,11 @@ export default async function StatisticsPage({ searchParams }: { searchParams: P
   const { incomeInstitutions, expenseInstitutions, incomeLocations, expenseLocations } = dist.build();
 
   // ── Investment floating P&L ──
-  const investAccountIds = allAccounts.filter(isPureInvestmentAccount).map(a => a.id);
-  const selectedInvestIds = selectedAccountIds
-    ? selectedAccountIds.filter(id => investAccountIds.includes(id))
-    : investAccountIds;
-  const investBalances = selectedInvestIds.length > 0 ? await computeInvestBalances(ctx) : new Map();
+  const selectedSet = scopedAccountIds ? new Set(scopedAccountIds) : null;
+  const selectedInvestments = allAccounts.filter(account => isPureInvestmentAccount(account) && (!selectedSet || selectedSet.has(account.id)));
+  const { investmentByAccountId } = await loadAccountDisplayBalances(ctx, selectedInvestments);
   let totalFloatingPnL = 0;
-  for (const [id, detail] of investBalances) {
-    if (!selectedInvestIds.includes(id)) continue;
+  for (const detail of investmentByAccountId.values()) {
     // 货基成本只记本金，市值 − 成本是已入账的结转收益，不算浮盈。
     const moneyIncome = detail.moneyFund ? detail.moneyFund.marketValue - detail.moneyFund.totalCost : 0;
     totalFloatingPnL += detail.floatingPnL - moneyIncome;

@@ -27,6 +27,7 @@ import { resolveLoanRateAdjustments } from "@/lib/server/loan-rate-adjustments";
 import { resolveLoanType } from "@/lib/account-kind-utils";
 import { normalizeLoanType, type LoanTypeValue } from "@/lib/loan-type";
 import { institutionFullName } from "@/lib/institution-display";
+import { normalizeCurrency } from "@/lib/currency";
 import {
   BALANCE_INITIALIZATION_SOURCE,
   BALANCE_RECONCILE_SOURCE,
@@ -68,6 +69,7 @@ function isSettledLiabilityViewRow(row: LiabilityViewRow) {
 
 export type LiabilityViewAccount = {
   id: string;
+  currency?: string | null;
   name: string;
   balance: unknown;
   kind: AccountKind;
@@ -415,57 +417,32 @@ export function applyLiabilityRowEntryMetrics({
       .filter((plan) => getLoanScheduledPlanRole(decodeScheduledTaskMemo(plan.memo)) === "auto_debit")
       .map((plan) => plan.id),
   );
+  // Index each side once. Interest can be linked by plan without a destination.
+  const planAccounts = new Map(loanRepaymentPlans.map(plan => [plan.id, plan.accountId]));
+  const entriesByAccount = new Map<string, LiabilityMetricEntry[]>();
+  for (const entry of liabilityEntriesRaw) {
+    const linkedId = entry.type === TransactionType.transfer ? entry.accountId : planAccounts.get(entry.regularInvestPlanId ?? "");
+    for (const id of new Set([linkedId, entry.toAccountId])) {
+      if (!id) continue;
+      const bucket = entriesByAccount.get(id);
+      if (bucket) bucket.push(entry);
+      else entriesByAccount.set(id, [entry]);
+    }
+  }
   for (const row of liabilityRows) {
     if (row.isGroup) continue;
     const rowAccountIds = new Set(row.accountIds);
-    const rowPlanIds = new Set(
-      loanRepaymentPlans
-        .filter((plan) => rowAccountIds.has(plan.accountId))
-        .map((plan) => plan.id),
-    );
-    const rowPrincipalEntries = liabilityEntriesRaw.filter(
-      (entry) =>
-        entry.type === TransactionType.transfer &&
-        (rowAccountIds.has(entry.accountId ?? "") || rowAccountIds.has(entry.toAccountId ?? "")),
-    );
+    const entries = entriesByAccount.get(row.accountId) ?? [];
+    const rowPrincipalEntries = entries.filter(entry => entry.type === TransactionType.transfer);
     const rowPrincipalKey = (entry: LiabilityMetricEntry) => liabilityPrincipalKey(entry, rowAccountIds, displayAccountId);
-    const rowLockedInterestKeys = new Set<string>();
-    for (const entry of liabilityEntriesRaw) {
-      if (
-        entry.type === TransactionType.transfer ||
-        !(
-          rowAccountIds.has(entry.toAccountId ?? "") ||
-          (entry.regularInvestPlanId ? rowPlanIds.has(entry.regularInvestPlanId) : false)
-        ) ||
-        !(
-          String(entry.source ?? "").includes("interest") ||
-          String(entry.categoryName ?? "").includes("利息") ||
-          String(entry.note ?? "").includes("利息")
-        )
-      ) {
-        continue;
-      }
-      const source = String(entry.source ?? "");
-      if (source.startsWith("liability_") && source.includes("interest")) {
-        rowLockedInterestKeys.add(rowPrincipalKey(entry));
-      }
-    }
+    const interestEntries = entries.filter(entry => entry.type !== TransactionType.transfer && (
+      entry.source?.includes("interest") || entry.categoryName?.includes("利息") || entry.note?.includes("利息")
+    ));
+    const rowLockedInterestKeys = new Set(interestEntries
+      .filter(entry => entry.source?.startsWith("liability_") && entry.source.includes("interest"))
+      .map(rowPrincipalKey));
     const rowInterestByPrincipalKey = new Map<string, number>();
-    for (const entry of liabilityEntriesRaw) {
-      if (
-        entry.type === TransactionType.transfer ||
-        !(
-          rowAccountIds.has(entry.toAccountId ?? "") ||
-          (entry.regularInvestPlanId ? rowPlanIds.has(entry.regularInvestPlanId) : false)
-        ) ||
-        !(
-          String(entry.source ?? "").includes("interest") ||
-          String(entry.categoryName ?? "").includes("利息") ||
-          String(entry.note ?? "").includes("利息")
-        )
-      ) {
-        continue;
-      }
+    for (const entry of interestEntries) {
       const key = rowPrincipalKey(entry);
       if (String(entry.source ?? "") === "scheduled_task" && rowLockedInterestKeys.has(key)) continue;
       rowInterestByPrincipalKey.set(key, (rowInterestByPrincipalKey.get(key) ?? 0) + Math.abs(toNumber(entry.amount)));
@@ -1128,6 +1105,12 @@ export function buildLiabilityDetailEntriesViewData({
   return { liabilityDetailEntries, repaymentScheduleRows };
 }
 
+export function settlementGroupKey(account: Pick<LiabilityViewAccount, "id" | "counterpartyId" | "currency">) {
+  return account.counterpartyId && account.currency
+    ? `settlement:${account.counterpartyId}:${normalizeCurrency(account.currency)}`
+    : `account:${account.id}`;
+}
+
 export function buildLiabilityRowsViewData({
   liabilityAccounts,
   cashDisplayBalanceByAccountId,
@@ -1190,7 +1173,7 @@ export function buildLiabilityRowsViewData({
       continue;
     }
     if (!isInstitutionLoanAccount && !account.isActive && Math.abs(balance) < ACTIVE_LIABILITY_EPSILON) continue;
-    const ordinaryGroupKey = objectName ? `settlement-object:${objectName}` : `settlement-account:${account.id}`;
+    const ordinaryGroupKey = settlementGroupKey(account);
     visibleLiabilityAccounts.push({
       account,
       institutionName,
@@ -1513,8 +1496,6 @@ export function buildLiabilityRowsViewData({
     : selectedLiabilityRow?.institutionId
       ? `institution:${selectedLiabilityRow.institutionId}`
       : "";
-  const totalLiabilityPayable = liabilityRows.filter((row) => !row.parentKey).reduce((sum, row) => sum + row.payable, 0);
-  const totalLiabilityReceivable = liabilityRows.filter((row) => !row.parentKey).reduce((sum, row) => sum + row.receivable, 0);
 
   return {
     liabilityRows,
@@ -1523,8 +1504,6 @@ export function buildLiabilityRowsViewData({
     selectedLiabilityRow,
     selectedLiabilityObjectValue,
     ordinaryLiabilityAccountIds,
-    totalLiabilityPayable,
-    totalLiabilityReceivable,
   };
 }
 
