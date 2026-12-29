@@ -121,24 +121,16 @@ export async function loadAllDetailEntries<T>({
   };
 
   // 第一屏：小页先让列表长出来（虚拟滚动阈值 200 行，500 行稳过）。
-  try {
-    const first = await fetchDetailPage<T>(accountId, 1, DETAIL_ALL_FIRST_PAGE_SIZE, signal, errorMessage, range, filtersJson);
-    if (Number.isFinite(first.totalCount)) totalCount = first.totalCount;
-    appendEntries(first.entries);
-    if (isCurrent && !isCurrent()) {
-      return { entries: [...entries], totalCount, stopped: true };
-    }
-    emit();
-    // 短页 = 整份数据都在这一页里，没有必要再取全量。
-    if (first.entries.length < DETAIL_ALL_FIRST_PAGE_SIZE || !(totalCount > entries.length)) {
-      return { entries: [...entries], totalCount, stopped: false };
-    }
-  } catch (error) {
-    if (signal?.aborted) throw error;
-    // 首屏失败：丢掉已拿到的一部分，交给下面的分块逻辑从头拉。
-    entries.length = 0;
-    seenIds.clear();
-    totalCount = Number.NaN;
+  const first = await fetchDetailPage<T>(accountId, 1, DETAIL_ALL_FIRST_PAGE_SIZE, signal, errorMessage, range, filtersJson);
+  if (Number.isFinite(first.totalCount)) totalCount = first.totalCount;
+  appendEntries(first.entries);
+  if (isCurrent && !isCurrent()) {
+    return { entries: [...entries], totalCount, stopped: true };
+  }
+  emit();
+  // 短页 = 整份数据都在这一页里，没有必要再取全量。
+  if (first.entries.length < DETAIL_ALL_FIRST_PAGE_SIZE || !(totalCount > entries.length)) {
+    return { entries: [...entries], totalCount, stopped: false };
   }
 
   // 剩余部分按块**并发**取回，全部到齐后只合并、只渲染一次。
@@ -171,7 +163,8 @@ export async function loadAllDetailEntries<T>({
       );
       if (Number.isFinite(chunkPage.totalCount)) totalCount = chunkPage.totalCount;
       chunks.push({ page, entries: chunkPage.entries });
-      loadedCount += chunkPage.entries.length;
+      // The first chunk includes the preview already shown.
+      loadedCount += Math.max(0, chunkPage.entries.length - (page === 1 ? entries.length : 0));
       onProgress?.(Math.min(loadedCount, Number.isFinite(totalCount) ? totalCount : loadedCount), totalCount);
       // 短块 = 最后一页（总量未知时全靠它收尾）。
       if (chunkPage.entries.length < DETAIL_ALL_CHUNK_SIZE) exhausted = true;

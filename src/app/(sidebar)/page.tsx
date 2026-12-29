@@ -683,8 +683,8 @@ export default async function Home({
     : "";
   const fundCodeParam = view === "investwealth" ? "" : rawFundCodeParam;
   const isAllCashView = view === "allcash";
-  const cashLedgerAccountIds = isAllCashView ? cashLedgerAccountIdsOf(accounts) : [];
-  const cashLedgerIdSet = new Set(cashLedgerAccountIds);
+  const cashLedgerAccountIds = cashLedgerAccountIdsOf(accounts);
+  const cashLedgerIdSet = new Set(isAllCashView ? cashLedgerAccountIds : []);
   const detailScopeAccountId = isAllCashView ? ALL_CASH_DETAIL_SCOPE_ID : accountId;
   // 「收益」开关（默认不显示货基每日结转行）出现在两处：①绑了货基的电子钱包视图
   // ——设定属于这只钱包；②「全部收支记录」——这份列表里同样混着那些钱包的收益行
@@ -773,17 +773,6 @@ export default async function Home({
   const canServerLoadDetailExport =
     needsDetailEntries &&
     ((view === "detail" && !!accountId) || (isAllCashView && cashLedgerAccountIds.length > 0));
-  // Sidebar may opt into the browser's completed snapshot. In that case
-  // the client will render cached rows and revalidate them, so repeating the
-  // full-ledger page query here only delays the route transition.
-  // 「全部收支记录」同理：那份整份缓存在模块仓库里，RSC 再跑一遍几万行的分页
-  // CTE 只是让路由切换多等 2-3 秒（实测 2.7s），客户端随后就用缓存把表格换掉了。
-  // 「全部」模式也认这个提示：行本来就不从 RSC 取（由客户端分块补齐），
-  // 服务端那页查询对它是纯浪费。
-  const useClientDetailCache =
-    params?._detailCache === "1" &&
-    ((view === "detail" && !!accountId) || (isAllCashView && cashLedgerAccountIds.length > 0)) &&
-    usePagedDetailEntries;
   // 明细的默认观测窗口：`设置 → 显示 → 明细默认观测窗口`（年，0 = 不限）。
   // 这不是 URL 筛选，但必须**在服务端就算进查询**：首屏那一页、`共 N 条`、页码
   // 总数都要是范围口径，否则 chip 说「近 3 年」、表头却报全量 4 万多条，进「全部」
@@ -864,6 +853,11 @@ export default async function Home({
   // 筛选态首屏实测多花 0.7–1s）。分母随这一页的查询一起回来，见
   // `queryDetailPage` 的 `unfilteredCountFilters`。
   const hasPagedDetailTableFilters = Object.keys(pagedDetailScopedFilters).length > 0;
+  // The all-cash client job already fetches the first visible chunk. Do not
+  // block the route on another full sort just to render the same rows twice.
+  const useClientDetailCache = usePagedDetailEntries && !hasPagedDetailTableFilters && (
+    params?._detailCache === "1" || (isAllCashView && detailAll && !focusEntryId)
+  );
   const pagedDetailUnfilteredCountFilters = usePagedDetailEntries && !useClientDetailCache && hasPagedDetailTableFilters
     ? (implicitDetailHiddenOrigins.length > 0
         ? { entryOriginNot: implicitDetailHiddenOrigins }
@@ -4360,6 +4354,8 @@ export default async function Home({
             <div className="flex-1 min-h-0 flex flex-col bg-transparent p-4 md:p-5">
               <div className="panel-surface flex min-h-0 flex-1 flex-col overflow-hidden">
                 <BasicDetailPanel
+                  key={isAllCashView ? ALL_CASH_DETAIL_SCOPE_ID : "account"}
+                  detailCacheOwner={JSON.stringify([householdId, ctx.user?.id])}
                   accountId={detailScopeAccountId}
                   // 绑货基的钱包 + 全部收支记录：表头显示「收益」开关，
                   // 默认不勾（和后端 SQL 的排除条件一致）。
@@ -4415,11 +4411,7 @@ export default async function Home({
                   showPagination={!tagIdParam}
                   showImportExport={!tagIdParam && !isAllCashView}
                   scopeAccountIds={cashLedgerAccountIds}
-                  // 现金类账户在「全部收支」缓存已整份到齐、且覆盖当前窗口时复用它，
-                  // 本地筛出本账户的行并补算余额（一行数据只存一份）；缓存未就绪 /
-                  // 已作废 / 窗口更宽时按本账户自己的 accountId 取数，别为几千行的
-                  // 账户去拉全账簿几万行。
-                  // 贷款 / 往来款 / 存款 / 保险 / 基金理财不在那份集合里，仍各存一份。
+                  // Reuse row payloads only; the account query supplies its own order and balances.
                   deriveFromAllCashCache={
                     !tagIdParam &&
                     !isAllCashView &&

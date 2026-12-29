@@ -23,6 +23,7 @@ function ViewSwitchOverlayInner() {
   const search = useSearchParams().toString();
   const { t } = useI18n();
   const [visible, setVisible] = useState(false);
+  const [allCash, setAllCash] = useState(false);
   // 当前（已提交）的 pathname + search：点击时记下来，变了就说明新视图已经到货。
   const currentKey = `${pathname}?${search}`;
   const currentKeyRef = useRef(currentKey);
@@ -55,11 +56,15 @@ function ViewSwitchOverlayInner() {
       if (anchor.hasAttribute("download")) return;
       const url = new URL(anchor.href, window.location.href);
       if (url.origin !== window.location.origin) return;
-      if (url.pathname !== window.location.pathname) return;
+      const toAllCash = url.searchParams.get("view") === "allcash" && !url.searchParams.has("accountId")
+        && new URL(window.location.href).searchParams.get("view") !== "allcash";
+      if (!toAllCash && url.pathname !== window.location.pathname) return;
       if (`${url.pathname}${url.search}` === `${window.location.pathname}${window.location.search}`) return;
       startKeyRef.current = currentKeyRef.current;
       if (showTimerRef.current !== null) window.clearTimeout(showTimerRef.current);
-      showTimerRef.current = window.setTimeout(() => {
+      setAllCash(toAllCash);
+      if (toAllCash) setVisible(true);
+      else showTimerRef.current = window.setTimeout(() => {
         showTimerRef.current = null;
         setVisible(true);
       }, SHOW_DELAY_MS);
@@ -77,7 +82,26 @@ function ViewSwitchOverlayInner() {
     };
   }, [stop]);
 
-  if (!visible) return null;
+  if (!visible || currentKey !== startKeyRef.current) return null;
+  if (allCash) return (
+    <div role="status" aria-live="polite" data-all-cash-pending="" className="absolute inset-0 z-50 flex flex-col gap-4 bg-background p-5">
+      <div className="flex h-12 items-center gap-3">
+        <span className="font-semibold">{t("nav.allCashEntries")}</span>
+        <Loader2 className="size-4 animate-spin text-amber-500" />
+        <span className="text-sm text-foreground/60">{t("common.loading")}</span>
+      </div>
+      <div aria-hidden="true" className="min-h-0 flex-1 overflow-hidden rounded-xl border border-foreground/10">
+        <div className="h-10 bg-foreground/5" />
+        {Array.from({ length: 24 }, (_, i) => (
+          <div key={i} className="flex h-10 items-center gap-6 border-b border-foreground/5 px-4 motion-safe:animate-pulse">
+            <span className="h-3 w-20 rounded bg-foreground/10" />
+            <span className="h-3 w-1/4 rounded bg-foreground/5" />
+            <span className="ml-auto h-3 w-24 rounded bg-foreground/10" />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
   return (
     <div
       role="status"

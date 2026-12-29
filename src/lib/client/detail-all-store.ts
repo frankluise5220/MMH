@@ -1,9 +1,10 @@
 "use client";
 
+import { loadAccountProjection } from "@/lib/client/detail-account-projection";
 import { isAbortError, loadAllDetailEntries } from "@/lib/client/detail-all-entries";
 import { ALL_CASH_DETAIL_SCOPE_ID } from "@/lib/all-cash-entries";
 import { todayDateBusinessYmd } from "@/lib/date-utils";
-import { recalculateLoadedRunningBalancesFromSnapshot } from "@/lib/detail-running-balance";
+import { recalculateLoadedRunningBalancesFromSnapshot, type RunningBalanceEntry } from "@/lib/detail-running-balance";
 
 /**
  * 「全部」视图的分块加载任务仓库（模块级，跟组件生命周期解耦）。
@@ -27,6 +28,7 @@ export type DetailAllSnapshot<T> = {
   totalCount: number;
   /** 已取回的条数（含还没合并进 `entries` 的并发分块），只用于进度文案。 */
   loadedCount: number;
+  failed?: boolean;
   done: boolean;
   /**
    * 这份数据是按哪个时间范围拉的（`from~to`，空串/undefined 表示无界）。
@@ -39,6 +41,8 @@ export type DetailAllSnapshot<T> = {
 type Listener<T> = (snapshot: DetailAllSnapshot<T>) => void;
 
 type Job<T> = {
+  owner?: string;
+  failed?: boolean;
   key: string;
   entries: T[];
   totalCount: number;
@@ -98,7 +102,7 @@ export function subscribeDetailAllCacheAvailability(listener: () => void) {
  * 浏览器把 `scrollTop` 夹到新内容的底部，用户看到的就是「保存后一下跳到最底下」。
  * 所以在重拉期间继续把旧行发给界面，等新数据铺满（或拉完）再整体替换。
  */
-type StaleSnapshot = { entries: unknown[]; totalCount: number; range?: string };
+type StaleSnapshot = { owner?: string; entries: unknown[]; totalCount: number; range?: string };
 const staleSnapshots = new Map<string, StaleSnapshot>();
 
 function rememberStale<T>(job: Job<T>) {
@@ -107,7 +111,7 @@ function rememberStale<T>(job: Job<T>) {
     const oldest = staleSnapshots.keys().next();
     if (!oldest.done) staleSnapshots.delete(oldest.value);
   }
-  staleSnapshots.set(job.key, { entries: job.entries, totalCount: job.totalCount, range: job.range });
+  staleSnapshots.set(job.key, { owner: job.owner, entries: job.entries, totalCount: job.totalCount, range: job.range });
 }
 
 /** 新数据还没铺满旧行数时用旧行展示：行数不缩水，滚动位置就不会被浏览器夹到底部。 */
@@ -238,6 +242,7 @@ function emit<T>(key: string, job: Job<T>) {
   if (!set || set.size === 0) return;
   const visible = visibleRows(job);
   const snapshot: DetailAllSnapshot<T> = {
+    failed: job.failed,
     entries: visible.entries,
     totalCount: visible.totalCount,
     loadedCount: Math.max(job.loadedCount, job.entries.length),
@@ -249,9 +254,9 @@ function emit<T>(key: string, job: Job<T>) {
 }
 
 /** 只读当前快照（不启动加载）。范围变化时用它立刻重渲染本地过滤结果。 */
-export function peekDetailAll<T>(key: string): DetailAllSnapshot<T> | null {
+export function peekDetailAll<T>(key: string, owner?: string): DetailAllSnapshot<T> | null {
   const job = jobs.get(key) as Job<T> | undefined;
-  if (!job) return null;
+  if (!job || (owner !== undefined && job.owner !== owner)) return null;
   if (job.done && detailAllCacheExpired(key, job.finishedAt)) {
     jobs.delete(key);
     staleSnapshots.delete(key);
@@ -297,6 +302,39 @@ export function hasCompletedDetailCacheForScope(scopeId: string): boolean {
     return true;
   }
   return false;
+}
+
+// Index once per immutable snapshot. Weak keys release both the index and row
+// references when the last owner drops the source array.
+const cashIndexes = new WeakMap<RunningBalanceEntry[], Map<string, Map<string, number>>>();
+
+function cachedCashRows<T extends RunningBalanceEntry>(accountId: string, owner: string, range?: string) {
+  if (!accountId || isRetainedSharedKey(accountId) || optimisticPatches.size) return;
+  for (const [key, source] of jobs) {
+    if (source.owner !== owner || !isRetainedSharedKey(key) || !isDetailAllReady(key, range)
+      || source.entries.length !== source.totalCount) continue;
+    const snapshot = peekDetailAll<T>(key, owner);
+    if (!snapshot?.done) continue;
+    let index = cashIndexes.get(snapshot.entries);
+    if (!index) {
+      index = new Map();
+      for (const [i, row] of snapshot.entries.entries()) {
+        for (const id of [row.accountId, row.toAccountId]) {
+          if (!id) continue;
+          let bucket = index.get(id);
+          if (!bucket) index.set(id, bucket = new Map());
+          bucket.set(row.id, i);
+        }
+      }
+      cashIndexes.set(snapshot.entries, index);
+    }
+    const rows = index.get(accountId);
+    if (!rows?.size) continue;
+    return { get(id: string) {
+      const i = rows.get(id);
+      return i === undefined ? undefined : snapshot.entries[i];
+    } };
+  }
 }
 
 /** 订阅某个 key 的加载进度；任务还没建时先登记，`ensure` 启动后会照样收到。 */
@@ -363,9 +401,11 @@ function pruneCache() {
  * 拿到这个 key 的整份明细：已完成且未过期直接返回；在途返回当前进度并续上；
  * 都没有才真正发起分块加载。组件重复调用（重挂载、事件刷新）不会重复请求。
  */
-export function ensureDetailAll<T>(options: {
+export function ensureDetailAll<T extends RunningBalanceEntry>(options: {
   key: string;
   accountId: string;
+  owner?: string;
+  reuseCashRows?: boolean;
   range?: string;
   errorMessage?: string;
   /** 「收益」开关关掉时排除货基结转行；整份缓存按它分口径。 */
@@ -376,6 +416,7 @@ export function ensureDetailAll<T>(options: {
   // 已加载的范围覆盖当前请求的范围 → 直接复用，缩小窗口不会重新拉数据。
   if (
     existing
+    && existing.owner === options.owner
     && (!existing.done || !detailAllCacheExpired(options.key, existing.finishedAt))
     && detailRangeCovers(existing.range, options.range)
     && (existing.filtersKey ?? "") === filtersKey
@@ -391,17 +432,19 @@ export function ensureDetailAll<T>(options: {
   }
   if (existing) {
     // 范围变大 / 过期：这份数据不再够用，先停掉在途任务再重来。
-    rememberStale(existing);
+    if (existing.owner === options.owner) rememberStale(existing);
+    else staleSnapshots.delete(options.key);
     existing.controller.abort();
     jobs.delete(options.key);
     notifyCacheAvailabilityChanged();
   }
   // 兜底行只在覆盖新窗口时可用；范围变大时旧行不够，还留着会让计数对不上。
   const stale = staleSnapshots.get(options.key);
-  if (stale && !detailRangeCovers(stale.range, options.range)) staleSnapshots.delete(options.key);
+  if (stale && (stale.owner !== options.owner || !detailRangeCovers(stale.range, options.range))) staleSnapshots.delete(options.key);
 
   const job: Job<T> = {
     key: options.key,
+    owner: options.owner,
     entries: [],
     totalCount: Number.NaN,
     loadedCount: 0,
@@ -414,26 +457,30 @@ export function ensureDetailAll<T>(options: {
   const isCurrent = () => jobs.get(options.key) === (job as Job<unknown>);
   jobs.set(options.key, job as Job<unknown>);
 
-  void loadAllDetailEntries<T>({
+  const cached = options.reuseCashRows && options.owner
+    ? cachedCashRows<T>(options.accountId, options.owner, options.range)
+    : undefined;
+  const loadOptions = {
     accountId: options.accountId,
     range: options.range,
     filtersJson: filtersKey || undefined,
     errorMessage: options.errorMessage,
     signal: job.controller.signal,
     isCurrent,
-    onChunk: (entries, totalCount) => {
+    onChunk: (entries: T[], totalCount: number) => {
       if (!isCurrent()) return;
       job.entries = entries;
       job.totalCount = totalCount;
       emit(options.key, job);
     },
-    onProgress: (loadedCount) => {
+    onProgress: (loadedCount: number) => {
       if (!isCurrent() || loadedCount <= job.loadedCount) return;
       job.loadedCount = loadedCount;
       emit(options.key, job);
     },
-  })
-    .then((result) => {
+  };
+  const load = cached ? loadAccountProjection(loadOptions, cached, loadOptions.onChunk) : loadAllDetailEntries<T>(loadOptions);
+  void load.then((result) => {
       if (!isCurrent()) return;
       // 被 invalidate 中止的半截结果不落地，下次仍然从头取（总比显示半份强）。
       if (result.stopped) {
@@ -452,6 +499,8 @@ export function ensureDetailAll<T>(options: {
     })
     .catch((error) => {
       if (isCurrent()) {
+        job.failed = true;
+        emit(options.key, job);
         jobs.delete(options.key);
         notifyCacheAvailabilityChanged();
       }
@@ -529,7 +578,7 @@ export function beginOptimisticDetailRowPatch(
     if (patch.amount !== undefined && (
       stale
       || key.includes(":f:")
-      || key.includes(":hide")
+      || (key.includes(":hide") && !isRetainedSharedKey(key))
     )) return entries;
     const patched = entries.map((entry) => {
       const row = entry as { id?: unknown } | null;
@@ -663,6 +712,14 @@ function affectedKeysOf(roots: readonly string[], includeVariants: boolean) {
     [...jobs.keys(), ...staleSnapshots.keys()],
     includeVariants,
   );
+}
+
+export function patchDetailAllRowVariants(
+  roots: readonly string[] | undefined,
+  patches: Parameters<typeof patchDetailAllRowFields>[1],
+) {
+  const keys = roots ? affectedKeysOf(roots, true) : new Set([...jobs.keys(), ...staleSnapshots.keys()]);
+  for (const key of keys) patchDetailAllRowFields(key, patches);
 }
 
 export function dropDetailAllCache(keys?: readonly string[], options?: CacheChangeOptions) {

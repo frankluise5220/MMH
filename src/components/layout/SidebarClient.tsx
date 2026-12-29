@@ -70,7 +70,8 @@ import { useI18n } from "@/lib/i18n";
 import { sortByAccountUsage, useAccountUsage } from "@/lib/client/recentAccounts";
 import { accountUsageScore } from "@/lib/account-usage-score";
 import { UndoLastOperationButton } from "@/components/UndoLastOperationButton";
-import { getInvestmentAccountView, resolveLoanType } from "@/lib/account-kind-utils";
+import { readStoredDetailPreference } from "@/lib/detail-pagination-preference";
+import { getInvestmentAccountView, isCashLedgerAccount, resolveLoanType } from "@/lib/account-kind-utils";
 import { hasCompletedDetailCacheForScope } from "@/lib/client/detail-all-store";
 import { visibleCurrencyRows } from "@/lib/account-display-policy";
 import { ALL_CASH_DETAIL_SCOPE_ID } from "@/lib/all-cash-entries";
@@ -1522,7 +1523,10 @@ export function SidebarClient({
     const target = new URL(href, window.location.href);
     // 认显示口径后缀：绑货基的钱包默认关「收益」，缓存 key 是 `<id>:hideIncome`，
     // 按裸 id 查会永远判成没缓存 —— 那正是这条快路径以前把 ewallet 整个排除掉的原因。
-    if (target.searchParams.get("view") !== "detail" || !hasCompletedDetailCacheForScope(item.id)) return;
+    if (target.searchParams.get("view") !== "detail") return;
+    const canProject = isCashLedgerAccount(item) && readStoredDetailPreference(item.id)?.detailAll
+      && hasCompletedDetailCacheForScope(ALL_CASH_DETAIL_SCOPE_ID);
+    if (!hasCompletedDetailCacheForScope(item.id) && !canProject) return;
     target.searchParams.set("_detailCache", "1");
     event.preventDefault();
     router.push(withoutBasePath(`${target.pathname}${target.search}${target.hash}`), { scroll: false });

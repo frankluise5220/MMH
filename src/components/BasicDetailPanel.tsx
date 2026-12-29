@@ -2,7 +2,7 @@
 
 import { canRefreshCurrentRoute, replaceCurrentRouteUrl } from "@/lib/client/route-url-sync";
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import { TRANSACTION_SOURCE_MONEY_INCOME } from "@/lib/transaction-semantics";
@@ -14,7 +14,7 @@ import { DebitBalanceReconcileButton } from "@/components/DebitBalanceReconcileB
 import { DetailTablePaginationControls } from "@/components/DetailTablePaginationControls";
 import { DetailViewClient, type DetailEntry } from "@/components/DetailViewClient";
 import {
-  foldRunningBalancesInDescOrder,
+
   recalculateLoadedRunningBalancesFromSnapshot,
   removeEntriesAndUpdateRunningBalances,
 } from "@/lib/detail-running-balance";
@@ -55,20 +55,17 @@ import {
   ensureDetailAll,
   filterEntriesByRange,
   invalidateDetailAll,
-  isDetailAllReady,
   patchDetailAllRowFields,
+  patchDetailAllRowVariants,
   patchDetailAllRows,
   peekDetailAll,
   pinDetailAll,
   subscribeDetailAll,
-  subscribeDetailAllCacheAvailability,
   type DetailAllSnapshot,
 } from "@/lib/client/detail-all-store";
 import { useI18n } from "@/lib/i18n";
 import {
   invalidateDetailOpeningBalance,
-  loadDetailOpeningBalance,
-  peekDetailOpeningBalance,
 } from "@/lib/client/detail-opening-balance";
 import { useDetailPagination } from "@/lib/client/use-detail-pagination";
 import { ALL_CASH_DETAIL_SCOPE_ID, isAllCashDetailScope } from "@/lib/all-cash-entries";
@@ -228,12 +225,7 @@ type BasicDetailPanelProps = {
   sortable?: boolean;
   showPagination?: boolean;
   scopeAccountIds?: string[];
-  /**
-   * 该账户属于「全部收支」的账户集合（现金 / 借记卡 / 电子钱包 / 信用卡）。
-   *
-   * 为 true 时行数据不再单独拉一份：直接复用 `__all_cash__` 那份缓存，
-   * 本地筛出本账户的行并补算余额。
-   */
+  detailCacheOwner?: string;
   deriveFromAllCashCache?: boolean;
   accountKind?: string | null;
   accountName?: string;
@@ -534,6 +526,7 @@ export function BasicDetailPanel({
   sortable = true,
   showPagination = true,
   scopeAccountIds,
+  detailCacheOwner,
   deriveFromAllCashCache = false,
   accountKind = null,
   accountName = "",
@@ -570,7 +563,8 @@ export function BasicDetailPanel({
   // 页码 / 每页行数 / 全部只有一个状态点（见下方 detailPager）。「自适应」是页大小
   // 的来源而不是独立开关，「视口能放几行」也不再单独存一份副本：它就是自适应模式
   // 下的每页行数，还没量过时等于服务端给的首屏页大小。
-  const [isPageLoading, setIsPageLoading] = useState(false);
+  const [isPageLoading, setIsPageLoading] = useState(initialEntriesFromClientCache);
+  const [failedAllKey, setFailedAllKey] = useState("");
   /**
    * 「全部」的整份数据是不是已经到齐。
    *
@@ -960,39 +954,12 @@ export function BasicDetailPanel({
    * - 换页面再回来（组件重挂载）拿的是仓库里的当前进度，不会从头再拉；
    * - 在途任务不会因为卸载而作废，也不会被重复发起第二份。
    */
-  /**
-   * 行数据的缓存范围：**先读当前账户**。
-   *
-   * 曾经的做法是「现金类账户一律复用 `__all_cash__` 那份缓存」：行只差一个筛选
-   * 条件（本账户 / 作为收款侧，外加排除外币转换行），字段逐行相同，能省一份内存。
-   * 代价是打开一个只有几条记录的零钱 / 钱包账户，也要把整个「全部收支」集合
-   * （十万级行）分三块并发拉一遍再本地筛 —— 小账户被大集合拖死。
-   *
-   * 现在只有那份缓存**已经整份到齐**（用户先看过「全部收支」）才顺手复用；否则
-   * 一律按本账户自己的 `accountId` 取数。语义完全一样（本账户的行就是同一批行、
-   * 同一套排序键的子序列），但小账户只查自己的几十行；「全部」按钮在单账户视图
-   * 里本来就意味着「本账户的全部」，不需要全账簿。
-   *
-   * 走到复用分支时才需要本地筛 + 折余额（余额不在共享缓存里），见 `scopeEntriesOf`。
-   *
-   * 「已经整份到齐」必须**实时**判断：缓存是模块级 Map，`dropDetailAllCache` /
-   * `invalidateDetailAll` / TTL 都会把它删掉，却不会给「订阅进度」的组件发快照。
-   * 以前只在挂载时用 `useMemo` 看一次，缓存作废后单账户仍把 `detailCacheScopeId`
-   * 钉在 `__all_cash__` 上 —— 一个只有三千行的账户会跟着重拉全账簿四万多行，
-   * 表头还把「共 N 条」报成全账簿的总数。现在订阅缓存可用性，一失效就回落到
-   * 本账户自己的 `accountId`；范围比缓存更宽（例如「全部时间」）同样不复用。
-   */
+  // Account snapshots always own their balances and visibility. The store may
+  // reuse individual all-cash rows after the account query confirms their versions.
   const detailAllRangeKey = hasDetailDateRange ? serverDateRangeKey : undefined;
-  const sharedAllCashReady = useSyncExternalStore(
-    subscribeDetailAllCacheAvailability,
-    () => deriveFromAllCashCache && isDetailAllReady(ALL_CASH_DETAIL_SCOPE_ID, detailAllRangeKey),
-    () => false,
-  );
-  const reuseSharedAllCash = deriveFromAllCashCache && sharedAllCashReady;
-  const detailCacheScopeId = reuseSharedAllCash ? ALL_CASH_DETAIL_SCOPE_ID : accountId;
-  // 缓存按显示层口径分桶：「收益」关掉 / 「全部记录」隐藏余额校准都不能和全量混用。
-  // 全部记录用的是带后缀的桶，单账户复用共享缓存时只会认不带后缀的全量桶。
-  const detailAllKey = `${detailAllCacheKey(detailCacheScopeId)}${hideMoneyIncome ? ":hideIncome" : ""}${hideBalanceReconcile ? ":hideBalanceReconcile" : ""}`;
+  const detailAllKey = `${detailAllCacheKey(accountId)}${hideMoneyIncome ? ":hideIncome" : ""}${hideBalanceReconcile ? ":hideBalanceReconcile" : ""}`;
+  const cacheSource = useMemo(() => ({ accountId, owner: detailCacheOwner, reuseCashRows: deriveFromAllCashCache }),
+    [accountId, deriveFromAllCashCache, detailCacheOwner]);
   /**
    * 「全部」的整份加载按**第三层结果集**取数。
    *
@@ -1064,85 +1031,9 @@ export function BasicDetailPanel({
   }
   const businessTodayKey = todayDateBusinessYmd(getTimeZonePreference());
 
-  /**
-   * 窗口化取数缺的那一段余额起点（期初余额）。
-   *
-   * 余额要在**全量账本**上折叠，而缓存只按窗口拉（省流量）：差的那一段向服务端要
-   * **一个数字**（列表同一条折叠链算出的「截至窗口起点前一天的账户余额」），
-   * 于是「期初余额 + 窗口内本地折叠」=「服务端整表折叠」，网络上却只多一个数字。
-   *
-   * 只有复用「全部收支」那份共享缓存（`reuseSharedAllCash`）才需要：它的行不带
-   * 本账户余额，要在本地折。按自己 accountId 拉的那份，行里本来就带着服务端算好的
-   * 余额，不需要期初余额，也不需要这一趟请求。
-   */
-  const openingBalanceFrom = reuseSharedAllCash ? detailDateRange.from : "";
-  const openingBalanceKey = openingBalanceFrom ? `${accountId}|${openingBalanceFrom}` : "";
-  const [openingBalanceState, setOpeningBalanceState] = useState<{ key: string; value: number }>({ key: "", value: 0 });
-  // key 不匹配时按 0 处理（换账户 / 改窗口起点的那一帧），拿到值后自动重折一次。
-  const openingBalance = openingBalanceState.key === openingBalanceKey ? openingBalanceState.value : 0;
-  /**
-   * 期初余额还没到：这一刻折出来的余额是错的，先**别把表格换成这份**（沿用上一份 /
-   * 首屏那份服务端算好的余额），等数字到了再整体换，用户不会看到一闪而过的错值。
-   */
-  const openingBalancePending = !!openingBalanceKey && openingBalanceState.key !== openingBalanceKey;
-  useEffect(() => {
-    if (!openingBalanceKey) return;
-    const cached = peekDetailOpeningBalance(accountId, openingBalanceFrom);
-    if (cached != null) {
-      setOpeningBalanceState({ key: openingBalanceKey, value: cached });
-      return;
-    }
-    const controller = new AbortController();
-    loadDetailOpeningBalance(accountId, openingBalanceFrom, controller.signal)
-      .then((value) => {
-        setOpeningBalanceState({ key: openingBalanceKey, value });
-      })
-      .catch((error) => {
-        if (isAbortError(error)) return;
-        console.error("Load detail opening balance failed:", error);
-        // 拿不到就按 0 继续（等价于窗口内自折叠），绝不能让表格一直停在「等期初余额」。
-        setOpeningBalanceState({ key: openingBalanceKey, value: 0 });
-      });
-    return () => controller.abort();
-  }, [accountId, openingBalanceFrom, openingBalanceKey]);
-
-  /**
-   * 让缓存的行变成「本视图口径」。
-   *
-   * 按自己 accountId 拉的（`reuseSharedAllCash === false`）已经是本账户口径、余额
-   * 也由服务端算好，原样返回；复用 `__all_cash__` 那份时才需要筛出本账户的行并
-   * 本地补算余额。
-   */
-  const scopedSharedEntriesCacheRef = useRef<WeakMap<DetailEntry[], Map<string, DetailEntry[]>>>(new WeakMap());
-  const scopeEntriesOf = useCallback((shared: DetailEntry[]) => {
-    if (!reuseSharedAllCash) return shared;
-    const fromDay = detailDateRange.from;
-    const cacheKey = JSON.stringify([
-      accountId,
-      accountKind ?? "",
-      businessTodayKey,
-      fromDay,
-      openingBalance,
-    ]);
-    const cachedByScope = scopedSharedEntriesCacheRef.current.get(shared);
-    const cached = cachedByScope?.get(cacheKey);
-    if (cached) return cached;
-    const own = shared.filter((entry) => {
-      if (
-        entry.accountId !== accountId
-        && !(entry.toAccountId === accountId && entry.source !== "fx_conversion")
-      ) return false;
-      // 折叠集合必须与期初余额的切分同一口径（都按**生效日**）：窗口起点之前入账的
-      // 行已经算进期初余额里，再折一次就重复计。
-      if (!fromDay) return true;
-      return formatDateUtc(getDetailEntryDisplayDate(entry, accountId)) >= fromDay;
-    });
-    const folded = foldRunningBalancesInDescOrder(own, accountId, accountKind, businessTodayKey, openingBalance);
-    const nextByScope = cachedByScope ?? new Map<string, DetailEntry[]>();
-    nextByScope.set(cacheKey, folded);
-    if (!cachedByScope) scopedSharedEntriesCacheRef.current.set(shared, nextByScope);
-    return folded;
-  }, [accountId, accountKind, businessTodayKey, detailDateRange.from, openingBalance, reuseSharedAllCash]);
+  const windowRows = useCallback((snapshot: Pick<DetailAllSnapshot<DetailEntry>, "entries" | "range">) => (
+    snapshot.range === detailAllRangeKey ? snapshot.entries : filterEntriesByRange(snapshot.entries, detailAllRangeKey)
+  ), [detailAllRangeKey]);
 
   const lastAppliedAllRef = useRef<{
     /**
@@ -1165,9 +1056,11 @@ export function BasicDetailPanel({
    * 这里按当前窗口本地裁掉窗口外的行（`filterEntriesByRange`）即可。
    */
   const applyDetailAllSnapshot = useCallback((snapshot: DetailAllSnapshot<DetailEntry>) => {
-    // 期初余额还没到：这一刻本地折出来的余额是错的，先不动表格 —— 沿用上一份（或首屏
-    // 那份服务端算好的）余额，也不收掉加载态，等数字到了再整体换一次。
-    if (openingBalancePending) return;
+    setFailedAllKey(snapshot.failed ? detailAllViewKey : "");
+    if (snapshot.failed) {
+      setIsPageLoading(false);
+      return;
+    }
     // 任务刚发起、一行都还没回来：这时候绝不能把表格清空。首屏那份（服务端按同一
     // 口径算好的）正好可以继续显示，清空只会让用户对着空表等十几秒。
     if (snapshot.entries.length === 0 && !snapshot.done) {
@@ -1176,11 +1069,8 @@ export function BasicDetailPanel({
       return;
     }
     const last = lastAppliedAllRef.current;
-    // 期初余额要进 scopeKey：它比整份明细晚到（一个数字 vs 几万行），不进来就会被
-    // 「同一份快照已经落过」的守卫吞掉，表格停在起点为 0 的那一份余额上。
-    // 筛选口径也要进：同一份窗口、换一个筛选结果是另一份行，必须重新落到表格上。
-    const scopeKey = `${detailAllViewKey}|${accountId}|${openingBalance}`;
-    const rows = filterEntriesByRange(scopeEntriesOf(snapshot.entries), detailAllRangeKey);
+    const scopeKey = detailAllViewKey;
+    const rows = windowRows(snapshot);
     if (
       scopeKey !== last.scopeKey
       || snapshot.entries !== last.entries
@@ -1195,7 +1085,8 @@ export function BasicDetailPanel({
       // 分母是「窗口内未筛总数」：服务端 count 与本地的整份行都按未筛口径，取大值兜底。
       // 绝不能直接赋值 rows.length —— 首屏那份 rows 可能是服务端先按表头筛选给的一页，
       // 赋值后徽标就变成「133/133」。
-      setLocalOriginalCount((previous) => Math.max(previous, rows.length));
+      setLocalOriginalCount((previous) => allViewResultFiltered ? Math.max(previous, rows.length) : rows.length);
+      if (!allViewResultFiltered && initialEntriesFromClientCache) setLocalTotalCount(rows.length);
       // 注意：不再写 localTotalCount。它是**分页结果集**的条数（第三层的分子），只有
       // 筛选变化 / 取回一页时才能改；「全部」模式把它写成窗口总行数，会让切回按页时
       // 徽标先变成「20367/20367」，换每页行数也会顺手把它改掉。
@@ -1206,21 +1097,17 @@ export function BasicDetailPanel({
       setIsPageLoading(false);
       setAllSnapshotDone(true);
     } else {
-      // 共享缓存里的 totalCount / loadedCount 是「全部收支」的全局口径，绝不能写进
-      // 单账户表头：本账户只有三千多行，界面却会显示「共 43629 条 · 已加载 15500 条」。
-      // 复用期间按本账户已到行数报进度、总数沿用服务端的账户口径；按自己 accountId
-      // 加载时仓库里的数本来就是本账户口径，照常用。
-      setAllLoadedCount(reuseSharedAllCash ? rows.length : snapshot.loadedCount);
+      setAllLoadedCount(snapshot.loadedCount);
       setAllSnapshotDone(false);
       // 带第三层筛选时 snapshot.totalCount 是**命中数**（结果集条数），写进分母会把
       // 「共 N 条」压成命中数；它只用来报进度（见 allViewTotal）。
-      if (!reuseSharedAllCash && Number.isFinite(snapshot.totalCount)) {
+      if (Number.isFinite(snapshot.totalCount)) {
         if (allViewResultFiltered) setAllViewTotal(snapshot.totalCount);
         else setLocalOriginalCount(snapshot.totalCount);
       }
       setIsPageLoading(true);
     }
-  }, [accountId, allViewResultFiltered, detailAllRangeKey, detailAllViewKey, openingBalance, openingBalancePending, reuseSharedAllCash, scopeEntriesOf]);
+  }, [allViewResultFiltered, detailAllRangeKey, detailAllViewKey, initialEntriesFromClientCache, windowRows]);
 
   /**
    * 整份明细缓存（`detail-all-store`，按账户）是**唯一数据源**。
@@ -1232,35 +1119,15 @@ export function BasicDetailPanel({
    * 只有当窗口内的行还没到齐（刚进页面那一两秒）时才退回按页取一次。
    */
   const readCachedDetailPage = useCallback((pageNo: number, size: number): (DetailPagePayload & { complete: boolean }) | null => {
-    const snapshot = peekDetailAll<DetailEntry>(detailAllKey);
+    const snapshot = peekDetailAll<DetailEntry>(detailAllKey, cacheSource.owner);
     if (!snapshot || snapshot.entries.length === 0) return null;
     if (!detailCacheCoversWindow(snapshot, detailAllRangeKey)) return null;
-    // 期初余额没到时这份缓存折出来的余额是错的：交给按页取数兜底（服务端算好的）。
-    if (openingBalancePending) return null;
-    const windowed = filterEntriesByRange(scopeEntriesOf(snapshot.entries), detailAllRangeKey);
+    const windowed = windowRows(snapshot);
     const start = (pageNo - 1) * size;
     // 页码落在还没拉回来的那一段：交给按页取数兜底，别显示空页。
     if (start >= windowed.length && windowed.length > 0) return null;
     return { entries: windowed.slice(start, start + size), totalCount: windowed.length, complete: snapshot.done };
-  }, [detailAllKey, detailAllRangeKey, openingBalancePending, scopeEntriesOf]);
-
-  /**
-   * 取数前按仓库的**当前**状态重新解析一次数据口径。
-   *
-   * `finance:changed` 这类事件回调里的闭包可能还是「共享缓存可用」那一帧，而同一个
-   * handler 刚刚 `dropDetailAllCache()` / `invalidateDetailAll()` 把它作废了。照抄
-   * 渲染时的 `detailCacheScopeId` 会用旧 key 把 `__all_cash__` 重新拉一遍（几万行），
-   * 所以这里重新看一眼缓存，失效就回落到本账户自己的 accountId。
-   */
-  const resolveDetailCacheScope = useCallback(() => {
-    const sharedReady = deriveFromAllCashCache
-      && isDetailAllReady(ALL_CASH_DETAIL_SCOPE_ID, detailAllRangeKey);
-    const scopeId = sharedReady ? ALL_CASH_DETAIL_SCOPE_ID : accountId;
-    return {
-      key: `${detailAllCacheKey(scopeId)}${hideMoneyIncome ? ":hideIncome" : ""}${hideBalanceReconcile ? ":hideBalanceReconcile" : ""}`,
-      accountId: scopeId,
-    };
-  }, [accountId, deriveFromAllCashCache, detailAllRangeKey, hideBalanceReconcile, hideMoneyIncome]);
+  }, [detailAllKey, detailAllRangeKey, windowRows, cacheSource.owner]);
 
   const reloadDetailPage = useCallback((
     signal?: AbortSignal,
@@ -1280,15 +1147,10 @@ export function BasicDetailPanel({
     const filtersSignature = urlFilters ? JSON.stringify(urlFilters) : "";
     const requestKey = buildDetailPageRequestKey(requestPage, pageSize, detailAll);
     if (detailAll) {
-      const scope = resolveDetailCacheScope();
-      // 共享缓存刚作废：渲染用的 key 下一帧就会切到本账户，由那个 effect 启动加载；
-      // 这里按旧 key 发起的 `ensureDetailAll` 会变成一次全账簿重拉，必须跳过。
-      // 收益开关刚切时 props 还是旧值，key 要按 override 现算，不能用这一帧的闭包。
-      if (hideIncomeOverride === undefined && scope.key !== detailAllKey) return;
       const hide = hideIncomeOverride ?? hideMoneyIncome;
       const baseKey = hideIncomeOverride === undefined
         ? detailAllKey
-        : `${detailAllCacheKey(scope.accountId)}${hide ? ":hideIncome" : ""}${hideBalanceReconcile ? ":hideBalanceReconcile" : ""}`;
+        : `${detailAllCacheKey(accountId)}${hide ? ":hideIncome" : ""}${hideBalanceReconcile ? ":hideBalanceReconcile" : ""}`;
       // 第三层筛选圈出的是**结果集**：整份要按它取数（见 `detailAllViewKey`），
       // 不能拿整窗口那份本地筛 —— 那等于为了 705 条去拉 3 万多条。
       const viewFilters = buildAllViewFilters(hideIncomeOverride);
@@ -1298,7 +1160,7 @@ export function BasicDetailPanel({
       // 「全部」= 结果集整份：缓存里已经有了，只取快照，不发请求。
       const snapshot = ensureDetailAll<DetailEntry>({
         key: effectiveKey,
-        accountId: scope.accountId,
+        ...cacheSource,
         range: detailAllRangeKey,
         filters: hasResultSetFilter(viewFilters) ? viewFilters : implicitFilters,
         errorMessage: t("basicDetail.loadFailed"),
@@ -1314,7 +1176,7 @@ export function BasicDetailPanel({
         ];
         ensureDetailAll<DetailEntry>({
           key: baseKey,
-          accountId: scope.accountId,
+          ...cacheSource,
           range: detailAllRangeKey,
           filters: baseOrigins.length > 0 ? { entryOriginNot: baseOrigins } : undefined,
           errorMessage: t("basicDetail.loadFailed"),
@@ -1413,7 +1275,7 @@ export function BasicDetailPanel({
       // 自适应可以重新接受视口容量变化。
       pageFetchInFlightRef.current = Math.max(0, pageFetchInFlightRef.current - 1);
     });
-  }, [accountId, applyDetailAllSnapshot, buildAllViewFilters, buildDetailPageRequestKey, buildPageFilters, clientPaginationEnabled, detailAll, detailAllKey, detailAllRangeKey, hasDetailDateRange, hideBalanceReconcile, hideMoneyIncome, implicitFilters, pageSize, readCachedDetailPage, readDetailFilters, resolveDetailCacheScope, safePage, serverDateRangeKey, t]);
+  }, [accountId, applyDetailAllSnapshot, buildAllViewFilters, buildDetailPageRequestKey, buildPageFilters, clientPaginationEnabled, detailAll, detailAllKey, detailAllRangeKey, hasDetailDateRange, hideBalanceReconcile, hideMoneyIncome, implicitFilters, pageSize, readCachedDetailPage, readDetailFilters, cacheSource, safePage, serverDateRangeKey, t]);
 
   /**
    * 表头「收益」开关：写回 URL（刷新/分享后口径不变），然后按新口径把表格重取一次。
@@ -1490,23 +1352,21 @@ export function BasicDetailPanel({
     if (detailAll) return;
     // 候选值要按**第二层**（时间轴窗口内未筛的行）给，否则「全部 + 已筛选」时手上
     // 只有结果集那几百行，漏斗里就只剩当前这个值，再也换不回别的账户 / 分类。
-    const applySnapshot = (snapshot: { entries: DetailEntry[]; totalCount: number; loadedCount: number; done: boolean }) => {
-      const windowed = filterEntriesByRange(scopeEntriesOf(snapshot.entries), detailAllRangeKey);
+    const applySnapshot = (snapshot: DetailAllSnapshot<DetailEntry>) => {
+      const windowed = windowRows(snapshot);
       setTableFilterOptionRows(windowed.length > 0 ? windowed : undefined);
       // 行到齐（或任务已结束）才算「完整集合」；分块途中不打开反选。
       const total = Number.isFinite(snapshot.totalCount) ? snapshot.totalCount : snapshot.entries.length;
       setTableFilterOptionRowsComplete(snapshot.done || snapshot.loadedCount >= total);
     };
-    const cached = peekDetailAll<DetailEntry>(detailAllKey);
+    const cached = peekDetailAll<DetailEntry>(detailAllKey, cacheSource.owner);
     if (cached) applySnapshot(cached);
     if (cached?.done) return;
     // 备料还没到齐：打开漏斗这一刻立刻把它拉起来（不等 idle 定时器），
     // 分块到达时把候选值补齐，用户不用关掉再开一次才看到全部分类。
-    const scope = resolveDetailCacheScope();
-    if (scope.key !== detailAllKey) return;
     const started = ensureDetailAll<DetailEntry>({
       key: detailAllKey,
-      accountId: scope.accountId,
+      ...cacheSource,
       range: detailAllRangeKey,
       filters: implicitFilters,
       errorMessage: t("basicDetail.loadFailed"),
@@ -1519,7 +1379,7 @@ export function BasicDetailPanel({
       tableFilterOptionsStopRef.current?.();
       tableFilterOptionsStopRef.current = null;
     });
-  }, [detailAll, detailAllKey, detailAllRangeKey, implicitFilters, resolveDetailCacheScope, scopeEntriesOf, t]);
+  }, [detailAll, detailAllKey, detailAllRangeKey, implicitFilters, cacheSource, windowRows, t]);
 
   const persistDetailFilters = useCallback((
     display: Record<string, string[]>,
@@ -1706,16 +1566,13 @@ export function BasicDetailPanel({
   useEffect(() => {
     if (!clientPaginationEnabled) return;
     const start = () => {
-      const scope = resolveDetailCacheScope();
-      // 缓存状态在定时器等待期间变了：等 key 切换后本 effect 重跑，别按旧口径备料。
-      if (scope.key !== detailAllKey) return;
       // 未筛的整窗口那一份**永远要有**：它是这个视图的基础数据，跟当前筛了什么无关。
       // 「全部」首次打开时带着筛选（条件存在服务端，URL 不再带），以前只建了 `:f:`
       // 那个桶，一取消筛选就只能从 0 重拉整份（用户看到「正在加载全部 3605 条」）。
       // 现在两条一起发起：结果集那份负责首屏立刻能看，基础那份后台补齐并常驻。
       ensureDetailAll<DetailEntry>({
         key: detailAllKey,
-        accountId: scope.accountId,
+        ...cacheSource,
         range: detailAllRangeKey,
         filters: implicitFilters,
         errorMessage: t("basicDetail.loadFailed"),
@@ -1724,7 +1581,7 @@ export function BasicDetailPanel({
       if (detailAll && detailAllViewKey !== detailAllKey) {
         ensureDetailAll<DetailEntry>({
           key: detailAllViewKey,
-          accountId: scope.accountId,
+          ...cacheSource,
           range: detailAllRangeKey,
           filters: allViewFetchFilters,
           errorMessage: t("basicDetail.loadFailed"),
@@ -1738,7 +1595,7 @@ export function BasicDetailPanel({
     const timer = window.setTimeout(start, DETAIL_PRELOAD_IDLE_DELAY_MS);
     // 期间又切了账户：这一份备料已经没人要了，别再压到服务端上。
     return () => window.clearTimeout(timer);
-  }, [allViewFetchFilters, clientPaginationEnabled, detailAll, detailAllKey, detailAllRangeKey, detailAllViewKey, implicitFilters, resolveDetailCacheScope, t]);
+  }, [allViewFetchFilters, clientPaginationEnabled, detailAll, detailAllKey, detailAllRangeKey, detailAllViewKey, implicitFilters, cacheSource, t]);
 
   // 从按页切回「全部」：让「同一份快照已经落过」的护栏失效。
   // 快照引用确实没变（整份缓存还在），但表格里的行已经换成了按页那 40 行；护栏若
@@ -1761,10 +1618,10 @@ export function BasicDetailPanel({
     const unsubscribe = subscribeDetailAll<DetailEntry>(detailAllViewKey, applyDetailAllSnapshot);
     // 订阅只在「有新块到达」时回调；范围刚变（重挂载 / 改窗口）时先拿现有快照
     // 按新范围重渲染一次 —— 这一刻不该有任何请求。
-    const current = peekDetailAll<DetailEntry>(detailAllViewKey);
+    const current = peekDetailAll<DetailEntry>(detailAllViewKey, cacheSource.owner);
     if (current) applyDetailAllSnapshot(current);
     return unsubscribe;
-  }, [applyDetailAllSnapshot, clientPaginationEnabled, detailAll, detailAllViewKey]);
+  }, [applyDetailAllSnapshot, clientPaginationEnabled, detailAll, detailAllViewKey, cacheSource.owner]);
 
   useEffect(() => {
     if (showGuideOverlay) setGuideOverlayOpen(true);
@@ -1859,9 +1716,12 @@ export function BasicDetailPanel({
     // `entries` on every parent refresh would overwrite a just-located page
     // with page 1 (page number jumps, list stays put).
     if (!clientPaginationEnabled || accountScopeChanged || focusEntryChanged) {
-      setLocalEntries(entries);
-      setLocalTotalCount(totalCount);
-      setLocalOriginalCount(originalCount);
+      // Initial state already has the server rows. Do not overwrite a cache hit from the subscription above.
+      if (lastAccountScopeKeyRef.current !== null || focusEntryChanged) {
+        setLocalEntries(entries);
+        setLocalTotalCount(totalCount);
+        setLocalOriginalCount(originalCount);
+      }
       // 记下「这一份行是谁给的」：RSC 直出的首屏页按它自己的观测窗口取数，
       // 客户端量出真实页大小后只要能在这份行里切片，就不该再问服务端要一次。
       rscPageWindowRef.current = {
@@ -2020,7 +1880,7 @@ export function BasicDetailPanel({
       if (detail.reason === "entry-reconcile" && reconciledRecords.length > 0) {
         const patchedRows = applyReconcileRecords(localEntries, reconciledRecords);
         if (patchedRows !== localEntries) setLocalEntries(patchedRows);
-        for (const key of affectedKeys ?? []) patchDetailAllRowFields(key, reconciledRecords);
+        patchDetailAllRowVariants(affectedKeys, reconciledRecords);
         return;
       }
 
@@ -2083,7 +1943,7 @@ export function BasicDetailPanel({
           return;
         }
         if (!isCurrentAccountEvent) {
-          dropDetailAllCache(affectedKeys);
+          dropDetailAllCache(affectedKeys, { includeVariants: true });
           return;
         }
       }
@@ -2136,7 +1996,6 @@ export function BasicDetailPanel({
         accountId,
         accountKind,
         todayDateBusinessYmd(getTimeZonePreference()),
-        openingBalance,
       );
       const removedCount = localEntries.length - result.entries.length;
       if (removedCount > 0) {
@@ -2151,10 +2010,10 @@ export function BasicDetailPanel({
     return () => {
       window.removeEventListener(FINANCE_DATA_CHANGED_EVENT, handleFinanceChange);
     };
-  }, [allViewFilters, accountId, accountKind, clientPaginationEnabled, detailAll, detailAllKey, detailAllViewKey, detailDateRange, hasDetailDateRange, hideBalanceReconcile, hideMoneyIncome, isInvestAccount, loadOriginalCount, localEntries, openingBalance, refreshOnGlobalEvent, refreshTextOnlyPage, reloadDetailPage, router, scopeAccountIds, showRunningBalance]);
+  }, [allViewFilters, accountId, accountKind, clientPaginationEnabled, detailAll, detailAllKey, detailAllViewKey, detailDateRange, hasDetailDateRange, hideBalanceReconcile, hideMoneyIncome, isInvestAccount, loadOriginalCount, localEntries, refreshOnGlobalEvent, refreshTextOnlyPage, reloadDetailPage, router, scopeAccountIds, showRunningBalance]);
 
   // 取数实现放进 ref：下面这个 effect 只在「页码 / 页大小 / 时间范围」变的那一刻重取。
-  // 不能把 reloadDetailPage 当依赖 —— 它随 openingBalancePending、缓存快照、期初余额换
+  // 不能把 reloadDetailPage 当依赖 —— 它随缓存快照换
   // 身份，换一次就会 abort 掉刚发出的那次取数；而 abort 之后的 re-run 又被 key 守卫挡
   // 回，切到缓存还没覆盖的窗口（缓存正在加载、期初余额刚发起）就会一直停在旧窗口的行和
   // 「共 N 条」上。abort 只应发生在 key 真的变了的时候。
@@ -2638,7 +2497,7 @@ export function BasicDetailPanel({
           scrollToRowKey={locateScrollRequest?.key ?? null}
           scrollToRowRequestId={locateScrollRequest?.id}
           showAccountColumn={showAccountColumn}
-          reorderAccountIds={scopeAccountIds}
+          reorderAccountIds={isAllCashDetailScope(accountId) ? scopeAccountIds : undefined}
           toolbarMode="custom"
           toolbarTitle={t("basicDetail.entriesTitle")}
           showRunningBalance={showRunningBalance ?? !isInvestAccount}
@@ -2693,11 +2552,19 @@ export function BasicDetailPanel({
             <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2 text-xs">
               {/* 「共 N 条」恒为第二层（窗口）的未筛总数，与「全部 / 每页 40 / 80」无关；
                   第三层筛选的命中数只在徽标 `n/m` 里报（用户 2026-11-28 裁定）。 */}
-              <span className="min-w-0 text-xs text-slate-600">{t("creditBillDetail.recordCount", { count: localOriginalCount })}{isPageLoading ? (detailAll
+              {detailAll && failedAllKey === detailAllViewKey ? (
+                <button type="button" className="text-xs text-red-600 underline" onClick={() => {
+                  setFailedAllKey("");
+                  setIsPageLoading(true);
+                  reloadDetailPage();
+                }}>{t("basicDetail.loadFailed")} · {t("errorPage.retry")}</button>
+              ) : isPageLoading && !localOriginalCount ? (
+                <span role="status" className="text-xs text-slate-600">{t("common.loading")}</span>
+              ) : <span className="min-w-0 text-xs text-slate-600">{t("creditBillDetail.recordCount", { count: localOriginalCount })}{isPageLoading ? (detailAll
             ? allLoadedCount > 0
               ? t("basicDetail.loadingAllSuffix", { count: allLoadTotalCount, loaded: allLoadedCount })
               : t("basicDetail.loadingAllPending", { count: allLoadTotalCount })
-            : t("basicDetail.loadingSuffix")) : ""}</span>
+            : t("basicDetail.loadingSuffix")) : ""}</span>}
               {showImportExport ? (
                 <>
                   <span className={`${HANDSET_HIDDEN_CLASS} text-slate-400`}>|</span>

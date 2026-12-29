@@ -37,6 +37,7 @@ type DetailPageQueryArgs = {
   fetchRows?: number;
   sortAccountId?: string | null;
   includeRunningBalances?: boolean;
+  includeRowVersions?: boolean;
   /** 服务端筛选谓词（表头漏斗下推），作用在 `visible` 层。 */
   filters?: DetailFilters | null;
   /** 时间范围（工具栏双滑块）：数据范围限定，与 `filters.date` 独立。 */
@@ -58,6 +59,7 @@ type DetailPageQueryResult = {
   page: number;
   pageIds: string[];
   runningBalanceById: Record<string, number>;
+  rowVersions?: Record<string, number | null>;
   /** 仅在传了 `unfilteredCountFilters` 时有值。 */
   unfilteredTotalCount?: number;
 };
@@ -852,12 +854,13 @@ export async function queryDetailPage(args: DetailPageQueryArgs): Promise<Detail
   const limit = pageOffset + fetchRows;
   // 余额取折叠集合（全量账本）算出的值，页码取显示集合的编号：范围 / 筛选只影响
   // 「列出哪些行」，不影响「每行余额是多少」。
-  const rows = await prisma.$queryRaw<Array<{ id: string; runningBalance: unknown; totalCount: unknown; unfilteredCount?: unknown; dayKey: string }>>(Prisma.sql`
+  const rows = await prisma.$queryRaw<Array<{ id: string; runningBalance: unknown; totalCount: unknown; unfilteredCount?: unknown; dayKey: string; rowVersion?: Date | string }>>(Prisma.sql`
     ${orderingCtes}
     SELECT
       p."id" AS "id",
       (COALESCE(lb."anchorBalance", 0) + lb."groupBalance") AS "runningBalance",
       CAST(lb."dayKey" AS TEXT) AS "dayKey",
+      ${args.includeRowVersions ? Prisma.sql`lb."updatedAt" AS "rowVersion",` : Prisma.empty}
       (SELECT MAX(p2."rowNumber") FROM "paged" p2) AS "totalCount"${unfilteredCountColumn}
     FROM "paged" p
     INNER JOIN "ledger_balanced" lb ON lb."id" = p."id"
@@ -883,12 +886,13 @@ export async function queryDetailPage(args: DetailPageQueryArgs): Promise<Detail
     page = Math.min(requestedPage, Math.max(1, Math.ceil(totalCount / pageSize)));
     const retryOffset = (page - 1) * pageSize;
     if (retryOffset !== pageOffset) {
-      pageRows = await prisma.$queryRaw<Array<{ id: string; runningBalance: unknown; totalCount: unknown; unfilteredCount?: unknown; dayKey: string }>>(Prisma.sql`
+      pageRows = await prisma.$queryRaw<Array<{ id: string; runningBalance: unknown; totalCount: unknown; unfilteredCount?: unknown; dayKey: string; rowVersion?: Date | string }>>(Prisma.sql`
         ${orderingCtes}
         SELECT
           p."id" AS "id",
           (COALESCE(lb."anchorBalance", 0) + lb."groupBalance") AS "runningBalance",
           CAST(lb."dayKey" AS TEXT) AS "dayKey",
+          ${args.includeRowVersions ? Prisma.sql`lb."updatedAt" AS "rowVersion",` : Prisma.empty}
           (SELECT MAX(p2."rowNumber") FROM "paged" p2) AS "totalCount"${unfilteredCountColumn}
         FROM "paged" p
         INNER JOIN "ledger_balanced" lb ON lb."id" = p."id"
@@ -900,7 +904,12 @@ export async function queryDetailPage(args: DetailPageQueryArgs): Promise<Detail
   }
 
   const runningBalanceById: Record<string, number> = {};
+  const rowVersions: Record<string, number | null> | undefined = args.includeRowVersions ? {} : undefined;
   for (const row of pageRows) {
+    if (rowVersions) {
+      const version = row.rowVersion == null ? NaN : new Date(row.rowVersion).getTime();
+      rowVersions[row.id] = Number.isFinite(version) ? version : null;
+    }
     const value = Number(row.runningBalance);
     if (Number.isFinite(value)) runningBalanceById[String(row.id)] = value;
   }
@@ -910,6 +919,7 @@ export async function queryDetailPage(args: DetailPageQueryArgs): Promise<Detail
     page,
     pageIds: pageRows.map((row) => String(row.id)),
     runningBalanceById,
+    ...(rowVersions ? { rowVersions } : {}),
     ...(args.unfilteredCountFilters === undefined
       ? {}
       : {

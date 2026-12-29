@@ -1,5 +1,7 @@
+import { projectAccountRows } from "../src/lib/client/detail-account-projection";
 import assert from "node:assert/strict";
-import { detailAllCacheExpired, expandDetailAllCacheKeys, isRetainedSharedKey, isScopeDetailCacheKey, pinDetailAll } from "../src/lib/client/detail-all-store";
+import { loadAllDetailEntries } from "../src/lib/client/detail-all-entries";
+import { patchDetailAllRowVariants, ensureDetailAll, subscribeDetailAll, invalidateDetailAll, peekDetailAll, detailAllCacheExpired, expandDetailAllCacheKeys, isRetainedSharedKey, isScopeDetailCacheKey, pinDetailAll } from "../src/lib/client/detail-all-store";
 
 const accountKey = "cache-invalidation-account";
 const filteredKey = `${accountKey}:f:${JSON.stringify({ type: ["investment"] })}`;
@@ -68,4 +70,96 @@ assert.equal(
 assert.equal(isRetainedSharedKey(accountKey), false, "Account snapshots are still evictable");
 assert.equal(isRetainedSharedKey(`${accountKey}:hideIncome`), false, "Account display variants are still evictable");
 
-console.log("Detail-all cache invalidation: scoped filter and display variants passed");
+async function verifySharedRows() {
+  const updatedAt = "2026-12-29T01:23:45.000Z";
+  const stamp = Date.parse(updatedAt);
+  const cached = { id: "transfer", updatedAt, amount: -7, accountId: "a", toAccountId: "b" };
+  const changed = { ...cached, id: "changed", updatedAt: "2026-12-28T00:00:00Z" };
+  const index = new Map([[cached.id, cached], [changed.id, changed]]);
+  const rows = await projectAccountRows(index, [
+    ["changed", stamp, 94], ["anchor", stamp, 100], ["transfer", stamp, 93],
+  ], async (ids) => {
+    assert.deepEqual(ids, ["changed", "anchor"]);
+    return [{ ...cached, id: "anchor" }, { ...cached, id: "changed", amount: -6 }];
+  });
+  assert.deepEqual(rows.map(row => [row.id, row.amount, row.runningBalance]), [
+    ["changed", -6, 94], ["anchor", -7, 100], ["transfer", -7, 93],
+  ]);
+  assert.equal("runningBalance" in cached, false);
+  await assert.rejects(projectAccountRows(index, [["missing", stamp, 3]], async () => []));
+  await assert.rejects(projectAccountRows(index, [["changed", stamp, 3]], async () => [changed]));
+  assert.deepEqual(await projectAccountRows(index, [], async () => assert.fail("Empty scope must not fetch")), []);
+}
+
+async function verifyProjectionSelection() {
+  const range = "2020-01-01~";
+  const owner = "household:user";
+  const globalKey = allCashScope + ":hideIncome:hideBalanceReconcile";
+  const row = { id: "transfer", type: "transfer", date: "2026-01-01", amount: -7,
+    accountId: "a", toAccountId: "b", updatedAt: "2026-01-01T00:00:00.000Z" };
+  const requests: string[] = [];
+  const originalFetch = globalThis.fetch;
+  const load = (key: string, accountId: string, scope = owner, window = range) => new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("Detail snapshot timeout")), 3000);
+    const stop = subscribeDetailAll(key, (snapshot) => {
+      if (!snapshot.done && !snapshot.failed) return;
+      clearTimeout(timer);
+      stop();
+      if (snapshot.failed) reject(new Error("Detail load failed"));
+      else resolve();
+    });
+    ensureDetailAll({ key, accountId, range: window, owner: scope, reuseCashRows: accountId !== allCashScope });
+  });
+  try {
+    globalThis.fetch = async (url) => {
+      const query = new URL(String(url), "http://localhost").searchParams;
+      const accountId = query.get("accountId");
+      const projection = query.get("projection");
+      requests.push(accountId + ":" + (projection ?? "list"));
+      if (projection === "cash") {
+        return Response.json({ ok: true, data: { accountId, totalCount: 2,
+          refs: [["anchor", Date.parse(row.updatedAt), 42], [row.id, Date.parse(row.updatedAt), 35]] } });
+      }
+      const entries = projection === "gaps" ? [{ ...row, id: "anchor" }] : [row];
+      return Response.json({ ok: true, data: { accountId, entries, totalCount: entries.length } });
+    };
+    await load(globalKey + ":f:test", allCashScope);
+    await load("b", "b");
+    assert.equal(requests.at(-1), "b:list", "Do not derive from a filtered bucket");
+    invalidateDetailAll(["b"]);
+    const loading = load(globalKey, allCashScope);
+    await Promise.all([loading, load("b", "b")]);
+    assert.equal(requests.at(-1), "b:list", "Do not derive from unfinished cash rows");
+    for (const [scope, window] of [["other:user", range], [owner, "2010-01-01~"]]) {
+      invalidateDetailAll(["b"]);
+      await load("b", "b", scope, window);
+      assert.equal(requests.at(-1), "b:list", "Wrong owner or insufficient coverage must use the account only");
+    }
+    invalidateDetailAll(["b"]);
+    await load("b", "b");
+    assert.deepEqual(requests.slice(-2), ["b:cash", "b:gaps"]);
+    const loaded = peekDetailAll<typeof row & { runningBalance?: number }>("b");
+    assert.deepEqual(loaded?.entries.map(x => [x.id, x.runningBalance]), [["anchor", 42], [row.id, 35]]);
+    assert.equal(requests.filter(r => r.startsWith(allCashScope)).length, 2);
+    assert.equal(peekDetailAll(globalKey, "another:owner"), null);
+    patchDetailAllRowVariants([allCashScope, "b"], [{ id: row.id, reconciledBalance: 35 }]);
+    assert.equal(peekDetailAll<{ reconciledBalance: number }>(globalKey, owner)?.entries[0]?.reconciledBalance, 35);
+    invalidateDetailAll([allCashScope, "b"], { includeVariants: true });
+    await load("b", "b");
+    assert.equal(requests.at(-1), "b:list", "Never restart the ledger from an account request");
+    let failedCalls = 0;
+    globalThis.fetch = async () => {
+      failedCalls++;
+      return Response.json({ ok: false, error: "preview failed" }, { status: 500 });
+    };
+    await assert.rejects(loadAllDetailEntries({ accountId: "b" }), /preview failed/);
+    assert.equal(failedCalls, 1, "A failed preview must not expand into concurrent chunk requests");
+  } finally {
+    globalThis.fetch = originalFetch;
+    invalidateDetailAll();
+  }
+}
+
+void verifySharedRows().then(verifyProjectionSelection).then(() => {
+  console.log("Detail cache: scope, projection, version, ordering and invalidation passed");
+}).catch((error) => { console.error(error); process.exitCode = 1; });

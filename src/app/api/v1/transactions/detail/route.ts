@@ -68,7 +68,7 @@ import { fundArrivalDate as computeFundArrivalDate, resolveFundDates } from "@/l
 import { getFundFeeRateByDate } from "@/lib/fund/feeRate";
 import { toNumber, startOfDayUtc, formatDateUtc, parseDateTimeInputToUtc, preserveTimeOfDayUtc, resolvePostedAtUtc } from "@/lib/date-utils";
 import { logger } from "@/lib/logger";
-import { isAdvanceFundingAccount, isDepositAccount, isIncomeExpensePostingAllowed, isInsuranceAccount, isPureInvestmentAccount, supportsMultiCurrencyHierarchy } from "@/lib/account-kind-utils";
+import { isCashLedgerAccount, isAdvanceFundingAccount, isDepositAccount, isIncomeExpensePostingAllowed, isInsuranceAccount, isPureInvestmentAccount, supportsMultiCurrencyHierarchy } from "@/lib/account-kind-utils";
 import { ALL_CASH_DETAIL_SCOPE_ID, cashLedgerAccountIdsOf, isAllCashDetailScope } from "@/lib/all-cash-entries";
 import { getOrCreateInsuranceAccount } from "@/lib/insurance/autoAccount";
 import {
@@ -139,7 +139,7 @@ import {
 import { syncIndependentBusinessTransactionFromTxRecord } from "@/lib/server/business-transactions";
 import { upsertStatementCategoryRuleFromSavedRecord } from "@/lib/statement/category-rules";
 import { upsertStatementInstitutionRuleFromUserEdit } from "@/lib/statement/recognition-rules";
-import { DETAIL_ALL_PAGE_SIZE } from "@/lib/detail-pagination-preference";
+import { DETAIL_ALL_CHUNK_SIZE, DETAIL_ALL_PAGE_SIZE } from "@/lib/detail-pagination-preference";
 import { stripRepoNotePrefix } from "@/lib/repo";
 import {
   locateDetailPage,
@@ -2376,10 +2376,6 @@ export async function GET(req: Request) {
       });
     }
 
-    const accountDisplayBalancePromise = account
-      ? resolveAccountDisplayBalance(account, hidFilter)
-      : Promise.resolve(0);
-
     // Date locate mode: jump straight to the page containing the first entry
     // on or before the requested date.
     const locateDateParam = (url.searchParams.get("locateDate") ?? "").trim();
@@ -2466,12 +2462,42 @@ export async function GET(req: Request) {
       });
     }
 
+    // Optional compact response for a browser with a completed all-cash snapshot.
+    // Membership, order, visibility and balances still come from queryDetailPage.
+    const projection = url.searchParams.get("projection");
+    let gapIds: string[] | undefined;
+    if (projection === "cash" || projection === "gaps") {
+      if (!account || !isCashLedgerAccount(account) || pageSize > DETAIL_ALL_CHUNK_SIZE) {
+        return NextResponse.json({ ok: false, code: "INVALID_DETAIL_PROJECTION" }, { status: 400 });
+      }
+      if (projection === "cash") {
+        const result = await queryDetailPage({
+          accountIds: [account.id], householdId: hidFilter.householdId ?? "", page, pageSize,
+          sortAccountId: account.id, includeRunningBalances: true, includeRowVersions: true,
+          filters: detailFilters, dateRange: detailDateRange, sort: detailSort,
+        });
+        const refs = result.pageIds.map((id) => [id, result.rowVersions?.[id] ?? null, result.runningBalanceById[id]]);
+        return NextResponse.json({ ok: true, data: { accountId, totalCount: result.totalCount, refs } },
+          { headers: { "Cache-Control": "private, no-store" } });
+      }
+      let ids: unknown;
+      try {
+        ids = JSON.parse(url.searchParams.get("ids") ?? "null");
+      } catch {
+        return NextResponse.json({ ok: false, code: "INVALID_DETAIL_IDS" }, { status: 400 });
+      }
+      if (!Array.isArray(ids) || !ids.length || ids.length > 100 || !ids.every((id) => typeof id === "string" && id.length > 0 && id.length <= 128)) {
+        return NextResponse.json({ ok: false, code: "INVALID_DETAIL_IDS" }, { status: 400 });
+      }
+      gapIds = Array.from(new Set<string>(ids));
+    }
+
     // 提前 304：只算数据版本，不跑分页查询。刷新「全部」时浏览器会并发回校验
     // 6 个分块，命中 304 就应该是「几十毫秒返回」，而不是每个分块先把整份
     // 余额 + 关联明细重算一遍再丢掉。
     // 放在 bounds / facets / locateDate 之后：那三种请求的 body 形状不同，
     // 不能让它们共用列表的 ETag。
-    const listEtag = await detailListEtag({
+    const listEtag = gapIds ? null : await detailListEtag({
       accountIds: normalizedListAccountIds,
       householdId: hidFilter.householdId ?? "",
       accountId,
@@ -2486,7 +2512,11 @@ export async function GET(req: Request) {
       return detailNotModifiedResponse(listEtag);
     }
 
-    const pageData = await queryDetailPage({
+    const accountDisplayBalancePromise = account && !gapIds
+      ? resolveAccountDisplayBalance(account, hidFilter)
+      : Promise.resolve(0);
+
+    const pageData = gapIds ? { pageIds: gapIds, runningBalanceById: {}, page: 1, totalCount: gapIds.length } : await queryDetailPage({
       accountIds: normalizedListAccountIds,
       householdId: hidFilter.householdId ?? "",
       page,
@@ -2501,6 +2531,7 @@ export async function GET(req: Request) {
       ? await prisma.txRecord.findMany({
           where: {
             id: { in: pageData.pageIds },
+            ...(gapIds ? { OR: [{ accountId }, { toAccountId: accountId, OR: [{ source: null }, { source: { not: "fx_conversion" } }] }] } : {}),
             deletedAt: null,
             ...hidFilter,
           },
@@ -2690,7 +2721,7 @@ export async function GET(req: Request) {
     const pageBondLendNoteById = new Map(
       (pageBondLendEntryIds.length > 0
         ? await prisma.txRecord.findMany({
-            where: { id: { in: pageBondLendEntryIds } },
+            where: { id: { in: pageBondLendEntryIds }, ...hidFilter },
             select: { id: true, note: true },
           })
         : []
@@ -2834,6 +2865,10 @@ export async function GET(req: Request) {
       entryTags: mapEntryTags(e),
     });
     });
+    if (listEtag === null) {
+      return NextResponse.json({ ok: true, data: { accountId, entries: entries.map(pickListEntryFields) } },
+        { headers: { "Cache-Control": "private, no-store" } });
+    }
     const accountDisplayBalance = await accountDisplayBalancePromise;
 
     // 列表响应带 ETag：同一账户 + 同一范围/筛选/排序/页码，数据没变就回 304，
