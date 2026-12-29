@@ -159,6 +159,55 @@ async function verifyRoutes() {
   assert.equal(reads, 1);
 }
 
+async function verifyMobileWindow() {
+  const { NextRequest } = require('next/server');
+  const recent = require('../src/app/api/v1/transactions/mobile-recent/route').GET;
+  const request = query => recent(new NextRequest('http://localhost/api/v1/transactions/mobile-recent?' + query));
+  const { readCashEditBalances } = require('../src/lib/server/scoped-account-balances');
+  const { mobileEntryFields } = require('../src/lib/server/mobile-transaction-rows');
+  let ledgerReads = 0;
+  const entry = { ...history[0], accountId: 'a', toAccountId: 'b', amount: -12 };
+  assert.equal(mobileEntryFields(entry, 'a').flowAmount, -12);
+  assert.equal(mobileEntryFields(entry, 'b').flowAmount, 12);
+  assert.equal(mobileEntryFields(entry).flowAmount, undefined);
+  prisma.txRecord.findMany = async ({ where, take }) => {
+    ledgerReads++;
+    assert.equal(take, 200);
+    assert.equal(where.householdId, ctx.householdId);
+    assert.equal(where.deletedAt, null);
+    if (where.OR) assert.equal(where.OR[0].accountId, 'a');
+    return [entry];
+  };
+  prisma.account.findFirst = async ({ where }) => {
+    assert.equal(where.householdId, ctx.householdId);
+    return where.id === 'a' ? rows[0] : null;
+  };
+  prisma.account.findMany = async ({ where }) => {
+    assert.equal(where.householdId, ctx.householdId);
+    assert.deepEqual(where.id.in, ['a', 'b']);
+    return rows.slice(0, 2);
+  };
+  assert.equal((await request('accountId=')).status, 400);
+  assert.equal((await request('')).status, 400);
+  assert.equal((await request('accountId=outside')).status, 404);
+  assert.equal(ledgerReads, 0);
+  assert.equal((await (await request('accountId=a')).json()).data[0].flowAmount, -12);
+  assert.equal((await (await request('scope=recent')).json()).data[0].flowAmount, undefined);
+  assert.equal(ledgerReads, 2);
+  for (const account of [card, { kind: 'deposit' }, { kind: 'cash', parentId: 'root' }, { kind: 'cash', isAggregate: true }]) {
+    assert.equal(await readCashEditBalances(ctx, account), undefined);
+  }
+  prisma.account.findMany = async ({ where }) => {
+    assert.equal(where.householdId, ctx.householdId);
+    assert.deepEqual(where.OR ? where.OR[0].id.in : where.id.in, ['a']);
+    return [{ ...rows[0], kind: 'cash' }];
+  };
+  const snapshot = await readCashEditBalances(ctx, { id: 'a', kind: 'cash' });
+  assert.equal(snapshot.data[0].balance, 100);
+  assert.deepEqual(snapshot.netWorthById, { a: 100 });
+  assert.equal(ledgerReads, 2, 'cash readback must not read history');
+}
+
 async function verifyCommandScope() {
   mock('../src/lib/server/household-scope', { getHouseholdScope: async () => ({ ...ctx, user: { id: 'user' } }) });
   mock('../src/lib/server/household-preferences', { getHouseholdTimeZone: async () => 'Asia/Shanghai' });
@@ -310,6 +359,7 @@ async function verify() {
   await verifyCardPosting();
   await verifyRefresh();
   await verifyRoutes();
+  await verifyMobileWindow();
   await verifyCommandScope();
   await verifyLedgerPaging();
   console.log('Balance scope, identity and currency checks passed');

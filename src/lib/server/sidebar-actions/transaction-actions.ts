@@ -14,6 +14,7 @@ import {
   recalcAndSaveAccountBalance,
   type EntryBalanceChange,
 } from "@/lib/server/account-balance";
+import { readCashEditBalances } from "@/lib/server/scoped-account-balances";
 import { CREDIT_BILL_IMPACT_SELECT, invalidateCreditCardCycleCacheForAccountIds } from "@/lib/server/credit-card-cycle-cache";
 import {
   classifyTransactionEditImpact,
@@ -3972,6 +3973,7 @@ export async function updateTransactionFromDialog(formData: FormData) {
     let independentFundCategoryName: string | null = null;
     const touchedAccountIds = new Set<string>();
     // 多币种资金账户：编辑时同样按提交的入账币种解析目标子户（含懒升级）；改为本币后拒绝非默认币种。
+    let editedCashAccount: Parameters<typeof readCashEditBalances>[1] = null;
     let resolvedEditExpenseAccountId = String(formData.get("accountId") ?? "").trim();
     let resolvedEditTransferFromAccountId = String(formData.get("fromAccountId") ?? "").trim();
     let resolvedEditTransferToAccountId = String(formData.get("toAccountId") ?? "").trim();
@@ -4533,6 +4535,7 @@ export async function updateTransactionFromDialog(formData: FormData) {
         throw new Error("收支对向方不能选择往来人员、往来组织或家庭成员");
       }
       touchedAccountIds.add(acc.id);
+      editedCashAccount = acc;
       if (type === "income" && formHasDepositLot && formDepositLotId
         && !(await depositLotBelongsToAccount({ householdId: ctx.householdId, accountId: acc.id, lotId: formDepositLotId }))) {
         throw new Error("DEPOSIT_LOT_NOT_FOUND");
@@ -4783,8 +4786,13 @@ export async function updateTransactionFromDialog(formData: FormData) {
     if (type === "investment" && isFundShellProductType(formData)) revalidateAfterFundShellChange();
     else if (type === "investment" || touchedFixedAsset) revalidateAfterInvestChange({ skipHomePath: true });
     else revalidateAfterTxChange({ skipHomePath: true });
-    await saveEntryUndo(prisma, ctx, undo, "edit", t("sidebar.undo.editEntry"));
-    return { ok: true as const };
+    const [, balances] = await Promise.all([
+      saveEntryUndo(prisma, ctx, undo, "edit", t("sidebar.undo.editEntry")),
+      balanceEntryChanged && !touchedFixedAsset && touchedAccountIds.size === 1
+        && previousBalanceEntry?.accountId === updatedEntry?.accountId
+        ? readCashEditBalances(ctx, editedCashAccount) : undefined,
+    ]);
+    return { ok: true as const, balances };
   } catch (e) {
     const msg = e instanceof Error ? e.message : t("investForm.alert.saveFailed");
     return { ok: false as const, error: msg };

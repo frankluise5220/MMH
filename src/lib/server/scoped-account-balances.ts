@@ -5,6 +5,8 @@ import { toNumber } from "@/lib/date-utils";
 import { loadAccountDisplayBalances, netWorthContributions } from "@/lib/server/account-display-balances";
 import { convertCurrencyAmounts, getHouseholdBaseCurrency } from "@/lib/server/fx-rates";
 import { normalizeCurrency } from "@/lib/currency";
+import { getAccountDisplayDomain } from "@/lib/account-display-policy";
+import { isDepositAccount } from "@/lib/account-kind-utils";
 
 export async function loadScopedAccountBalances(ctx: HouseholdContext, ids: string[]) {
   if (!ids.length) throw new Error("ACCOUNT_IDS_REQUIRED");
@@ -72,4 +74,20 @@ export async function loadScopedAccountBalances(ctx: HouseholdContext, ids: stri
 
   const netWorthById = netWorthContributions(accounts, displayBalances, rateByCurrency);
   return { ok: true as const, baseCurrency, data, netWorthById };
+}
+
+// Only a standalone cash posting has a bounded, single-account readback.
+export async function readCashEditBalances(
+  ctx: HouseholdContext,
+  account: { id: string; kind: string; parentId: string | null; isAggregate: boolean | null; investProductType: string | null } | null,
+) {
+  if (!account || account.parentId || account.isAggregate || isDepositAccount(account)
+    || getAccountDisplayDomain(account) !== "funds") return undefined;
+  try {
+    return await loadScopedAccountBalances(ctx, [account.id]);
+  } catch (error) {
+    // The write succeeded. Consumers will retry through the scoped GET.
+    console.warn("Cash edit balance readback failed", error);
+    return undefined;
+  }
 }

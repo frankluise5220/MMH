@@ -79,7 +79,7 @@ import { normalizeOptionalCurrency } from "@/lib/currency";
 type TxType = "expense" | "income" | "advance" | "transfer" | "combined_repay" | "fx" | "investment";
 type FxDirection = "buy" | "sell";
 type TransactionActionResult =
-  | { ok: true; data?: { id?: string | null; cashEntryId?: string | null } | null }
+  | { ok: true; balances?: FinanceDataChangedDetail["balances"]; data?: { id?: string | null; cashEntryId?: string | null } | null }
   | { ok: false; error: string };
 type LiabilityTransferMode = "borrow_in" | "repay_out" | "lend_out" | "collect_in";
 
@@ -2126,6 +2126,7 @@ export function TransactionFormModal({
   }, [open, txType, accountId, accountList, accountSSOptions]);
 
   function resetDraft() {
+    setSubmitting(false);
     setTxType("expense");
     setDate(today);
     setPostedAt(toDateInputValue(today));
@@ -3204,6 +3205,7 @@ export function TransactionFormModal({
           }
           requestAnimationFrame(() => {
             const refreshDetail = currentFinanceRefreshDetail();
+            refreshDetail.balances = res.balances;
             if (optimisticUpdate) {
               refreshDetail.editFields = optimisticUpdate.changedFields;
               refreshDetail.rowEditPatch = optimisticUpdate.patch;
@@ -3423,10 +3425,10 @@ export function TransactionFormModal({
       const repeatSnapshotFx = keepOpenForRepeatFx ? captureRepeatDraftSnapshot() : null;
       setSubmitting(true);
       if (!keepOpenForRepeatFx) setOpen(false);
+      setSubmitting(false);
       if (keepOpenForRepeatFx) {
         // 保存并再记一笔：表单立刻换到下一笔，写库交给后台；不占用下一笔的提交状态。
         submitModeRef.current = "close";
-        setSubmitting(false);
         repeatDraft();
       }
       let fxAttachmentEntryId: string | null = null;
@@ -3656,9 +3658,9 @@ export function TransactionFormModal({
     const repeatSnapshot = keepOpenForRepeat ? captureRepeatDraftSnapshot() : null;
     setSubmitting(true);
     if (!keepOpenForRepeat) setOpen(false);
+    setSubmitting(false);
     if (keepOpenForRepeat) {
       submitModeRef.current = "close";
-      setSubmitting(false);
       repeatDraft();
     }
 
@@ -3684,6 +3686,11 @@ export function TransactionFormModal({
               })
             : await action(formData);
           if (!res.ok) return { ok: false, error: res.error };
+          if (refreshDetail) {
+            refreshDetail.balances = res.balances;
+            recordRecentAccounts(refreshDetail.accountIds ?? []);
+            dispatchFinanceDataChanged(refreshDetail);
+          }
           attachmentEntryId = editEntryId || res.data?.id || res.data?.cashEntryId || null;
           return { ok: true };
         },
@@ -3726,8 +3733,8 @@ export function TransactionFormModal({
         }
         recordRecentCategory(savedCategoryId);
         invalidateCategoryUsage();
-        requestAnimationFrame(() => {
-          const detail = refreshDetail ?? currentFinanceRefreshDetail();
+        if (!refreshDetail) requestAnimationFrame(() => {
+          const detail = currentFinanceRefreshDetail();
           recordRecentAccounts(detail.accountIds ?? []);
           dispatchFinanceDataChanged(detail);
         });
