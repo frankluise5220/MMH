@@ -72,6 +72,7 @@ import { accountUsageScore } from "@/lib/account-usage-score";
 import { UndoLastOperationButton } from "@/components/UndoLastOperationButton";
 import { getInvestmentAccountView, resolveLoanType } from "@/lib/account-kind-utils";
 import { hasCompletedDetailCacheForScope } from "@/lib/client/detail-all-store";
+import { visibleCurrencyRows } from "@/lib/account-display-policy";
 import { ALL_CASH_DETAIL_SCOPE_ID } from "@/lib/all-cash-entries";
 import { FIXED_ASSET_TYPES } from "@/lib/fixed-asset";
 import { LOAN_TYPES, type LoanTypeValue } from "@/lib/loan-type";
@@ -282,7 +283,6 @@ function nestCurrencyChildAccounts(items: AccountItem[]): AccountItem[] {
     !!(item.parentId && byId.get(item.parentId)?.kind === "bank_credit");
   // 信用卡的币种子户整体隐藏：不是折叠，是彻底不显示。
   const keptItems = items.filter((item) => !isHiddenCurrencyChild(item));
-  if (keptItems.length === items.length) return items;
   const childrenByParentId = new Map<string, AccountItem[]>();
   for (const item of keptItems) {
     const parentId = item.parentId ?? "";
@@ -1211,7 +1211,7 @@ export function SidebarClient({
       accountItemMatchesFilter(item, accountFilterQuery);
     const childMatchesAccountFilter = (child: AccountItem) =>
       accountItemMatchesFilter(child, accountFilterQuery);
-    const visible = items.flatMap((item) => {
+    const visible = items.flatMap<AccountItem>((item) => {
       if (item.kind === FIXED_ASSET_SUMMARY_KIND && item.children?.length) {
         if (!showFixedAssets) return [];
         const selfMatched = matchesAccountFilter(item);
@@ -1236,19 +1236,19 @@ export function SidebarClient({
       }
       if ((item.kind !== "loan_summary" && item.kind !== REIMBURSEMENT_SUMMARY_KIND) || !item.children?.length) {
         const selfMatched = matchesAccountFilter(item);
-        const subAccounts = item.subAccounts?.filter(
+        const subAccounts = visibleCurrencyRows(item.subAccounts ?? [], baseCurrency).filter(
           (child) => passesCommonVisibility(child) && (selfMatched || childMatchesAccountFilter(child)),
         );
-        if (!selfMatched && !(item.children ?? []).some(childMatchesAccountFilter) && !(item.subAccounts ?? []).some(childMatchesAccountFilter)) return [];
+        if (!selfMatched && !(item.children ?? []).some(childMatchesAccountFilter) && !subAccounts.length) return [];
         if (subAccounts?.length) {
           // 父账户是统计单元、自己没有明细：只要还有可见子账户就保留折叠行，
           // 否则「父账户余额为 0 / 被隐藏零」会把整个子账户树一起吞掉。
           return [{ ...item, subAccounts }];
         }
-        return isVisibleLeaf(item) ? [item] : [];
+        return isVisibleLeaf(item) ? [{ ...item, subAccounts }] : [];
       }
       const selfMatched = matchesAccountFilter(item);
-      const children = item.children.filter((child) => passesCommonVisibility(child) && (selfMatched || childMatchesAccountFilter(child)));
+      const children = visibleCurrencyRows(item.children, baseCurrency).filter((child) => passesCommonVisibility(child) && (selfMatched || childMatchesAccountFilter(child)));
       if (children.length === 0) return [];
       const childrenTotal = children.reduce((sum, child) => sum + displayBalance(child), 0);
       return [{

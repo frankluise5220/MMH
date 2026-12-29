@@ -1,3 +1,4 @@
+import { loadFundAggregateBalances } from "@/lib/server/account-display-balances";
 import { Suspense } from "react";
 import { connection } from "next/server";
 import { cookies } from "next/headers";
@@ -87,6 +88,7 @@ async function getSidebarData() {
   const currentCreditBalanceByAccountId = creditBillGroup.balanceByAccountId;
   const creditBillStorageIdByAccountId = creditBillGroup.billStorageIdByAccountId;
   const baseCurrency = normalizeCurrency(household?.baseCurrency);
+  const aggregates = await loadFundAggregateBalances(ctx, accounts);
   const rawItems = accounts.map((account) => {
     const isInvest = isPureInvestmentAccount(account);
     const investDetail = isInvest ? investBalByAccountId.get(account.id) : null;
@@ -95,7 +97,7 @@ async function getSidebarData() {
       ? (currentCreditBalanceByAccountId.get(account.id) ?? cashDisplayBalanceByAccountId.get(account.id) ?? Number(account.balance))
       : account.isAggregate
       // 聚合账户（父账户）没有明细：余额只能用子户折本位币后维护进 `balance` 列的值。
-      ? Number(account.balance)
+      ? (aggregates.get(account.id) ?? Number(account.balance))
       : isInvest
       ? (investDetail?.marketValue ?? 0)
       : account.kind === AccountKind.insurance

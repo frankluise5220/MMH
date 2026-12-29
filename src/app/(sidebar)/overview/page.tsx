@@ -35,6 +35,8 @@ export default async function OverviewPage() {
         name: true,
         kind: true,
         isAggregate: true,
+        allowForeignCurrency: true,
+        currency: true,
         parentId: true,
         numberMasked: true,
         groupId: true,

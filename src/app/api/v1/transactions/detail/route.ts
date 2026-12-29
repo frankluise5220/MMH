@@ -2954,9 +2954,13 @@ export async function POST(req: Request) {
       if (!accountId || !counterpartyInstitutionId) {
         return NextResponse.json({ ok: false, code: "MISSING_ACCOUNT_OR_COUNTERPARTY", error: !accountId ? "请选择资金账户" : "请选择往来对象" }, { status: 400 });
       }
+      const posting = await resolveMultiCurrencyPostingAccount({
+        householdId, accountId, currency: String(body.currency ?? "").trim() || null,
+      });
+      if (!posting.ok) throw new DetailValidationError(posting.code, posting.error);
       await prisma.$transaction(async (tx) => {
         const [acc, cat] = await Promise.all([
-          tx.account.findUnique({ where: { id: accountId } }),
+          tx.account.findFirst({ where: { id: posting.account.id, householdId } }),
           resolveCategorySnapshot(tx, householdId, { categoryId, categoryName, type: "advance" }),
         ]);
         if (!acc) throw new Error("账户不存在");
@@ -2981,6 +2985,7 @@ export async function POST(req: Request) {
             counterpartyInstitutionId: resolvedAdvance.objectId,
             counterpartyInstitutionName: resolvedAdvance.objectName,
             amount: transfer.transferAmount,
+            currency: acc.currency,
             type: TransactionType.transfer,
             date,
             statementMonth,
@@ -3112,9 +3117,13 @@ export async function POST(req: Request) {
         return NextResponse.json({ ok: false, code: "INVALID_COUNTERPARTY_INSTITUTION", error: "收支对向方不能选择往来人员、往来组织或家庭成员" }, { status: 400 });
       }
 
+      const posting = await resolveMultiCurrencyPostingAccount({
+        householdId, accountId, currency: String(body.currency ?? "").trim() || null,
+      });
+      if (!posting.ok) throw new DetailValidationError(posting.code, posting.error);
       await prisma.$transaction(async (tx) => {
         const [acc, cat] = await Promise.all([
-          tx.account.findUnique({ where: { id: accountId }, include: { Institution: true } }),
+          tx.account.findFirst({ where: { id: posting.account.id, householdId }, include: { Institution: true } }),
           resolveCategorySnapshot(tx, householdId, { categoryId, categoryName, type: "expense" }),
         ]);
         if (!acc) throw new Error("账户不存在");
@@ -3144,6 +3153,7 @@ export async function POST(req: Request) {
           postedAt,
           amount: amountRaw,
           account: acc,
+          currency: posting.currency,
           category: cat,
           counterpartyInstitution,
           note: note || null,
@@ -4373,33 +4383,19 @@ export async function PUT(req: Request) {
       return NextResponse.json({ ok: true, data });
     }
 
-    // 多币种资金账户：收入编辑按所选交易币种解析/懒升级到对应币种子户；关闭多币种拒绝非默认币种。
-    let resolvedIncomeAccountId: string | null = null;
+    let posting: { id: string; currency: string } | null = null;
     const requestedIncomeCurrency = String(body.currency ?? "").trim().toUpperCase() || null;
-    if (type === "income") {
-      const rawIncomeAccountId = String(body.accountId ?? "").trim();
-      const preIncomeAcc = rawIncomeAccountId
-        ? await prisma.account.findFirst({ where: { id: rawIncomeAccountId, householdId }, select: { kind: true, currency: true } })
+    if (type === "income" || type === "expense" || type === "advance") {
+      if (!billImpactBefore) throw new DetailValidationError("ENTRY_NOT_FOUND", "Entry not found");
+      const lotId = type === "income" ? String(body.depositSourceEntryId ?? "").trim() : "";
+      const lot = lotId
+        ? await prisma.txRecord.findFirst({ where: { id: lotId, householdId }, select: { currency: true } })
         : null;
-      if (preIncomeAcc) {
-        const bodyHasIncomeDepositLot = Object.prototype.hasOwnProperty.call(body, "depositSourceEntryId");
-        const bodyIncomeDepositLotId = String(body.depositSourceEntryId ?? "").trim();
-        const preIncomeLot = bodyHasIncomeDepositLot && bodyIncomeDepositLotId
-          ? await prisma.txRecord.findUnique({ where: { id: bodyIncomeDepositLotId }, select: { currency: true } })
-          : null;
-        const desiredIncomeCurrency = preIncomeLot?.currency
-          ? normalizeCurrency(preIncomeLot.currency)
-          : (requestedIncomeCurrency ?? normalizeCurrency(preIncomeAcc.currency));
-        const resolvedIncome = await resolveMultiCurrencyPostingAccount({
-          householdId,
-          accountId: rawIncomeAccountId,
-          currency: desiredIncomeCurrency,
-        });
-        if (!resolvedIncome.ok) {
-          throw new DetailValidationError(resolvedIncome.code, resolvedIncome.error);
-        }
-        resolvedIncomeAccountId = resolvedIncome.account.id;
-      }
+      const resolved = await resolveMultiCurrencyPostingAccount({
+        householdId, accountId: String(body.accountId ?? "").trim(), currency: lot?.currency || requestedIncomeCurrency,
+      });
+      if (!resolved.ok) throw new DetailValidationError(resolved.code, resolved.error);
+      posting = { id: resolved.account.id, currency: resolved.currency };
     }
 
     await prisma.$transaction(async (tx) => {
@@ -5171,7 +5167,7 @@ return;
       }
 
       if (type === "advance") {
-        const accountId = String(body.accountId ?? "").trim();
+        const accountId = posting?.id;
         const categoryId = String(body.categoryId ?? "").trim();
         const preferredAdvanceAccountId = String(body.advanceAccountId ?? "").trim();
         if (!accountId) throw new Error("请选择资金账户");
@@ -5195,6 +5191,7 @@ return;
           where: { id: entryId },
           data: {
             amount: transfer.transferAmount,
+            currency: acc.currency,
             accountId: transfer.fromAccount.id,
             accountName: transfer.fromAccount.name,
             toAccountId: transfer.toAccount.id,
@@ -5220,9 +5217,7 @@ return;
 
       if (type !== "expense" && type !== "income") throw new Error("类型不正确");
 
-      const accountId = type === "income" && resolvedIncomeAccountId
-        ? resolvedIncomeAccountId
-        : String(body.accountId ?? "").trim();
+      const accountId = posting?.id;
       const categoryId = String(body.categoryId ?? "").trim();
       const categoryName = String(body.categoryName ?? "").trim();
       const bodyHasDepositLot = Object.prototype.hasOwnProperty.call(body, "depositSourceEntryId");
@@ -5318,7 +5313,7 @@ return;
         where: { id: entryId },
         data: {
           amount: amountRaw,
-          ...(incomeCurrency ? { currency: incomeCurrency } : {}),
+          currency: type === "expense" ? posting?.currency : incomeCurrency,
           accountId: acc.id,
           accountName: acc.name,
           categoryId: cat ? cat.id : null,
@@ -5421,13 +5416,9 @@ return;
       const cashId = String(body.cashAccountId ?? "").trim();
       const recalcFundSubtype = String(body.fundSubtype ?? body.subtype ?? "").trim();
       if (cashId && recalcFundSubtype !== FundSubtype.dividend_reinvest) accountsToRecalc.add(cashId);
-    } else if (type === "advance") {
-      const accountId = String(body.accountId ?? "").trim();
-      if (accountId) accountsToRecalc.add(accountId);
+    } else if (posting) {
       if (advanceAccountId) accountsToRecalc.add(advanceAccountId);
-    } else if (type === "expense" || type === "income") {
-      const accountId = String(body.accountId ?? "").trim();
-      if (accountId) accountsToRecalc.add(accountId);
+      accountsToRecalc.add(posting.id);
     }
 
     const billImpactAfter = await prisma.txRecord.findUnique({

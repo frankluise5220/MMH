@@ -46,6 +46,8 @@
     "check:timezone": "node scripts/check-date-timezone.cjs",
     "check:datetime": "tsx scripts/verify-datetime-model.ts",
     "check:account-label": "node scripts/check-account-label.cjs",
+    "check:account-display-policy": "tsx scripts/verify-account-display-policy.ts",
+    "check:balance-scope": "node --require tsx/cjs scripts/verify-balance-scope.cjs",
     "check:hints": "node scripts/check-hint-system.cjs",
     "check:client-boundary": "node scripts/check-client-boundary.cjs",
     "check:mobile-card": "node scripts/check-mobile-card.cjs",

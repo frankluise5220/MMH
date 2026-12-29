@@ -688,7 +688,7 @@ async function createSplitWealthTransaction(
 async function resolveMultiCurrencyPostingAccountOrThrow(params: {
   householdId: string;
   accountId: string;
-  currency: string;
+  currency: string | null;
   t: (key: string) => string;
 }): Promise<{ id: string; name: string; currency: string }> {
   const resolved = await resolveMultiCurrencyPostingAccount({
@@ -1355,10 +1355,12 @@ export async function createTransaction(formData: FormData) {
       const preferredAdvanceAccountId = String(formData.get("advanceAccountId") ?? "").trim();
       if (!accountId) return { ok: false as const, error: t("investForm.selectCashAccount") };
       if (!counterpartyInstitutionId) return { ok: false as const, error: t("liabilityTx.placeholder.selectCounterparty") };
-
+      const posting = await resolveMultiCurrencyPostingAccountOrThrow({
+        householdId, accountId, currency: String(formData.get("currency") ?? "").trim() || null, t,
+      });
       await prisma.$transaction(async (tx) => {
         const [acc, cat] = await Promise.all([
-          tx.account.findUnique({ where: { id: accountId }, include: { Institution: true } }),
+          tx.account.findUnique({ where: { id: posting.id }, include: { Institution: true } }),
           categoryId ? tx.category.findUnique({ where: { id: categoryId } }) : Promise.resolve(null),
         ]);
         if (!acc) throw new Error(t("sidebar.action.accountNotFound"));
@@ -1388,6 +1390,7 @@ export async function createTransaction(formData: FormData) {
             counterpartyInstitutionId: resolvedAdvance.objectId,
             counterpartyInstitutionName: resolvedAdvance.objectName,
             amount: transfer.transferAmount,
+            currency: acc.currency,
             type: TransactionType.transfer,
             date,
             statementMonth,
@@ -4006,7 +4009,7 @@ export async function updateTransactionFromDialog(formData: FormData) {
         resolvedEditTransferToAccountId = arrival.toAccountId;
         editTransferFundArrivalAmount = arrival.fundArrivalAmount;
       }
-    } else if (type === "expense" || type === "income") {
+    } else if (type === "expense" || type === "income" || type === "advance") {
       const editAccountId = resolvedEditExpenseAccountId;
       const preAcc = editAccountId
         ? await prisma.account.findUnique({ where: { id: editAccountId }, select: { id: true, kind: true, currency: true } })
@@ -4441,7 +4444,7 @@ export async function updateTransactionFromDialog(formData: FormData) {
       }
 
       if (type === "advance") {
-        const accountId = String(formData.get("accountId") ?? "").trim();
+        const accountId = resolvedEditExpenseAccountId;
         const categoryId = String(formData.get("categoryId") ?? "").trim();
         const liabilityObjectId = String(formData.get("counterpartyInstitutionId") ?? "").trim();
         const preferredAdvanceAccountId = String(formData.get("advanceAccountId") ?? "").trim();
@@ -4470,6 +4473,7 @@ export async function updateTransactionFromDialog(formData: FormData) {
           where: { id: entryId },
           data: {
             amount: transfer.transferAmount,
+            currency: acc.currency,
             voucherAmount: voucherAmount > 0 ? round2(voucherAmount) : null,
             accountId: transfer.fromAccount.id,
             accountName: transfer.fromAccount.name,

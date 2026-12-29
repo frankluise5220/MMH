@@ -1,3 +1,4 @@
+import { loadFundAggregateBalances } from "@/lib/server/account-display-balances";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db/prisma";
 import { AccountKind } from "@prisma/client";
@@ -151,11 +152,12 @@ export async function GET(request: Request) {
       hidFilter,
     );
     const liabilityDisplaySummary = await computeLiabilityDisplaySummary(ctx);
+    const aggregates = await loadFundAggregateBalances(ctx, accounts);
     const enrichedAccounts = accounts.map((a) => {
       // 聚合账户（父账户）没有明细，按明细折叠会被算成 0；它的 `balance`
       // 已经是子户折本位币之和，直接用列值。多币种信用卡父卡例外：余额由
       // loadCreditCardBillGroupBalances 按各币种子户账单折算汇总，需走下面的分支。
-      if (a.isAggregate && a.kind !== AccountKind.bank_credit) return a;
+      if (a.isAggregate && a.kind !== AccountKind.bank_credit) return { ...a, balance: aggregates.get(a.id) ?? Number(a.balance) };
       if (isPureInvestmentAccount(a)) {
         const detail = investBalByAccountId.get(a.id);
         if (detail) return { ...a, balance: detail.marketValue };

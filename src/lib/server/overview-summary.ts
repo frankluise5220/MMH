@@ -1,3 +1,5 @@
+import { visibleCurrencyRows } from "@/lib/account-display-policy";
+import { loadFundAggregateBalances } from "@/lib/server/account-display-balances";
 import { AccountKind, TransactionType } from "@prisma/client";
 
 import { buildAccountDisplayOption,
@@ -17,7 +19,7 @@ import { computeInsuranceAccountDisplayBalances } from "@/lib/insurance/balance"
 import { getMaintainedAccountBalances } from "@/lib/server/account-balance";
 import { computeLiabilityDisplaySummary } from "@/lib/server/liability-display-summary";
 import { loadAssetMonthEndLevels } from "@/lib/server/asset-flow-trend";
-import { getConversionRate, getHouseholdBaseCurrency, type ConversionRate } from "@/lib/server/fx-rates";
+import { buildFxConverter } from "@/lib/server/fx-rates";
 import { loadForeignBillConvertedByAccountMonth } from "@/lib/server/credit-card-display-balance";
 import {
   createCreditBillAccountResolver,
@@ -241,60 +243,6 @@ type OverviewSummary = {
 
 function dateToIso(date: Date | null | undefined) {
   return date ? date.toISOString().slice(0, 10) : null;
-}
-
-type FxConverter = {
-  baseCurrency: string;
-  /** Restate an amount into the base currency; null when no rate is available (never 1:1). */
-  convert: (amount: number, currency?: string | null) => number | null;
-  /** Same as convert, but missing-rate amounts collapse to 0 so they stay out of totals. */
-  convertForTotal: (amount: number, currency?: string | null) => number;
-  rateOf: (currency?: string | null) => ConversionRate | null;
-  isMissing: (currency?: string | null) => boolean;
-  missingCurrencies: string[];
-};
-
-/**
- * Build a converter that restates amounts into the household base currency.
- *
- * Overview numbers sit side by side and are summed into one net worth, so they have to
- * share a currency. Accounts keep their own currency, so every balance is converted with
- * the household FX rate. When a rate is missing the amount is reported as `null` and kept
- * out of the totals instead of being silently treated as if 1 unit equalled 1 unit.
- */
-async function buildFxConverter(householdId: string, currencies: Iterable<string | null | undefined>): Promise<FxConverter> {
-  const baseCurrency = await getHouseholdBaseCurrency(householdId);
-  const sources = Array.from(new Set(Array.from(currencies).map((currency) => normalizeCurrency(currency))));
-  const rateRows = await Promise.all(
-    sources.map((fromCurrency) =>
-      getConversionRate({ householdId, fromCurrency, toCurrency: baseCurrency, refreshMissing: true }),
-    ),
-  );
-  const rateByCurrency = new Map(rateRows.map((row) => [row.fromCurrency, row]));
-
-  const rateOf = (currency?: string | null) => {
-    const from = normalizeCurrency(currency);
-    if (from === baseCurrency) {
-      return { fromCurrency: from, toCurrency: baseCurrency, rate: 1, rateDate: null, source: "same_currency", missing: false } satisfies ConversionRate;
-    }
-    const row = rateByCurrency.get(from);
-    if (!row || row.rate == null || !Number.isFinite(row.rate)) return null;
-    return row;
-  };
-
-  const convert = (amount: number, currency?: string | null) => {
-    const rate = rateOf(currency)?.rate;
-    return rate == null ? null : amount * rate;
-  };
-
-  return {
-    baseCurrency,
-    convert,
-    convertForTotal: (amount, currency) => convert(amount, currency) ?? 0,
-    rateOf,
-    isMissing: (currency?: string | null) => rateOf(currency) == null,
-    missingCurrencies: Array.from(new Set(rateRows.filter((row) => row.rate == null).map((row) => row.fromCurrency))),
-  };
 }
 
 function buildDistribution(rows: AccountListRow[], language: DisplayLanguage) {
@@ -544,9 +492,11 @@ export async function computeOverviewSummary(
     monthExpense = currentMonth?.expense ?? 0;
   }
 
-  const dailyAccountList: AccountListRow[] = dailyAccounts.map((account) => {
+  const aggregates = await loadFundAggregateBalances(ctx, dailyAccounts);
+  const dailyRows = dailyAccounts.map((account) => {
     const display = buildAccountDisplayOption(
       {
+        currency: account.currency,
         id: account.id,
         name: account.name,
         kind: account.kind,
@@ -564,7 +514,7 @@ export async function computeOverviewSummary(
     // 父账户没有明细：余额只能用子户折算后维护进去的 `balance`，
     // 取明细口径的 display balance 会把它变成 0。
     const balance = account.isAggregate
-      ? toNumber(account.balance)
+      ? (aggregates.get(account.id) ?? toNumber(account.balance))
       : dailyAndLiabilityDisplayBalanceByAccountId.get(account.id) ?? toNumber(account.balance);
     const rate = fx.rateOf(accountCurrency);
 
@@ -585,6 +535,8 @@ export async function computeOverviewSummary(
       isAggregate: account.isAggregate === true,
     };
   });
+
+  const dailyAccountList = visibleCurrencyRows(dailyRows, fx.baseCurrency);
 
   // 合并账单的分组键是「机构 + 所有人 + 币种」。同一家银行里不同家庭成员的信用卡
   // 各出一份账单，不能因为机构相同就合并（账单周期、额度、当期应还都会串人）；

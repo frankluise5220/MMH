@@ -116,7 +116,7 @@ import { SIDEBAR_CREDIT_CARD_LABEL_TEMPLATE,
   normalizeCreditCardLabelTemplate,
   resolveAccountTableLabel,
   stripVisibleHoverParts, accountRenderSettings } from "@/lib/account-display";
-import { getInvestmentAccountView, isCashLedgerAccount, isDepositAccount, isIncomeExpensePostingAccount, isIncomeExpensePostingOrDepositAccount, isInsuranceCashAccount, isLoanOrSettlementAccountKind, isPureInvestmentAccount, isTransferOptionSourceAccount } from "@/lib/account-kind-utils";
+import { getInvestmentAccountView, isCashLedgerAccount, isDepositAccount, isIncomeExpensePostingAccount, isIncomeExpenseOptionSourceAccount, isInsuranceCashAccount, isLoanOrSettlementAccountKind, isPureInvestmentAccount, isTransferOptionSourceAccount } from "@/lib/account-kind-utils";
 import { ALL_CASH_DETAIL_SCOPE_ID, cashLedgerAccountIdsOf, cashLedgerFlowAccountId } from "@/lib/all-cash-entries";
 import { normalizeLoanType, resolveLoanTypeValue } from "@/lib/loan-type";
 import { resolveQuantityDecimals } from "@/lib/fund/unit-precision";
@@ -1530,7 +1530,7 @@ export default async function Home({
   }
 
   const spendingAccountOptions = accounts
-    .filter((a) => a.name !== "未指定账户" && isIncomeExpensePostingOrDepositAccount(a))
+    .filter(isIncomeExpenseOptionSourceAccount)
     .map((a) => {
       const display = buildAccountDisplayOption({
         id: a.id,
@@ -1566,6 +1566,7 @@ export default async function Home({
         subLabel: display.subLabel,
         currency: a.currency ?? "CNY",
         isAggregate: a.isAggregate === true,
+        accountParentId: a.parentId ?? null,
         allowForeignCurrency: a.allowForeignCurrency !== false,
       };
     });
@@ -1713,7 +1714,7 @@ export default async function Home({
     : [];
   const spendingAccountSSOptions = (() => {
     // 存款账户也进收支落账候选（2026-09-18 用户口径）：分类在提交时校验白名单。
-    const allowedIds = new Set(accountOptions.filter((a) => isIncomeExpensePostingOrDepositAccount(a)).map((a) => a.id));
+    const allowedIds = new Set(accountOptions.filter((a) => isIncomeExpenseOptionSourceAccount(a)).map((a) => a.id));
     const options = buildAccountSSOptions().filter((option) => option.isHeader || allowedIds.has(option.id));
     const usedParents = new Set(options.map((option) => option.parentId).filter(Boolean));
     return options.filter((option) => !option.isHeader || usedParents.has(option.id));
@@ -3647,6 +3648,7 @@ export default async function Home({
                   name: item.name,
                   kind: String(item.kind),
                   isAggregate: item.isAggregate === true,
+                  allowForeignCurrency: item.allowForeignCurrency,
                   parentId: item.parentId ?? null,
                   currency: item.currency,
                   numberMasked: item.numberMasked,

@@ -43,6 +43,7 @@ export default async function TransactionsPage() {
         name: true,
         kind: true,
         isAggregate: true,
+        allowForeignCurrency: true,
         parentId: true,
         currency: true,
         numberMasked: true,

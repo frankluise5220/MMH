@@ -16,7 +16,7 @@ import {
   Wallet,
 } from "lucide-react";
 
-import { formatMoneyYuan } from "@/lib/format";
+import { formatCurrencyMoney } from "@/lib/format";
 import { pnlClassFromRedUp } from "@/lib/client/colors";
 import {
   APP_PREFS_EVENT,
@@ -36,6 +36,9 @@ type AccountRow = {
   kind: string;
   groupName: string;
   balance: number;
+  currency?: string;
+  convertedBalance?: number | null;
+  parentId?: string | null;
 };
 
 type CreditRow = AccountRow & {
@@ -62,6 +65,7 @@ type AccountGroup = {
 
 export function MobileAccounts({
   assetTotal,
+  baseCurrency,
   groups,
   creditAccounts,
   activeTab,
@@ -71,6 +75,7 @@ export function MobileAccounts({
   isRedUp,
 }: {
   assetTotal: number;
+  baseCurrency: string;
   groups: AccountGroup[];
   creditAccounts: CreditRow[];
   activeTab: "assets" | "other" | "credit";
@@ -167,6 +172,29 @@ export function MobileAccounts({
     }
     return total;
   })();
+  const groupTotal = (group: AccountGroup) => {
+    if (group.kind !== "bank_credit") {
+      return group.accounts
+        .filter((account) => !account.parentId)
+        .reduce((sum, account) => sum + (account.convertedBalance ?? 0), 0);
+    }
+    const seen = new Set<string>();
+    return group.accounts.reduce((sum, account) => {
+      if (account.parentId) return sum;
+      const key = (account as CreditRow).creditBillStorageId || account.id;
+      if (seen.has(key)) return sum;
+      seen.add(key);
+      return sum + Math.max(0, account.balance);
+    }, 0);
+  };
+  const summaryTotal = activeTab === "credit"
+    ? creditTotal
+    : activeTab === "other"
+      ? groupTotal(groups.find((group) => group.kind === "other") ?? { kind: "other", label: "", accounts: [] })
+      : assetTotal;
+  const fundsAccountCount = groups
+    .filter((group) => group.kind !== "other")
+    .reduce((sum, group) => sum + group.accounts.length, 0);
 
   function toggleHideZero() {
     const next = !hideZero;
@@ -196,8 +224,8 @@ export function MobileAccounts({
               title={`${t("settings.display.hideZero")} · ${t("mobileAccounts.hideZeroHint")}`}
             />
           </div>
-          <div className="text-sm font-medium text-indigo-100">{activeTab === "credit" ? t("accountsPage.creditUsed") : t("mobileAccounts.fundsTotal")}</div>
-          <div className="mt-1 break-all text-[26px] font-bold text-white tabular-nums">{formatMoneyYuan(activeTab === "credit" ? creditTotal : assetTotal)}</div>
+          <div className="text-sm font-medium text-indigo-100">{activeTab === "credit" ? t("accountsPage.creditUsed") : activeTab === "other" ? t("account.kind.other") : t("accountsPage.availableAssets")}</div>
+          <div className="mt-1 break-all text-[26px] font-bold text-white tabular-nums">{formatCurrencyMoney(summaryTotal, baseCurrency)}</div>
           <div className="mt-3 flex items-center justify-center gap-5 text-xs text-indigo-100">
             <span>{t("mobileAccounts.groupCount", { count: visibleGroups.length })}</span>
             <span>{t("mobileAccounts.accountCount", { count: accountCount })}</span>
@@ -205,7 +233,7 @@ export function MobileAccounts({
         </section>
 
         <div className="grid grid-cols-5 gap-2">
-          <ModuleLink href="/accounts" label={t("mobileAccounts.funds")} value={formatModuleCount(groups.reduce((sum, group) => sum + group.accounts.length, 0), t)} icon="wallet" active={activeTab === "assets"} />
+          <ModuleLink href="/accounts" label={t("mobileAccounts.funds")} value={formatModuleCount(fundsAccountCount, t)} icon="wallet" active={activeTab === "assets"} />
           <ModuleLink href="/accounts?tab=other" label={t("account.kind.other")} value={formatModuleCount(groups.find((group) => group.kind === "other")?.accounts.length ?? 0, t)} icon="other" active={activeTab === "other"} />
           <ModuleLink href="/accounts?tab=credit" label={t("account.kind.bank_credit")} value={formatModuleCount(creditRows.length, t)} icon="credit" active={activeTab === "credit"} />
           <ModuleLink href="/insurance" label={t("account.kind.insurance")} value={formatModuleCount(insuranceCount, t)} icon="insurance" />
@@ -213,7 +241,7 @@ export function MobileAccounts({
         </div>
 
         {visibleGroups.length > 0 ? visibleGroups.map((group) => {
-          const total = group.accounts.reduce((sum, account) => sum + account.balance, 0);
+          const total = groupTotal(group);
           const isCollapsed = collapsed.has(group.kind);
           return (
             <section key={group.kind} className="rounded-lg border border-slate-200 bg-white shadow-sm">
@@ -229,7 +257,7 @@ export function MobileAccounts({
                   <span className="block text-sm font-semibold text-slate-900">{group.label}</span>
                   <span className="mt-0.5 block text-xs text-slate-500">{t("mobileAccounts.accountCount", { count: group.accounts.length })}</span>
                 </span>
-                <span className={`shrink-0 text-sm font-semibold tabular-nums ${moneyClass(group.kind, total, isRedUp)}`}>{formatMoneyYuan(total)}</span>
+                <span className={`shrink-0 text-sm font-semibold tabular-nums ${moneyClass(group.kind, total, isRedUp)}`}>{formatCurrencyMoney(total, baseCurrency)}</span>
                 <ChevronDown size={19} className={`shrink-0 text-slate-400 transition-transform ${isCollapsed ? "-rotate-90" : ""}`} />
               </button>
               {!isCollapsed ? (
@@ -247,7 +275,7 @@ export function MobileAccounts({
                           <span className="block truncate text-sm font-medium text-slate-900">{account.name}</span>
                           <span className="mt-0.5 block truncate text-xs text-slate-500">{account.groupName}</span>
                         </span>
-                        <span className={`shrink-0 text-sm font-semibold tabular-nums ${moneyClass(account.kind, account.balance, isRedUp)}`}>{formatMoneyYuan(account.kind === "bank_credit" ? -account.balance : account.balance)}</span>
+                        <span className={`shrink-0 text-sm font-semibold tabular-nums ${moneyClass(account.kind, account.balance, isRedUp)}`}>{formatCurrencyMoney(account.kind === "bank_credit" ? -account.balance : account.balance, account.kind === "bank_credit" ? baseCurrency : account.currency)}</span>
                         <ChevronRight size={18} className="shrink-0 text-slate-400" />
                       </Link>
                     );

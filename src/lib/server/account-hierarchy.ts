@@ -176,9 +176,8 @@ export async function resolveCurrencyChildAccount(
 export async function resolveMultiCurrencyPostingAccount(params: {
   householdId: string;
   accountId: string;
-  currency: string;
+  currency: string | null;
 }): Promise<CreditCardCurrencyResolution> {
-  const targetCurrency = normalizeCurrency(params.currency);
   const lockKey = `${params.householdId}:${params.accountId}`;
   return withAccountLazyUpgradeLock(lockKey, async () => {
     const account = await prisma.account.findFirst({
@@ -188,6 +187,7 @@ export async function resolveMultiCurrencyPostingAccount(params: {
     if (!account) {
       return { ok: false, code: "ACCOUNT_NOT_FOUND", error: "Account not found" };
     }
+    const targetCurrency = normalizeCurrency(params.currency?.trim() || account.currency);
     if (!supportsMultiCurrencyHierarchy(account.kind)) {
       return {
         ok: true,
@@ -369,7 +369,8 @@ export async function resolveTransferArrivalAccount(params: {
 
   // 多币种信用卡父卡（聚合账户）不能落账：转出侧传的是父卡时，按转出币种解析/懒升级到对应子户。
   let resolvedFromAccountId = params.fromAccountId;
-  if (params.fromIsAggregate === true) {
+  const fromCreditCard = params.fromAccountKind === "bank_credit";
+  if (params.fromIsAggregate === true || (fromCreditCard && fromCurrency !== rawFromCurrency)) {
     const resolvedFrom = await resolveMultiCurrencyPostingAccount({
       householdId: params.householdId,
       accountId: params.fromAccountId,
@@ -439,7 +440,7 @@ export async function resolveTransferArrivalAccount(params: {
   }
   // 多币种非信用卡资金账户之间转账：交易币种即两边落账币种，转出账户也解析/懒升级到
   // 该币种子户，两边同币种直接划转，不发生换汇，也不记入账金额（2026-12-22 用户裁定）。
-  if (target.kind !== "bank_credit" && fromIsMultiCurrency && arrivalCurrency !== fromCurrency) {
+  if (!fromCreditCard && target.kind !== "bank_credit" && fromIsMultiCurrency && arrivalCurrency !== fromCurrency) {
     const resolvedFrom = await resolveMultiCurrencyPostingAccount({
       householdId: params.householdId,
       accountId: resolvedFromAccountId,

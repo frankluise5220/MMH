@@ -1,3 +1,4 @@
+import { visibleCurrencyRows } from "@/lib/account-display-policy";
 import { AccountKind } from "@prisma/client";
 import { ArrowLeftRight, Building2, CreditCard, HandCoins, Landmark } from "lucide-react";
 import { cookies } from "next/headers";
@@ -10,12 +11,12 @@ import { LENDER_INSTITUTION_TYPE_VALUES, institutionTypeLabel, isInstitutionType
 import { institutionFullName } from "@/lib/institution-display";
 import { toNumber } from "@/lib/date-utils";
 import { prisma } from "@/lib/db/prisma";
-import { formatMoney } from "@/lib/format";
+import { formatCurrencyMoney } from "@/lib/format";
 import { loadCreditCardBillGroupBalances } from "@/lib/server/credit-card-display-balance";
 import { isCreditCardMonthEndBillingDay } from "@/lib/credit/rules";
 import { getMaintainedAccountBalances } from "@/lib/server/account-balance";
 import { createLiabilityTransaction } from "@/lib/server/sidebar-actions/liability-actions";
-import { getHouseholdBaseCurrency } from "@/lib/server/fx-rates";
+import { buildFxConverter } from "@/lib/server/fx-rates";
 import { getHouseholdScope } from "@/lib/server/household-scope";
 import { ACCOUNT_LABEL_FIELDS_COOKIE, accountLabelFieldsFromCookieValue } from "@/lib/server/account-label-fields";
 import { getServerT } from "@/lib/server/i18n";
@@ -23,10 +24,6 @@ import { getServerT } from "@/lib/server/i18n";
 export const dynamic = "force-dynamic";
 
 const LIABILITY_KINDS: AccountKind[] = [AccountKind.bank_credit, AccountKind.settlement, AccountKind.loan];
-
-function yuan(value: number) {
-  return `¥${formatMoney(value)}`;
-}
 
 function amountClass(value: number, intent: "payable" | "receivable" | "neutral" = "neutral") {
   if (value === 0) return "text-slate-500";
@@ -102,7 +99,6 @@ export default async function LiabilitiesPage({
   const householdScope = await getHouseholdScope();
   const { hidFilter } = householdScope;
   // hover 只补「行里看不到」的币种，判据需要本位币（见 resolveAccountCurrencyText）。
-  const baseCurrency = await getHouseholdBaseCurrency(householdScope.householdId);
   const [allAccounts, counterparties, institutions, groups] = await Promise.all([
     prisma.account.findMany({
       where: { isActive: true, isPlaceholder: { not: true }, ...hidFilter },
@@ -127,6 +123,8 @@ export default async function LiabilitiesPage({
   const accounts = allAccounts.filter(
     (account) => LIABILITY_KINDS.includes(account.kind) && !(account.kind === AccountKind.bank_credit && account.parentId),
   );
+  const fx = await buildFxConverter(householdScope.householdId, accounts.map(account => account.currency));
+  const { baseCurrency } = fx;
   const accountOptions = allAccounts.map((account) => {
     const display = buildAccountDisplayOption({
       id: account.id,
@@ -329,7 +327,7 @@ export default async function LiabilitiesPage({
     );
   }
 
-  const rows = accounts.map((account) => {
+  const rows = visibleCurrencyRows(accounts.map((account) => {
     const balance = account.kind === AccountKind.bank_credit
       ? currentCreditBalanceByAccountId.get(account.id) ?? toNumber(account.balance)
       : loanDisplayBalanceByAccountId.get(account.id) ?? toNumber(account.balance);
@@ -367,12 +365,15 @@ export default async function LiabilitiesPage({
       creditLimit: account.creditLimit == null ? 0 : toNumber(account.creditLimit),
       numberMasked: account.numberMasked,
       liabilityPersonKey,
+      counterpartyId: account.counterpartyId,
+      currency: account.currency ?? baseCurrency,
+      baseAmount: fx.convertForTotal(amount, account.currency),
       // 合并账单组内每张卡显示同一份账单余额，合计按它去重。
       creditBillStorageId: account.kind === AccountKind.bank_credit
         ? creditBillStorageIdByAccountId.get(account.id) ?? account.id
         : null,
     };
-  });
+  }), baseCurrency);
 
   // 合并账单组只计一次（组内每张卡都挂着同一份欠款）。
   const billGroupDedupedRows = (() => {
@@ -385,10 +386,10 @@ export default async function LiabilitiesPage({
     });
   })();
 
-  const payableTotal = billGroupDedupedRows.filter((row) => row.direction === "payable").reduce((sum, row) => sum + row.amount, 0);
-  const receivableTotal = billGroupDedupedRows.filter((row) => row.direction === "receivable").reduce((sum, row) => sum + row.amount, 0);
-  const creditTotal = billGroupDedupedRows.filter((row) => row.kind === AccountKind.bank_credit).reduce((sum, row) => sum + row.amount, 0);
-  const loanTotal = billGroupDedupedRows.filter((row) => row.kind === AccountKind.loan && row.direction === "payable").reduce((sum, row) => sum + row.amount, 0);
+  const payableTotal = billGroupDedupedRows.filter((row) => row.direction === "payable").reduce((sum, row) => sum + row.baseAmount, 0);
+  const receivableTotal = billGroupDedupedRows.filter((row) => row.direction === "receivable").reduce((sum, row) => sum + row.baseAmount, 0);
+  const creditTotal = billGroupDedupedRows.filter((row) => row.kind === AccountKind.bank_credit).reduce((sum, row) => sum + row.baseAmount, 0);
+  const loanTotal = billGroupDedupedRows.filter((row) => row.kind === AccountKind.loan && row.direction === "payable").reduce((sum, row) => sum + row.baseAmount, 0);
 
   const institutionRows = (() => {
     const map = new Map<string, { key: string; name: string; payable: number; receivable: number; count: number }>();
@@ -407,8 +408,8 @@ export default async function LiabilitiesPage({
     for (const row of billGroupDedupedRows) {
       const current = map.get(row.institutionName);
       if (!current) continue;
-      if (row.direction === "receivable") current.receivable += row.amount;
-      else current.payable += row.amount;
+      if (row.direction === "receivable") current.receivable += row.baseAmount;
+      else current.payable += row.baseAmount;
     }
     return Array.from(map.values()).sort((a, b) => (b.payable + b.receivable) - (a.payable + a.receivable));
   })();
@@ -430,11 +431,11 @@ export default async function LiabilitiesPage({
       <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-4 py-4 md:px-5 md:py-5">
         <section className="panel-surface overflow-hidden">
           <div className="grid grid-cols-2 gap-3 p-4 md:grid-cols-5">
-            <SummaryCard label={t("liabilities.netBalance")} value={receivableTotal - payableTotal} intent={receivableTotal >= payableTotal ? "receivable" : "payable"} />
-            <SummaryCard label={t("liabilities.payableBalance")} value={payableTotal} intent="payable" />
-            <SummaryCard label={t("liabilities.receivableBalance")} value={receivableTotal} intent="receivable" />
-            <SummaryCard label={t("account.kind.bank_credit")} value={creditTotal} intent="payable" />
-            <SummaryCard label={t("account.kind.loan")} value={loanTotal} intent="payable" />
+            <SummaryCard currency={baseCurrency} label={t("liabilities.netBalance")} value={receivableTotal - payableTotal} intent={receivableTotal >= payableTotal ? "receivable" : "payable"} />
+            <SummaryCard currency={baseCurrency} label={t("liabilities.payableBalance")} value={payableTotal} intent="payable" />
+            <SummaryCard currency={baseCurrency} label={t("liabilities.receivableBalance")} value={receivableTotal} intent="receivable" />
+            <SummaryCard currency={baseCurrency} label={t("account.kind.bank_credit")} value={creditTotal} intent="payable" />
+            <SummaryCard currency={baseCurrency} label={t("account.kind.loan")} value={loanTotal} intent="payable" />
           </div>
         </section>
 
@@ -457,8 +458,8 @@ export default async function LiabilitiesPage({
                         <div className="mt-1 text-xs text-slate-400">{t("invest.accountCount", { count: institution.count })}</div>
                       </div>
                       <div className="text-right text-xs tabular-nums">
-                        <div className={amountClass(institution.payable, "payable")}>{t("liabilities.owed", { amount: yuan(institution.payable) })}</div>
-                        <div className={amountClass(institution.receivable, "receivable")}>{t("liabilities.receivable", { amount: yuan(institution.receivable) })}</div>
+                        <div className={amountClass(institution.payable, "payable")}>{t("liabilities.owed", { amount: formatCurrencyMoney(institution.payable, baseCurrency) })}</div>
+                        <div className={amountClass(institution.receivable, "receivable")}>{t("liabilities.receivable", { amount: formatCurrencyMoney(institution.receivable, baseCurrency) })}</div>
                       </div>
                     </div>
                   </Link>
@@ -518,9 +519,9 @@ export default async function LiabilitiesPage({
                         <div className="shrink-0 text-right">
                           <div className="text-xs text-slate-400">{row.direction === "receivable" ? t("liabilities.receivableBalance") : t("liabilities.payableBalance")}</div>
                           <div className={`mt-1 text-sm font-semibold tabular-nums ${amountClass(row.amount, row.direction)}`}>
-                            {yuan(row.amount)}
+                            {formatCurrencyMoney(row.amount, row.currency)}
                           </div>
-                          {row.creditLimit > 0 ? <div className="mt-1 text-[11px] text-slate-400">{t("liabilities.creditLimit", { amount: yuan(row.creditLimit) })}</div> : null}
+                          {row.creditLimit > 0 ? <div className="mt-1 text-[11px] text-slate-400">{t("liabilities.creditLimit", { amount: formatCurrencyMoney(row.creditLimit, row.currency) })}</div> : null}
                         </div>
                       </div>
                     </Link>
@@ -540,10 +541,12 @@ export default async function LiabilitiesPage({
 }
 
 function SummaryCard({
+  currency,
   label,
   value,
   intent,
 }: {
+  currency: string;
   label: string;
   value: number;
   intent: "payable" | "receivable";
@@ -555,7 +558,7 @@ function SummaryCard({
         <Icon className="h-3.5 w-3.5" />
         {label}
       </div>
-      <div className={`mt-2 text-base font-semibold tabular-nums ${amountClass(value, intent)}`}>{yuan(value)}</div>
+      <div className={`mt-2 text-base font-semibold tabular-nums ${amountClass(value, intent)}`}>{formatCurrencyMoney(value, currency)}</div>
     </div>
   );
 }

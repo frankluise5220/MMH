@@ -8,6 +8,7 @@
  * Query params:
  *   ids (required) - comma-separated account ID list
  */
+import { loadFundAggregateBalances } from "@/lib/server/account-display-balances";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db/prisma";
 import { AccountKind } from "@prisma/client";
@@ -45,7 +46,7 @@ export async function GET(req: Request) {
 
     const accounts = await prisma.account.findMany({
       where: {
-        id: { in: ids },
+        OR: [{ id: { in: ids } }, { Children: { some: { ...hidFilter, id: { in: ids } } } }],
         ...hidFilter,
       },
       select: {
@@ -94,12 +95,13 @@ export async function GET(req: Request) {
         : Promise.resolve(new Map<string, number>()),
       hasLiabilityAccounts ? computeLiabilityDisplaySummary(ctx) : Promise.resolve({ balanceByAccountId: new Map<string, number>() }),
     ]);
+    const aggregates = await loadFundAggregateBalances(ctx, accounts);
     const currentCreditBalanceByAccountId = creditBillGroup.balanceByAccountId;
     const creditBillStorageIdByAccountId = creditBillGroup.billStorageIdByAccountId;
     const enriched = accounts.map((a) => {
       // 聚合父户没有明细，折叠会得 0；它的 `balance` 已是子户折本位币之和，直接用列值。
       // 多币种信用卡父卡余额来自各币种子户账单折算，走下面的 bank_credit 分支。
-      if (a.isAggregate && a.kind !== AccountKind.bank_credit) return { ...a, balance: toNumber(a.balance) };
+      if (a.isAggregate && a.kind !== AccountKind.bank_credit) return { ...a, balance: aggregates.get(a.id) ?? toNumber(a.balance) };
       const balance = isPureInvestmentAccount(a)
         ? investBalByAccountId.get(a.id)?.marketValue ?? 0
         : a.kind === AccountKind.insurance

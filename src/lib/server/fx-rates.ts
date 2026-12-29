@@ -267,6 +267,60 @@ export async function getConversionRate(params: {
 }
 
 
+type FxConverter = {
+  baseCurrency: string;
+  /** Restate an amount into the base currency; null when no rate is available (never 1:1). */
+  convert: (amount: number, currency?: string | null) => number | null;
+  /** Same as convert, but missing-rate amounts collapse to 0 so they stay out of totals. */
+  convertForTotal: (amount: number, currency?: string | null) => number;
+  rateOf: (currency?: string | null) => ConversionRate | null;
+  isMissing: (currency?: string | null) => boolean;
+  missingCurrencies: string[];
+};
+
+/**
+ * Build a converter that restates amounts into the household base currency.
+ *
+ * Overview numbers sit side by side and are summed into one net worth, so they have to
+ * share a currency. Accounts keep their own currency, so every balance is converted with
+ * the household FX rate. When a rate is missing the amount is reported as `null` and kept
+ * out of the totals instead of being silently treated as if 1 unit equalled 1 unit.
+ */
+export async function buildFxConverter(householdId: string, currencies: Iterable<string | null | undefined>): Promise<FxConverter> {
+  const baseCurrency = await getHouseholdBaseCurrency(householdId);
+  const sources = Array.from(new Set(Array.from(currencies).map((currency) => normalizeCurrency(currency))));
+  const rateRows = await Promise.all(
+    sources.map((fromCurrency) =>
+      getConversionRate({ householdId, fromCurrency, toCurrency: baseCurrency, refreshMissing: true }),
+    ),
+  );
+  const rateByCurrency = new Map(rateRows.map((row) => [row.fromCurrency, row]));
+
+  const rateOf = (currency?: string | null) => {
+    const from = normalizeCurrency(currency);
+    if (from === baseCurrency) {
+      return { fromCurrency: from, toCurrency: baseCurrency, rate: 1, rateDate: null, source: "same_currency", missing: false } satisfies ConversionRate;
+    }
+    const row = rateByCurrency.get(from);
+    if (!row || row.rate == null || !Number.isFinite(row.rate)) return null;
+    return row;
+  };
+
+  const convert = (amount: number, currency?: string | null) => {
+    const rate = rateOf(currency)?.rate;
+    return rate == null ? null : amount * rate;
+  };
+
+  return {
+    baseCurrency,
+    convert,
+    convertForTotal: (amount, currency) => convert(amount, currency) ?? 0,
+    rateOf,
+    isMissing: (currency?: string | null) => rateOf(currency) == null,
+    missingCurrencies: Array.from(new Set(rateRows.filter((row) => row.rate == null).map((row) => row.fromCurrency))),
+  };
+}
+
 export async function convertCurrencyAmounts(params: {
   householdId: string;
   amounts: CurrencyAmount[];
@@ -286,9 +340,17 @@ export async function convertCurrencyAmounts(params: {
     rates.set(rate.fromCurrency, rate);
   }
 
+  return sumCurrencyAmounts(params.amounts, toCurrency, rates);
+}
+
+export function sumCurrencyAmounts(
+  amounts: readonly CurrencyAmount[],
+  toCurrency: string,
+  rates: ReadonlyMap<string, ConversionRate>,
+) {
   let total = 0;
   const missingCurrencies: string[] = [];
-  for (const item of params.amounts) {
+  for (const item of amounts) {
     const source = normalizeCurrency(item.currency);
     const rate = rates.get(source);
     if (!rate || rate.rate == null) {

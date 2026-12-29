@@ -9,7 +9,7 @@ import { TransactionFormModal } from "@/components/TransactionFormModal";
 import { UnifiedEntryLauncher } from "@/components/UnifiedEntryLauncher";
 import { institutionTypeLabel } from "@/lib/account-kinds";
 import {
-  isIncomeExpensePostingOrDepositAccount,
+  isIncomeExpenseOptionSourceAccount,
   isTransferOptionSourceAccount,
 } from "@/lib/account-kind-utils";
 import { createTransaction } from "@/lib/server/sidebar-actions/transaction-actions";
@@ -395,7 +395,7 @@ export default function GuidePage() {
       }));
   }, [accounts, entryBaseCurrency]);
   const entrySpendingAccounts = useMemo(
-    () => entryAccountOptions.filter((account) => isIncomeExpensePostingOrDepositAccount(account)),
+    () => entryAccountOptions.filter((account) => isIncomeExpenseOptionSourceAccount(account)),
     [entryAccountOptions],
   );
   const entryTransferAccounts = useMemo(

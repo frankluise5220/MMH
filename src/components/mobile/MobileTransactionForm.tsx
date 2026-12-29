@@ -6,7 +6,9 @@ import { ModalLayer } from "@/components/ModalLayer";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeftRight, X } from "lucide-react";
 import { buildGroupedAccountOptions, buildAccountDisplayOption, type AccountDisplaySource } from "@/lib/account-display";
-import { isCashLedgerAccount, isCreditCardAggregateAccount, isDepositAccount, isDepositPostingCategoryAllowed, isIncomeExpensePostingOrDepositAccount, isTransferOptionSourceAccount } from "@/lib/account-kind-utils";
+import { creditCardSelectionId, isCashLedgerAccount, isCreditCardCurrencyChild, isDepositAccount, isDepositPostingCategoryAllowed, isIncomeExpenseOptionSourceAccount, isTransferOptionSourceAccount } from "@/lib/account-kind-utils";
+import { normalizeCurrency } from "@/lib/currency";
+import { CurrencySmartSelect } from "@/components/CurrencySmartSelect";
 import { SmartSelect } from "@/components/SmartSelect";
 import { ClearableNoteField } from "@/components/ClearableNoteField";
 import { CalcInput } from "@/components/CalcInput";
@@ -30,6 +32,7 @@ import { formatAmountDraft } from "@/lib/format";
 
 type AccountOption = AccountDisplaySource & {
   isAggregate?: boolean | null;
+  allowForeignCurrency?: boolean | null;
   parentId?: string | null;
 };
 type CategoryOption = { id: string; name: string; type: string; sortOrder?: number; isSystem?: boolean };
@@ -40,6 +43,8 @@ type TransactionDraft = {
   type: "expense" | "income" | "transfer";
   accountId: string;
   toAccountId: string;
+  currency?: string;
+  arrivalCurrency?: string;
   categoryId: string;
   note: string;
 };
@@ -72,6 +77,19 @@ export function MobileTransactionForm({ accounts, categories, defaultAccountId =
   const { t } = useI18n();
   const accountUsage = useAccountUsage();
 
+  const byId = useMemo(() => new Map(accounts.map(account => [account.id, account])), [accounts]);
+  const selectionId = useCallback((id: string) => {
+    const account = byId.get(id);
+    return account ? creditCardSelectionId(account) : id;
+  }, [byId]);
+  const source = byId.get(draft.accountId);
+  const target = draft.type === "transfer" ? byId.get(draft.toAccountId) : undefined;
+  const sourceCard = source?.kind === "bank_credit" && source.allowForeignCurrency !== false;
+  const targetCard = target?.kind === "bank_credit" && target.allowForeignCurrency !== false;
+  const cardCurrency = sourceCard ? normalizeCurrency(draft.currency || source.currency) : undefined;
+  const arrivalCurrency = targetCard ? normalizeCurrency(draft.arrivalCurrency || target.currency) : undefined;
+  const visibleAccounts = useMemo(() => accounts.filter(account => !isCreditCardCurrencyChild(account)), [accounts]);
+
   const availableCategories = useMemo(
     () => categories.filter((category) => category.type === draft.type),
     [categories, draft.type],
@@ -80,29 +98,17 @@ export function MobileTransactionForm({ accounts, categories, defaultAccountId =
   // category submission validates against the allowlist.
   const postingAccountOptions = useMemo(
     () => buildGroupedAccountOptions(
-      accounts
-        .filter((account) => isIncomeExpensePostingOrDepositAccount(account))
+      visibleAccounts
+        .filter(isIncomeExpenseOptionSourceAccount)
         .map((account) => buildAccountDisplayOption(account, undefined, readAccountDisplaySettings())),
       // 分组维度跟随「设置 → 显示 → 账户下拉分组」，默认按所有人。
       getAccountDropdownGroupByPreference(),
     ),
-    [accounts],
+    [visibleAccounts],
   );
-  // 转账候选：多币种信用卡按「一张卡」呈现（聚合父卡），币种子户不进下拉；
-  // 当前已选中的旧子户保留，避免编辑旧记录时下拉显示空白。
-  const transferAccountSourceOptions = useMemo(() => {
-    const creditCardParentIds = new Set(
-      accounts.filter((account) => isCreditCardAggregateAccount(account)).map((account) => account.id),
-    );
-    const selectedIds = new Set([draft.accountId, draft.toAccountId].filter(Boolean));
-    return accounts.filter((account) => {
-      if (!isTransferOptionSourceAccount(account)) return false;
-      if (account.kind === "bank_credit" && account.parentId && creditCardParentIds.has(account.parentId)) {
-        return selectedIds.has(account.id);
-      }
-      return true;
-    });
-  }, [accounts, draft.accountId, draft.toAccountId]);
+  const transferAccountSourceOptions = useMemo(
+    () => visibleAccounts.filter(isTransferOptionSourceAccount), [visibleAccounts],
+  );
   const accountOptions = useMemo(
     () => (draft.type === "transfer"
       ? buildGroupedAccountOptions(
@@ -122,14 +128,15 @@ export function MobileTransactionForm({ accounts, categories, defaultAccountId =
   const quickEntryAccountId = useMemo(() => {
     const selectable = postingAccountOptions.filter((option) => !option.isHeader);
     const selectableIds = new Set(selectable.map((option) => option.id));
-    if (defaultAccountId && selectableIds.has(defaultAccountId)) return defaultAccountId;
+    const initialId = selectionId(defaultAccountId);
+    if (initialId && selectableIds.has(initialId)) return initialId;
     const selectableAccounts = accounts.filter((account) => selectableIds.has(account.id));
     const ranked = sortByAccountUsage(selectableAccounts, accountUsage);
     const firstCashAccount = ranked.find(
       (account) => isCashLedgerAccount(account) && account.kind !== "bank_credit",
     ) ?? ranked.find((account) => isCashLedgerAccount(account));
     return firstCashAccount?.id ?? selectable[0]?.id ?? "";
-  }, [accountUsage, accounts, defaultAccountId, postingAccountOptions]);
+  }, [accountUsage, accounts, defaultAccountId, postingAccountOptions, selectionId]);
   const transferAccountOptions = useMemo(
     () => accountOptions.filter((option) => option.isHeader || option.id !== draft.accountId),
     [accountOptions, draft.accountId],
@@ -168,11 +175,13 @@ export function MobileTransactionForm({ accounts, categories, defaultAccountId =
   }, [open]);
 
   const openCreate = useCallback(() => {
-    setDraft({ ...EMPTY_DRAFT, date: todayDateLocalYmd(), accountId: quickEntryAccountId });
+    setDraft({ ...EMPTY_DRAFT, date: todayDateLocalYmd(), accountId: quickEntryAccountId,
+      currency: selectionId(defaultAccountId) === quickEntryAccountId ? byId.get(defaultAccountId)?.currency ?? undefined : undefined,
+    });
     setPendingAttachmentFiles([]);
     setError("");
     setOpen(true);
-  }, [quickEntryAccountId]);
+  }, [byId, defaultAccountId, quickEntryAccountId, selectionId]);
 
   useEffect(() => {
     const url = new URL(window.location.href);
@@ -211,8 +220,10 @@ export function MobileTransactionForm({ accounts, categories, defaultAccountId =
                 : Math.abs(storedAmount),
           ),
           type: entry.type,
-          accountId: entry.accountId ?? "",
-          toAccountId: entry.toAccountId ?? "",
+          accountId: selectionId(entry.accountId ?? ""),
+          toAccountId: selectionId(entry.toAccountId ?? ""),
+          currency: entry.currency ?? byId.get(entry.accountId)?.currency,
+          arrivalCurrency: entry.arrivalCurrency ?? byId.get(entry.toAccountId)?.currency,
           categoryId: entry.categoryId ?? "",
           note: entry.note ?? "",
         });
@@ -230,7 +241,7 @@ export function MobileTransactionForm({ accounts, categories, defaultAccountId =
       window.removeEventListener("mmh:mobile-transaction:open", openCreate);
       window.removeEventListener("mmh:mobile-transaction:edit", openEdit);
     };
-  }, [openCreate, t]);
+  }, [byId, openCreate, selectionId, t]);
 
   function close() {
     if (saving) return;
@@ -239,11 +250,16 @@ export function MobileTransactionForm({ accounts, categories, defaultAccountId =
   }
 
   function update<K extends keyof TransactionDraft>(key: K, value: TransactionDraft[K]) {
-    setDraft((current) => ({ ...current, [key]: value }));
+    setDraft((current) => ({ ...current, [key]: value,
+      ...(key === "accountId" ? { currency: undefined } : {}),
+      ...(key === "toAccountId" ? { arrivalCurrency: undefined } : {}),
+    }));
   }
 
   function swapTransferAccounts() {
-    setDraft((current) => ({ ...current, accountId: current.toAccountId, toAccountId: current.accountId }));
+    setDraft((current) => ({ ...current, accountId: current.toAccountId, toAccountId: current.accountId,
+      currency: current.arrivalCurrency, arrivalCurrency: current.currency,
+    }));
   }
 
   async function save() {
@@ -283,6 +299,9 @@ export function MobileTransactionForm({ accounts, categories, defaultAccountId =
         amount: draft.type === "expense" ? -amount : amount,
         type: draft.type,
         accountId: draft.accountId,
+        currency: draft.type === "transfer" ? undefined : cardCurrency,
+        fromCurrency: draft.type === "transfer" ? cardCurrency : undefined,
+        arrivalCurrency,
         toAccountId: draft.type === "transfer" ? draft.toAccountId : undefined,
         categoryId: draft.type === "transfer" ? undefined : draft.categoryId || undefined,
         note: draft.note.trim() || undefined,
@@ -306,8 +325,10 @@ export function MobileTransactionForm({ accounts, categories, defaultAccountId =
         }
       }
       setOpen(false);
-      const savedAccountIds = [draft.accountId, draft.toAccountId].filter((id): id is string => Boolean(id));
-      recordRecentAccounts(savedAccountIds);
+      const selectedIds = [draft.accountId, body.toAccountId].filter((id): id is string => Boolean(id));
+      const savedAccountIds = [...new Set([...selectedIds, result.data?.accountId, result.data?.toAccountId]
+        .filter((id): id is string => typeof id === "string" && !!id))];
+      recordRecentAccounts(selectedIds);
       recordRecentCategory(body.categoryId);
       invalidateCategoryUsage();
       dispatchFinanceDataChanged({
@@ -323,6 +344,24 @@ export function MobileTransactionForm({ accounts, categories, defaultAccountId =
   }
 
   if (!open) return null;
+
+  function currencyField(key: "currency" | "arrivalCurrency", value: string) {
+    const label = t(key === "currency" ? "txForm.txnCurrency" : "txForm.arrivalCurrency");
+    return (
+      <div className="mt-2 space-y-1">
+        <div className="text-xs text-slate-500">{label}</div>
+        <CurrencySmartSelect
+          value={value}
+          onChange={code => update(key, code)}
+          onSubmitted={code => update(key, code)}
+          labelSystem={code => t(`entityForm.currency.${code.toLowerCase()}`, { defaultValue: code })}
+          placeholder={label}
+          labelMode="code"
+          density="regular"
+        />
+      </div>
+    );
+  }
 
   return (
     <ModalLayer className="fixed inset-0 flex items-end overflow-hidden bg-slate-950/30" role="dialog" aria-modal="true" aria-label={draft.id ? t("mobileTxForm.editTitle") : t("mobileTxForm.newTitle")}>
@@ -429,6 +468,8 @@ export function MobileTransactionForm({ accounts, categories, defaultAccountId =
           </label>
         )}
 
+        {cardCurrency && currencyField("currency", cardCurrency)}
+        {arrivalCurrency && currencyField("arrivalCurrency", arrivalCurrency)}
         <div className="mt-3">
           <div className="text-xs text-slate-500">{t("mobileTxForm.note")}</div>
           <div className="mt-1 flex items-start gap-2">

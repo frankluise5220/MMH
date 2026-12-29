@@ -334,11 +334,31 @@ export function isCreditCardAggregateAccount(account: AccountKindLike | null | u
   return Boolean(account && account.kind === "bank_credit" && account.isAggregate === true);
 }
 
-/**
- * 转账/还款下拉的账户来源（2026-12-23 用户裁定：多币种信用卡维持「一卡一行」）：
- * 在 isTransferDropdownAccount 的基础上放行多币种信用卡父卡；它的币种子户仍在来源里，
- * 由表单按「转入/还款目标」隐藏子户、只显示父卡（交易货币再选币种）。
- */
+type CreditCardSelection = {
+  kind?: string | null;
+  parentId?: string | null;
+  accountParentId?: string | null;
+};
+
+// SmartSelect uses parentId for the owner header, not the account hierarchy.
+function creditCardParentId(account: CreditCardSelection) {
+  if (account.kind !== "bank_credit") return null;
+  return "accountParentId" in account ? account.accountParentId : account.parentId;
+}
+
+export function isCreditCardCurrencyChild(account: CreditCardSelection) {
+  return Boolean(creditCardParentId(account));
+}
+
+export function creditCardSelectionId(account: CreditCardSelection & { id: string }) {
+  return creditCardParentId(account) || account.id;
+}
+
+// Keep child metadata for old entries. Only the parent is selectable, never postable.
+export function isIncomeExpenseOptionSourceAccount(account: AccountKindLike | null | undefined) {
+  return isIncomeExpensePostingOrDepositAccount(account) || isCreditCardAggregateAccount(account);
+}
+
 export function isTransferOptionSourceAccount(account: AccountKindLike | null | undefined) {
   return isTransferDropdownAccount(account) || isCreditCardAggregateAccount(account);
 }
