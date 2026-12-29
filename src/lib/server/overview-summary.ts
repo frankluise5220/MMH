@@ -909,7 +909,12 @@ export async function computeOverviewSummary(
       const accountCurrency = currencyOf(account);
       const marketValue = detail?.marketValue ?? 0;
       const totalCost = detail?.totalCost ?? 0;
-      const floatingPnL = detail?.floatingPnL ?? 0;
+      // 货基成本只记本金：市值 − 成本是累计结转收益，已作为已实现收益入账，
+      // 展示时从浮盈里扣掉，改由下面的 realizedPnL 计入，避免和「已实现」重复。
+      const moneyIncome = detail?.moneyFund
+        ? detail.moneyFund.marketValue - detail.moneyFund.totalCost
+        : 0;
+      const floatingPnL = (detail?.floatingPnL ?? 0) - moneyIncome;
       const display = buildAccountDisplayOption(
         {
           id: account.id,
@@ -989,8 +994,10 @@ export async function computeOverviewSummary(
     // Match the per-account invest formula: without cash flow, realized =
     // -(0 - cost) = +cost. Include missing aggregates as zero to keep totals aligned.
     const agg = investAggByAccountId.get(account.id) ?? { buy: 0, sell: 0, dividend: 0, fee: 0 };
-    const cost = investBalByAccountId.get(account.id)?.totalCost ?? 0;
-    return sum + fx.convertForTotal(agg.sell + agg.dividend - (agg.buy - cost), currencyOf(account));
+    const detail = investBalByAccountId.get(account.id);
+    const cost = detail?.totalCost ?? 0;
+    const moneyIncome = detail?.moneyFund ? detail.moneyFund.marketValue - detail.moneyFund.totalCost : 0;
+    return sum + fx.convertForTotal(agg.sell + agg.dividend - (agg.buy - cost) + moneyIncome, currencyOf(account));
   }, 0);
   const investmentTotalReturn = investmentFloatingPnL + investmentRealizedPnL;
 

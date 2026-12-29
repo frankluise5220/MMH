@@ -485,9 +485,8 @@ function buildFundProfitChartPoints(history: FundNavHistoryPoint[], entries: Fun
           units = Math.max(0, units - reducingUnits);
           cost = Math.max(0, cost - avgCost * reducingUnits);
         } else if (entry.source === TRANSACTION_SOURCE_MONEY_INCOME) {
-          // 货基收益结转 / 手工分红：份额与成本按 1 元面值同步走，没有现金流。
+          // 货基收益结转 / 手工分红：只增份额、没有现金流，也不算本金成本。
           units = Math.max(0, units + entryUnits);
-          cost = Math.max(0, cost + entryUnits);
         } else if (entry.fundSubtype === "dividend_cash" || entry.fundSubtype === "buy_failed") {
           // No share position is created by cash dividends or failed buys.
         } else if (entryUnits > 0) {
@@ -2170,8 +2169,8 @@ export function FundShell(props: Props) {
           <>
             {!isMoneyAccount ? <AddNavButton accountId={accountId} positions={[p]} defaultFundCode={p.fundCode} trigger="icon" wealthMode={isWealthAccount} /> : null}
             {/* 货基收益靠万份收益逐日结转，改过买入日期后前面那段补不上：行内给一个
-                「从购买以来」强制重算入口，只作用于这一只基金；历史太久不想逐年重算时
-                关掉提示会打开货基记账窗的「手工分红」页签，直接补记一笔收益并增加份额。 */}
+                「从购买以来」强制重算入口，只作用于这一只基金；历史超过一年会弹日期范围
+                选择窗口，窗口里点「改为手工分红」可打开货基记账窗的「手工分红」页签。 */}
             {isMoneyAccount && p.fundCode ? (
               <RebuildMoneyIncomeButton
                 accountId={accountId}
@@ -2355,8 +2354,8 @@ export function FundShell(props: Props) {
         render: (p: any) => toNumber(p.pendingCost) > 0 ? <span className="font-medium text-amber-600">{formatMoney(p.pendingCost)}</span> : <span className="text-slate-300">-</span>,
       } satisfies AdvancedDataTableColumn<any>]),
       // 货币基金净值恒为 1，收益每天按万份收益结转为份额（已实现），不存在「净值涨跌」意义上的
-      // 浮盈，也没有浮盈率可言。这里算出来的 `市值 − 成本` 其实就是累计结转收益，挂成「浮盈」
-      // 会和已落账的收益重复表述，所以货基账户不提供这两列（含汇总行与移动端卡片）。
+      // 浮盈，也没有浮盈率可言。持仓成本只记本金，`市值 − 成本` 就是累计结转收益，挂成「浮盈」
+      // 会和已落账的已实现收益重复表述，所以货基账户不提供这两列（含汇总行与移动端卡片）。
       ...(isMoneyAccount ? [] : [
         {
           key: "floatingPnL",

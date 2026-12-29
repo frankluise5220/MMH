@@ -222,6 +222,116 @@ async function main() {
     approx(h?.cost, ref.cost, `场景6 ${method} cost`);
   }
 
+  // ── 场景 7：货基成本只记本金（收益结转/手工分红/校准补份额不抬成本） ──
+  const moneyBuy = (date: string, gross: number, units: number): Entry => ({
+    id: `mb${++seq}`,
+    fundCode: "110006",
+    amount: -Math.abs(gross),
+    fee: 0,
+    arrivalAmount: null,
+    units,
+    subtype: "buy",
+    source: "opening",
+    isPending: false,
+    confirmDate: date,
+    arrivalDate: date,
+    netBuyAmount: Math.abs(gross),
+  });
+  const moneyIncome = (date: string, units: number): Entry => ({
+    id: `mi${++seq}`,
+    fundCode: "110006",
+    amount: 0,
+    fee: 0,
+    arrivalAmount: null,
+    units,
+    subtype: "buy",
+    source: "money_fund_income",
+    isPending: false,
+    confirmDate: date,
+    arrivalDate: date,
+    netBuyAmount: 0,
+  });
+  const moneyRedeem = (date: string, units: number, proceeds: number): Entry => ({
+    id: `mr${++seq}`,
+    fundCode: "110006",
+    amount: proceeds,
+    fee: 0,
+    arrivalAmount: proceeds,
+    units,
+    subtype: "redeem",
+    source: "manual",
+    isPending: false,
+    confirmDate: date,
+    arrivalDate: date,
+    netBuyAmount: null,
+  });
+
+  // 7a. 本金 74000，收益结转 1.81：成本仍 74000，份额 74001.81，已实现收益 1.81。
+  const s7a = [moneyBuy("2026-06-01", 74000, 74000), moneyIncome("2026-06-23", 1.81)];
+  for (const method of ["moving_avg", "fifo", "lifo"]) {
+    const res = calculateFundPositionsFromEntries(s7a, 3, method, true);
+    const h = res.holdings.get("110006");
+    approx(h?.cost, 74000, `场景7a ${method} 货基成本只记本金`);
+    approx(h?.units, 74001.81, `场景7a ${method} 货基份额含结转收益`);
+    approx(h?.historicalProfit, 1.81, `场景7a ${method} 货基已实现收益`);
+    approx(res.realizedProfitByEntryId.get(s7a[1]!.id), 1.81, `场景7a ${method} 收益结转行已实现收益`);
+  }
+
+  // 7b. 全额赎回：赎回不把已结转收益再算一遍（已实现收益仍 1.81，成本归零）。
+  const s7b = [...s7a, moneyRedeem("2026-06-25", 74001.81, 74001.81)];
+  for (const method of ["moving_avg", "fifo", "lifo"]) {
+    const res = calculateFundPositionsFromEntries(s7b, 3, method, true);
+    const h = res.holdings.get("110006");
+    approx(h?.cost, 0, `场景7b ${method} 全额赎回后成本归零`);
+    approx(h?.units, 0, `场景7b ${method} 全额赎回后份额归零`);
+    approx(h?.historicalProfit, 1.81, `场景7b ${method} 全额赎回不重复确认收益`);
+    approx(res.realizedProfitByEntryId.get(s7b[2]!.id), 0, `场景7b ${method} 赎回已实现收益为 0`);
+  }
+
+  // 7c. 部分赎回 40000 份：按面值扣本金 40000，剩余成本 34000，收益不重复确认。
+  const s7c = [...s7a, moneyRedeem("2026-06-25", 40000, 40000)];
+  for (const method of ["moving_avg", "fifo", "lifo"]) {
+    const res = calculateFundPositionsFromEntries(s7c, 3, method, true);
+    const h = res.holdings.get("110006");
+    approx(h?.cost, 34000, `场景7c ${method} 部分赎回按面值扣本金`);
+    approx(h?.units, 34001.81, `场景7c ${method} 部分赎回剩余份额`);
+    approx(h?.historicalProfit, 1.81, `场景7c ${method} 部分赎回不重复确认收益`);
+  }
+
+  // 7d. 负收益：成本不变，份额减少，已实现收益为负；全额赎回后不残留成本。
+  const s7d = [moneyBuy("2026-06-01", 10000, 10000), moneyIncome("2026-06-02", -2), moneyRedeem("2026-06-03", 9998, 9998)];
+  for (const method of ["moving_avg", "fifo", "lifo"]) {
+    const res = calculateFundPositionsFromEntries(s7d, 3, method, true);
+    const h = res.holdings.get("110006");
+    approx(h?.cost, 0, `场景7d ${method} 负收益全额赎回后成本归零`);
+    approx(h?.units, 0, `场景7d ${method} 负收益全额赎回后份额归零`);
+    approx(h?.historicalProfit, -2, `场景7d ${method} 负收益已实现收益`);
+  }
+
+  // 7e. 份额校准增份额：只加份额与已实现收益，不加本金成本。
+  const reconcileIn: Entry = {
+    id: `mc${++seq}`,
+    fundCode: "110006",
+    amount: 0,
+    fee: 0,
+    arrivalAmount: null,
+    units: 100,
+    subtype: "buy",
+    source: "fund_units_reconcile",
+    isPending: false,
+    confirmDate: "2026-06-24",
+    arrivalDate: "2026-06-24",
+    netBuyAmount: 0,
+  };
+  const s7e = [moneyBuy("2026-06-01", 1000, 1000), reconcileIn];
+  for (const method of ["moving_avg", "fifo", "lifo"]) {
+    const res = calculateFundPositionsFromEntries(s7e, 3, method, true);
+    const h = res.holdings.get("110006");
+    approx(h?.cost, 1000, `场景7e ${method} 校准增份额不抬本金成本`);
+    approx(h?.units, 1100, `场景7e ${method} 校准增份额后份额`);
+    approx(h?.historicalProfit, 100, `场景7e ${method} 校准增份额计入已实现收益`);
+  }
+
   if (failures.length > 0) {
     console.error("fund cost basis guard FAILED");
     for (const f of failures) console.error("  -", f);

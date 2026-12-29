@@ -513,7 +513,10 @@ export default async function StatisticsPage({ searchParams }: { searchParams: P
   const investBalances = selectedInvestIds.length > 0 ? await computeInvestBalances(ctx) : new Map();
   let totalFloatingPnL = 0;
   for (const [id, detail] of investBalances) {
-    if (selectedInvestIds.includes(id)) totalFloatingPnL += detail.floatingPnL;
+    if (!selectedInvestIds.includes(id)) continue;
+    // 货基成本只记本金，市值 − 成本是已入账的结转收益，不算浮盈。
+    const moneyIncome = detail.moneyFund ? detail.moneyFund.marketValue - detail.moneyFund.totalCost : 0;
+    totalFloatingPnL += detail.floatingPnL - moneyIncome;
   }
 
   // ── P&L list sorted by date descending ──

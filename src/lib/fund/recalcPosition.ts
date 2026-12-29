@@ -82,19 +82,19 @@ function buyCostBasis(amount: number): number {
 }
 
 /**
- * 货币基金每日万份收益结转（红利再投）。
+ * 货币基金每日万份收益结转（红利再投）/ 手工分红。
  *
- * 和开放式基金不一样：净值恒为 1 元，收益每天按万份收益折成份额真实入账，
- * 这天的钱已经到手了，属于「已实现收益」而不是浮盈。所以结转必须同时抬成本
- * （份额 × 1 元面值），否则收益会留在浮盈里，等到赎回那天再被算一次。
+ * 货基净值恒为 1 元，收益每天按万份收益折成份额真实入账，这天的钱已经到手了，
+ * 属于「已实现收益」而不是浮盈。但它不是本金投入：持仓成本只记用户实际投进去的
+ * 本金，收益结转只增加份额、计入已实现收益，不抬成本。
  */
 function isMoneyIncomeEntry(e: FundPositionEntryLike): boolean {
   return e.source === TRANSACTION_SOURCE_MONEY_INCOME;
 }
 
 function buyEntryCostBasis(e: FundPositionEntryLike, amount: number): number {
-  // 结转流水的现金成本是 0，但份额是按 1 元/份面值入账的，成本基础必须同步。
-  if (isMoneyIncomeEntry(e)) return Math.abs(toNum(e.units ?? 0));
+  // 收益结转份额是收益再投，不构成本金成本。
+  if (isMoneyIncomeEntry(e)) return 0;
   return e.netBuyAmount != null ? Math.max(0, toNum(e.netBuyAmount)) : buyCostBasis(amount);
 }
 
@@ -139,9 +139,7 @@ function calcByMovingAvg(entries: FundPositionEntryLike[], fundUnitsDecimals: nu
       if (u > 0 && isIncreaseSubtype(subtype)) {
         rec.units = roundFundUnits(rec.units + u, fundUnitsDecimals);
         if (isMoneyFund) {
-          // 货基面值恒 1：校准补回的份额同步抬成本并记作已实现收益，
-          // 否则这笔份额会留在浮盈里，违背货基浮盈恒为 0 的口径。
-          rec.cost += u;
+          // 货基面值恒 1：校准补回的份额按已实现收益入账，不算本金投入（成本不变）。
           rec.historicalProfit += u;
           realizedProfitByEntryId.set(e.id, u);
         }
@@ -154,6 +152,7 @@ function calcByMovingAvg(entries: FundPositionEntryLike[], fundUnitsDecimals: nu
       }
       rec.cost = Math.max(0, rec.cost);
       rec.units = Math.max(0, roundFundUnits(rec.units, fundUnitsDecimals));
+      if (isMoneyFund && rec.units <= 0) rec.cost = 0;
       map.set(code, rec);
       continue;
     }
@@ -161,8 +160,7 @@ function calcByMovingAvg(entries: FundPositionEntryLike[], fundUnitsDecimals: nu
     if (subtype === "buy") {
       const u = e.units ?? 0;
       if (isMoneyIncomeEntry(e) && u !== 0) {
-        // 货基收益结转：份额与成本按 1 元面值同步走，收益当天就是已实现的真金白银。
-        rec.cost += u;
+        // 货基收益结转 / 手工分红：只增份额、计入已实现收益，不增加本金成本。
         rec.units = roundFundUnits(rec.units + u, fundUnitsDecimals);
         rec.historicalProfit += u;
         realizedProfitByEntryId.set(e.id, u);
@@ -179,19 +177,32 @@ function calcByMovingAvg(entries: FundPositionEntryLike[], fundUnitsDecimals: nu
       rec.historicalProfit += e.realizedProfit != null ? toNum(e.realizedProfit) : Math.abs(amount);
     } else if (subtype === "redeem" || subtype === "switch_out") {
       if (e.units != null && e.units > 0) {
-        const avgCost = rec.units > 0 ? rec.cost / rec.units : 0;
-        const costReduced = avgCost * e.units;
         const proceeds = redeemProceeds(e, amount);
-        const realizedProfit = proceeds - costReduced;
-        rec.cost -= costReduced;
-        rec.units = roundFundUnits(rec.units - e.units, fundUnitsDecimals);
-        rec.historicalProfit += realizedProfit;
-        realizedProfitByEntryId.set(e.id, realizedProfit);
+        if (isMoneyFund) {
+          // 货基成本只记本金：赎回按面值 1 元/份扣本金；收益已在结转时计入已实现收益，
+          // 赎回时只有超出面值的部分才追加确认（净值恒 1 时即 0），不再把收益算第二遍。
+          const faceValue = e.units * MONEY_FUND_NAV;
+          const costReduced = Math.min(rec.cost, faceValue);
+          const realizedProfit = proceeds - faceValue;
+          rec.cost -= costReduced;
+          rec.units = roundFundUnits(rec.units - e.units, fundUnitsDecimals);
+          rec.historicalProfit += realizedProfit;
+          realizedProfitByEntryId.set(e.id, realizedProfit);
+        } else {
+          const avgCost = rec.units > 0 ? rec.cost / rec.units : 0;
+          const costReduced = avgCost * e.units;
+          const realizedProfit = proceeds - costReduced;
+          rec.cost -= costReduced;
+          rec.units = roundFundUnits(rec.units - e.units, fundUnitsDecimals);
+          rec.historicalProfit += realizedProfit;
+          realizedProfitByEntryId.set(e.id, realizedProfit);
+        }
       }
     }
 
     rec.cost = Math.max(0, rec.cost);
     rec.units = Math.max(0, roundFundUnits(rec.units, fundUnitsDecimals));
+    if (isMoneyFund && rec.units <= 0) rec.cost = 0;
     map.set(code, rec);
   }
 
@@ -201,7 +212,7 @@ function calcByMovingAvg(entries: FundPositionEntryLike[], fundUnitsDecimals: nu
   return { holdings: map, realizedProfitByEntryId };
 }
 
-function calcByFifo(entries: FundPositionEntryLike[], fundUnitsDecimals: number, lifo = false, isMoneyFund = false): FundPositionCalcResult {
+function calcByFifo(entries: FundPositionEntryLike[], fundUnitsDecimals: number, lifo = false): FundPositionCalcResult {
   const lots = new Map<string, Lot[]>();
   const result = new Map<string, FundHoldingCalc>();
   const realizedProfitByEntryId = new Map<string, number>();
@@ -227,13 +238,8 @@ function calcByFifo(entries: FundPositionEntryLike[], fundUnitsDecimals: number,
     if (isFundUnitsReconcileEntry(e)) {
       const u = Math.max(0, e.units ?? 0);
       if (u > 0 && isIncreaseSubtype(subtype)) {
-        codeLots.push({ units: u, costPerUnit: isMoneyFund ? MONEY_FUND_NAV : 0 });
+        codeLots.push({ units: u, costPerUnit: 0 });
         rec.units = roundFundUnits(rec.units + u, fundUnitsDecimals);
-        if (isMoneyFund) {
-          rec.cost += u;
-          rec.historicalProfit += u;
-          realizedProfitByEntryId.set(e.id, u);
-        }
       } else if (u > 0 && isDecreaseSubtype(subtype)) {
         const reducingUnits = Math.min(rec.units, u);
         const actualQueue = lifo ? [...codeLots].reverse() : codeLots;
@@ -258,24 +264,19 @@ function calcByFifo(entries: FundPositionEntryLike[], fundUnitsDecimals: number,
     if (subtype === "buy") {
       const u = e.units ?? 0;
       if (isMoneyIncomeEntry(e) && u !== 0) {
-        // 货基收益结转按 1 元面值入批次：收益已在当天实现，赎回时只需取回成本。
+        // 货基收益结转份额不是本金：批次成本为 0，只增份额与已实现收益。
         if (u > 0) {
-          codeLots.push({ units: u, costPerUnit: MONEY_FUND_NAV });
-          rec.cost += u;
+          codeLots.push({ units: u, costPerUnit: 0 });
         } else {
-          // 负收益日按批次成本扣回份额（货基批次单价恒为 1）。
           let remaining = -u;
           const queue = lifo ? [...codeLots].reverse() : codeLots;
-          let costReduced = 0;
           for (const lot of queue) {
             if (remaining <= 0) break;
             const take = Math.min(lot.units, remaining);
-            costReduced += take * lot.costPerUnit;
             lot.units = Math.max(0, roundFundUnits(lot.units - take, fundUnitsDecimals));
             remaining -= take;
           }
           lots.set(code, codeLots.filter((lot) => lot.units > 0));
-          rec.cost = Math.max(0, rec.cost - costReduced);
         }
         rec.units = roundFundUnits(rec.units + u, fundUnitsDecimals);
         rec.historicalProfit += u;
@@ -334,9 +335,11 @@ export function calculateFundPositionsFromEntries(
   costBasisMethod: string | null | undefined = "moving_avg",
   isMoneyFund = false,
 ): FundPositionCalcResult {
-  if (costBasisMethod === "fifo") return calcByFifo(entries, fundUnitsDecimals, false, isMoneyFund);
-  if (costBasisMethod === "lifo") return calcByFifo(entries, fundUnitsDecimals, true, isMoneyFund);
-  return calcByMovingAvg(entries, fundUnitsDecimals, isMoneyFund);
+  // 货基净值恒为 1、收益按面值结转份额，没有批次成本差异，统一走面值口径的移动加权。
+  if (isMoneyFund) return calcByMovingAvg(entries, fundUnitsDecimals, true);
+  if (costBasisMethod === "fifo") return calcByFifo(entries, fundUnitsDecimals, false);
+  if (costBasisMethod === "lifo") return calcByFifo(entries, fundUnitsDecimals, true);
+  return calcByMovingAvg(entries, fundUnitsDecimals);
 }
 
 /**

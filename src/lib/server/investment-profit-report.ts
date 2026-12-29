@@ -603,6 +603,7 @@ function accountMarketValueAt(params: {
     entriesToDate,
     normalizeFundUnitsDecimals(params.account.fundUnitsDecimals),
     params.account.costBasisMethod,
+    params.account.investProductType === "money",
   );
 
   let marketValue = 0;
@@ -759,6 +760,7 @@ function accountDailyNavDeltaProfit(params: {
       entriesToPositionDate,
       normalizeFundUnitsDecimals(params.account.fundUnitsDecimals),
       params.account.costBasisMethod,
+      params.account.investProductType === "money",
     );
     const units = calc.holdings.get(fundCode)?.units ?? 0;
     if (units <= 0.0001) continue;

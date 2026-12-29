@@ -23,6 +23,12 @@ export const DELETED_DEFAULT_CATEGORY_SETTING_NAME = "category_deleted_default_t
  * behaviour of booking regardless of the balance.
  */
 export const SCHEDULED_TASK_BALANCE_GUARD_SETTING_NAME = "scheduled_task_balance_guard";
+/**
+ * 一次性回填标记：货基持仓成本改为「只记本金、不含收益结转」后，旧库里的
+ * FundHolding.cost 还含着累计收益，定时任务见到该标记缺失时按账簿重算一遍货基账户。
+ * 跟着账簿备份走：恢复旧备份（没有标记）后会自动再重算一次。
+ */
+export const MONEY_FUND_PRINCIPAL_COST_BACKFILL_SETTING_NAME = "money_fund_principal_cost_backfill";
 
 /**
  * Every household-scoped setting name. Adding one here is what makes it travel
@@ -34,6 +40,7 @@ export const HOUSEHOLD_SCOPED_SETTING_NAMES = [
   DELETED_DEFAULT_CATEGORY_SETTING_NAME,
   EMAIL_IMPORT_KEYWORD_SETTING_NAME,
   SCHEDULED_TASK_BALANCE_GUARD_SETTING_NAME,
+  MONEY_FUND_PRINCIPAL_COST_BACKFILL_SETTING_NAME,
 ] as const;
 
 type SystemSettingOptions = {

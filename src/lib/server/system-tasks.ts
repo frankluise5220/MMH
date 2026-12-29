@@ -1,4 +1,11 @@
 import { prisma } from "@/lib/db/prisma";
+import { AccountKind, FundProductType } from "@prisma/client";
+import { recalcFundPositions } from "@/lib/fund/recalcPosition";
+import {
+  getSystemSetting,
+  MONEY_FUND_PRINCIPAL_COST_BACKFILL_SETTING_NAME,
+  setSystemSetting,
+} from "@/lib/server/system-setting";
 import { materializeDueInstallmentPayments } from "@/lib/server/credit-card-installment";
 import { ensureAccountGroupMemberPairing } from "@/lib/server/account-group-member-pairing";
 import { bootstrapPendingAccountBalances } from "@/lib/server/account-balance";
@@ -86,6 +93,38 @@ export async function runDueSystemTasks(): Promise<{
       if (result.status === "accrued") moneyFundIncomeAccruals += result.days ?? 0;
     } catch (error) {
       logger.error("wallet money fund income accrual failed for household", "system-task", { householdId: household.id, error });
+    }
+    // 一次性回填：货基持仓成本改为「只记本金」（不含收益结转）后，旧库里的成本仍含累计收益，
+    // 按账簿把货基账户重算一遍并打标记，之后不再重复跑（恢复旧备份时标记缺失会自动再跑）。
+    try {
+      const backfilled = await getSystemSetting(MONEY_FUND_PRINCIPAL_COST_BACKFILL_SETTING_NAME, { householdId: household.id });
+      if (!backfilled) {
+        const moneyAccounts = await prisma.account.findMany({
+          where: {
+            householdId: household.id,
+            kind: AccountKind.investment,
+            investProductType: FundProductType.money,
+            isActive: true,
+          },
+          select: { id: true },
+        });
+        let allOk = true;
+        for (const account of moneyAccounts) {
+          try {
+            await recalcFundPositions(account.id);
+          } catch (error) {
+            allOk = false;
+            logger.error("money fund principal-cost backfill failed", "system-task", { accountId: account.id, error });
+          }
+        }
+        if (allOk) {
+          await setSystemSetting(MONEY_FUND_PRINCIPAL_COST_BACKFILL_SETTING_NAME, new Date().toISOString(), {
+            householdId: household.id,
+          });
+        }
+      }
+    } catch (error) {
+      logger.error("money fund principal-cost backfill failed for household", "system-task", { householdId: household.id, error });
     }
     // 存款到期/取息：历史上只由「浏览器打开页面时的一次性自检」触发，用户不开页面
     // 就永远不生成利息（用户报的「生成记录要很久」就是这个）。放到服务端 10 分钟

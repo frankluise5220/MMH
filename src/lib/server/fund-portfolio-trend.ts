@@ -599,12 +599,11 @@ export async function loadFundPortfolioTrendData(
       const units = Number(tx.units ?? 0);
 
       if (src === "money_fund_income") {
-        // 货基收益结转 / 手工分红：份额与成本按 1 元面值同步走，没有现金流，
+        // 货基收益结转 / 手工分红：只增份额，没有现金流，也不算本金投入（成本只记本金），
         // 既不算买入流入（netFlow），也不该被当成一次申购。负收益按负份额减仓。
         const pos = positions.get(fundCode) ?? { fundCode, units: 0, cost: 0 };
         const rowUnits = units !== 0 ? roundFundUnits(units, decimals) : 0;
         if (rowUnits !== 0) {
-          pos.cost = Math.max(0, pos.cost + rowUnits);
           pos.units = Math.max(0, roundFundUnits(pos.units + rowUnits, decimals));
           if (pos.units <= 0) positions.delete(fundCode);
           else positions.set(fundCode, pos);
@@ -649,10 +648,15 @@ export async function loadFundPortfolioTrendData(
         // A redeem with unknown units (still unconfirmed) must NOT touch the
         // position — same as recalcPosition, which only reduces when units > 0.
         if (pos && pos.units > 0 && units > 0) {
-          const avgCost = pos.units > 0 ? pos.cost / pos.units : 0;
           const reducingUnits = Math.min(units, pos.units);
+          if (accountProductTypeById.get(tx.fundAccountId) === FundProductType.money) {
+            // 货基成本只记本金：赎回按面值 1 元/份扣本金，收益结转不抬成本。
+            pos.cost = Math.max(0, pos.cost - Math.min(pos.cost, reducingUnits));
+          } else {
+            const avgCost = pos.units > 0 ? pos.cost / pos.units : 0;
+            pos.cost = Math.max(0, pos.cost - avgCost * reducingUnits);
+          }
           pos.units = Math.max(0, roundFundUnits(pos.units - reducingUnits, decimals));
-          pos.cost = Math.max(0, pos.cost - avgCost * reducingUnits);
           if (pos.units === 0) positions.delete(fundCode);
         }
       } else if (subtype === FundSubtype.dividend_cash) {

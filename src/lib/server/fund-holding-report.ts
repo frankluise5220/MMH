@@ -100,8 +100,9 @@ export type FundHoldingReportTotals = {
   clearedTotalInvested: number;
   clearedHistoricalProfit: number;
   /**
-   * 货币基金分桶：市值 = 份额 × 1。每日万份收益结转时份额和成本按面值同步增加，
-   * 收益在结转当天就已实现（`historicalProfit`），所以这里的浮盈恒为 0。
+   * 货币基金分桶：市值 = 份额 × 1。持仓成本只记本金，每日万份收益结转进份额时
+   * 直接作为已实现收益入账（`historicalProfit`），所以这里浮盈恒为 0（`computePositionDisplay`
+   * 已按货基口径把浮盈归零），不会和已实现收益重复计量。
    */
   moneyFund: FundHoldingReportBucket;
   /** 开放式基金分桶：市值 = 份额 × 净值。 */

@@ -87,7 +87,9 @@ export default async function MobileFundDetailPage({
   // 清仓基金没有 FundHolding 行，但仍有交易明细 —— 详情页照样要能打开。
   const isCleared = !holding || (toNumber(holding.units) <= 0 && toNumber(holding.pendingCost) <= 0);
 
-  const nav = holding?.nav == null ? null : toNumber(holding.nav);
+  // 货基面值恒为 1 元/份（净值缓存里是每万份收益，不能当净值乘份额）；成本只记本金。
+  const isMoneyFundAccount = account.investProductType === FundProductType.money;
+  const nav = isMoneyFundAccount ? 1 : holding?.nav == null ? null : toNumber(holding.nav);
   const futureConfirmed = futureConfirmedBuys.get(futureConfirmHoldingKey(account.id, decodedFundCode));
   const pendingFromFutureConfirm = futureConfirmed?.cost ?? 0;
   const futureRedeemUnits = futureConfirmedRedeems.get(futureConfirmHoldingKey(account.id, decodedFundCode))?.units ?? 0;

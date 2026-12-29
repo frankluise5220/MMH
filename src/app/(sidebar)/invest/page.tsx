@@ -178,9 +178,13 @@ export default async function InvestPage({ searchParams }: { searchParams: Promi
 
     const marketValue = investDetail?.marketValue ?? 0;
     const totalCost = investDetail?.totalCost ?? 0;
-    const floatingPnL = investDetail?.floatingPnL ?? 0;
+    // 货基成本只记本金：市值 − 成本是累计结转收益，归到已实现收益，不算浮盈。
+    const moneyIncome = investDetail?.moneyFund
+      ? investDetail.moneyFund.marketValue - investDetail.moneyFund.totalCost
+      : 0;
+    const floatingPnL = (investDetail?.floatingPnL ?? 0) - moneyIncome;
     const floatingPnLRate = totalCost > 0 ? floatingPnL / totalCost : 0;
-    const realizedPnL = totalSell + totalDividend - (totalBuy - totalCost);
+    const realizedPnL = totalSell + totalDividend - (totalBuy - totalCost) + moneyIncome;
     const totalReturn = floatingPnL + realizedPnL;
     const totalReturnRate = totalBuy > 0 ? totalReturn / totalBuy : 0;
 

@@ -29,11 +29,11 @@ export type InvestBalanceDetail = {
   marketValue: number;
   totalCost: number;
   floatingPnL: number;
-  /**
-   * 货币基金单列口径。货基市值 = 份额 × 1，浮盈等于已结转的累计收益，
-   * 与开放式基金（份额 × 净值）不是一回事，统计上必须分开看。
-   * 仅基金账户会产生此分桶。
-   */
+      /**
+       * 货币基金单列口径。货基市值 = 份额 × 1，成本只记本金；收益按日结转进份额，
+       * 已在 `historicalProfit` 里作为已实现收益入账，所以这里的 `floatingPnL`
+       * （= 市值 − 本金）是累计结转收益，展示层要归到已实现收益，别再当浮盈叠加。
+       */
   moneyFund?: {
     marketValue: number;
     totalCost: number;
@@ -1474,8 +1474,10 @@ export const computePositionDisplay = cache(
 
     const confirmedMV = latestNav > 0 && units > 0 ? units * latestNav : confirmedCost;
     const marketValue = confirmedMV + pending;
-    const floatingPnL = marketValue - cost;
-    const floatingPnLRate = cost > 0 ? floatingPnL / cost : 0;
+    // 货基成本只记本金，市值 − 成本 = 累计结转收益，已计入 historicalProfit（已实现收益），
+    // 不能再当浮盈展示，否则和已实现收益重复计量。
+    const floatingPnL = isMoneyFund ? 0 : marketValue - cost;
+    const floatingPnLRate = isMoneyFund ? 0 : cost > 0 ? floatingPnL / cost : 0;
 
     if (units > 0.0001 || pending > 0.01) {
       positions.push({

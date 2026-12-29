@@ -150,7 +150,9 @@ export async function InvestmentsAccountsView({
     const detail = balanceMap.get(account.id);
     const marketValue = detail?.marketValue ?? 0;
     const totalCost = detail?.totalCost ?? 0;
-    const floatingPnL = detail?.floatingPnL ?? 0;
+    // 货基成本只记本金，市值 − 成本是累计结转收益（已实现），不算浮盈。
+    const moneyIncome = detail?.moneyFund ? detail.moneyFund.marketValue - detail.moneyFund.totalCost : 0;
+    const floatingPnL = (detail?.floatingPnL ?? 0) - moneyIncome;
     const display = buildAccountDisplayOption({
       id: account.id,
       name: account.name,
@@ -230,6 +232,11 @@ export async function InvestmentsAccountsView({
   const fundLikeAccountIds = accounts
     .filter((account) => FUND_LIKE_PRODUCT_TYPES.includes(account.investProductType as FundProductType))
     .map((account) => account.id);
+  const moneyFundAccountIds = new Set(
+    accounts
+      .filter((account) => account.investProductType === FundProductType.money)
+      .map((account) => account.id),
+  );
   const chartStartDate = startDateForMobileChart();
   // 「确认日是否在未来」按账簿业务时区判断，容器 TZ 只是兜底。
   // 时区已在首屏解析过（见上方 timeZone），这里直接复用，不再 await。
@@ -282,9 +289,12 @@ export async function InvestmentsAccountsView({
   const mobileDetails: MobileInvestmentAccountDetail[] = fundLikeAccountIds.map((accountId) => {
     const accountHoldings = fundHoldings.filter((holding) => holding.accountId === accountId);
     const holdingKeys = new Set(accountHoldings.map((holding) => holding.fundCode));
+    const isMoneyAccount = moneyFundAccountIds.has(accountId);
     const holdings = accountHoldings
       .map((holding) => {
-        const nav = holding.nav == null ? null : toNumber(holding.nav);
+        const rawNav = holding.nav == null ? null : toNumber(holding.nav);
+        // 货基按面值 1 元/份计价，成本只记本金；市值 − 成本是已实现的结转收益，不算浮盈。
+        const nav = isMoneyAccount ? 1 : rawNav;
         const futureConfirmed = futureConfirmedBuys.get(futureConfirmHoldingKey(accountId, holding.fundCode));
         const pendingFromFutureConfirm = futureConfirmed?.cost ?? 0;
         // 确认日在未来的赎回：库里已经扣了份额/成本，这里加回来，等确认日过后自然消失。
@@ -295,7 +305,7 @@ export async function InvestmentsAccountsView({
         const pendingCost = toNumber(holding.pendingCost) + pendingFromFutureConfirm;
         const totalCost = cost + pendingCost;
         const marketValue = (nav == null || units <= 0 ? cost : units * nav) + pendingCost;
-        const floatingPnL = marketValue - totalCost;
+        const floatingPnL = isMoneyAccount ? 0 : marketValue - totalCost;
         const key = `${accountId}\u001f${holding.fundCode}`;
         return {
           fundCode: holding.fundCode,

@@ -179,7 +179,12 @@ async function buildAccountSnapshot(params: {
       : entry.confirmDate;
     return !!calcDate && calcDate <= ymd(params.date);
   });
-  const calc = calculateFundPositionsFromEntries(entriesToDate, fundUnitsDecimals, params.account.costBasisMethod);
+  const calc = calculateFundPositionsFromEntries(
+    entriesToDate,
+    fundUnitsDecimals,
+    params.account.costBasisMethod,
+    params.account.investProductType === "money",
+  );
   const fundCodes = [...calc.holdings.entries()]
     .filter(([, holding]) => holding.units > 0.0001 || holding.pendingCost > 0.01)
     .map(([fundCode]) => fundCode);
