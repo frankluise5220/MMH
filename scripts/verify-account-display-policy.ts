@@ -82,6 +82,8 @@ assert.equal(resolveAccountDisplayBalance(account("unloaded-cash", "cash"), sour
 const projectRoot = resolve(__dirname, "..");
 for (const [file, loader] of [
   ["src/app/api/v1/accounts/balances/route.ts", "loadScopedAccountBalances"],
+  ["src/lib/server/sidebar-actions/transaction-actions.ts", "readCashEditBalances"],
+  ["src/app/api/v1/transactions/detail/route.ts", "readCashEditBalances"],
 ]) {
   assert.ok(readFileSync(resolve(projectRoot, file), "utf8").includes(loader + "("), file + " must use " + loader);
 }

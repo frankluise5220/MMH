@@ -27,7 +27,7 @@ import { useIsMobileDevice } from "./DeviceKindProvider";
 import type { BatchReplaceField, BatchViewAccountSide } from "@/lib/client/batchReplaceEntries";
 import { useI18n } from "@/lib/i18n";
 import { BALANCE_INITIALIZATION_SOURCE, BALANCE_RECONCILE_SOURCE, effectiveAmountForAccount, getBalanceReconcileTarget, isReconciledEntry } from "@/lib/balance-reconcile";
-import { compareDetailEntriesAsc, compareDetailEntriesDesc, getDetailEntryDisplayDate, getDetailEntryTradeDate } from "@/lib/detail-entry-order";
+import { createDetailDateSorter, getDetailEntryDisplayDate, getDetailEntryTradeDate } from "@/lib/detail-entry-order";
 import { removeEntriesAndUpdateRunningBalances } from "@/lib/detail-running-balance";
 import { isReorderBalanceAnchor, normalizeSameDayOrders, rebaseRunningBalancesAfterSameDayReorder, startOfDayRunningBalanceSeed } from "@/lib/entry-reorder";
 import { buildLiabilityActivityEditEvent, inferLiabilityMode, isLiabilityActivityEntry, type LiabilityMode } from "@/lib/liability-entry-edit";
@@ -1399,6 +1399,20 @@ export function DetailViewClient({
   const [refreshedEntries, setRefreshedEntries] = useState<{ accountId: string; entries: DetailEntry[] } | null>(null);
   const [linkingIds, setLinkingIds] = useState<Set<string>>(new Set());
   const entries = refreshedEntries?.accountId === accountId ? refreshedEntries.entries : initialEntries;
+  const { selectedIds, setSelection, clear: clearSelection } = useBasicDetailSelection();
+  const selectedCount = selectedIds.size;
+  const entriesById = useMemo(() => {
+    const selected = new Map<string, DetailEntry>();
+    if (!selectedIds.size) return selected;
+    for (const entry of entries) {
+      if (selectedIds.has(entry.id)) selected.set(entry.id, entry);
+    }
+    return selected;
+  }, [entries, selectedIds]);
+  const sortByDetailDate = useMemo(
+    () => createDetailDateSorter<DetailEntry>(isAllCashDetailScope(accountId) ? undefined : accountId),
+    [accountId],
+  );
   /**
    * 每行界面上「账户」列显示的是 accountId 还是 toAccountId。
    * 批量改对向账户时随请求带过去，服务端按用户看到的账户侧保留本方、改另一侧
@@ -1406,7 +1420,7 @@ export function DetailViewClient({
    */
   const batchViewAccountSides = useMemo(() => {
     const sides: Record<string, BatchViewAccountSide> = {};
-    for (const entry of entries) {
+    for (const entry of entriesById.values()) {
       if (!entry.toAccountId || entry.toAccountId === entry.accountId) {
         sides[entry.id] = "account";
         continue;
@@ -1415,15 +1429,15 @@ export function DetailViewClient({
       sides[entry.id] = target.id === entry.toAccountId ? "toAccount" : "account";
     }
     return sides;
-  }, [accountColumnTarget, entries]);
+  }, [accountColumnTarget, entriesById]);
   /** 每行界面金额列显示的带符号金额（展示账户视角），批量改金额按它定方向。 */
   const batchViewAmounts = useMemo(() => {
     const amounts: Record<string, number> = {};
-    for (const entry of entries) {
+    for (const entry of entriesById.values()) {
       amounts[entry.id] = detailFlowAmountOf(entry);
     }
     return amounts;
-  }, [detailFlowAmountOf, entries]);
+  }, [detailFlowAmountOf, entriesById]);
   const hideBalanceReconcile = isAllCashDetailScope(accountId);
   const visibleEntries = useMemo(() => {
     let rows = entries;
@@ -1999,11 +2013,8 @@ export function DetailViewClient({
       : getColorSchemeFromCookie(document.cookie ?? null);
   const inflowCls = pnlColor(1, colorScheme);
   const outflowCls = pnlColor(-1, colorScheme);
-  const { selectedIds, setSelection, clear: clearSelection } = useBasicDetailSelection();
-  const selectedCount = selectedIds.size;
   // 「对账」锁定余额时用的明细视图账户：单账户明细视图就是 accountId。
   const reconcileAccountId = reconcileContextAccountId ?? accountId;
-  const entriesById = useMemo(() => new Map(entries.map((entry) => [entry.id, entry] as const)), [entries]);
   const selectedFlowSummary = useMemo(() => {
     const inflowByCurrency = new Map<string, number>();
     const outflowByCurrency = new Map<string, number>();
@@ -3007,7 +3018,7 @@ export function DetailViewClient({
       columns={columns}
       rows={displayEntries}
       // 折叠态下汇总行与展开子行的排序值不同：整组跟着汇总行走，父子不会被打散。
-      rowSortGroupKey={foldRepayGroups
+      rowSortGroupKey={foldRepayGroups && repayGrouping.groupIdByEntryId.size > 0
         ? (entry) => String(entry.transferGroupId ?? "").trim() || null
         : undefined}
       showDateRangeFilter={showDateRangeFilter}
@@ -3163,23 +3174,15 @@ export function DetailViewClient({
       showSelectionBadgeInCustomToolbar={false}
       sortable={sortable}
       defaultSort={defaultSort}
-      sortRows={(rows, currentSort) => {
-        // The date column sorts by the canonical detail comparator so the whole
-        // list mirrors with the direction: asc = day asc AND within-day asc
-        // (dayOrder/createdAt asc, balance anchors last), desc = identical to
-        // the server's default order. Raw timestamps alone would tie inside a
-        // day and keep the desc order even in asc view.
-        if (currentSort?.key !== "date") return null;
-        return [...rows].sort((a, b) =>
-          currentSort.direction === "asc"
-            ? compareDetailEntriesAsc(a, b, isAllCashDetailScope(accountId) ? undefined : accountId)
-            : compareDetailEntriesDesc(a, b, isAllCashDetailScope(accountId) ? undefined : accountId),
-        );
-      }}
+      sortRows={sortByDetailDate}
       onDisplayRowsChange={(rows) => {
         if (!onDisplayRowsChange) return;
         // 汇总行没有真实 TxRecord id：还给父层时展开成原记录，导出 / 定位 / 中间行
         // 这些按 id 反查的逻辑仍与真实行一一对应。
+        if (!repayGroupLegsById.size) {
+          onDisplayRowsChange(rows);
+          return;
+        }
         const expanded: DetailEntry[] = [];
         for (const row of rows) {
           const legs = repayGroupLegsById.get(row.id);

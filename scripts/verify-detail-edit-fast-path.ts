@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { compareDetailEntriesDesc, createDetailDateSorter } from "../src/lib/detail-entry-order";
+import { coversBalanceScope, fetchScopedAccountBalances, invalidateBalanceRequests } from "../src/lib/client/account-balances-fetch";
 import { runDetailMutation } from "../src/lib/client/detail-mutation";
 import { DETAIL_ROW_OPTIMISTIC_PATCH_EVENT } from "../src/lib/client/refresh";
 import {
@@ -8,6 +10,202 @@ import {
   transactionEditTransferCounterpartyChanged,
 } from "../src/lib/transaction-edit-impact";
 import { planEntryEditRefresh } from "../src/lib/entry-edit-refresh";
+
+import {
+  beginOptimisticDetailRowPatch, dropDetailAllCache, ensureDetailAll, finishOptimisticDetailRowPatch,
+  peekDetailAll, pendingDetailEdit, subscribeDetailAll,
+} from "../src/lib/client/detail-all-store";
+import { applyDetailRowEdit, foldRunningBalancesInDescOrder, rollbackDetailRowEdit, type RunningBalanceEntry } from "../src/lib/detail-running-balance";
+
+const scope = { accountId: "cash-a", accountKind: "cash", todayKey: "2026-12-29" };
+
+async function seedCache(key: string, rows: RunningBalanceEntry[]) {
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async (url) => {
+      const query = new URL(String(url), "http://localhost").searchParams;
+      const size = Number(query.get("pageSize"));
+      const offset = (Number(query.get("page")) - 1) * size;
+      return Response.json({ ok: true, data: { entries: rows.slice(offset, offset + size), totalCount: rows.length } });
+    };
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("Detail load timed out")), 10000);
+      const stop = subscribeDetailAll(key, ({ done }) => {
+        if (!done) return;
+        stop();
+        clearTimeout(timer);
+        resolve();
+      });
+      ensureDetailAll({ key, accountId: key });
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
+function ledger(size: number): RunningBalanceEntry[] {
+  return Array.from({ length: size }, (_, index) => ({
+    id: String(index), accountId: scope.accountId, type: "expense", amount: -1,
+    date: new Date(Date.UTC(2026, 11, 28, 0, -index * 10)).toISOString(), runningBalance: index - size,
+  }));
+}
+
+function cached(key = scope.accountId) {
+  const snapshot = peekDetailAll<RunningBalanceEntry>(key);
+  assert.ok(snapshot?.done);
+  return snapshot.entries;
+}
+
+async function verifyWindowEdits() {
+  const rows = ledger(9);
+  rows[0].date = "2026-12-31";
+  rows[0].reconciledBalance = 1000;
+  rows[3].reconciledBalance = 0;
+  rows[6].source = "balance_reconcile";
+  rows[6].toNote = "balance_reconcile_target:135";
+  rows[7].date = rows[8].date;
+  const fold = (input: RunningBalanceEntry[]) =>
+    foldRunningBalancesInDescOrder(input, scope.accountId, scope.accountKind, scope.todayKey, 500);
+  const before = fold(rows);
+  for (const index of [0, 1, 2, 4, 5, 7, 8]) {
+    const patch = { amount: 3.25, type: "income" };
+    const edit = applyDetailRowEdit(before, rows[index].id, patch, scope);
+    assert.ok(edit);
+    assert.deepEqual(edit.applied, fold(rows.map((row, i) => i === index ? { ...row, ...patch } : row)));
+    for (const [i, row] of before.entries()) {
+      if (i !== index && row.runningBalance === edit.applied[i].runningBalance) assert.equal(edit.applied[i], row);
+    }
+    assert.equal(rollbackDetailRowEdit(edit.applied, edit), before);
+  }
+  const other = "cash-b";
+  await seedCache(other, ledger(10000).map((row) => ({ ...row, id: other + row.id, accountId: other })));
+  const unrelated = cached(other);
+  await seedCache(scope.accountId, before);
+  const original = cached();
+  const patch = { amount: -5 };
+  const id = beginOptimisticDetailRowPatch("5", patch, scope);
+  const panel = applyDetailRowEdit(original.slice(2, 7), "5", patch, scope, pendingDetailEdit(id, scope.accountId));
+  assert.ok(panel);
+  assert.notEqual(cached()[4], original[4]);
+  assert.equal(panel.applied[2], cached()[4], "The panel must reuse the adjusted cache objects");
+  assert.equal(cached()[3], original[3]);
+  finishOptimisticDetailRowPatch(id, true);
+  assert.equal(cached(), original);
+  assert.equal(cached(other), unrelated);
+  const missing = beginOptimisticDetailRowPatch("absent", patch, scope);
+  finishOptimisticDetailRowPatch(missing, false);
+  assert.equal(cached(), original);
+  const rejected = await runDetailMutation({
+    entryId: "8", optimisticPatch: patch, balanceContext: scope, persist: async () => ({ ok: false }),
+  });
+  assert.equal(rejected.ok, false);
+  assert.equal(cached(), original);
+  const first = beginOptimisticDetailRowPatch("5", { amount: -10 }, scope);
+  const second = beginOptimisticDetailRowPatch("4", { amount: -20 }, scope);
+  finishOptimisticDetailRowPatch(second, false);
+  finishOptimisticDetailRowPatch(first, true);
+  assert.deepEqual(cached(), fold(rows.map((row) => row.id === "4" ? { ...row, amount: -20 } : row)));
+  const saved = cached();
+  const third = beginOptimisticDetailRowPatch("5", { amount: -10 }, scope);
+  const fourth = beginOptimisticDetailRowPatch("4", { amount: -30 }, scope);
+  finishOptimisticDetailRowPatch(third, true);
+  finishOptimisticDetailRowPatch(fourth, true);
+  assert.deepEqual(cached(), saved);
+  dropDetailAllCache([scope.accountId, other]);
+}
+
+async function verifyBalanceReadback() {
+  const originalFetch = globalThis.fetch;
+  const pending: Array<(response: Response) => void> = [];
+  try {
+    globalThis.fetch = async url => {
+      assert.equal(url, "/api/v1/accounts/balances?ids=a");
+      return new Promise<Response>(resolve => pending.push(resolve));
+    };
+    const before = fetchScopedAccountBalances(["a"]);
+    invalidateBalanceRequests(["b"]);
+    assert.equal(fetchScopedAccountBalances(["a"]), before);
+    invalidateBalanceRequests(["a"]);
+    const after = fetchScopedAccountBalances(["a"]);
+    assert.notEqual(before, after);
+    const resolve = (balance: number) => pending.shift()!(Response.json({
+      ok: true, data: [{ id: "a", balance, kind: "cash" }], baseCurrency: "CNY", netWorthById: { a: balance },
+    }));
+    resolve(1);
+    await before;
+    assert.equal(fetchScopedAccountBalances(["a"]), after, "old completion cannot drop a newer request");
+    resolve(2);
+    const result = await after;
+    assert.ok(result);
+    assert.equal(result.data[0].balance, 2);
+    assert.ok(coversBalanceScope(result, ["a"]));
+    assert.equal(coversBalanceScope(result, ["a", "b"]), false);
+    assert.equal(coversBalanceScope(result, []), false);
+    assert.equal(coversBalanceScope(undefined, ["a"]), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
+const descending = { key: "date", direction: "desc" } as const;
+function verifyDateOrder() {
+  const sort = createDetailDateSorter<RunningBalanceEntry>(scope.accountId);
+  const rows = ledger(6);
+  const canonical = (a: RunningBalanceEntry, b: RunningBalanceEntry) => compareDetailEntriesDesc(a, b, scope.accountId);
+  assert.equal(sort(rows, descending), rows);
+  for (const patch of [
+    { postedAt: "2026-12-30" }, { date: "2026-11-15" }, { dayOrder: 5 },
+    { type: "investment", toAccountId: scope.accountId, fundSubtype: "redeem", fundArrivalDate: "2026-12-31" },
+  ]) {
+    const changed = rows.slice();
+    changed[3] = { ...changed[3], ...patch };
+    assert.deepEqual(sort(changed, descending), [...changed].sort(canonical));
+    assert.equal(sort(rows, descending), rows);
+  }
+  assert.deepEqual(sort(rows, { key: "date", direction: "asc" }), [...rows].reverse());
+  assert.equal(sort(rows, { key: "amount", direction: "desc" }), null);
+}
+
+async function verifyLargeEdits() {
+  for (const size of [10000, 50000, 100000]) {
+    await seedCache(scope.accountId, ledger(size));
+    const sort = createDetailDateSorter<RunningBalanceEntry>(scope.accountId);
+    assert.equal(sort(cached(), descending), cached());
+    for (const index of [0, size - 1]) {
+      const times: number[] = [];
+      const sortBefore: number[] = [];
+      const sortAfter: number[] = [];
+      let replaced = 0;
+      for (let i = 0; i < 9; i++) {
+        const before = cached();
+        const amount = before[index].amount === -1 ? -3 : -1;
+        const start = performance.now();
+        const id = beginOptimisticDetailRowPatch(String(index), { amount }, scope);
+        finishOptimisticDetailRowPatch(id, false);
+        const elapsed = performance.now() - start;
+        if (i >= 2) times.push(elapsed);
+        const after = cached();
+        assert.equal(after[0].runningBalance, Number(before[0].runningBalance) + amount - before[index].amount);
+        const sortStart = performance.now();
+        const expected = [...after].sort((a, b) => compareDetailEntriesDesc(a, b, scope.accountId));
+        const sortMiddle = performance.now();
+        const sorted = sort(after, descending);
+        const sortEnd = performance.now();
+        assert.equal(sorted, after);
+        assert.ok(expected.every((row, pos) => sorted[pos] === row));
+        if (i >= 2) {
+          sortBefore.push(sortMiddle - sortStart);
+          sortAfter.push(sortEnd - sortMiddle);
+        }
+        replaced = after.filter((row, pos) => row !== before[pos]).length;
+      }
+      const median = (samples: number[]) => samples.sort((a, b) => a - b)[3].toFixed(3);
+      console.log({ size, index, replaced, medianMs: median(times), sortBeforeMs: median(sortBefore), sortAfterMs: median(sortAfter) });
+      assert.equal(replaced, index + 1);
+    }
+    dropDetailAllCache([scope.accountId]);
+  }
+}
 
 class TestCustomEvent<T> extends Event {
   detail: T;
@@ -37,6 +235,10 @@ function listenForMutationEvents() {
 }
 
 async function main() {
+  await verifyBalanceReadback();
+  verifyDateOrder();
+  await verifyWindowEdits();
+  await verifyLargeEdits();
   const unchanged = {
     date: "2026-11-30T00:00:00.000Z",
     postedAt: "2026-11-30T00:00:00.000Z",

@@ -2422,36 +2422,22 @@ export function AdvancedDataTable<T>({
   // `onRowReorder` 的 before / after 是相对调用方的 `rows` 原顺序落位的；日期升序
   // 这类排序会把当天的整段顺序完全倒过来，同一个「放到目标上方」在原数组里其实是
   // 「放到目标之后」——不翻这一下，松手后行会落到相反的一侧。
-  const rowDisplayIndexByKey = useMemo(() => {
-    const map = new Map<string, number>();
-    orderedRows.forEach((row, index) => {
-      const key = rowKey(row, index);
-      if (!map.has(key)) map.set(key, index);
-    });
-    return map;
-  }, [orderedRows, rowKey]);
-  const rowRawIndexByKey = useMemo(() => {
-    const map = new Map<string, number>();
-    rows.forEach((row, index) => {
-      const key = rowKey(row, index);
-      if (!map.has(key)) map.set(key, index);
-    });
-    return map;
-  }, [rows, rowKey]);
   const resolveRawDropPosition = useCallback((
     sourceKey: string,
     targetKey: string,
     position: AdvancedDataTableDropPosition,
   ): AdvancedDataTableDropPosition => {
-    const sourceDisplay = rowDisplayIndexByKey.get(sourceKey);
-    const targetDisplay = rowDisplayIndexByKey.get(targetKey);
-    const sourceRaw = rowRawIndexByKey.get(sourceKey);
-    const targetRaw = rowRawIndexByKey.get(targetKey);
-    if (sourceDisplay == null || targetDisplay == null || sourceRaw == null || targetRaw == null) return position;
+    // Look up just the two endpoints on drop, not two whole maps on each edit.
+    if (orderedRows === rows) return position;
+    const sourceDisplay = allRowKeys.indexOf(sourceKey);
+    const targetDisplay = allRowKeys.indexOf(targetKey);
+    const sourceRaw = rows.findIndex((row, index) => rowKey(row, index) === sourceKey);
+    const targetRaw = rows.findIndex((row, index) => rowKey(row, index) === targetKey);
+    if (sourceDisplay < 0 || targetDisplay < 0 || sourceRaw < 0 || targetRaw < 0) return position;
     const inverted = (sourceDisplay > targetDisplay) !== (sourceRaw > targetRaw);
     if (!inverted) return position;
     return position === "before" ? "after" : "before";
-  }, [rowDisplayIndexByKey, rowRawIndexByKey]);
+  }, [allRowKeys, orderedRows, rowKey, rows]);
   const rowItems = useMemo(
     () => paginatedRows.map((row, index) => {
       const globalIndex = pageStartIndex + index;

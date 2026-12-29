@@ -14,8 +14,11 @@ import { DebitBalanceReconcileButton } from "@/components/DebitBalanceReconcileB
 import { DetailTablePaginationControls } from "@/components/DetailTablePaginationControls";
 import { DetailViewClient, type DetailEntry } from "@/components/DetailViewClient";
 import {
-
-  recalculateLoadedRunningBalancesFromSnapshot,
+  applyDetailRowEdit,
+  rejectDetailRowEdit,
+  rollbackDetailRowEdit,
+  trackDetailRowEdit,
+  type DetailRowEdit,
   removeEntriesAndUpdateRunningBalances,
 } from "@/lib/detail-running-balance";
 import { HANDSET_HIDDEN_CLASS, ViewExcelImportMenuButton } from "@/components/ViewExcelImportMenuButton";
@@ -59,6 +62,7 @@ import {
   patchDetailAllRowVariants,
   patchDetailAllRows,
   peekDetailAll,
+  pendingDetailEdit,
   pinDetailAll,
   subscribeDetailAll,
   type DetailAllSnapshot,
@@ -580,11 +584,7 @@ export function BasicDetailPanel({
   const [guideMetrics, setGuideMetrics] = useState<GuideMetrics | null>(null);
   const [guidePortalHost, setGuidePortalHost] = useState<HTMLElement | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
-  const optimisticRowSnapshotsRef = useRef(new Map<string, {
-    entryId: string;
-    previous: Record<string, unknown>;
-    runningBalances?: Map<string, number | null | undefined>;
-  }>());
+  const optimisticRowSnapshotsRef = useRef(new Map<string, DetailRowEdit<DetailEntry>>());
 
   /**
    * 「显示范围」滑轨两端（全量数据的最早/最晚一天）。
@@ -1056,6 +1056,7 @@ export function BasicDetailPanel({
    * 这里按当前窗口本地裁掉窗口外的行（`filterEntriesByRange`）即可。
    */
   const applyDetailAllSnapshot = useCallback((snapshot: DetailAllSnapshot<DetailEntry>) => {
+    if (snapshot.optimisticRowPatch) return;
     setFailedAllKey(snapshot.failed ? detailAllViewKey : "");
     if (snapshot.failed) {
       setIsPageLoading(false);
@@ -1767,55 +1768,26 @@ export function BasicDetailPanel({
       const detail = (event as CustomEvent<OptimisticDetailRowPatchDetail>).detail;
       if (!detail?.transactionId || !detail.entryId) return;
       if (detail.phase === "apply" && detail.patch) {
-        const current = localEntries.find((entry) => entry.id === detail.entryId);
-        let runningBalances: Map<string, number | null | undefined> | undefined;
-        if (current) {
-          const keys = Object.keys(detail.patch);
-          const nextRows = localEntries.map((entry) => (
-            entry.id === detail.entryId ? { ...entry, ...detail.patch } as DetailEntry : entry
-          ));
-          if (
-            detail.recalculateBalance
-            && accountId === detail.recalculateBalance.accountId
-            && !allViewResultFiltered
-            && Object.keys(detailServerFiltersRef.current).length === 0
-          ) {
-            runningBalances = new Map(localEntries.map((entry) => [entry.id, entry.runningBalance]));
-            const recalculated = recalculateLoadedRunningBalancesFromSnapshot(
-              nextRows,
-              accountId,
-              accountKind,
-              detail.recalculateBalance.todayKey ?? businessTodayKey,
-              localEntries,
-            );
-            if (recalculated) nextRows.splice(0, nextRows.length, ...recalculated);
-          }
-          optimisticRowSnapshotsRef.current.set(detail.transactionId, {
-            entryId: detail.entryId,
-            previous: Object.fromEntries(keys.map((key) => [
-              key,
-              (current as unknown as Record<string, unknown>)[key],
-            ])),
-            runningBalances,
-          });
-          setLocalEntries(nextRows);
+        const context = detail.recalculateBalance && accountId === detail.recalculateBalance.accountId
+          && !allViewResultFiltered && Object.keys(detailServerFiltersRef.current).length === 0
+          ? { accountId, accountKind, todayKey: detail.recalculateBalance.todayKey ?? businessTodayKey }
+          : undefined;
+        const edit = applyDetailRowEdit(
+          localEntries, detail.entryId, detail.patch, context,
+          context ? pendingDetailEdit<DetailEntry>(detail.transactionId, accountId) : undefined,
+        );
+        if (edit) {
+          trackDetailRowEdit(edit, optimisticRowSnapshotsRef.current.values());
+          optimisticRowSnapshotsRef.current.set(detail.transactionId, edit);
+          setLocalEntries(edit.applied);
         }
         return;
       }
       const snapshot = optimisticRowSnapshotsRef.current.get(detail.transactionId);
       optimisticRowSnapshotsRef.current.delete(detail.transactionId);
       if (detail.phase !== "rollback" || !snapshot) return;
-      setLocalEntries((rows) => rows.map((entry) => (
-        entry.id === snapshot.entryId || snapshot.runningBalances?.has(entry.id)
-          ? {
-              ...entry,
-              ...(entry.id === snapshot.entryId ? snapshot.previous : {}),
-              ...(snapshot.runningBalances?.has(entry.id)
-                ? { runningBalance: snapshot.runningBalances.get(entry.id) }
-                : {}),
-            } as DetailEntry
-          : entry
-      )));
+      const rollback = rejectDetailRowEdit(snapshot);
+      setLocalEntries((rows) => rollbackDetailRowEdit(rows, rollback));
     };
     window.addEventListener(DETAIL_ROW_OPTIMISTIC_PATCH_EVENT, handleOptimisticRowPatch);
     return () => window.removeEventListener(DETAIL_ROW_OPTIMISTIC_PATCH_EVENT, handleOptimisticRowPatch);
@@ -2258,13 +2230,9 @@ export function BasicDetailPanel({
 
   const handleDisplayRowsChange = useCallback((rows: DetailEntry[]) => {
     displayRowsRef.current = rows;
-    const nextIds = rows.map((entry) => entry.id);
     setDisplayedEntryIds((current) => {
-      if (!current) return nextIds;
-      if (current.length !== nextIds.length) return nextIds;
-      const currentIds = new Set(current);
-      if (nextIds.every((id) => currentIds.has(id))) return current;
-      return nextIds;
+      if (current?.length === rows.length && rows.every((row, index) => row.id === current[index])) return current;
+      return rows.map(row => row.id);
     });
   }, []);
 

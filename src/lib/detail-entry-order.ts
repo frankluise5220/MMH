@@ -133,6 +133,40 @@ export function compareDetailEntriesAsc(a: DetailEntryLike, b: DetailEntryLike, 
   return compareDetailEntriesDesc(b, a, accountId);
 }
 
+// Running-balance propagation may replace an entire prefix without touching
+// any field read by the date resolver, anchor ranking or tie breakers.
+function sameDateOrderInputs(a: DetailEntryLike | undefined, b: DetailEntryLike) {
+  return a === b || (a != null && a.id === b.id && a.type === b.type && a.date === b.date
+    && a.postedAt === b.postedAt && a.createdAt === b.createdAt && a.dayOrder === b.dayOrder
+    && a.toAccountId === b.toAccountId && a.fundSubtype === b.fundSubtype
+    && a.fundArrivalDate === b.fundArrivalDate && a.source === b.source && a.toNote === b.toNote);
+}
+
+/**
+ * Keep one verified immutable input per mounted view. Amount edits generally
+ * preserve row references, so only recheck edges adjacent to replaced rows.
+ * Unordered windows (including reports) still use the canonical comparator.
+ */
+export function createDetailDateSorter<T extends DetailEntryLike>(accountId?: string) {
+  let verified: readonly T[] | undefined;
+  return (rows: T[], sort: { key: string; direction: "asc" | "desc" } | null) => {
+    if (sort?.key !== "date") return null;
+    if (sort.direction === "asc") return [...rows].sort((a, b) => compareDetailEntriesAsc(a, b, accountId));
+    if (verified === rows) return rows;
+    let previousUnchanged = rows.length > 0 && sameDateOrderInputs(verified?.[0], rows[0]);
+    for (let i = 1; i < rows.length; i++) {
+      const unchanged = sameDateOrderInputs(verified?.[i], rows[i]);
+      if (!(previousUnchanged && unchanged) && compareDetailEntriesDesc(rows[i - 1], rows[i], accountId) > 0) {
+        verified = undefined;
+        return [...rows].sort((a, b) => compareDetailEntriesDesc(a, b, accountId));
+      }
+      previousUnchanged = unchanged;
+    }
+    verified = rows;
+    return rows;
+  };
+}
+
 /**
  * Locate the 1-based page (of `pageSize`) that contains the first entry whose
  * display day (YYYY-MM-DD) is on or before `dateYmd`, given entries sorted desc

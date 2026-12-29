@@ -57,10 +57,13 @@ import { loadAccountDisplayBalances } from "@/lib/server/account-display-balance
 import { normalizeFundUnitsDecimals, resolveQuantityDecimals, roundFundUnits } from "@/lib/fund/unit-precision";
 import {
   applyEntryChangesToAccountBalances,
+  balanceEntrySnapshotChanged,
   BALANCE_ENTRY_SELECT,
   recalcAndSaveAccountBalance,
   type EntryBalanceChange,
 } from "@/lib/server/account-balance";
+import { mobileEntryFields } from "@/lib/server/mobile-transaction-rows";
+import { readCashEditBalances } from "@/lib/server/scoped-account-balances";
 import { createPlainLedgerEntry } from "@/lib/server/ledger-entry-create";
 import { fundArrivalDate as computeFundArrivalDate, resolveFundDates } from "@/lib/fund/confirmDays";
 import { getFundFeeRateByDate } from "@/lib/fund/feeRate";
@@ -5454,10 +5457,27 @@ return;
     if (!updated) {
       return NextResponse.json({ ok: false, code: "UPDATED_ENTRY_NOT_FOUND", error: "更新后记录不存在" }, { status: 404 });
     }
-    await saveEntryUndo(prisma, ctx, undo, "edit", "编辑明细");
+    const mobile = body.mobileList === true;
+    const balanceChanged = balanceChangesToApply.size !== 1 || balanceEntrySnapshotChanged(previousBalanceEntry, updated);
+    const sameLegs = previousBalanceEntry && previousBalanceEntry.accountId === updated.accountId
+      && previousBalanceEntry.toAccountId === updated.toAccountId;
+    const stableRow = mobile && sameLegs && previousBalanceEntry.date.getTime() === updated.date.getTime()
+      && previousBalanceEntry.type === updated.type && previousBalanceEntry.source === updated.source
+      && balanceChangesToApply.size === 1;
+    const viewAccountId = typeof body.viewAccountId === "string" ? body.viewAccountId : undefined;
+    const [, balances] = await Promise.all([
+      saveEntryUndo(prisma, ctx, undo, "edit", "编辑明细"),
+      mobile && balanceChanged && sameLegs && accountsToRecalc.size === 1 && (type === "income" || type === "expense")
+        ? readCashEditBalances(ctx, updated.account) : undefined,
+    ]);
 
     return NextResponse.json({
       ok: true,
+      ...(mobile ? {
+        accountIds: [...accountsToRecalc], balanceChanged, balances,
+        mobileRow: stableRow && (!viewAccountId || viewAccountId === updated.accountId || viewAccountId === updated.toAccountId)
+          ? mobileEntryFields(updated, viewAccountId) : undefined,
+      } : {}),
       data: {
         id: updated.id,
         date: formatDateUtc(updated.date),

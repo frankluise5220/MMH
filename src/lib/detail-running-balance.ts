@@ -185,6 +185,109 @@ export function recalculateLoadedRunningBalancesFromSnapshot<T extends RunningBa
   return recalculateLoadedRunningBalances(entries, accountId, accountKind, todayKey, openingBalance) as T[];
 }
 
+export type DetailBalanceContext = { accountId: string; accountKind?: string | null; todayKey?: string };
+
+export type DetailRowEdit<T extends RunningBalanceEntry> = {
+  previous: T[];
+  applied: T[];
+  index: number;
+  first: number;
+  patch: Record<string, unknown>;
+  context?: DetailBalanceContext;
+  following?: DetailRowEdit<T>[];
+  rejected?: boolean;
+};
+
+/** Loaded rows are in server order, newest first. Preserve the server balance
+ * at each row, including contributions not present in this window. */
+export function applyDetailRowEdit<T extends RunningBalanceEntry>(
+  entries: T[], entryId: string, patch: Record<string, unknown>, context?: DetailBalanceContext,
+  cached?: DetailRowEdit<T>,
+): DetailRowEdit<T> | null {
+  const index = entries.findIndex((row) => row.id === entryId);
+  if (index < 0) return null;
+  const previous = entries[index];
+  const applied = entries.slice();
+  const updated = { ...previous, ...patch };
+  applied[index] = updated;
+  const edit = { previous: entries, applied, index, first: index, patch, context };
+  if (!context || patch.amount === undefined) return edit;
+
+  // A range-filtered view usually shares the cache's row objects. Only reuse
+  // the contiguous part with identical baselines (never a different window).
+  if (cached && cached.previous[cached.index] === previous) {
+    const offset = cached.index - index;
+    let cursor = index;
+    while (cursor >= 0 && cursor + offset >= cached.first && entries[cursor] === cached.previous[cursor + offset]) {
+      applied[cursor] = cached.applied[cursor + offset];
+      edit.first = cursor--;
+    }
+    if (cursor < 0 || (cached.first > 0 && cursor + offset === cached.first - 1
+      && entries[cursor] === cached.previous[cached.first - 1])) return edit;
+  }
+
+  const { accountId, accountKind, todayKey = todayDateBusinessYmd() } = context;
+  const sameDay = detailEntryDayKey(previous, accountId) === detailEntryDayKey(updated, accountId);
+  const anchor = getBalanceAnchorTarget(previous);
+  const nextAnchor = getBalanceAnchorTarget(updated);
+  if (sameDay && (isFutureBalanceEntry(previous, accountId, todayKey) || (anchor != null && anchor === nextAnchor))) return edit;
+  const ordinary = (row: T) => row.type === "income" || row.type === "expense";
+  if (!sameDay || !ordinary(previous) || !ordinary(updated) || anchor != null || nextAnchor != null) {
+    const recalculated = recalculateLoadedRunningBalancesFromSnapshot(applied, accountId, accountKind, todayKey, entries);
+    return recalculated ? { ...edit, applied: recalculated, first: 0 } : edit;
+  }
+  const delta = runningBalanceContribution(updated, accountId, accountKind, todayKey)
+    - runningBalanceContribution(previous, accountId, accountKind, todayKey);
+  if (!delta) return edit;
+  for (let i = index; i >= 0; i--) {
+    const row = entries[i];
+    if (getBalanceAnchorTarget(row) != null && !isFutureBalanceEntry(row, accountId, todayKey)) break;
+    if (row.runningBalance == null) continue;
+    applied[i] = { ...(i === index ? updated : row), runningBalance: toNumber(row.runningBalance) + delta };
+    edit.first = i;
+  }
+  return edit;
+}
+
+// Keep later writes only while their baseline is still pending. A newer write
+// may already have succeeded by the time an earlier one is rejected.
+export function trackDetailRowEdit<T extends RunningBalanceEntry>(
+  edit: DetailRowEdit<T>, pending: Iterable<DetailRowEdit<T>>,
+) {
+  for (const earlier of pending) {
+    const last = earlier.following?.findLast((item) => !item.rejected) ?? earlier;
+    if (last.applied !== edit.previous) continue;
+    (earlier.following ??= []).push(edit);
+  }
+}
+
+// Rebase later edits before React runs the state updater. The updater itself
+// must stay pure, including under Strict Mode or after navigating elsewhere.
+export function rejectDetailRowEdit<T extends RunningBalanceEntry>(edit: DetailRowEdit<T>): DetailRowEdit<T> {
+  edit.rejected = true;
+  const later = edit.following?.filter((item) => !item.rejected);
+  if (!later?.length) return edit;
+  const applied = later[later.length - 1].applied;
+  let previous = edit.previous;
+  for (const item of later) {
+    const replay = applyDetailRowEdit(previous, item.previous[item.index].id, item.patch, item.context);
+    if (!replay) continue;
+    Object.assign(item, replay);
+    previous = replay.applied;
+  }
+  return { ...edit, previous, applied, first: 0 };
+}
+
+/** Restore by identity, never overwrite a later edit or a fresh server row. */
+export function rollbackDetailRowEdit<T extends RunningBalanceEntry>(rows: T[], edit: DetailRowEdit<T>): T[] {
+  if (rows === edit.applied) return edit.previous;
+  const originals = new Map<T, T>();
+  for (let i = edit.first; i < edit.applied.length; i++) {
+    if (edit.applied[i] !== edit.previous[i]) originals.set(edit.applied[i], edit.previous[i]);
+  }
+  return rows.map((row) => originals.get(row) ?? row);
+}
+
 /**
  * 按调用方给的顺序（服务端顺序：新 → 旧）折叠出每行的余额。
  *

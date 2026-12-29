@@ -4,7 +4,10 @@ import { loadAccountProjection } from "@/lib/client/detail-account-projection";
 import { isAbortError, loadAllDetailEntries } from "@/lib/client/detail-all-entries";
 import { ALL_CASH_DETAIL_SCOPE_ID } from "@/lib/all-cash-entries";
 import { todayDateBusinessYmd } from "@/lib/date-utils";
-import { recalculateLoadedRunningBalancesFromSnapshot, type RunningBalanceEntry } from "@/lib/detail-running-balance";
+import {
+  applyDetailRowEdit, rejectDetailRowEdit, rollbackDetailRowEdit, trackDetailRowEdit,
+  type DetailBalanceContext, type DetailRowEdit, type RunningBalanceEntry,
+} from "@/lib/detail-running-balance";
 
 /**
  * 「全部」视图的分块加载任务仓库（模块级，跟组件生命周期解耦）。
@@ -28,6 +31,8 @@ export type DetailAllSnapshot<T> = {
   totalCount: number;
   /** 已取回的条数（含还没合并进 `entries` 的并发分块），只用于进度文案。 */
   loadedCount: number;
+  /** The row event will update mounted panels without rebuilding their entire window. */
+  optimisticRowPatch?: boolean;
   failed?: boolean;
   done: boolean;
   /**
@@ -63,12 +68,11 @@ const TTL_MS = 10 * 60 * 1000;
  */
 const MAX_CACHED_JOBS = 3;
 
-const jobs = new Map<string, Job<unknown>>();
+const jobs = new Map<string, Job<RunningBalanceEntry>>();
 const listeners = new Map<string, Set<Listener<unknown>>>();
 type OptimisticCachePatch = {
   key: string;
-  applied: unknown;
-  previous: unknown;
+  edit: DetailRowEdit<RunningBalanceEntry>;
   stale: boolean;
 };
 const optimisticPatches = new Map<string, OptimisticCachePatch[]>();
@@ -102,10 +106,10 @@ export function subscribeDetailAllCacheAvailability(listener: () => void) {
  * 浏览器把 `scrollTop` 夹到新内容的底部，用户看到的就是「保存后一下跳到最底下」。
  * 所以在重拉期间继续把旧行发给界面，等新数据铺满（或拉完）再整体替换。
  */
-type StaleSnapshot = { owner?: string; entries: unknown[]; totalCount: number; range?: string };
+type StaleSnapshot = { owner?: string; entries: RunningBalanceEntry[]; totalCount: number; range?: string };
 const staleSnapshots = new Map<string, StaleSnapshot>();
 
-function rememberStale<T>(job: Job<T>) {
+function rememberStale<T extends RunningBalanceEntry>(job: Job<T>) {
   if (job.entries.length === 0) return;
   if (!staleSnapshots.has(job.key) && staleSnapshots.size >= MAX_CACHED_JOBS) {
     const oldest = staleSnapshots.keys().next();
@@ -237,11 +241,12 @@ export function filterEntriesByRange<T extends { date?: string | null }>(entries
   });
 }
 
-function emit<T>(key: string, job: Job<T>) {
+function emit<T>(key: string, job: Job<T>, optimisticRowPatch = false) {
   const set = listeners.get(key);
   if (!set || set.size === 0) return;
   const visible = visibleRows(job);
   const snapshot: DetailAllSnapshot<T> = {
+    optimisticRowPatch,
     failed: job.failed,
     entries: visible.entries,
     totalCount: visible.totalCount,
@@ -313,12 +318,10 @@ function cachedCashRows<T extends RunningBalanceEntry>(accountId: string, owner:
   for (const [key, source] of jobs) {
     if (source.owner !== owner || !isRetainedSharedKey(key) || !isDetailAllReady(key, range)
       || source.entries.length !== source.totalCount) continue;
-    const snapshot = peekDetailAll<T>(key, owner);
-    if (!snapshot?.done) continue;
-    let index = cashIndexes.get(snapshot.entries);
+    let index = cashIndexes.get(source.entries);
     if (!index) {
       index = new Map();
-      for (const [i, row] of snapshot.entries.entries()) {
+      for (const [i, row] of source.entries.entries()) {
         for (const id of [row.accountId, row.toAccountId]) {
           if (!id) continue;
           let bucket = index.get(id);
@@ -326,10 +329,12 @@ function cachedCashRows<T extends RunningBalanceEntry>(accountId: string, owner:
           bucket.set(row.id, i);
         }
       }
-      cashIndexes.set(snapshot.entries, index);
+      cashIndexes.set(source.entries, index);
     }
     const rows = index.get(accountId);
     if (!rows?.size) continue;
+    const snapshot = peekDetailAll<T>(key);
+    if (!snapshot?.done) continue;
     return { get(id: string) {
       const i = rows.get(id);
       return i === undefined ? undefined : snapshot.entries[i];
@@ -381,7 +386,7 @@ function pruneCache() {
   // 钉住的 key 是用户正看着的，淘汰它等于让下一次筛选变化重拉整份。
   const settled = [...jobs.entries()].filter(([key, job]) => job.done && !isPinned(key));
   const evictable = settled.filter(([key]) => !isRetainedSharedKey(key));
-  const groups: Array<[Array<[string, Job<unknown>]>, number]> = [
+  const groups: Array<[Array<[string, Job<RunningBalanceEntry>]>, number]> = [
     [evictable.filter(([key]) => key.includes(":f:")), MAX_CACHED_JOBS],
     [evictable.filter(([key]) => !key.includes(":f:")), MAX_CACHED_JOBS],
   ];
@@ -454,8 +459,8 @@ export function ensureDetailAll<T extends RunningBalanceEntry>(options: {
     range: options.range,
     filtersKey,
   };
-  const isCurrent = () => jobs.get(options.key) === (job as Job<unknown>);
-  jobs.set(options.key, job as Job<unknown>);
+  const isCurrent = () => jobs.get(options.key) === job;
+  jobs.set(options.key, job);
 
   const cached = options.reuseCashRows && options.owner
     ? cachedCashRows<T>(options.accountId, options.owner, options.range)
@@ -527,7 +532,7 @@ export function ensureDetailAll<T extends RunningBalanceEntry>(options: {
  * reconciledAt / reconciledBalance），整行替换才安全；不要用 `?id=` 的编辑
  * 回填结果调它（那条分支缺余额字段，还会覆盖基金关联行的金额与账户）。
  */
-export function patchDetailAllRows<T extends { id: string }>(key: string, rows: T[]) {
+export function patchDetailAllRows<T extends RunningBalanceEntry>(key: string, rows: T[]) {
   if (rows.length === 0) return;
   const byId = new Map(rows.map((row) => [row.id, row]));
   const apply = (entries: T[]) => entries.map((entry) => byId.get(entry.id) ?? entry);
@@ -550,11 +555,10 @@ export function patchDetailAllRowFields(
 ) {
   if (patches.length === 0) return;
   const byId = new Map(patches.map((patch) => [patch.id, patch]));
-  const apply = (entries: unknown[]) =>
+  const apply = (entries: RunningBalanceEntry[]) =>
     entries.map((entry) => {
-      const row = entry as { id?: unknown } | null;
-      const patch = row && typeof row.id === "string" ? byId.get(row.id) : undefined;
-      return patch ? { ...(entry as Record<string, unknown>), ...patch } : entry;
+      const patch = byId.get(entry.id);
+      return patch ? { ...entry, ...patch } : entry;
     });
   const job = jobs.get(key);
   if (job?.entries.length) job.entries = apply(job.entries);
@@ -562,81 +566,52 @@ export function patchDetailAllRowFields(
   if (stale) stale.entries = apply(stale.entries);
 }
 
-/**
- * Apply a reversible row patch to every cached scope containing the entry.
- * This is used only while a text-only edit is being persisted; the caller
- * commits on success or rolls the exact rows back on failure.
- */
+/** Reuse the cache projection only for the very same in-flight account edit. */
+export function pendingDetailEdit<T extends RunningBalanceEntry>(transactionId: string, accountId: string) {
+  return optimisticPatches.get(transactionId)?.find((change) => !change.stale && change.key === accountId)
+    ?.edit as DetailRowEdit<T> | undefined;
+}
+
 export function beginOptimisticDetailRowPatch(
   entryId: string,
   patch: Record<string, unknown>,
-  balanceContext?: { accountId: string; accountKind?: string | null; todayKey?: string },
+  balanceContext?: DetailBalanceContext,
 ): string {
   const transactionId = `detail-edit-${Date.now()}-${Math.random().toString(16).slice(2)}`;
   const changes: OptimisticCachePatch[] = [];
-  const apply = (key: string, entries: unknown[], stale: boolean) => {
-    if (patch.amount !== undefined && (
-      stale
-      || key.includes(":f:")
-      || (key.includes(":hide") && !isRetainedSharedKey(key))
-    )) return entries;
-    const patched = entries.map((entry) => {
-      const row = entry as { id?: unknown } | null;
-      if (!row || row.id !== entryId) return entry;
-      return { ...(entry as Record<string, unknown>), ...patch };
-    });
-    const isBalanceScope = !!balanceContext
-      && (key === balanceContext.accountId || key.startsWith(`${balanceContext.accountId}:`));
-    const next = !stale && patch.amount !== undefined && balanceContext && isBalanceScope
-      ? recalculateLoadedRunningBalancesFromSnapshot(
-          patched as Parameters<typeof recalculateLoadedRunningBalancesFromSnapshot>[0],
-          balanceContext.accountId,
-          balanceContext.accountKind,
-          balanceContext.todayKey,
-          entries as Parameters<typeof recalculateLoadedRunningBalancesFromSnapshot>[0],
-        ) ?? patched
-      : patched;
-    for (let index = 0; index < entries.length; index += 1) {
-      if (next[index] !== entries[index]) {
-        changes.push({ key, applied: next[index], previous: entries[index], stale });
-      }
+  const apply = (key: string, target: { entries: RunningBalanceEntry[] }, stale: boolean) => {
+    if (patch.amount !== undefined) {
+      if (stale || key.includes(":f:") || (key.includes(":hide") && !isRetainedSharedKey(key))) return;
+      if (balanceContext && key !== balanceContext.accountId && !isRetainedSharedKey(key)) return;
     }
-    return next;
+    const context = key === balanceContext?.accountId ? balanceContext : undefined;
+    const edit = applyDetailRowEdit(target.entries, entryId, patch, context);
+    if (!edit) return;
+    for (const pending of optimisticPatches.values()) {
+      trackDetailRowEdit(edit, pending.map((item) => item.edit));
+    }
+    target.entries = edit.applied;
+    changes.push({ key, edit, stale });
   };
-
-  for (const [key, job] of jobs) {
-    if (job.entries.length > 0) job.entries = apply(key, job.entries, false) as typeof job.entries;
-  }
-  for (const [key, snapshot] of staleSnapshots) {
-    if (snapshot.entries.length > 0) snapshot.entries = apply(key, snapshot.entries, true);
-  }
+  for (const [key, job] of jobs) apply(key, job, false);
+  for (const [key, snapshot] of staleSnapshots) apply(key, snapshot, true);
   optimisticPatches.set(transactionId, changes);
-  for (const key of new Set(changes.filter((change) => !change.stale).map((change) => change.key))) {
-    const job = jobs.get(key);
-    if (job) emit(key, job);
+  for (const { key, stale } of changes) {
+    const job = !stale && jobs.get(key);
+    if (job) emit(key, job, true);
   }
   return transactionId;
 }
 
 export function finishOptimisticDetailRowPatch(transactionId: string, rollback: boolean) {
   const changes = optimisticPatches.get(transactionId);
-  if (!changes) return;
   optimisticPatches.delete(transactionId);
-  if (!rollback) return;
-
-  const changedKeys = new Set<string>();
-  for (const change of changes) {
-    const entries = change.stale
-      ? staleSnapshots.get(change.key)?.entries
-      : jobs.get(change.key)?.entries;
-    if (!entries) continue;
-    const index = entries.indexOf(change.applied);
-    if (index < 0) continue;
-    entries[index] = change.previous;
-    if (!change.stale) changedKeys.add(change.key);
-  }
-  for (const key of changedKeys) {
-    const job = jobs.get(key);
+  if (!changes || !rollback) return;
+  for (const { key, stale, edit } of changes) {
+    const job = !stale && jobs.get(key);
+    const target = stale ? staleSnapshots.get(key) : job;
+    if (!target) continue;
+    target.entries = rollbackDetailRowEdit(target.entries, rejectDetailRowEdit(edit));
     if (job) emit(key, job);
   }
 }
@@ -650,8 +625,6 @@ export type CacheChangeOptions = {
   /** 同时作废这些作用域下按列筛选、显示口径派生出的缓存。 */
   includeVariants?: boolean;
 };
-
-type EntryIdLike = { id?: unknown };
 
 /**
  * 行集合变了之后修正「展示兜底」。
@@ -678,7 +651,7 @@ function reconcileStale(key: string, options?: CacheChangeOptions) {
   const deleted = new Set(options?.deletedEntryIds ?? []);
   if (deleted.size > 0) {
     const before = stale.entries.length;
-    const kept = (stale.entries as EntryIdLike[]).filter((entry) => !deleted.has(String(entry?.id ?? "")));
+    const kept = stale.entries.filter((entry) => !deleted.has(String(entry?.id ?? "")));
     if (kept.length < before) {
       stale.entries = kept;
       stale.totalCount = Math.max(0, stale.totalCount - (before - kept.length));
@@ -689,7 +662,7 @@ function reconcileStale(key: string, options?: CacheChangeOptions) {
     }
   }
   if (touched.length === 0) return;
-  const known = new Set((stale.entries as EntryIdLike[]).map((entry) => String(entry?.id ?? "")));
+  const known = new Set(stale.entries.map((entry) => String(entry?.id ?? "")));
   if (touched.some((id) => !known.has(id))) staleSnapshots.delete(key);
 }
 
