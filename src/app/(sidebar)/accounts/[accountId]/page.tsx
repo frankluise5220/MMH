@@ -1,19 +1,17 @@
 import { notFound } from "next/navigation";
 import { AccountKind } from "@prisma/client";
 
-import { MobileTransactionForm } from "@/components/mobile/MobileTransactionForm";
-import { MobileTransactions, type MobileTransactionRow } from "@/components/mobile/MobileTransactions";
+import { MobileTransactions } from "@/components/mobile/MobileTransactions";
 import { prisma } from "@/lib/db/prisma";
+import { toNumber } from "@/lib/date-utils";
+import { loadMobileEntries, mobileAccountSelect, mobileTransactionRows } from "@/lib/server/mobile-transaction-rows";
 import { normalizeUserFacingAccountKind } from "@/lib/account-kind-utils";
-import { toNumber, formatDateUtc } from "@/lib/date-utils";
-import { buildAccountDisplayOption, formatAccountTableLabel, accountRenderSettings } from "@/lib/account-display";
 import { loadAccountDisplayBalances } from "@/lib/server/account-display-balances";
 import { getHouseholdScope } from "@/lib/server/household-scope";
 import { getServerAccountLabelFields } from "@/lib/server/account-label-fields";
 import { getHouseholdBaseCurrency } from "@/lib/server/fx-rates";
 import { normalizeCurrency } from "@/lib/currency";
 import { getServerT } from "@/lib/server/i18n";
-import { txRecordAccountScopeWhere } from "@/lib/transaction-account-scope";
 import { categoryOrderBy } from "@/lib/category-order";
 
 export const dynamic = "force-dynamic";
@@ -43,20 +41,7 @@ export default async function MobileAccountDetailPage({ params }: { params: Prom
     prisma.account.findMany({
       where: { isActive: true, isPlaceholder: { not: true }, ...hidFilter },
       orderBy: { name: "asc" },
-      select: {
-        id: true,
-        name: true,
-        kind: true,
-        isAggregate: true,
-        parentId: true,
-        currency: true,
-        numberMasked: true,
-        groupId: true,
-        investProductType: true,
-        Institution: { select: { name: true, shortName: true, type: true } },
-        AccountGroup: { select: { id: true, name: true } },
-        Counterparty: { select: { name: true, shortName: true } },
-      },
+      select: mobileAccountSelect,
     }),
     prisma.category.findMany({
       where: { type: { in: ["expense", "income"] }, ...hidFilter },
@@ -67,58 +52,11 @@ export default async function MobileAccountDetailPage({ params }: { params: Prom
   if (!account) notFound();
 
   const [entries, displayBalances] = await Promise.all([
-    prisma.txRecord.findMany({
-      where: {
-        deletedAt: null,
-        ...hidFilter,
-        ...txRecordAccountScopeWhere(accountId),
-      },
-      orderBy: [{ date: "desc" }, { createdAt: "desc" }],
-      take: 200,
-      select: {
-        id: true,
-        date: true,
-        amount: true,
-        type: true,
-        categoryName: true,
-        accountId: true,
-        accountName: true,
-        toAccountId: true,
-        toAccountName: true,
-        note: true,
-      },
-    }),
+    loadMobileEntries(hidFilter, accountId),
     loadAccountDisplayBalances({ householdId, hidFilter, user: null }, [account]),
   ]);
 
-  const accountDisplayById = new Map(
-    accounts.map((item) => {
-      const option = buildAccountDisplayOption({ ...item, kind: String(item.kind) }, undefined, accountRenderSettings(accountLabelFields, baseCurrency));
-      return [item.id, {
-        label: formatAccountTableLabel(option, "", accountRenderSettings(accountLabelFields, baseCurrency)),
-        // 行内看不到的机构/卡号/非本位币，留给 hover。
-        title: option.tableHoverTitle,
-      }] as const;
-    }),
-  );
-  const rows: MobileTransactionRow[] = entries.map((entry) => {
-    const amount = toNumber(entry.amount);
-    const account = accountDisplayById.get(entry.accountId);
-    const toAccount = entry.toAccountId ? accountDisplayById.get(entry.toAccountId) : undefined;
-    return {
-      id: entry.id,
-      date: formatDateUtc(entry.date),
-      amount,
-      flowAmount: entry.accountId === accountId ? amount : -amount,
-      type: entry.type,
-      categoryName: entry.categoryName ?? "",
-      accountName: account?.label ?? entry.accountName ?? "",
-      accountHoverTitle: account?.title ?? "",
-      toAccountName: toAccount?.label ?? entry.toAccountName ?? "",
-      toAccountHoverTitle: toAccount?.title ?? "",
-      note: entry.note ?? "",
-    };
-  });
+  const rows = mobileTransactionRows(entries, accounts, accountLabelFields, baseCurrency, accountId);
   const balance = displayBalances.balanceByAccountId.get(account.id) ?? toNumber(account.balance);
   const kind = normalizeUserFacingAccountKind(account);
 
@@ -127,6 +65,7 @@ export default async function MobileAccountDetailPage({ params }: { params: Prom
       <div className="h-full desktop:hidden">
         <MobileTransactions
           entries={rows}
+          form={{ accounts: accounts.map(item => ({ ...item, kind: String(item.kind) })), categories }}
           accountSummary={{
             id: account.id,
             displayMultiplier: account.kind === AccountKind.bank_credit ? -1 : 1,
@@ -139,11 +78,6 @@ export default async function MobileAccountDetailPage({ params }: { params: Prom
             balanceLabel: kind === "bank_credit" ? t("mobile.detail.balanceDue") : t("mobile.detail.balance"),
             backHref: "/accounts",
           }}
-        />
-        <MobileTransactionForm
-          accounts={accounts.map((item) => ({ ...item, kind: String(item.kind) }))}
-          categories={categories}
-          defaultAccountId={account.id}
         />
       </div>
       <div className="hidden h-full items-center justify-center desktop:flex">

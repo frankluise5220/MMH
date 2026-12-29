@@ -20,6 +20,7 @@ export type FinanceDataChangedDetail = {
   /** Accounts whose balances actually changed; omitted means `accountIds`. */
   balanceAccountIds?: string[];
   balances?: ScopedAccountBalancesPayload;
+  mobileRow?: ReturnType<typeof import("@/lib/server/mobile-transaction-rows").mobileEntryFields>;
   entryIds?: string[];
   deletedEntryIds?: string[];
   statementMonth?: string;

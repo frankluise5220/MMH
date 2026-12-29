@@ -15,16 +15,7 @@ import { OverviewCashFlowAssetPanel } from "@/components/OverviewCashFlowAssetPa
 import { formatMoneyYuan, formatPercent } from "@/lib/format";
 import { pnlClassFromRedUp } from "@/lib/client/colors";
 import { useI18n } from "@/lib/i18n";
-
-function daysUntil(dateText: string | null | undefined) {
-  if (!dateText) return null;
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateText);
-  if (!match) return null;
-  const due = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  return Math.ceil((due.getTime() - today.getTime()) / 86400000);
-}
+import { daysUntilLocalDate, selectUpcomingCreditBills } from "@/lib/mobile-overview-credit-bills";
 
 const ZERO_TOTALS = {
   cash: 0,
@@ -98,10 +89,11 @@ export function MobileOverviewDashboard({
   const creditUsed = totals.creditUsed;
   const creditAvailable = totals.creditAvailable;
   const creditBill = totals.creditCurrentBill;
-  const creditCardsWithBills = creditRootAccounts
-    .filter((account) => account.currentBill > 0 && daysUntil(account.dueDate) != null && daysUntil(account.dueDate)! >= 0 && daysUntil(account.dueDate)! <= 10)
-    .sort((a, b) => (daysUntil(a.dueDate) ?? 999) - (daysUntil(b.dueDate) ?? 999))
-    .slice(0, 3);
+  const dueDateNow = new Date();
+  const creditCardsWithBills = selectUpcomingCreditBills(
+    creditRootAccounts,
+    (dateText) => daysUntilLocalDate(dateText, dueDateNow),
+  );
   const showInvestmentOverview = investmentAccountCount == null
     ? topPositions.length > 0 || investMarketValue !== 0
     : investmentAccountCount > 0;

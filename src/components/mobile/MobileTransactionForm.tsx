@@ -1,5 +1,6 @@
 "use client";
 
+import { showToast } from "@/lib/client/confirm-dialog";
 import { replaceCurrentRouteUrl } from "@/lib/client/route-url-sync";
 import { ModalLayer } from "@/components/ModalLayer";
 
@@ -25,7 +26,7 @@ import { dispatchFinanceDataChanged } from "@/lib/client/refresh";
 import { recordRecentAccounts, sortByAccountUsage, useAccountUsage } from "@/lib/client/recentAccounts";
 import { REQUIRED_FIELD_CLASS } from "@/lib/client/required-field";
 import { useI18n } from "@/lib/i18n";
-import { readAccountDisplaySettings } from "@/lib/client/account-display-settings";
+import { useAccountDisplaySettings } from "@/lib/client/account-display-settings";
 import { getAccountDropdownGroupByPreference } from "@/lib/client/appPreferences";
 import { todayDateLocalYmd } from "@/lib/date-utils";
 import { formatAmountDraft } from "@/lib/format";
@@ -49,9 +50,15 @@ type TransactionDraft = {
   note: string;
 };
 
-type Props = {
+export type MobileAmountPreview = { id: string; amount: number };
+
+export type MobileFormOptions = {
   accounts: AccountOption[];
   categories: CategoryOption[];
+};
+
+type Props = MobileFormOptions & {
+  onPreview?: (preview: MobileAmountPreview | null) => void;
   defaultAccountId?: string;
 };
 
@@ -67,7 +74,9 @@ const EMPTY_DRAFT: TransactionDraft = {
   note: "",
 };
 
-export function MobileTransactionForm({ accounts, categories, defaultAccountId = "" }: Props) {
+export function MobileTransactionForm({ accounts, categories, defaultAccountId = "", onPreview }: Props) {
+  const originalDraft = useRef<TransactionDraft | null>(null);
+  const savingRef = useRef(false);
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<TransactionDraft>(EMPTY_DRAFT);
   const [saving, setSaving] = useState(false);
@@ -88,6 +97,7 @@ export function MobileTransactionForm({ accounts, categories, defaultAccountId =
   const targetCard = target?.kind === "bank_credit" && target.allowForeignCurrency !== false;
   const cardCurrency = sourceCard ? normalizeCurrency(draft.currency || source.currency) : undefined;
   const arrivalCurrency = targetCard ? normalizeCurrency(draft.arrivalCurrency || target.currency) : undefined;
+  const displaySettings = useAccountDisplaySettings();
   const visibleAccounts = useMemo(() => accounts.filter(account => !isCreditCardCurrencyChild(account)), [accounts]);
 
   const availableCategories = useMemo(
@@ -100,11 +110,11 @@ export function MobileTransactionForm({ accounts, categories, defaultAccountId =
     () => buildGroupedAccountOptions(
       visibleAccounts
         .filter(isIncomeExpenseOptionSourceAccount)
-        .map((account) => buildAccountDisplayOption(account, undefined, readAccountDisplaySettings())),
+        .map((account) => buildAccountDisplayOption(account, undefined, displaySettings)),
       // 分组维度跟随「设置 → 显示 → 账户下拉分组」，默认按所有人。
       getAccountDropdownGroupByPreference(),
     ),
-    [visibleAccounts],
+    [displaySettings, visibleAccounts],
   );
   const transferAccountSourceOptions = useMemo(
     () => visibleAccounts.filter(isTransferOptionSourceAccount), [visibleAccounts],
@@ -112,11 +122,11 @@ export function MobileTransactionForm({ accounts, categories, defaultAccountId =
   const accountOptions = useMemo(
     () => (draft.type === "transfer"
       ? buildGroupedAccountOptions(
-          transferAccountSourceOptions.map((account) => buildAccountDisplayOption(account, undefined, readAccountDisplaySettings())),
+          transferAccountSourceOptions.map((account) => buildAccountDisplayOption(account, undefined, displaySettings)),
           getAccountDropdownGroupByPreference(),
         )
       : postingAccountOptions),
-    [draft.type, postingAccountOptions, transferAccountSourceOptions],
+    [displaySettings, draft.type, postingAccountOptions, transferAccountSourceOptions],
   );
   /**
    * 快捷记账的预填账户：优先当前账户（列表页 / 明细页）；没有上下文时落到
@@ -175,13 +185,15 @@ export function MobileTransactionForm({ accounts, categories, defaultAccountId =
   }, [open]);
 
   const openCreate = useCallback(() => {
+    if (savingRef.current) return showToast({ message: t("mobileTxForm.saving") });
+    originalDraft.current = null;
     setDraft({ ...EMPTY_DRAFT, date: todayDateLocalYmd(), accountId: quickEntryAccountId,
       currency: selectionId(defaultAccountId) === quickEntryAccountId ? byId.get(defaultAccountId)?.currency ?? undefined : undefined,
     });
     setPendingAttachmentFiles([]);
     setError("");
     setOpen(true);
-  }, [byId, defaultAccountId, quickEntryAccountId, selectionId]);
+  }, [byId, defaultAccountId, quickEntryAccountId, selectionId, t]);
 
   useEffect(() => {
     const url = new URL(window.location.href);
@@ -193,6 +205,7 @@ export function MobileTransactionForm({ accounts, categories, defaultAccountId =
 
   useEffect(() => {
     const openEdit = async (event: Event) => {
+      if (savingRef.current) return showToast({ message: t("mobileTxForm.saving") });
       const entryId = (event as CustomEvent<{ entryId?: string }>).detail?.entryId?.trim();
       if (!entryId) return;
       setPendingAttachmentFiles([]);
@@ -206,7 +219,7 @@ export function MobileTransactionForm({ accounts, categories, defaultAccountId =
           throw new Error(t("mobileTxForm.editOtherPageHint"));
         }
         const storedAmount = Number(entry.amount) || 0;
-        setDraft({
+        const loaded: TransactionDraft = {
           id: entry.id,
           date: String(entry.date ?? "").slice(0, 10),
           // Dialog sign mirrors desktop storedAmountToDialogAmount: expense
@@ -226,7 +239,9 @@ export function MobileTransactionForm({ accounts, categories, defaultAccountId =
           arrivalCurrency: entry.arrivalCurrency ?? byId.get(entry.toAccountId)?.currency,
           categoryId: entry.categoryId ?? "",
           note: entry.note ?? "",
-        });
+        };
+        originalDraft.current = loaded;
+        setDraft(loaded);
         setOpen(true);
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : t("mobileTxForm.loadFailed"));
@@ -286,11 +301,21 @@ export function MobileTransactionForm({ accounts, categories, defaultAccountId =
       }
     }
 
+    if (savingRef.current) return;
+    savingRef.current = true;
+    const original = originalDraft.current;
+    const previewId = onPreview && draft.id && original?.id === draft.id
+      && draft.type !== "transfer" && original.type === draft.type && !original.toAccountId
+      && draft.date === original.date && draft.accountId === original.accountId
+      && draft.categoryId === original.categoryId && draft.note === original.note
+      && draft.amount !== original.amount && (!defaultAccountId || defaultAccountId === draft.accountId)
+      && source && isCashLedgerAccount(source) && !sourceCard && source.kind !== "bank_credit"
+      && !source.isAggregate && !source.parentId && !isDepositAccount(source) ? draft.id : null;
     setSaving(true);
     setError("");
     try {
       const body = {
-        ...(draft.id ? { id: draft.id } : {}),
+        ...(draft.id ? { id: draft.id, mobileList: true, viewAccountId: defaultAccountId || undefined } : {}),
         date: draft.date,
         // Stored sign convention (backend): expense is stored negative
         // (outflow), income positive (inflow). The dialog-level input is
@@ -306,6 +331,11 @@ export function MobileTransactionForm({ accounts, categories, defaultAccountId =
         categoryId: draft.type === "transfer" ? undefined : draft.categoryId || undefined,
         note: draft.note.trim() || undefined,
       };
+      if (previewId) {
+        // Only preview the submitted movement; the balance always comes from the server.
+        onPreview?.({ id: previewId, amount: body.amount });
+        setOpen(false);
+      }
       const response = await fetch("/api/v1/transactions/detail", {
         method: draft.id ? "PUT" : "POST",
         headers: { "Content-Type": "application/json" },
@@ -314,19 +344,12 @@ export function MobileTransactionForm({ accounts, categories, defaultAccountId =
       const result = await response.json().catch(() => null);
       if (!response.ok || !result?.ok) throw new Error(result?.error ?? t("mobileTxForm.saveFailed"));
       const savedEntryId = String(result.data?.id ?? draft.id ?? "");
-      if (savedEntryId && pendingAttachmentFiles.length > 0) {
-        try {
-          await uploadEntryAttachmentFiles(savedEntryId, pendingAttachmentFiles);
-          setPendingAttachmentFiles([]);
-        } catch (attachmentError) {
-          window.alert(t("attachments.saveAfterCreateFailed", {
-            reason: attachmentError instanceof Error ? attachmentError.message : t("attachments.uploadFailed"),
-          }));
-        }
-      }
+      const files = pendingAttachmentFiles;
+      setPendingAttachmentFiles([]);
       setOpen(false);
       const selectedIds = [draft.accountId, body.toAccountId].filter((id): id is string => Boolean(id));
-      const savedAccountIds = [...new Set([...selectedIds, result.data?.accountId, result.data?.toAccountId]
+      const previousAndCurrent = Array.isArray(result.accountIds) ? result.accountIds : [];
+      const savedAccountIds = [...new Set([...selectedIds, ...previousAndCurrent, result.data?.accountId, result.data?.toAccountId]
         .filter((id): id is string => typeof id === "string" && !!id))];
       recordRecentAccounts(selectedIds);
       recordRecentCategory(body.categoryId);
@@ -334,11 +357,27 @@ export function MobileTransactionForm({ accounts, categories, defaultAccountId =
       dispatchFinanceDataChanged({
         reason: "mobile-transaction-save",
         accountIds: savedAccountIds,
+        balanceChanged: result.balanceChanged,
+        balances: result.balances,
+        mobileRow: result.mobileRow,
         entryIds: savedEntryId ? [savedEntryId] : undefined,
       });
+      // An upload belongs to the committed entry, never to the next draft.
+      if (files.length) {
+        const upload = savedEntryId ? uploadEntryAttachmentFiles(savedEntryId, files)
+          : Promise.reject(new Error(t("attachments.uploadFailed")));
+        void upload.catch((attachmentError: unknown) => {
+          window.alert(t("attachments.saveAfterCreateFailed", {
+            reason: attachmentError instanceof Error ? attachmentError.message : t("attachments.uploadFailed"),
+          }));
+        });
+      }
     } catch (cause) {
+      if (previewId) setOpen(true);
       setError(cause instanceof Error ? cause.message : t("mobileTxForm.saveFailed"));
     } finally {
+      if (previewId) onPreview?.(null);
+      savingRef.current = false;
       setSaving(false);
     }
   }

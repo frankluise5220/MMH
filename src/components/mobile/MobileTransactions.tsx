@@ -3,10 +3,11 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import Link from "next/link";
 import { ArrowDownLeft, ArrowLeft, ArrowLeftRight, ArrowUpRight, ChevronUp, MoreHorizontal, Pencil, ReceiptText, Trash2, TrendingUp } from "lucide-react";
+import { MobileTransactionForm, type MobileFormOptions, type MobileAmountPreview } from "./MobileTransactionForm";
 import { LiveAccountBalance } from "@/components/LiveAccountBalance";
 import { formatMoneyYuan } from "@/lib/format";
 import { showConfirmDialog } from "@/lib/client/confirm-dialog";
-import { dispatchFinanceDataChanged } from "@/lib/client/refresh";
+import { dispatchFinanceDataChanged, financeChangeAffectsAccount, FINANCE_DATA_CHANGED_EVENT, type FinanceDataChangedDetail } from "@/lib/client/refresh";
 import { recordRecentAccounts } from "@/lib/client/recentAccounts";
 import { useI18n } from "@/lib/i18n";
 import {
@@ -46,7 +47,12 @@ type AccountSummary = {
   backHref?: string;
 };
 
-export function MobileTransactions({ entries, accountSummary }: { entries: MobileTransactionRow[]; accountSummary?: AccountSummary }) {
+export function MobileTransactions({ entries, accountSummary, form }: {
+  entries: MobileTransactionRow[];
+  accountSummary?: AccountSummary;
+  form: MobileFormOptions;
+}) {
+  const [preview, setPreview] = useState<MobileAmountPreview | null>(null);
   const { t } = useI18n();
   const [dateDisplayFormat, setDateDisplayFormat] = useState<DateDisplayFormat>("yyyy-mm-dd");
   const [visibleEntries, setVisibleEntries] = useState(entries);
@@ -69,6 +75,48 @@ export function MobileTransactions({ entries, accountSummary }: { entries: Mobil
   useEffect(() => {
     setVisibleEntries(entries);
   }, [entries]);
+
+  const viewAccountId = accountSummary?.id;
+  useEffect(() => {
+    let pending: AbortController | null = null;
+    const reloadWindow = async () => {
+      pending?.abort();
+      const controller = new AbortController();
+      pending = controller;
+      const query = viewAccountId ? "accountId=" + encodeURIComponent(viewAccountId) : "scope=recent";
+      try {
+        const response = await fetch("/api/v1/transactions/mobile-recent?" + query, {
+          cache: "no-store", signal: controller.signal,
+        });
+        const result = await response.json();
+        if (!response.ok || !result.ok || !Array.isArray(result.data)) throw new Error(result.code ?? "INVALID_ROWS");
+        if (!controller.signal.aborted) setVisibleEntries(result.data);
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        console.warn("Mobile transaction refresh failed", error);
+        window.alert(t("basicDetail.loadFailed"));
+      } finally {
+        if (pending === controller) pending = null;
+      }
+    };
+    const onChange = (event: Event) => {
+      const detail = (event as CustomEvent<FinanceDataChangedDetail>).detail;
+      if (detail.reason !== "mobile-transaction-save" && detail.reason !== "mobile-entry-delete") return;
+      if (viewAccountId && !financeChangeAffectsAccount(detail, viewAccountId)) return;
+      const patch = detail.mobileRow;
+      if (patch && Boolean(viewAccountId) === (patch.flowAmount != null)) {
+        setVisibleEntries(rows => rows.map(row => row.id === patch.id ? { ...row, ...patch } : row));
+        if (!pending) return;
+      }
+      // A pending pre-edit window could otherwise overwrite the newer row.
+      void reloadWindow();
+    };
+    window.addEventListener(FINANCE_DATA_CHANGED_EVENT, onChange);
+    return () => {
+      pending?.abort();
+      window.removeEventListener(FINANCE_DATA_CHANGED_EVENT, onChange);
+    };
+  }, [entries, t, viewAccountId]);
 
   const filteredEntries = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -218,6 +266,7 @@ export function MobileTransactions({ entries, accountSummary }: { entries: Mobil
             <div className="divide-y divide-slate-100 overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
               {rows.map((entry) => {
                 const isExpanded = expandedId === entry.id;
+                const pending = preview?.id === entry.id ? preview : null;
                 const translateX = dragId === entry.id
                   ? Math.min(0, dragX)
                   : swipedId === entry.id
@@ -227,6 +276,7 @@ export function MobileTransactions({ entries, accountSummary }: { entries: Mobil
                 <div key={entry.id} className="relative overflow-hidden bg-white">
                   <button
                     type="button"
+                    disabled={!!pending}
                     onClick={() => deleteEntry(entry.id)}
                     className="absolute inset-y-0 right-0 flex w-[76px] items-center justify-center bg-red-500 text-white"
                     aria-label={t("mobileTransactions.delete.title")}
@@ -236,7 +286,8 @@ export function MobileTransactions({ entries, accountSummary }: { entries: Mobil
                   <article
                     className="relative min-h-[72px] bg-white px-3 py-2.5 transition-transform"
                     style={{ transform: `translateX(${translateX}px)`, touchAction: "pan-y" }}
-                    onPointerDown={(event) => beginCardPointer(entry.id, event)}
+                    aria-busy={!!pending}
+                    onPointerDown={(event) => { if (!pending) beginCardPointer(entry.id, event); }}
                     onPointerMove={(event) => moveCardPointer(entry.id, event)}
                     onPointerUp={(event) => endCardPointer(entry, event)}
                     onPointerCancel={cancelCardPointer}
@@ -259,8 +310,10 @@ export function MobileTransactions({ entries, accountSummary }: { entries: Mobil
                         </div>
                       </div>
                       <div className="shrink-0 text-right">
-                        <div className={`text-sm font-semibold tabular-nums ${amountClass(entry.type)}`}>{formatSignedAmount(entry)}</div>
-                        <button
+                        <div className={`text-sm font-semibold tabular-nums ${amountClass(entry.type)}`}>{formatSignedAmount(entry, pending?.amount)}</div>
+                        {pending ? (
+                          <span role="status" className="mt-1 block h-7 text-xs text-slate-500">{t("mobileTxForm.saving")}</span>
+                        ) : <button
                           type="button"
                           onClick={(event) => {
                             event.stopPropagation();
@@ -272,7 +325,7 @@ export function MobileTransactions({ entries, accountSummary }: { entries: Mobil
                           data-row-action="true"
                         >
                           <MoreHorizontal size={17} />
-                        </button>
+                        </button>}
                       </div>
                     </div>
                     {isExpanded ? (
@@ -312,6 +365,7 @@ export function MobileTransactions({ entries, accountSummary }: { entries: Mobil
         ))}
         {filteredEntries.length === 0 ? <div className="rounded-lg border border-dashed border-slate-300 bg-white px-4 py-12 text-center text-sm text-slate-500">{t("mobileTransactions.empty")}</div> : null}
       </div>
+      <MobileTransactionForm {...form} defaultAccountId={viewAccountId} onPreview={setPreview} />
     </div>
   );
 }
@@ -349,12 +403,13 @@ function formatDateLabel(value: string, t: (key: string, params?: Record<string,
   return `${formatDateDisplay(value, dateDisplayFormat)} ${t(weekdayKey)}`;
 }
 
-function formatSignedAmount(entry: MobileTransactionRow) {
+function formatSignedAmount(entry: MobileTransactionRow, previewAmount?: number) {
   if (entry.flowAmount != null) {
-    const amount = formatMoneyYuan(Math.abs(entry.flowAmount));
-    return `${entry.flowAmount >= 0 ? "+" : "-"}${amount}`;
+    const flow = previewAmount ?? entry.flowAmount;
+    const amount = formatMoneyYuan(Math.abs(flow));
+    return `${flow >= 0 ? "+" : "-"}${amount}`;
   }
-  const amount = formatMoneyYuan(Math.abs(entry.amount));
+  const amount = formatMoneyYuan(Math.abs(previewAmount ?? entry.amount));
   if (entry.type === "income") return `+${amount}`;
   if (entry.type === "expense") return `-${amount}`;
   return amount;
