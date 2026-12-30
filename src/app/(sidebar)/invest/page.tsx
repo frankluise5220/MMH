@@ -1,3 +1,4 @@
+import { accumulateInvestmentEntry, createInvestmentTotals, investmentAccountReturn } from "@/lib/server/investment-return";
 import { prisma } from "@/lib/db/prisma";
 import { AccountKind, TransactionType } from "@prisma/client";
 import { loadAccountDisplayBalances } from "@/lib/server/account-display-balances";
@@ -7,13 +8,16 @@ import { addDaysUtc, businessTodayUtcStart, formatDateUtc, toNumber } from "@/li
 import { resolveHouseholdTimeZone } from "@/lib/server/business-time-zone";
 import { formatMoneyYuan, formatPercent } from "@/lib/format";
 import { pnlClassFromRedUp } from "@/lib/client/colors";
-import { getInvestmentAccountView, isPureInvestmentAccount } from "@/lib/account-kind-utils";
+import { getAccountDisplayDomain } from "@/lib/account-display-policy";
+import { getInvestmentAccountView } from "@/lib/account-kind-utils";
 import { investProductTypeLabel } from "@/lib/account-kinds";
 import { buildFxConverter } from "@/lib/server/fx-rates";
 import { getHouseholdScope } from "@/lib/server/household-scope";
 import { ACCOUNT_LABEL_FIELDS_COOKIE, accountLabelFieldsFromCookieValue } from "@/lib/server/account-label-fields";
 import { getServerT } from "@/lib/server/i18n";
-import { getInvestmentStatisticItems } from "@/lib/transaction-statistics";
+import { loadFundAccountMoneyIncomeEntries } from "@/lib/server/investment-statistic-sources";
+import { isOpeningOrBalanceAdjustment, TRANSACTION_SOURCE_MONEY_INCOME } from "@/lib/transaction-semantics";
+import { getInvestmentStatisticItems, type InvestmentStatisticEntryLike } from "@/lib/transaction-statistics";
 import { cookies } from "next/headers";
 import Link from "next/link";
 import StatisticsCharts from "@/components/StatisticsCharts";
@@ -52,7 +56,7 @@ export default async function InvestPage({ searchParams }: { searchParams: Promi
     where: { kind: AccountKind.investment, isActive: true, isPlaceholder: { not: true }, ...hidFilter },
     include: { AccountGroup: true, Institution: true },
     orderBy: [{ name: "asc" }],
-  })).filter(isPureInvestmentAccount);
+  })).filter(account => getAccountDisplayDomain(account) === "investment");
 
   if (accounts.length === 0) {
     return (
@@ -78,9 +82,7 @@ export default async function InvestPage({ searchParams }: { searchParams: Promi
   ]);
   const { baseCurrency } = fx;
   const rateById = new Map(accounts.map(a => [a.id, fx.convertForTotal(1, a.currency)]));
-  const totalsById = new Map(accountIds.map(id => [id, {
-    totalBuy: 0, totalSell: 0, totalDividend: 0, totalFee: 0, buyCount: 0, sellCount: 0, txCount: 0,
-  }]));
+  const totalsById = createInvestmentTotals(accountIds);
   const before = addDaysUtc(businessTodayUtcStart(timeZone), 1);
   const batchSize = 1000;
   async function* readEntries() {
@@ -122,31 +124,10 @@ export default async function InvestPage({ searchParams }: { searchParams: Promi
     const expenseByCat = new Map<string, number>();
     const profitItems: Array<{ id: string; date: string; fundCode: string; fundName: string; subtype: string; amount: number; profit: number; profitRate: number }> = [];
 
-    for await (const e of readEntries()) {
+    function addEarnings(e: InvestmentStatisticEntryLike & { date: Date; accountId: string; toAccountId?: string | null }) {
       const amt = toNumber(e.amount);
-      if (tab !== "stats") {
-        const fee = toNumber(e.fundFee);
-        const accumulate = (id: string) => {
-          const totals = totalsById.get(id);
-          if (!totals) return;
-          totals.txCount++;
-          totals.totalFee += fee;
-          if (amt < 0) {
-            totals.totalBuy += Math.abs(amt) - fee;
-            totals.buyCount++;
-          } else if (e.source === "dividend" || e.fundSubtype === "dividend_cash") {
-            totals.totalDividend += amt;
-          } else if (amt > 0) {
-            totals.totalSell += amt - fee;
-            totals.sellCount++;
-          }
-        };
-        accumulate(e.accountId);
-        if (e.toAccountId && e.toAccountId !== e.accountId) accumulate(e.toAccountId);
-        continue;
-      }
       const rate = rateById.get(e.accountId) ?? (e.toAccountId && rateById.get(e.toAccountId));
-      if (!rate) continue;
+      if (!rate) return;
       const d = e.date;
       const m = String(d.getUTCMonth() + 1).padStart(2, "0");
       if (!monthMap.has(m)) monthMap.set(m, { income: 0, expense: 0, investPnL: 0 });
@@ -172,6 +153,21 @@ export default async function InvestPage({ searchParams }: { searchParams: Promi
       }
     }
 
+    for await (const entry of readEntries()) {
+      if (tab !== "stats") {
+        accumulateInvestmentEntry(totalsById, entry);
+      } else if (!isOpeningOrBalanceAdjustment(entry) && entry.source !== TRANSACTION_SOURCE_MONEY_INCOME) {
+        addEarnings(entry);
+      }
+    }
+    if (tab === "stats") {
+      const moneyIds = accounts.filter(a => a.investProductType === "money").map(a => a.id);
+      const income = await loadFundAccountMoneyIncomeEntries(ctx, {
+        start: new Date(0), endExclusive: before, accountIds: moneyIds, includeUnitIncreases: true,
+      });
+      for (const entry of income) addEarnings(entry);
+    }
+
     const monthData: Array<{ month: string; income: number; expense: number; investPnL: number; netTotal: number; cumNet: number }> = [];
     let cumNet = 0;
     for (let i = 1; i <= 12; i++) {
@@ -195,19 +191,14 @@ export default async function InvestPage({ searchParams }: { searchParams: Promi
   type AccountRow = InvestAccountSummaryRow;
 
   const accountRows: AccountRow[] = tab === "stats" ? [] : accounts.map((a) => {
-    const { totalBuy, totalSell, totalDividend, totalFee, buyCount, sellCount, txCount } = totalsById.get(a.id)!;
+    const totals = totalsById.get(a.id)!;
+    const { totalBuy, totalSell, totalDividend, totalFee, buyCount, sellCount, txCount } = totals;
     const investDetail = balances.investmentByAccountId.get(a.id);
 
     const marketValue = balances.balanceByAccountId.get(a.id) ?? 0;
     const totalCost = investDetail?.totalCost ?? 0;
-    // 货基成本只记本金：市值 − 成本是累计结转收益，归到已实现收益，不算浮盈。
-    const moneyIncome = investDetail?.moneyFund
-      ? investDetail.moneyFund.marketValue - investDetail.moneyFund.totalCost
-      : 0;
-    const floatingPnL = (investDetail?.floatingPnL ?? 0) - moneyIncome;
+    const { floatingPnL, realizedPnL, totalReturn } = investmentAccountReturn(totals, investDetail);
     const floatingPnLRate = totalCost > 0 ? floatingPnL / totalCost : 0;
-    const realizedPnL = totalSell + totalDividend - (totalBuy - totalCost) + moneyIncome;
-    const totalReturn = floatingPnL + realizedPnL;
     const totalReturnRate = totalBuy > 0 ? totalReturn / totalBuy : 0;
 
     const display = buildAccountDisplayOption({

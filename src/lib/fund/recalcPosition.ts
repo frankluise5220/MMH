@@ -72,6 +72,9 @@ function emptyHolding(): FundHoldingCalc {
 }
 
 type FundPositionCalcResult = {
+  // Principal removed without proceeds, or money units already booked as income.
+  // Snapshot returns must neutralize these movements at both boundaries.
+  unitAdjustmentOffset: number;
   holdings: Map<string, FundHoldingCalc>;
   realizedProfitByEntryId: Map<string, number>;
 };
@@ -116,6 +119,7 @@ function isDecreaseSubtype(subtype: string | null | undefined) {
 
 function calcByMovingAvg(entries: FundPositionEntryLike[], fundUnitsDecimals: number, isMoneyFund = false): FundPositionCalcResult {
   const map = new Map<string, FundHoldingCalc>();
+  let unitAdjustmentOffset = 0;
   const realizedProfitByEntryId = new Map<string, number>();
 
   const sorted = [...entries].sort((a, b) => entryCalcDate(a).localeCompare(entryCalcDate(b)));
@@ -140,12 +144,14 @@ function calcByMovingAvg(entries: FundPositionEntryLike[], fundUnitsDecimals: nu
         rec.units = roundFundUnits(rec.units + u, fundUnitsDecimals);
         if (isMoneyFund) {
           // 货基面值恒 1：校准补回的份额按已实现收益入账，不算本金投入（成本不变）。
+          unitAdjustmentOffset -= u;
           rec.historicalProfit += u;
           realizedProfitByEntryId.set(e.id, u);
         }
       } else if (u > 0 && isDecreaseSubtype(subtype)) {
         const reducingUnits = Math.min(rec.units, u);
         const avgCost = rec.units > 0 ? rec.cost / rec.units : 0;
+        unitAdjustmentOffset += isMoneyFund ? reducingUnits * MONEY_FUND_NAV : avgCost * reducingUnits;
         rec.cost -= avgCost * reducingUnits;
         rec.units = roundFundUnits(rec.units - reducingUnits, fundUnitsDecimals);
         realizedProfitByEntryId.set(e.id, 0);
@@ -209,12 +215,13 @@ function calcByMovingAvg(entries: FundPositionEntryLike[], fundUnitsDecimals: nu
   for (const rec of map.values()) {
     rec.pendingCost = Math.max(0, rec.pendingCost);
   }
-  return { holdings: map, realizedProfitByEntryId };
+  return { holdings: map, realizedProfitByEntryId, unitAdjustmentOffset };
 }
 
 function calcByFifo(entries: FundPositionEntryLike[], fundUnitsDecimals: number, lifo = false): FundPositionCalcResult {
   const lots = new Map<string, Lot[]>();
   const result = new Map<string, FundHoldingCalc>();
+  let unitAdjustmentOffset = 0;
   const realizedProfitByEntryId = new Map<string, number>();
 
   const sorted = [...entries].sort((a, b) => entryCalcDate(a).localeCompare(entryCalcDate(b)));
@@ -254,6 +261,7 @@ function calcByFifo(entries: FundPositionEntryLike[], fundUnitsDecimals: number,
         }
         lots.set(code, codeLots.filter((lot) => lot.units > 0));
         rec.units = Math.max(0, roundFundUnits(rec.units - reducingUnits, fundUnitsDecimals));
+        unitAdjustmentOffset += costReduced;
         rec.cost = Math.max(0, rec.cost - costReduced);
         realizedProfitByEntryId.set(e.id, 0);
       }
@@ -326,7 +334,7 @@ function calcByFifo(entries: FundPositionEntryLike[], fundUnitsDecimals: number,
 
     result.set(code, rec);
   }
-  return { holdings: result, realizedProfitByEntryId };
+  return { holdings: result, realizedProfitByEntryId, unitAdjustmentOffset };
 }
 
 export function calculateFundPositionsFromEntries(

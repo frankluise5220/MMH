@@ -14,7 +14,7 @@ import { AccountKind, FundCashFlowKind, FundSubtype, StockTransactionAction } fr
 import type { HouseholdContext } from "@/lib/server/household-scope";
 import { getEffectiveLatestFundNavMap } from "@/lib/fund/navCache";
 import { getFundProfileNameMap, normalizeFundDisplayName } from "@/lib/fund/fundProfile";
-import { futureConfirmHoldingKey, loadFutureConfirmedBuyMap, loadFutureConfirmedRedeemMap } from "@/lib/fund/future-confirm";
+import { loadFutureFundProfits, futureConfirmHoldingKey, loadFutureConfirmedBuyMap, loadFutureConfirmedRedeemMap } from "@/lib/fund/future-confirm";
 import { deriveClosedCycles } from "@/lib/fund/closed-cycles";
 import { derivePositionCycles } from "@/lib/invest/position-cycles";
 import { MONEY_FUND_NAV } from "@/lib/fund/moneyFund";
@@ -29,6 +29,7 @@ export type InvestBalanceDetail = {
   marketValue: number;
   totalCost: number;
   floatingPnL: number;
+  fundRealizedProfit?: number;
       /**
        * 货币基金单列口径。货基市值 = 份额 × 1，成本只记本金；收益按日结转进份额，
        * 已在 `historicalProfit` 里作为已实现收益入账，所以这里的 `floatingPnL`
@@ -505,7 +506,10 @@ export const computeInvestBalances = cache(
   // 确认日在未来的买入即使已带份额也不能算持仓，读取时统一转为在途金额。
   const futureConfirmedByHoldingKey = await loadFutureConfirmedBuyMap(fundAccountIds, businessTodayKey);
   // 反向补偿：未来确认日的赎回在写库时已扣份额，但钱还没到账，读的时候先加回来。
-  const futureRedeemByHoldingKey = await loadFutureConfirmedRedeemMap(fundAccountIds, businessTodayKey);
+  const [futureRedeemByHoldingKey, futureProfits] = await Promise.all([
+    loadFutureConfirmedRedeemMap(fundAccountIds, businessTodayKey),
+    loadFutureFundProfits(ctx.householdId, fundAccountIds, businessTodayKey),
+  ]);
   const latestNavByCode = new Map<string, { nav: number; date: string }>();
   if (fundCodes.length > 0) {
     const caches = await getEffectiveLatestFundNavMap(fundCodes);
@@ -524,9 +528,12 @@ export const computeInvestBalances = cache(
     let totalCost = 0;
     let moneyMarketValue = 0;
     let moneyTotalCost = 0;
+    let fundRealizedProfit = 0;
 
     for (const h of holdings) {
-      const futureConfirmed = futureConfirmedByHoldingKey.get(holdingKey(h.accountId, h.fundCode));
+      const key = holdingKey(h.accountId, h.fundCode);
+      fundRealizedProfit += toNumber(h.historicalProfit) - (futureProfits.get(key) ?? 0);
+      const futureConfirmed = futureConfirmedByHoldingKey.get(key);
       // 确认日在未来的赎回：库里的份额和成本已经扣掉了，这里先按原样加回来。
       const futureRedeemUnits = futureRedeemByHoldingKey.get(holdingKey(h.accountId, h.fundCode))?.units ?? 0;
       const units = Math.max(0, toNumber(h.units) - (futureConfirmed?.units ?? 0) + futureRedeemUnits);
@@ -555,6 +562,7 @@ export const computeInvestBalances = cache(
       marketValue,
       totalCost,
       floatingPnL,
+      ...(holdings.length ? { fundRealizedProfit } : {}),
       moneyFund: {
         marketValue: moneyMarketValue,
         totalCost: moneyTotalCost,
@@ -1422,6 +1430,7 @@ export const computePositionDisplay = cache(
         fundProductType: true,
         fundSubtype: true,
         source: true,
+        realizedProfit: true,
         units: true,
         grossAmount: true,
         arrivalAmount: true,
@@ -1516,6 +1525,7 @@ export const computePositionDisplay = cache(
       fundCode: row.fundCode,
       fundSubtype: row.fundSubtype,
       source: row.source,
+      realizedProfit: row.realizedProfit == null ? null : toNumber(row.realizedProfit),
       units: row.units == null ? null : toNumber(row.units),
       grossAmount: row.grossAmount == null ? null : toNumber(row.grossAmount),
       arrivalAmount: row.arrivalAmount == null ? null : toNumber(row.arrivalAmount),

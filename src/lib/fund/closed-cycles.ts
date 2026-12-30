@@ -11,7 +11,10 @@
  * 但不计入买入金额。
  */
 
+import { isFundUnitsReconcileEntry, TRANSACTION_SOURCE_MONEY_INCOME } from "@/lib/transaction-semantics";
+
 export type CycleEntryInput = {
+  realizedProfit?: number | null;
   fundCode: string | null;
   fundSubtype: string | null;
   /** 交易来源；货基收益结转（money_fund_income）只增份额、不计金额。 */
@@ -38,7 +41,6 @@ export type ClosedCycle = {
 };
 
 const UNIT_EPS = 1e-6;
-const MONEY_INCOME_SOURCE = "money_fund_income";
 
 type Direction = 1 | -1 | 0;
 
@@ -59,19 +61,23 @@ function roundUnits(value: number) {
 type CycleState = {
   units: number;
   buyAmount: number;
+  hasUnitReduction: boolean;
+  realizedProfit: number;
   redeemAmount: number;
   firstBuyDate: string;
   lastDate: string;
 };
 
 function emptyState(): CycleState {
-  return { units: 0, buyAmount: 0, redeemAmount: 0, firstBuyDate: "", lastDate: "" };
+  return { units: 0, hasUnitReduction: false, realizedProfit: 0, buyAmount: 0, redeemAmount: 0, firstBuyDate: "", lastDate: "" };
 }
 
 function toClosedCycle(fundCode: string, state: CycleState, clearedDate: string): ClosedCycle {
   const totalBuyAmount = roundMoney(state.buyAmount);
   const totalRedeemAmount = roundMoney(state.redeemAmount);
-  const realizedProfit = roundMoney(totalRedeemAmount - totalBuyAmount);
+  // A unit reduction removes principal without a cash receipt. Use the fund
+  // engine's event results for that cycle, preserving cash columns as entered.
+  const realizedProfit = roundMoney(state.hasUnitReduction ? state.realizedProfit : totalRedeemAmount - totalBuyAmount);
   return {
     key: `${fundCode}#${state.firstBuyDate}~${clearedDate}`,
     fundCode,
@@ -123,10 +129,11 @@ export function deriveClosedCycles(
 
       // 收益结转：净值恒 1、没有现金流，既不该被当成一次申购，也不计金额。
       // 份额按带符号入账（负收益 = 减少份额），否则回放出来的周期与持仓对不上。
-      if (entry.source === MONEY_INCOME_SOURCE) {
+      if (entry.source === TRANSACTION_SOURCE_MONEY_INCOME) {
         const signedUnits = entry.units ?? 0;
         // 周期已封存后的补记结转不参与任何周期，否则会给下一轮凭空多出份额。
         if (open && Math.abs(signedUnits) > UNIT_EPS) {
+          state.realizedProfit += signedUnits;
           state.units = roundUnits(state.units + signedUnits);
           state.lastDate = entry.date;
           if (state.units <= UNIT_EPS) {
@@ -145,6 +152,7 @@ export function deriveClosedCycles(
             state.firstBuyDate = entry.date;
             open = true;
           }
+          if (isFundUnitsReconcileEntry(entry)) state.realizedProfit += entry.realizedProfit ?? 0;
           state.units = roundUnits(state.units + units);
           state.buyAmount += gross;
           state.lastDate = entry.date;
@@ -158,6 +166,8 @@ export function deriveClosedCycles(
 
       if (direction < 0) {
         if (!open) continue;
+        if (isFundUnitsReconcileEntry(entry)) state.hasUnitReduction = true;
+        else state.realizedProfit += entry.realizedProfit ?? 0;
         state.units = roundUnits(state.units - units);
         state.redeemAmount += arrival > 0 ? arrival : gross;
         state.lastDate = entry.date;
@@ -171,6 +181,7 @@ export function deriveClosedCycles(
 
       // 现金分红：份额不变，回收金额照计（与「清仓收益 = 回收 − 投入」的口径一致）。
       if (entry.fundSubtype === "dividend_cash" && open) {
+        state.realizedProfit += entry.realizedProfit ?? (arrival || gross);
         state.redeemAmount += gross;
         state.lastDate = entry.date;
       }

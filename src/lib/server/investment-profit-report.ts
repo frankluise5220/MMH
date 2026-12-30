@@ -237,6 +237,10 @@ function mergeFundNavMeta(
   });
 }
 
+function isMoneyFund(account: FundLikeAccount, meta: FundNavMeta) {
+  return account.investProductType === "money" || (account.investProductType == null && meta.isMoney);
+}
+
 function fundValuationCalendar(account: FundLikeAccount, meta: FundNavMeta) {
   return meta.tradingCalendar && meta.tradingCalendar !== "cn_fund"
     ? meta.tradingCalendar
@@ -593,7 +597,7 @@ function accountMarketValueAt(params: {
   date: Date;
   todayKey: string;
   missingNavByKey: Map<string, InvestmentProfitMissingNav>;
-}): { marketValue: number; moneyIncome: number } {
+}): { marketValue: number; unitAdjustmentOffset: number } {
   const dateKey = ymd(params.date);
   const entriesToDate = params.entries.filter((entry) => {
     const calcDate = profitStartDateOf(entry);
@@ -607,7 +611,6 @@ function accountMarketValueAt(params: {
   );
 
   let marketValue = 0;
-  let moneyIncome = 0;
   for (const [fundCode, holding] of calc.holdings) {
     const units = holding.units;
     const pending = holding.pendingCost;
@@ -616,7 +619,7 @@ function accountMarketValueAt(params: {
     const meta = params.fundMetaByCode.get(fundCode) ?? { isMoney: false, isQdii: false, tradingCalendar: null };
     const calendar = fundValuationCalendar(params.account, meta);
 
-    if (meta.isMoney) {
+    if (isMoneyFund(params.account, meta)) {
       // Money funds keep a constant unit NAV of 1: market value is units x 1.
       // The daily per-10k yield is **already** converted into units by the
       // income-accrual job (source = money_fund_income), so it is baked into
@@ -641,7 +644,7 @@ function accountMarketValueAt(params: {
   }
   return {
     marketValue: roundMoney(marketValue),
-    moneyIncome,
+    unitAdjustmentOffset: calc.unitAdjustmentOffset,
   };
 }
 
@@ -690,7 +693,7 @@ function accountDailyNavDeltaProfit(params: {
     //    NAV that was actually published, because the market happened to be shut
     //    that day: 2026-10-12 was a JP holiday, yet 摩根日本精选股票(QDII)C
     //    published a NAV on it and its -21.39 delta vanished from the 10-12 row.
-    if (meta.isMoney) {
+    if (isMoneyFund(params.account, meta)) {
       // 货基没有净值行，收益也不来自净值差：当天结转进份额的金额就是当日收益。
       // 结转流水 units 是收益、nav 恒为 1，这里直接按日取，绝不回读净值缓存
       // （那里即使有货基行，数字也是每万份收益，乘份额会把报表算错）。
@@ -764,13 +767,6 @@ function accountDailyNavDeltaProfit(params: {
     );
     const units = calc.holdings.get(fundCode)?.units ?? 0;
     if (units <= 0.0001) continue;
-    if (meta.isMoney) {
-      if (currentRow.nav < 1) {
-        profit += (currentRow.nav * units) / 10000;
-        count += 1;
-      }
-      continue;
-    }
     // 在本行净值区间内起算的买入，份额是这一行才第一次参与收益，它当天的真实
     // 收益是「收盘市值 − 实付金额」，而不是「份额 × 净值差」：申购费在成交那一刻
     // 就已经损失，净值差永远算不出来。用净值差会把这笔手续费当成收益多算一遍
@@ -1452,27 +1448,26 @@ async function applyFundValuationProfit(params: {
       baseline.setUTCDate(baseline.getUTCDate() - 1);
       previousSnapshot = params.accounts.reduce((sum, account) => {
         const entries = entriesByAccountId.get(account.id) ?? [];
-        return sum + accountMarketValueAt({ account, entries, navByCode, fundMetaByCode, date: baseline, todayKey, missingNavByKey }).marketValue;
+        const start = accountMarketValueAt({ account, entries, navByCode, fundMetaByCode, date: baseline, todayKey, missingNavByKey });
+        return sum + start.marketValue + start.unitAdjustmentOffset;
       }, 0);
     }
 
     let currentSnapshot = 0;
-    let moneyIncome = 0;
     let cashIn = 0;
     let cashOut = 0;
     let contributorCount = 0;
     for (const account of params.accounts) {
       const entries = entriesByAccountId.get(account.id) ?? [];
       const current = accountMarketValueAt({ account, entries, navByCode, fundMetaByCode, date: bucket.end, todayKey, missingNavByKey });
-      currentSnapshot += current.marketValue;
-      moneyIncome += current.moneyIncome;
+      currentSnapshot += current.marketValue + current.unitAdjustmentOffset;
       const flow = bucketCashFlows({ entries, start: bucket.start, end: bucket.end });
       cashIn += flow.cashIn;
       cashOut += flow.cashOut;
-      if (flow.cashIn !== 0 || flow.cashOut !== 0 || current.moneyIncome !== 0) contributorCount += 1;
+      if (flow.cashIn !== 0 || flow.cashOut !== 0) contributorCount += 1;
     }
 
-    const profit = roundMoney(currentSnapshot + cashOut - cashIn - previousSnapshot + moneyIncome);
+    const profit = roundMoney(currentSnapshot + cashOut - cashIn - previousSnapshot);
     const row = params.rows.get(bucket.key);
     if (row) {
       // 快照总收益里已含货基（结转份额抬高了 units × 1），按结转金额拆出后

@@ -1,5 +1,6 @@
 import { FundCashFlowKind, FundSubtype } from "@prisma/client";
 
+import { isFundUnitsReconcileEntry, TRANSACTION_SOURCE_MONEY_INCOME } from "@/lib/transaction-semantics";
 import { prisma } from "@/lib/db/prisma";
 import { toNumber, todayDateBusinessYmd } from "@/lib/date-utils";
 
@@ -19,6 +20,43 @@ type FutureConfirmedBuy = { units: number; cost: number };
 /** 与 invest-balance 内 holdingKey 相同的口径：accountId + fundCode。 */
 export function futureConfirmHoldingKey(accountId: string, fundCode: string) {
   return `${accountId}::${fundCode}`;
+}
+
+// FundHolding is a lifetime projection. Back out only future results, not
+// principal, when showing returns through the household's business day.
+export async function loadFutureFundProfits(householdId: string, accountIds: string[], todayKey: string) {
+  const profits = new Map<string, number>();
+  if (!accountIds.length) return profits;
+  const tomorrow = new Date(todayKey + "T00:00:00.000Z");
+  tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+  const future = { gte: tomorrow };
+  const rows = await prisma.fundTransaction.findMany({
+    where: {
+      householdId, fundAccountId: { in: accountIds }, deletedAt: null,
+      OR: [
+        { confirmDate: future },
+        { confirmDate: null, arrivalDate: future },
+        { confirmDate: null, arrivalDate: null, applyDate: future },
+      ],
+    },
+    select: {
+      fundAccountId: true, fundCode: true, fundSubtype: true, source: true, realizedProfit: true,
+      units: true, grossAmount: true, arrivalAmount: true,
+    },
+  });
+  for (const row of rows) {
+    const key = futureConfirmHoldingKey(row.fundAccountId, row.fundCode);
+    let profit = toNumber(row.realizedProfit);
+    if (row.fundSubtype === FundSubtype.dividend_cash && row.realizedProfit == null) {
+      profit = Math.abs(toNumber(row.arrivalAmount ?? row.grossAmount));
+    } else if (row.source === TRANSACTION_SOURCE_MONEY_INCOME) {
+      profit = toNumber(row.units);
+    } else if (row.fundSubtype === FundSubtype.buy && !isFundUnitsReconcileEntry(row)) {
+      continue;
+    }
+    profits.set(key, (profits.get(key) ?? 0) + profit);
+  }
+  return profits;
 }
 
 function netBuyCost(row: {

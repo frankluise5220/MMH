@@ -11,6 +11,7 @@ import { getAccountDisplayDomain, visibleCurrencyRows } from "@/lib/account-disp
 import { translate } from "@/lib/i18n-core";
 // Registers en-US / ja-JP for the overview copy this module renders directly.
 import "@/lib/server/i18n-catalogs";
+import { accumulateInvestmentEntry, createInvestmentTotals, investmentAccountReturn } from "@/lib/server/investment-return";
 import { loadInvestmentProfitReport } from "@/lib/server/investment-profit-report";
 import { loadAccountDisplayBalances } from "@/lib/server/account-display-balances";
 import { summarizeLiabilityBalances } from "@/lib/server/liability-display-summary";
@@ -18,6 +19,7 @@ import { loadAssetMonthEndLevels } from "@/lib/server/asset-flow-trend";
 import { buildFxConverter } from "@/lib/server/fx-rates";
 import type { HouseholdContext } from "@/lib/server/household-scope";
 import { isLegacyDepositAccount, isPureInvestmentAccount } from "@/lib/account-kind-utils";
+import { isOpeningOrBalanceAdjustment } from "@/lib/transaction-semantics";
 import { getIncomeExpenseStatisticAmount } from "@/lib/transaction-statistics";
 import type { DisplayLanguage } from "@/lib/client/appPreferences";
 
@@ -416,10 +418,11 @@ export async function computeOverviewSummary(
           { toAccountId: { in: monthlyStatAccountIds } },
         ],
       },
-      select: { type: true, amount: true, accountId: true, toAccountId: true, date: true },
+      select: { type: true, source: true, amount: true, accountId: true, toAccountId: true, date: true },
     });
 
     for (const entry of monthEntries) {
+      if (isOpeningOrBalanceAdjustment(entry)) continue;
       const amount = toNumber(entry.amount);
       const isToStat = statAccountIdSet.has(entry.toAccountId ?? "");
       const isFromStat = statAccountIdSet.has(entry.accountId);
@@ -750,18 +753,43 @@ export async function computeOverviewSummary(
   const dailyAccountsTotal = cash + bankDebit + ewallet + deposit;
   const dailyAssetDistribution = buildDistribution(dailyAccountList, language);
 
+  // Only accounts without a fund profit projection need the cash-flow fallback.
+  const investmentIds = investmentOnlyAccounts
+    .filter(account => investBalByAccountId.get(account.id)?.fundRealizedProfit == null)
+    .map(account => account.id);
+  const investmentTotals = createInvestmentTotals(investmentOnlyAccounts.map(account => account.id));
+  if (investmentIds.length > 0) {
+    const batchSize = 1000;
+    let cursor: string | undefined;
+    while (true) {
+      const entries = await prisma.txRecord.findMany({
+        where: {
+          ...hidFilter,
+          OR: [{ accountId: { in: investmentIds } }, { toAccountId: { in: investmentIds } }],
+          deletedAt: null,
+          date: { lt: businessTomorrow },
+          type: TransactionType.investment,
+        },
+        select: { id: true, accountId: true, toAccountId: true, amount: true, fundFee: true, fundSubtype: true, source: true },
+        orderBy: { id: "asc" },
+        take: batchSize,
+        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+      });
+      for (const entry of entries) accumulateInvestmentEntry(investmentTotals, entry);
+      if (entries.length < batchSize) break;
+      cursor = entries[entries.length - 1].id;
+    }
+  }
+
+  let investmentRealizedPnL = 0;
   const investmentAccountList: TopPositionRow[] = investmentOnlyAccounts
     .map((account) => {
       const detail = investBalByAccountId.get(account.id);
       const accountCurrency = currencyOf(account);
       const marketValue = detail?.marketValue ?? 0;
       const totalCost = detail?.totalCost ?? 0;
-      // 货基成本只记本金：市值 − 成本是累计结转收益，已作为已实现收益入账，
-      // 展示时从浮盈里扣掉，改由下面的 realizedPnL 计入，避免和「已实现」重复。
-      const moneyIncome = detail?.moneyFund
-        ? detail.moneyFund.marketValue - detail.moneyFund.totalCost
-        : 0;
-      const floatingPnL = (detail?.floatingPnL ?? 0) - moneyIncome;
+      const { floatingPnL, realizedPnL } = investmentAccountReturn(investmentTotals.get(account.id)!, detail);
+      investmentRealizedPnL += fx.convertForTotal(realizedPnL, accountCurrency);
       const display = buildAccountDisplayOption(
         {
           id: account.id,
@@ -802,50 +830,6 @@ export async function computeOverviewSummary(
   const investmentFloatingPnL = investmentAccountList.reduce((sum, row) => sum + (row.convertedFloatingPnL ?? 0), 0);
   const investmentFloatingPnLRate = investmentCost > 0 ? investmentFloatingPnL / investmentCost : 0;
 
-  // Total return = floating PnL plus all-time realized PnL, including closed positions.
-  // Recompute realized PnL with the invest-page formula for each account:
-  // net sales + dividends - (net purchases - current holding cost), converted to base currency.
-  const investEntryAccountIdPairs = await prisma.txRecord.findMany({
-    where: {
-      OR: [
-        { accountId: { in: investmentOnlyAccounts.map((account) => account.id) } },
-        { toAccountId: { in: investmentOnlyAccounts.map((account) => account.id) } },
-      ],
-      deletedAt: null,
-      type: TransactionType.investment,
-    },
-    select: { accountId: true, toAccountId: true, amount: true, fundFee: true, fundSubtype: true, source: true },
-  });
-  const investAggByAccountId = new Map<string, { buy: number; sell: number; dividend: number; fee: number }>();
-  const investIdSet = new Set(investmentOnlyAccounts.map((account) => account.id));
-  for (const entry of investEntryAccountIdPairs) {
-    const amt = toNumber(entry.amount);
-    const fee = toNumber(entry.fundFee);
-    // Match the invest page: count each side of a record when both accountId
-    // and toAccountId are investment accounts, without flipping the amount sign.
-    const sides = [entry.accountId, entry.toAccountId].filter((id): id is string => !!id && investIdSet.has(id));
-    for (const accountId of new Set(sides)) {
-      const agg = investAggByAccountId.get(accountId) ?? { buy: 0, sell: 0, dividend: 0, fee: 0 };
-      agg.fee += fee;
-      if (amt < 0) {
-        agg.buy += Math.abs(amt) - fee;
-      } else if (entry.source === "dividend" || entry.fundSubtype === "dividend_cash") {
-        agg.dividend += amt;
-      } else if (amt > 0) {
-        agg.sell += amt - fee;
-      }
-      investAggByAccountId.set(accountId, agg);
-    }
-  }
-  const investmentRealizedPnL = investmentOnlyAccounts.reduce((sum, account) => {
-    // Match the per-account invest formula: without cash flow, realized =
-    // -(0 - cost) = +cost. Include missing aggregates as zero to keep totals aligned.
-    const agg = investAggByAccountId.get(account.id) ?? { buy: 0, sell: 0, dividend: 0, fee: 0 };
-    const detail = investBalByAccountId.get(account.id);
-    const cost = detail?.totalCost ?? 0;
-    const moneyIncome = detail?.moneyFund ? detail.moneyFund.marketValue - detail.moneyFund.totalCost : 0;
-    return sum + fx.convertForTotal(agg.sell + agg.dividend - (agg.buy - cost) + moneyIncome, currencyOf(account));
-  }, 0);
   const investmentTotalReturn = investmentFloatingPnL + investmentRealizedPnL;
 
   // Reuse the investment report engine to aggregate the current calendar year,

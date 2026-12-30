@@ -353,6 +353,8 @@ export function OverviewDashboard({
         investmentCost={investmentCost}
         investmentFloatingPnL={investmentFloatingPnL}
         investmentFloatingPnLRate={investmentFloatingPnLRate}
+        investmentTotalReturn={investmentTotalReturn}
+        investmentThisYearProfit={investmentThisYearProfit}
         fixedAssetAccountList={fixedAssetAccountList}
         fixedAssetCount={fixedAssetCount}
         fixedAssetMarketValue={fixedAssetMarketValue}

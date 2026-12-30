@@ -1,3 +1,4 @@
+import { BALANCE_INITIALIZATION_SOURCE, BALANCE_RECONCILE_SOURCE } from "@/lib/balance-reconcile";
 import { toStatementMonth } from "@/lib/date-utils";
 import { isLiabilityAccountKind, isLiabilityPrincipalAccount } from "@/lib/liability";
 
@@ -87,6 +88,12 @@ export function isRegularInvestRefundEntry(entry: { source?: string | null; fund
 export function isFundBuyRefundCashLeg(entry: { source?: string | null; fundSubtype?: string | null }) {
   if (entry.source !== TRANSACTION_SOURCE_REGULAR_INVEST_REFUND) return false;
   return entry.fundSubtype == null || entry.fundSubtype === "buy_failed";
+}
+
+// Opening principal and synthetic balance targets are not period flows. A real
+// transaction with a reconciledBalance lock still counts. Fund units have their own P&L rules.
+export function isOpeningOrBalanceAdjustment(entry: { source?: string | null }) {
+  return entry.source === "opening" || entry.source === BALANCE_INITIALIZATION_SOURCE || entry.source === BALANCE_RECONCILE_SOURCE;
 }
 
 export function isFundUnitsReconcileEntry(entry: { source?: string | null }) {

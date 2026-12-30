@@ -17,7 +17,7 @@ import {
   SYSTEM_INSURANCE_RETURN_CATEGORY,
 } from "@/lib/default-categories";
 import { addStatisticCategoryBucket, addStatisticTagBucket, buildStatisticCategoryItemsFromBuckets, buildStatisticTagItemsFromBuckets, createStatisticCategoryResolver, createStatisticDistributionCollector, getBusinessResultStatisticItems, getIncomeExpenseStatisticAmount, getInvestmentStatisticItems, isBondInterestIncomeEntry, BOND_INTEREST_INCOME_CATEGORY_CANDIDATES } from "@/lib/transaction-statistics";
-import { isCreditCardRepaymentTransfer, isLiabilityPrincipalCashFlow, TRANSACTION_SOURCE_BOND, TRANSACTION_SOURCE_MONEY_INCOME } from "@/lib/transaction-semantics";
+import { isOpeningOrBalanceAdjustment, isCreditCardRepaymentTransfer, isLiabilityPrincipalCashFlow, TRANSACTION_SOURCE_BOND, TRANSACTION_SOURCE_MONEY_INCOME } from "@/lib/transaction-semantics";
 
 export const dynamic = "force-dynamic";
 
@@ -187,15 +187,16 @@ export async function GET(req: NextRequest) {
     const fundAccountMoneyIncomeEntries = selectedTagIds?.length
       ? []
       : await loadFundAccountMoneyIncomeEntries(ctx, {
+          includeUnitIncreases: true,
           start: new Date(Date.UTC(year, 0, 1)),
           endExclusive: new Date(Date.UTC(year + 1, 0, 1)),
           accountIds: selectedAccountIds,
         });
 
     // Tag filter
-    const filteredEntries = selectedTagIds
-      ? allEntries.filter(e => e.EntryTag.some(et => selectedTagIds.includes(et.tagId)))
-      : allEntries;
+    const filteredEntries = allEntries.filter(e =>
+      !isOpeningOrBalanceAdjustment(e) && (!selectedTagIds || e.EntryTag.some(et => selectedTagIds.includes(et.tagId))),
+    );
 
     // Aggregation maps
     const monthMap = new Map<string, { income: number; expense: number; investPnL: number }>();

@@ -26,7 +26,7 @@ import {
   SYSTEM_INSURANCE_RETURN_CATEGORY,
 } from "@/lib/default-categories";
 import { addStatisticCategoryBucket, addStatisticTagBucket, buildStatisticCategoryItemsFromBuckets, buildStatisticTagItemsFromBuckets, createStatisticCategoryResolver, createStatisticDistributionCollector, getBusinessResultStatisticItems, getIncomeExpenseStatisticAmount, getInvestmentStatisticItems, isBondInterestIncomeEntry, BOND_INTEREST_INCOME_CATEGORY_CANDIDATES } from "@/lib/transaction-statistics";
-import { isCreditCardRepaymentTransfer, isLiabilityPrincipalCashFlow, TRANSACTION_SOURCE_BOND, TRANSACTION_SOURCE_MONEY_INCOME } from "@/lib/transaction-semantics";
+import { isOpeningOrBalanceAdjustment, isCreditCardRepaymentTransfer, isLiabilityPrincipalCashFlow, TRANSACTION_SOURCE_BOND, TRANSACTION_SOURCE_MONEY_INCOME } from "@/lib/transaction-semantics";
 import { getServerT } from "@/lib/server/i18n";
 import { categoryOrderBy } from "@/lib/category-order";
 
@@ -245,15 +245,16 @@ export default async function StatisticsPage({ searchParams }: { searchParams: P
   const fundAccountMoneyIncomeEntries = selectedTagIds?.length
     ? []
     : await loadFundAccountMoneyIncomeEntries(ctx, {
+        includeUnitIncreases: true,
         start: periodStart,
         endExclusive: periodEnd,
         accountIds: scopedAccountIds,
       });
 
   // ── Tag filter ──
-  const filteredEntries = selectedTagIds
-    ? allEntries.filter(e => e.EntryTag.some(et => selectedTagIds.includes(et.tagId)))
-    : allEntries;
+  const filteredEntries = allEntries.filter(e =>
+    !isOpeningOrBalanceAdjustment(e) && (!selectedTagIds || e.EntryTag.some(et => selectedTagIds.includes(et.tagId))),
+  );
 
   // Multi-currency statistics: every entry is converted to the household base
   // currency using the latest stored FX rates. Entries whose currency has no
@@ -361,8 +362,6 @@ export default async function StatisticsPage({ searchParams }: { searchParams: P
           }
         }
       } else if (e.type === TransactionType.investment) {
-      // 期初建账只是把存量资产记进台账，不是本期投入，统计里不计。
-      if (e.source === "opening") continue;
       // 新口径（2026-11-19）：电子钱包直接绑货基代码，收益按日结进钱包余额。
       // 这是已实现收益，计入收入/支出；不进 investPnL，避免与收入列重复计。
       // 旧口径的镜像行带 fundSubtype 与份额，已由货基账户口径覆盖，这里排除。

@@ -18,8 +18,7 @@ import {
 import { loadFundAccountMoneyIncomeEntries, loadFundStatisticSourceEntries, loadWalletMoneyFundIncomeEntries, loadWealthStatisticSourceEntries } from "@/lib/server/investment-statistic-sources";
 import type { HouseholdContext } from "@/lib/server/household-scope";
 import { getBusinessResultStatisticItems, getIncomeExpenseStatisticAmount, getInvestmentStatisticItems, isBondInterestIncomeEntry } from "@/lib/transaction-statistics";
-import { BALANCE_INITIALIZATION_SOURCE, BALANCE_RECONCILE_SOURCE } from "@/lib/balance-reconcile";
-import { TRANSACTION_SOURCE_MONEY_INCOME } from "@/lib/transaction-semantics";
+import { isOpeningOrBalanceAdjustment, TRANSACTION_SOURCE_MONEY_INCOME } from "@/lib/transaction-semantics";
 import { buildStatisticsCurrencyConverter } from "@/lib/server/statistics-currency";
 import { getReportEntryDate } from "@/lib/report-entry-date";
 import { getServerT } from "@/lib/server/i18n";
@@ -617,8 +616,7 @@ export async function getIncomeExpenseReport(
   let statisticRecords: ReportStatisticRecord[] = records.flatMap((record) => {
     const isInsurance = record.source === "insurance";
     if (
-      record.source === BALANCE_RECONCILE_SOURCE ||
-      record.source === BALANCE_INITIALIZATION_SOURCE ||
+      isOpeningOrBalanceAdjustment(record) ||
       record.type === TransactionType.transfer ||
       (record.type === TransactionType.investment && !isInsurance)
     ) return [];

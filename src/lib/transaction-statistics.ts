@@ -18,7 +18,7 @@ import {
   SYSTEM_WEALTH_LOSS_CATEGORY,
   SYSTEM_WEALTH_PROFIT_CATEGORY,
 } from "@/lib/default-categories";
-import { isLiabilityPrincipalTransfer, TRANSACTION_SOURCE_BOND } from "@/lib/transaction-semantics";
+import { isOpeningOrBalanceAdjustment, isLiabilityPrincipalTransfer, TRANSACTION_SOURCE_BOND } from "@/lib/transaction-semantics";
 
 /**
  * Converts stored cash-flow amounts into category-statistics amounts.
@@ -443,6 +443,7 @@ function profitCategory(kind: InvestmentProductKind, value: number) {
  * redemption recalculation has written it, and falls back to interest minus fee.
  */
 export function getInvestmentStatisticItems(entry: InvestmentStatisticEntryLike): InvestmentStatisticItem[] {
+  if (isOpeningOrBalanceAdjustment(entry)) return [];
   const items: InvestmentStatisticItem[] = [];
   const kind = classifyInvestmentProduct(entry);
   const subtype = entry.fundSubtype ?? "";

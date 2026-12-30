@@ -2,7 +2,7 @@ import { AccountKind, FundCashFlowKind, FundProductType, FundSubtype, Transactio
 
 import { prisma } from "@/lib/db/prisma";
 import { toNumber } from "@/lib/date-utils";
-import { TRANSACTION_SOURCE_MONEY_INCOME } from "@/lib/transaction-semantics";
+import { isOpeningOrBalanceAdjustment, TRANSACTION_SOURCE_FUND_UNITS_RECONCILE, TRANSACTION_SOURCE_MONEY_INCOME } from "@/lib/transaction-semantics";
 import { calculateWealthPositionsFromEntries } from "@/lib/wealth-position";
 import { getFundProfileNameMap } from "@/lib/fund/fundProfile";
 import { normalizeFundUnitsDecimals } from "@/lib/fund/unit-precision";
@@ -163,7 +163,7 @@ export async function loadFundStatisticSourceEntries(
     // 它也不能走「交易条目」这条路：收益已经由估值侧（快照 / 每日净值差）按
     // source === money_fund_income 单独算出、累加进报表的「基金」列，这里再算一次就是双份
     // （2026-11-18 实测月度货基收益正好翻倍：4.01 → 8.02）。
-    if (row.source === TRANSACTION_SOURCE_MONEY_INCOME) continue;
+    if (isOpeningOrBalanceAdjustment(row) || row.source === TRANSACTION_SOURCE_MONEY_INCOME) continue;
     const fundName = row.fundCode ? fundNameByCode.get(row.fundCode) ?? null : null;
     const productType = row.Account.investProductType ?? row.fundProductType;
     const orderedFlows = [...row.cashFlows].sort((a, b) =>
@@ -194,6 +194,7 @@ export async function loadFundStatisticSourceEntries(
         entryId: mainEntryId,
         canEdit: false,
         date: mainDate,
+        source: row.source,
         amount: primaryCashEntry?.amount ?? signedFundCashFlowAmount(primaryFlow?.kind, primaryFlow?.amount),
         fundSubtype: row.fundSubtype,
         fundProductType: productType,
@@ -361,17 +362,25 @@ export const FUND_ACCOUNT_MONEY_INCOME_STAT_ID_PREFIX = "fund-account-money-inco
 export async function loadFundAccountMoneyIncomeEntries(
   ctx: HouseholdContext,
   params: {
+    // TxRecord-only consumers miss these noncash gains. Business-row reports already include them.
+    includeUnitIncreases?: boolean;
     start: Date;
     endExclusive: Date;
     accountIds?: string[] | null;
   },
 ): Promise<InvestmentStatisticSourceEntry[]> {
   const accountIds = Array.from(new Set(params.accountIds?.filter(Boolean) ?? []));
+  if (params.accountIds && !accountIds.length) return [];
   const rows = await prisma.fundTransaction.findMany({
     where: {
       householdId: ctx.householdId,
       deletedAt: null,
-      source: TRANSACTION_SOURCE_MONEY_INCOME,
+      OR: [
+        { source: TRANSACTION_SOURCE_MONEY_INCOME },
+        ...(params.includeUnitIncreases ? [{
+          source: TRANSACTION_SOURCE_FUND_UNITS_RECONCILE, fundSubtype: FundSubtype.buy, units: { gt: 0 },
+        }] : []),
+      ],
       applyDate: { gte: params.start, lt: params.endExclusive },
       ...(accountIds.length ? { fundAccountId: { in: accountIds } } : {}),
       Account: { kind: AccountKind.investment, investProductType: FundProductType.money },
@@ -379,6 +388,7 @@ export async function loadFundAccountMoneyIncomeEntries(
     select: {
       id: true,
       applyDate: true,
+      source: true,
       realizedProfit: true,
       units: true,
       fundSubtype: true,
@@ -406,7 +416,7 @@ export async function loadFundAccountMoneyIncomeEntries(
       // 资金没有进出，economic result 只在 realizedProfit 上。
       amount: 0,
       type: TransactionType.investment,
-      source: TRANSACTION_SOURCE_MONEY_INCOME,
+      source: row.source,
       fundSubtype: row.fundSubtype,
       fundProductType: FundProductType.money,
       realizedProfit: profit,
@@ -510,7 +520,7 @@ export async function loadWealthStatisticSourceEntries(
 
   return calcRows.flatMap((row): InvestmentStatisticSourceEntry[] => {
     const entryId = row.cashEntryId ?? row.id;
-    if (excluded.has(row.id) || excluded.has(entryId)) return [];
+    if (isOpeningOrBalanceAdjustment(row) || excluded.has(row.id) || excluded.has(entryId)) return [];
     const cashEntry = row.cashEntryId ? cashEntryById.get(row.cashEntryId) ?? null : null;
     // 同上：理财赎回的到账日优先于现金腿 date。
     const statisticDate = isCashInAction(row.action) && row.arrivalDate
