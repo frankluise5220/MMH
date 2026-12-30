@@ -1,4 +1,6 @@
 "use client";
+import { FOLDER_TAB_STRIP, FolderTabRuler, folderTabClass, folderTabNeighbors } from "@/app/login/FolderTabs";
+import { ResizableVerticalSplit } from "@/components/ResizableVerticalSplit";
 import { ModalLayer } from "@/components/ModalLayer";
 
 import { useEffect, useMemo, useState } from "react";
@@ -128,6 +130,8 @@ export function ReimbursementWorkspace({
   const [loadError, setLoadError] = useState<{ accountId?: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [ledgerMode, setLedgerMode] = useState<boolean | null>(null);
+  const tabs = [{ id: "claims", label: t("reimburse.entry") }, { id: "ledger", label: t("txForm.record") }];
+  const activeTab = ledgerMode ? "ledger" : "claims";
   const [createSources, setCreateSources] = useState<ReimbursementCandidateData[]>([]);
   const [showCreate, setShowCreate] = useState(initialShowCreate);
   const [showCreateBatch, setShowCreateBatch] = useState(false);
@@ -426,9 +430,9 @@ export function ReimbursementWorkspace({
       minWidth: 90,
       align: "center",
       hideable: true,
-      filterText: (batch) => t(`reimburse.document.status.${batch.status}`),
+      filterText: (batch) => t(`reimburse.batch.status.${batch.status}`),
       sortValue: (batch) => batch.status,
-      render: (batch) => <span className="text-slate-600">{t(`reimburse.document.status.${batch.status}`)}</span>,
+      render: (batch) => <span className="text-slate-600">{t(`reimburse.batch.status.${batch.status}`)}</span>,
     },
   ], [t, globalMode, accountLabel]);
 
@@ -940,14 +944,6 @@ export function ReimbursementWorkspace({
         <div className="flex min-h-14 flex-wrap items-center justify-between gap-2 px-4 py-2 md:px-5">
           <div className="flex min-w-0 flex-wrap items-center gap-3 text-sm">
             <span className="page-title">{t("reimburse.workspaceTitle")}</span>
-            <div className="inline-flex rounded-lg bg-slate-100 p-0.5" role="group" aria-label={t("reimburse.workspaceTitle")}>
-              {[false, true].map(ledger => (
-                <button key={String(ledger)} type="button" aria-pressed={Boolean(ledgerMode) === ledger} onClick={() => setLedgerMode(ledger)}
-                  className="rounded-md px-4 py-1.5 text-xs font-medium text-slate-600 aria-pressed:bg-white aria-pressed:text-blue-700 aria-pressed:shadow-sm">
-                  {t(ledger ? "txForm.record" : "reimburse.entry")}
-                </button>
-              ))}
-            </div>
             {accountName ? (
               <span className="inline-flex min-w-0 items-center gap-1 text-xs text-slate-500">
                 <ReceiptText className="h-3.5 w-3.5 shrink-0" />
@@ -968,8 +964,27 @@ export function ReimbursementWorkspace({
         </div>
       </header>
 
-      <div className="panel-surface m-4 flex min-h-0 flex-1 flex-col overflow-hidden md:m-5">
-        <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-4">
+      <div className="relative mx-4 mb-4 mt-2 flex min-h-0 flex-1 flex-col md:mx-5 md:mb-5">
+        <div className={FOLDER_TAB_STRIP} role="tablist" aria-label={t("reimburse.workspaceTitle")}>
+          {tabs.map(({ id, label }, index) => (
+            <button type="button" key={id} id={`reimbursement-tab-${id}`} role="tab" aria-selected={id === activeTab}
+              aria-controls={`reimbursement-panel-${id}`} tabIndex={id === activeTab ? 0 : -1}
+              className={folderTabClass(id === activeTab, index === tabs.length - 1, "auto", index === 0,
+                folderTabNeighbors(tabs.map(tab => tab.id), id, activeTab))}
+              onClick={() => setLedgerMode(id === "ledger")}
+              onKeyDown={event => {
+                if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+                event.preventDefault();
+                const next = index === 0 ? event.currentTarget.nextElementSibling : event.currentTarget.previousElementSibling;
+                if (next instanceof HTMLButtonElement) { next.focus(); next.click(); }
+              }}>
+              <span className="relative block overflow-hidden whitespace-nowrap">
+                <FolderTabRuler labels={tabs.map(tab => tab.label)} />{label}
+              </span>
+            </button>
+          ))}
+        </div>
+        <div className="ft-card-surface ft-card-surface-fill">
           {loadError ? (
             <div className="flex shrink-0 items-center justify-between gap-3 rounded border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs text-rose-700">
               <span className="min-w-0 break-all">{t("reimburse.loadFailed")}</span>
@@ -983,126 +998,103 @@ export function ReimbursementWorkspace({
               {t("liabilityShell.saving")}
             </div>
           ) : data ? (
-            <>
-            <div className={ledgerMode ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
-              {ledgerMode !== null && <ReimbursementLedger data={data} busy={busy || loading || !!loadError} globalMode={globalMode}
-                actions={actions} advanceAccountId={ledgerAccountId} onRecorded={load}
-                accountLabels={accountLabels} onAccountChange={setLedgerAccountOverride}
-                onAssign={(row, id) => void changeAssignment(row.advanceAccountId, id, row.id, true)}
-                onLinkSelected={linkTransactions}
-                onUnlink={unlinkTransaction} onOpen={setEditingReimbId}
-                onCreate={rows => { setCreateSources(rows); openCreate(); }} />}
-            </div>
-            <div className={ledgerMode ? "hidden" : "min-h-0 flex-1"}>
-            <div className="grid h-full min-h-0 w-full grid-rows-[minmax(14rem,1fr)_minmax(12rem,0.8fr)] gap-3 overflow-hidden">
-              {/* Upper pane: batches */}
-              <section className="flex h-full min-h-0 flex-col overflow-hidden">
-                {/* Summary stats */}
-                <div className="mb-2 grid shrink-0 grid-cols-2 gap-2">
-                  <div className="rounded border border-amber-200 bg-amber-50/60 px-2 py-1.5">
-                    <div className="text-[11px] text-amber-600">{t("reimburse.pendingSection")}</div>
-                    <div className="mt-0.5 text-sm font-semibold tabular-nums text-amber-800">
-                      {t("reimburse.summaryPending", { count: pendingList.length, amount: formatMoney(pendingTotal) })}
-                    </div>
-                  </div>
-                  <div className="rounded border border-emerald-200 bg-emerald-50/60 px-2 py-1.5">
-                    <div className="text-[11px] text-emerald-600">{t("reimburse.reimbursedSection")}</div>
-                    <div className="mt-0.5 text-sm font-semibold tabular-nums text-emerald-800">
-                      {t("reimburse.summaryReimbursed", { count: reimbursedList.length, amount: formatMoney(reimbursedTotal) })}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Batch table */}
-                <div className="mb-2 flex shrink-0 items-center justify-between">
-                  <span className="text-xs text-slate-400">{t("reimburse.table.batchCount", { count: data?.batches.length ?? 0 })}</span>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={openCreateBatch}
-                      className="primary-button flex h-8 items-center gap-1.5 px-3 text-xs"
-                      disabled={busy}
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      {t("reimburse.batchCreate")}
-                    </button>
-                  </div>
-                </div>
-                <div className="min-h-0 flex-1">
-                  <AdvancedDataTable
-                    storageKey="mmh_reimbursement_batches_table_v1"
-                    columns={batchColumns}
-                    rows={data?.batches ?? []}
-                    rowKey={(batch) => batch.id}
-                    minTableWidth={920}
-                    emptyText={t("reimburse.noReimbursements")}
-                    showFilters
-                    fillHeight
-                    compactRows
-                    toolbarMode="none"
-                    rowActionsWidth={104}
-                    rowActionsMinWidth={96}
-                    onRowClick={(batch) => { setSelectedBatchId(batch.id); setLedgerAccountOverride(null); }}
-                    rowClassName={(batch) => `cursor-pointer ${batch.id === selectedBatch?.id ? "bg-blue-50 hover:bg-blue-50" : "hover:bg-slate-50"}`}
-                    rowActions={(batch) => (
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          className={`${reimbursementActionButtonClass} text-emerald-600 hover:border-emerald-200 hover:bg-emerald-50`}
-                          onClick={(event) => { event.stopPropagation(); openBatchPayment(batch); }}
-                          disabled={busy || (batchPayableCounts.get(batch.id) ?? 0) === 0}
-                          title={t("reimburse.batch.reimburse")}
-                          aria-label={t("reimburse.batch.reimburse")}
-                        >
-                          <Banknote className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          className={`${reimbursementActionButtonClass} text-slate-700 hover:bg-slate-50 hover:text-blue-600`}
-                          onClick={(event) => { event.stopPropagation(); openEditBatch(batch); }}
-                          title={t("reimburse.edit")}
-                          aria-label={t("reimburse.edit")}
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          className={`${reimbursementActionButtonClass} text-rose-600 hover:border-rose-200 hover:bg-rose-50`}
-                          title={t("reimburse.batch.delete")}
-                          aria-label={t("reimburse.batch.delete")}
-                          onClick={(event) => { event.stopPropagation(); void submitDeleteBatch(batch); }}
-                          disabled={busy}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    )}
-                  />
-                </div>
-
-              </section>
-
-              {/* Lower pane: documents in selected batch */}
-              <section className="flex h-full min-h-0 flex-col overflow-hidden">
-                {selectedBatch ? (
-                  <>
-                    <div className="shrink-0 border-b border-blue-200 bg-blue-50 px-3 py-1.5">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-medium text-blue-700">{t("reimburse.table.batchTitle", { title: selectedBatch.title })}</span>
-                        <div className="flex items-center gap-2">
-                          {selectedBatch.status === "reimbursed" ? (
-                            <button type="button" onClick={openCreateBatch} className="primary-button h-7 px-2 text-xs" disabled={busy}>
-                              <Plus className="mr-1 inline h-3 w-3" />{t("reimburse.batchCreate")}
-                            </button>
-                          ) : (
-                            <button type="button" onClick={openCreate} className="primary-button h-7 px-2 text-xs" disabled={busy}>{t("reimburse.create")}</button>
-                          )}
-                        </div>
-                      </div>
-                    </div>
+            <div className="relative min-h-0 flex-1">
+              {/* Keep both split containers measurable when switching tabs. */}
+              <div id="reimbursement-panel-ledger" role="tabpanel" aria-labelledby="reimbursement-tab-ledger" inert={!ledgerMode}
+                className={`absolute inset-0 flex min-h-0 flex-col ${ledgerMode ? "" : "invisible"}`}>
+                {ledgerMode !== null && <ReimbursementLedger data={data} busy={busy || loading || !!loadError} globalMode={globalMode}
+                  actions={actions} advanceAccountId={ledgerAccountId} onRecorded={load}
+                  accountLabels={accountLabels} onAccountChange={setLedgerAccountOverride}
+                  onAssign={(row, id) => void changeAssignment(row.advanceAccountId, id, row.id, true)}
+                  onLinkSelected={linkTransactions}
+                  onUnlink={unlinkTransaction} onOpen={setEditingReimbId}
+                  onCreate={rows => { setCreateSources(rows); openCreate(); }} />}
+              </div>
+              <div id="reimbursement-panel-claims" role="tabpanel" aria-labelledby="reimbursement-tab-claims" inert={!!ledgerMode}
+                className={`absolute inset-0 flex min-h-0 flex-col ${ledgerMode ? "invisible" : ""}`}>
+                <ResizableVerticalSplit storageKey="mmh:reimbursement:claims-split-height" hasLowerPane defaultUpperHeight={300} minPaneHeight={168}>
+                  {/* Upper pane: batches */}
+                  <section className="flex h-full min-h-0 flex-col overflow-hidden">
                     <div className="min-h-0 flex-1">
                       <AdvancedDataTable
+                        storageKey="mmh_reimbursement_batches_table_v1"
+                        columns={batchColumns}
+                        rows={data?.batches ?? []}
+                        rowKey={(batch) => batch.id}
+                        minTableWidth={920}
+                        emptyText={t("reimburse.noReimbursements")}
+                        showFilters
+                        fillHeight
+                        compactRows
+                        toolbarLeftContent={(
+                          <>
+                            <span className="text-xs font-medium text-slate-700">{t("reimburse.table.batchCount", { count: data.batches.length })}</span>
+                            <span className="text-xs tabular-nums text-amber-700">{t("reimburse.summaryPending", { count: pendingList.length, amount: formatMoney(pendingTotal) })}</span>
+                            <span className="text-xs tabular-nums text-emerald-700">{t("reimburse.summaryReimbursed", { count: reimbursedList.length, amount: formatMoney(reimbursedTotal) })}</span>
+                          </>
+                        )}
+                        toolbarRightContent={(
+                          <button type="button" onClick={openCreateBatch} className="primary-button flex h-7 items-center gap-1 px-2 text-xs" disabled={busy}>
+                            <Plus className="h-3.5 w-3.5" />{t("reimburse.batchCreate")}
+                          </button>
+                        )}
+                        rowActionsWidth={104}
+                        rowActionsMinWidth={96}
+                        onRowClick={(batch) => { setSelectedBatchId(batch.id); setLedgerAccountOverride(null); }}
+                        rowClassName={(batch) => `cursor-pointer ${batch.id === selectedBatch?.id ? "bg-blue-50 hover:bg-blue-50" : "hover:bg-slate-50"}`}
+                        rowActions={(batch) => (
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              className={`${reimbursementActionButtonClass} text-emerald-600 hover:border-emerald-200 hover:bg-emerald-50`}
+                              onClick={(event) => { event.stopPropagation(); openBatchPayment(batch); }}
+                              disabled={busy || (batchPayableCounts.get(batch.id) ?? 0) === 0}
+                              title={t("reimburse.batch.reimburse")}
+                              aria-label={t("reimburse.batch.reimburse")}
+                            >
+                              <Banknote className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              className={`${reimbursementActionButtonClass} text-slate-700 hover:bg-slate-50 hover:text-blue-600`}
+                              onClick={(event) => { event.stopPropagation(); openEditBatch(batch); }}
+                              title={t("reimburse.edit")}
+                              aria-label={t("reimburse.edit")}
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              className={`${reimbursementActionButtonClass} text-rose-600 hover:border-rose-200 hover:bg-rose-50`}
+                              title={t("reimburse.batch.delete")}
+                              aria-label={t("reimburse.batch.delete")}
+                              onClick={(event) => { event.stopPropagation(); void submitDeleteBatch(batch); }}
+                              disabled={busy}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      />
+                    </div>
+
+                  </section>
+
+                  {/* Lower pane: documents in selected batch */}
+                  <section className="flex h-full min-h-0 flex-col overflow-hidden">
+                    {selectedBatch ? (
+                      <AdvancedDataTable
                         storageKey="mmh_reimbursement_documents_table_v1"
+                        toolbarLeftContent={(
+                          <span className="max-w-64 truncate text-xs font-medium text-blue-700">{t("reimburse.table.batchTitle", { title: selectedBatch.title })}</span>
+                        )}
+                        toolbarRightContent={selectedBatch.status === "reimbursed" ? (
+                          <button type="button" onClick={openCreateBatch} className="primary-button h-7 px-2 text-xs" disabled={busy}>
+                            <Plus className="mr-1 inline h-3 w-3" />{t("reimburse.batchCreate")}
+                          </button>
+                        ) : (
+                          <button type="button" onClick={openCreate} className="primary-button h-7 px-2 text-xs" disabled={busy}>{t("reimburse.create")}</button>
+                        )}
                         columns={documentColumns}
                         rows={batchReimbursements}
                         rowKey={(reimbursement) => reimbursement.id}
@@ -1227,17 +1219,15 @@ export function ReimbursementWorkspace({
                           </div>
                         )}
                       />
-                    </div>
-                  </>
-                ) : (
-                  <div className="flex h-full items-center justify-center text-sm text-slate-400">
-                    {t("reimburse.editor.selectHint")}
-                  </div>
-                )}
-              </section>
+                    ) : (
+                      <div className="flex h-full items-center justify-center text-sm text-slate-400">
+                        {t("reimburse.editor.selectHint")}
+                      </div>
+                    )}
+                  </section>
+                </ResizableVerticalSplit>
+              </div>
             </div>
-            </div>
-            </>
           ) : null}
         </div>
       </div>

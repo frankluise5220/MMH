@@ -1,5 +1,18 @@
 import assert from "node:assert/strict";
-import { buildReimbursementLedger, reimbursementContent, reimbursementSelection, replaceReimbursementAccount } from "../src/lib/reimbursement-ledger";
+import { reimbursementBatchProgress } from "../src/lib/server/reimbursement-batch";
+import { buildReimbursementLedger, reimbursementAccountRows, reimbursementContent, reimbursementSelection, replaceReimbursementAccount } from "../src/lib/reimbursement-ledger";
+
+const unapproved = { approvedAmount: null, paymentTxRecordId: null };
+const approved = { approvedAmount: 85, paymentTxRecordId: null };
+const settled = { ...approved, paymentTxRecordId: "valid" };
+const progress = (docs: Parameters<typeof reimbursementBatchProgress>[0]) =>
+  reimbursementBatchProgress(docs, id => id === "valid");
+assert.deepEqual(progress([]), { status: "empty", pendingApprovalCount: 0 });
+assert.deepEqual(progress([unapproved, approved]), { status: "pending_approval", pendingApprovalCount: 1 });
+assert.equal(progress([approved]).status, "pending");
+assert.equal(progress([{ ...settled, paymentTxRecordId: "deleted" }]).status, "pending");
+assert.deepEqual(progress([settled, unapproved]), { status: "mixed", pendingApprovalCount: 1 });
+assert.equal(progress([settled]).status, "reimbursed");
 
 const entry = { date: "2026-12-15", amount: 85, note: "Metro", categoryName: "Transit" };
 const linked = { ...entry, txRecordId: "linked" };
@@ -20,6 +33,14 @@ assert.match(reimbursementContent(doc, t), /Client visit.*Sales.*A.*B.*Transit.*
 assert.match(reimbursementContent({ ...doc, items: [{ ...doc.items[0], expenseItem: "lodging" }] }, t), /Lodging/);
 assert.equal(reimbursementContent({ ...doc, items: [], travelReason: null, note: null }, t), "Transit / Metro");
 const ledger = buildReimbursementLedger(data);
+const labels = new Map([["a", "2026"], ["b", "2025"], ["c", "2024"]]);
+const accounts = reimbursementAccountRows(data, labels);
+assert.deepEqual(accounts.map(row => [row.id, row.label, row.unassigned, row.assigned]), [
+  ["a", "2026", 1, 2], ["b", "2025", 1, 0], ["c", "2024", 0, 0],
+]);
+for (const row of accounts) {
+  assert.equal(row.total, buildReimbursementLedger(data, row.id).rows.length);
+}
 assert.equal(ledger.rows.length, 4);
 assert.equal(ledger.rows.find(row => row.id === "settled")?.document?.id, "paid");
 assert.deepEqual(ledger.targets.get("a")?.map(item => item.id), ["open"]);
@@ -50,6 +71,7 @@ const updated = replaceReimbursementAccount(data, "a", {
   candidates: [], reimbursements: [{ ...doc, linkedTransactions: [linked, { ...linked, txRecordId: "free" }] }, paid], batches: [data.batches[0]],
 });
 assert.deepEqual(updated.candidates, [data.candidates[1]]);
+assert.equal(reimbursementAccountRows(updated, labels)[0].assigned, 3);
 assert.equal(updated.reimbursements.find(item => item.id === "other"), other);
 assert.deepEqual(updated.batches, data.batches);
 assert.equal(buildReimbursementLedger(updated).rows.find(row => row.id === "free")?.document?.id, "open");

@@ -19,6 +19,22 @@ export function reimbursementContent(doc: Content, t: (key: string) => string) {
 
 type LedgerDocument = Pick<ReimbursementData, "id" | "status" | "advanceAccountId" | "linkedTransactions"> & { advanceAccountName?: string | null };
 
+export function reimbursementAccountRows(data: {
+  candidates: ReimbursementCandidateData[]; reimbursements: LedgerDocument[];
+}, labels: ReadonlyMap<string, string>) {
+  const rows = Array.from(labels, ([id, label]) => ({ id, label, unassigned: 0, assigned: 0 }));
+  const byId = new Map(rows.map(row => [row.id, row]));
+  for (const candidate of data.candidates) {
+    const row = byId.get(candidate.advanceAccountId);
+    if (row) row.unassigned++;
+  }
+  for (const doc of data.reimbursements) {
+    const row = doc.advanceAccountId && byId.get(doc.advanceAccountId);
+    if (row) row.assigned += doc.linkedTransactions.length;
+  }
+  return rows.map(row => ({ ...row, total: row.unassigned + row.assigned }));
+}
+
 export function buildReimbursementLedger<D extends LedgerDocument>(data: {
   candidates: ReimbursementCandidateData[]; reimbursements: D[];
 }, accountId = "") {

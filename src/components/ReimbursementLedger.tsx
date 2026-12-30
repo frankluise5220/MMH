@@ -3,16 +3,18 @@
 import { useMemo, useState } from "react";
 import { Link2, Plus, Search, Unlink } from "lucide-react";
 import { AdvancedDataTable, type AdvancedDataTableColumn } from "@/components/AdvancedDataTable";
+import { ResizableVerticalSplit } from "@/components/ResizableVerticalSplit";
 import { SmartSelect, type SmartSelectOption } from "@/components/SmartSelect";
 import type { ReimbursementActions } from "./ReimbursementModal";
 import { isSettlementCounterpartyType } from "@/lib/account-kinds";
 import { formatMoneyYuan } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { filterReimbursementCandidates } from "@/lib/reimbursement-candidates";
-import { buildReimbursementLedger, reimbursementContent, reimbursementSelection } from "@/lib/reimbursement-ledger";
+import { buildReimbursementLedger, reimbursementAccountRows, reimbursementContent, reimbursementSelection } from "@/lib/reimbursement-ledger";
 import type { ReimbursementCandidateData, ReimbursementData, ReimbursementOverviewData } from "@/lib/server/sidebar-actions/reimbursement-actions";
 
 type LedgerRow = ReimbursementCandidateData & { document: ReimbursementData | null };
+type AccountRow = ReturnType<typeof reimbursementAccountRows>[number];
 
 type EntryActions = Pick<ReimbursementActions, "getEntryOptions" | "createTransaction">;
 
@@ -72,6 +74,18 @@ export function ReimbursementLedger({ data, busy, globalMode, actions, advanceAc
       setOpening(false);
     }
   }
+  const accounts = useMemo(() => reimbursementAccountRows(data, accountLabels), [data, accountLabels]);
+  const accountColumns = useMemo<AdvancedDataTableColumn<AccountRow>[]>(() => [
+    {
+      key: "account", label: t("txForm.advanceAccount"), width: 280, truncate: true,
+      filterText: row => row.label, render: row => <span className="font-medium">{row.label}</span>,
+    },
+    ...(["total", "unassigned", "assigned"] as const).map((key): AdvancedDataTableColumn<AccountRow> => ({
+      key, label: t(`reimburse.ledger.${key}`), width: 130, align: "right", filterKind: "numberRange",
+      filterNumber: row => row[key], filterText: row => String(row[key]), sortValue: row => row[key],
+      render: row => <span className={key === "unassigned" && row[key] ? "font-medium tabular-nums text-amber-700" : "tabular-nums"}>{row[key]}</span>,
+    })),
+  ], [t]);
   const { rows, targets, unassignedCount } = useMemo(() => buildReimbursementLedger(data, advanceAccountId), [data, advanceAccountId]);
   const accountLabel = (row: LedgerRow) => accountLabels.get(row.advanceAccountId) ?? row.advanceAccountName ?? "";
   const visible = useMemo(() => filterReimbursementCandidates(rows, query).filter(row =>
@@ -147,73 +161,83 @@ export function ReimbursementLedger({ data, busy, globalMode, actions, advanceAc
     },
   ];
   return (
-    <section className="flex min-h-0 flex-1 flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1">
-          {globalMode && (
-            <select className="form-input mr-1 h-8 w-44 max-w-full text-xs" aria-label={t("txForm.advanceAccount")}
-              value={advanceAccountId} disabled={busy || opening} onChange={event => onAccountChange(event.target.value)}>
-              <option value="">{t("reports.allAccounts")}</option>
-              {Array.from(accountLabels, ([id, label]) => <option key={id} value={id}>{label}</option>)}
-            </select>
-          )}
-          {(["all", "unassigned", "assigned"] as const).map(key => (
-            <button type="button" key={key} aria-pressed={filter === key} onClick={() => setFilter(key)}
-              className="rounded px-2.5 py-1.5 text-xs text-slate-600 hover:bg-slate-50 aria-pressed:bg-blue-50 aria-pressed:font-medium aria-pressed:text-blue-700">
-              {t(key === "all" ? "common.all" : `reimburse.ledger.${key}`)}
-              <span className="ml-1.5 tabular-nums">{key === "all" ? rows.length : key === "unassigned" ? unassignedCount : rows.length - unassignedCount}</span>
+    <ResizableVerticalSplit storageKey="mmh:reimbursement:ledger-split-height" hasLowerPane defaultUpperHeight={212} minPaneHeight={168}>
+      <section className="h-full min-h-0" aria-label={t("txForm.advanceAccount")} inert={busy || opening}>
+        <AdvancedDataTable storageKey="mmh_reimbursement_accounts_v1" columns={accountColumns} rows={accounts}
+          rowKey={row => row.id} scrollToRowKey={advanceAccountId || null} minTableWidth={580} showFilters fillHeight compactRows
+          toolbarLeftContent={globalMode && (
+            <button type="button" aria-pressed={!advanceAccountId} onClick={() => onAccountChange("")}
+              className="secondary-button h-7 px-2 text-xs aria-pressed:border-blue-300 aria-pressed:text-blue-700">
+              {t("reports.allAccounts")}
             </button>
-          ))}
-        </div>
-        <div className="flex w-full min-w-0 flex-wrap items-center justify-end gap-2 sm:w-auto">
-          <label className="flex h-8 w-full min-w-0 items-center gap-2 rounded border border-slate-200 px-2 focus-within:border-blue-400 sm:w-64">
-            <Search className="h-4 w-4 shrink-0 text-slate-400" />
-            <input type="search" className="min-w-0 flex-1 bg-transparent text-xs outline-none" value={query}
-              placeholder={t("reimburse.source.searchPlaceholder")} aria-label={t("reimburse.source.searchPlaceholder")} onChange={event => setQuery(event.target.value)} />
-          </label>
-          <button type="button" className="primary-button flex h-8 shrink-0 items-center gap-1 px-3 text-xs"
-            disabled={busy || opening} onClick={() => void recordAdvance()}>
-            <Plus className="h-4 w-4" />{t("reimburse.ledger.recordAdvance")}
-          </button>
-        </div>
-      </div>
-      {entry && <entry.Modal {...entry.props} hideTrigger action={async form => {
-        const result = await actions.createTransaction(form);
-        if (result.ok) {
-          setFilter("unassigned");
-          setQuery("");
-          await onRecorded(String(form.get("advanceAccountId")));
-        }
-        return result;
-      }} />}
-      <div className="min-h-0 flex-1" inert={busy}>
-        <AdvancedDataTable storageKey="mmh_reimbursement_ledger_v1" columns={columns} rows={visible} rowKey={row => row.id}
-          selectable selectAllScope="renderedRows" rowSelectable={row => !row.document}
-          selectedKeys={selected} onSelectionChange={keys => {
-            setSelected(keys);
-            if (!keys.size) setDocumentId("");
-          }}
-          batchActionSlot={selection ? (
-            <>
-              <div className="w-64">
-                <SmartSelect mode="single" searchable value={target?.id ?? ""} onChange={setDocumentId}
-                  placeholder={t("reimburse.ledger.assign")} options={options.get(selection.accountId) ?? []}
-                  behavior={{ density: "dense", minDropdownWidth: 340 }} />
+          )}
+          onRowClick={globalMode ? row => onAccountChange(row.id) : undefined}
+          rowClassName={row => `${globalMode ? "cursor-pointer" : ""} ${row.id === advanceAccountId ? "bg-blue-50 hover:bg-blue-50" : "hover:bg-slate-50"}`} />
+      </section>
+      <section className="flex h-full min-h-0 flex-col overflow-hidden">
+        {entry && <entry.Modal {...entry.props} hideTrigger action={async form => {
+          const result = await actions.createTransaction(form);
+          if (result.ok) {
+            setFilter("unassigned");
+            setQuery("");
+            await onRecorded(String(form.get("advanceAccountId")));
+          }
+          return result;
+        }} />}
+        <div className="min-h-0 flex-1" inert={busy}>
+          <AdvancedDataTable storageKey="mmh_reimbursement_ledger_v1" columns={columns} rows={visible} rowKey={row => row.id}
+            toolbarLeftContent={!selected.size && (
+              <span className="max-w-64 truncate text-xs font-medium text-blue-700">{accountLabels.get(advanceAccountId) ?? t("reports.allAccounts")}</span>
+            )}
+            toolbarRightContent={(
+              <div className="flex items-center gap-2">
+                <select className="h-7 max-w-48 shrink-0 rounded border border-slate-200 bg-white px-2 text-xs text-slate-700 outline-none focus:border-blue-400" aria-label={t("reimburse.ledger.status")} value={filter}
+                  onChange={event => {
+                    const value = event.target.value;
+                    if (value === "all" || value === "assigned" || value === "unassigned") setFilter(value);
+                  }}>
+                  <option value="all">{t("common.all")} ({rows.length})</option>
+                  <option value="unassigned">{t("reimburse.ledger.unassigned")} ({unassignedCount})</option>
+                  <option value="assigned">{t("reimburse.ledger.assigned")} ({rows.length - unassignedCount})</option>
+                </select>
+                <label className="flex h-7 w-36 min-w-0 lg:w-52 items-center gap-2 rounded border border-slate-200 bg-white px-2 focus-within:border-blue-400">
+                  <Search className="h-4 w-4 shrink-0 text-slate-400" />
+                  <input type="search" className="min-w-0 flex-1 bg-transparent text-xs outline-none" value={query}
+                    placeholder={t("reimburse.source.searchPlaceholder")} aria-label={t("reimburse.source.searchPlaceholder")} onChange={event => setQuery(event.target.value)} />
+                </label>
+                {!selected.size && <button type="button" className="primary-button flex h-7 shrink-0 items-center gap-1 px-3 text-xs"
+                  disabled={busy || opening} onClick={() => void recordAdvance()}>
+                  <Plus className="h-4 w-4" />{t("reimburse.ledger.recordAdvance")}
+                </button>}
               </div>
-              <button type="button" className="primary-button flex h-7 items-center gap-1 px-2 text-xs"
-                disabled={!target || busy} onClick={() => {
-                  if (target) void onLinkSelected(target, selection.entries.map(row => row.id));
-                }}>
-                <Link2 className="h-3.5 w-3.5" />{t("reimburse.ledger.linkSelected", { count: selection.entries.length })}
-              </button>
-              <button type="button" className="secondary-button flex h-7 items-center gap-1 px-2 text-xs"
-                disabled={busy} onClick={() => onCreate(selection.entries)}>
-                <Plus className="h-3.5 w-3.5" />{t("reimburse.create")}
-              </button>
-            </>
-          ) : <span className="text-amber-700">{t("reimburse.entryMultipleAccounts")}</span>}
-          minTableWidth={globalMode ? 900 : 770} showFilters fillHeight compactRows emptyText={t("reimburse.ledger.empty")} />
-      </div>
-    </section>
+            )}
+            selectable selectAllScope="renderedRows" rowSelectable={row => !row.document}
+            selectedKeys={selected} onSelectionChange={keys => {
+              setSelected(keys);
+              if (!keys.size) setDocumentId("");
+            }}
+            batchActionSlot={selection ? (
+              <>
+                <div className="w-64">
+                  <SmartSelect mode="single" searchable value={target?.id ?? ""} onChange={setDocumentId}
+                    placeholder={t("reimburse.ledger.assign")} options={options.get(selection.accountId) ?? []}
+                    behavior={{ density: "dense", minDropdownWidth: 340 }} />
+                </div>
+                <button type="button" className="primary-button flex h-7 items-center gap-1 px-2 text-xs"
+                  disabled={!target || busy} onClick={() => {
+                    if (target) void onLinkSelected(target, selection.entries.map(row => row.id));
+                  }}>
+                  <Link2 className="h-3.5 w-3.5" />{t("reimburse.ledger.linkSelected", { count: selection.entries.length })}
+                </button>
+                <button type="button" className="secondary-button flex h-7 items-center gap-1 px-2 text-xs"
+                  disabled={busy} onClick={() => onCreate(selection.entries)}>
+                  <Plus className="h-3.5 w-3.5" />{t("reimburse.create")}
+                </button>
+              </>
+            ) : <span className="text-amber-700">{t("reimburse.entryMultipleAccounts")}</span>}
+            minTableWidth={globalMode ? 900 : 770} showFilters fillHeight compactRows emptyText={t("reimburse.ledger.empty")} />
+        </div>
+      </section>
+    </ResizableVerticalSplit>
   );
 }

@@ -7,6 +7,7 @@ import { loadCommonData } from "@/lib/server/cached-data";
 import { getHouseholdBaseCurrency } from "@/lib/server/fx-rates";
 import { computeLoanPrincipalBalancesAsOf, recalcAndSaveAccountBalance } from "@/lib/server/account-balance";
 import { getHouseholdScope } from "@/lib/server/household-scope";
+import { reimbursementBatchProgress, type ReimbursementBatchStatus } from "@/lib/server/reimbursement-batch";
 import { revalidateAfterReimbursementChange, revalidateAfterTxChange } from "@/lib/server/revalidate";
 import { statementMonthForTransfer } from "@/lib/transaction-semantics";
 import { evaluateArithmeticExpression } from "@/lib/arithmetic-expression";
@@ -143,7 +144,7 @@ export type ReimbursementBatchData = {
   actualAmount: number;
   linkedTransactionTotal: number;
   pendingApprovalCount: number;
-  status: "pending_approval" | "pending" | "reimbursed" | "mixed";
+  status: ReimbursementBatchStatus;
 };
 
 /** One editable row submitted by the reimbursement form. */
@@ -566,15 +567,7 @@ export async function getReimbursementOverview(
           : isReimbursed(reimbursement.paymentTxRecordId) ? Number(reimbursement.totalAmount) : 0),
         0,
       )),
-      status: (() => {
-        const paidCount = batch.reimbursements.filter((item) => isReimbursed(item.paymentTxRecordId)).length;
-        const unpaidItems = batch.reimbursements.filter((item) => !isReimbursed(item.paymentTxRecordId));
-        if (batch.reimbursements.length > 0 && paidCount === batch.reimbursements.length) return "reimbursed" as const;
-        if (paidCount > 0) return "mixed" as const;
-        if (unpaidItems.some((item) => item.approvedAmount == null)) return "pending_approval" as const;
-        return "pending" as const;
-      })(),
-      pendingApprovalCount: batch.reimbursements.filter((item) => item.approvedAmount == null && !isReimbursed(item.paymentTxRecordId)).length,
+      ...reimbursementBatchProgress(batch.reimbursements, isReimbursed),
     })),
     candidates: records.map((record) => ({
       advanceAccountName: advanceAccountNames.get(record.toAccountId ?? "") ?? null,
