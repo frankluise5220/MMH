@@ -343,7 +343,7 @@ function getCategoryLeafName(label: string) {
   return label.includes(".") ? label.split(".").pop() ?? label : label;
 }
 
-function buildCategoryOptionsFromSettings(categories: SettingsCategory[], type: string): CategoryOption[] {
+export function buildCategoryOptionsFromSettings(categories: SettingsCategory[], type: string): CategoryOption[] {
   const byId = new Map(categories.map((category) => [category.id, category]));
   const pathFor = (category: SettingsCategory) => {
     const names: string[] = [];
@@ -368,7 +368,7 @@ function buildCategoryOptionsFromSettings(categories: SettingsCategory[], type: 
     }));
 }
 
-function settingsAccountToOption(account: SettingsAccountRecord): AccountOption {
+export function settingsAccountToOption(account: SettingsAccountRecord): AccountOption {
   const display = buildAccountDisplayOption(account as Parameters<typeof buildAccountDisplayOption>[0], undefined, readAccountDisplaySettings());
   return {
     id: account.id,
@@ -379,6 +379,7 @@ function settingsAccountToOption(account: SettingsAccountRecord): AccountOption 
     liabilityDirection: account.liabilityDirection ?? null,
     isSettlementAccount: account.isSettlementAccount ?? null,
     institutionId: account.institutionId ?? null,
+    counterpartyId: account.counterpartyId ?? null,
     institutionType: account.Institution?.type ?? null,
     // 合并还款按「往来对象」聚合时，机构名/往来对象名是唯一能把同一对象下多笔款项
     // 归到一组的依据；缺了它们会退化成按单账户分组、「被还款项目」永远不出现。
@@ -482,6 +483,7 @@ export function TransactionFormModal({
   fixedAssetAccounts,
   fixedAssetAccountSSOptions,
   nestedFieldData,
+  initialAdvance,
   hideTrigger = false,
   baseCurrency,
   guideTips = false,
@@ -509,6 +511,8 @@ export function TransactionFormModal({
   fixedAssetAccountSSOptions?: SmartSelectOption[];
   /** Groups & institutions data for NestedAddModal compact account creation */
   nestedFieldData?: NestedFieldData;
+  /** Open directly in advance mode, restricted to the supplied settlement accounts. */
+  initialAdvance?: { counterpartyId: string; accountIds: string[] };
   hideTrigger?: boolean;
   /** 账簿本位币；换汇页签用它区分本币/外币。 */
   baseCurrency?: string;
@@ -518,11 +522,11 @@ export function TransactionFormModal({
   const { t, language } = useI18n();
   const baseCurrencyCode = normalizeCurrencyLabel(baseCurrency);
   const quickEntryConsumedRef = useRef<string | null>(null);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(Boolean(initialAdvance));
   // 已「对账」的记录：编辑窗照常打开，但整张表单禁用（可查看、不可改）。由 `EntryModalShell` 统一处理。
   useResetEntryModalReconciledReadOnlyOnClose(open);
-  const [txType, setTxType] = useState<TxType>("expense");
-  const [lockedType, setLockedType] = useState<TxType | null>(null);
+  const [txType, setTxType] = useState<TxType>(initialAdvance ? "advance" : "expense");
+  const [lockedType, setLockedType] = useState<TxType | null>(initialAdvance ? "advance" : null);
   const [stockTransferMode, setStockTransferMode] = useState(false);
   const [stockCashAccountId, setStockCashAccountId] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -902,7 +906,7 @@ export function TransactionFormModal({
   const [transferTxCurrency, setTransferTxCurrency] = useState("");
   const [transferArrivalAmount, setTransferArrivalAmount] = useState("");
   const [convertingTransferArrival, setConvertingTransferArrival] = useState(false);
-  const [counterpartyInstitutionId, setCounterpartyInstitutionId] = useState("");
+  const [counterpartyInstitutionId, setCounterpartyInstitutionId] = useState(initialAdvance?.counterpartyId ?? "");
   const [advanceAccountId, setAdvanceAccountId] = useState("");
   const [locationId, setLocationId] = useState("");
   const [note, setNote] = useState("");
@@ -1479,6 +1483,7 @@ export function TransactionFormModal({
       // 口径（2026-09-13）：代付的账户侧只能是往来款账户——挂往来对象的 kind=loan
       // 账户是贷款窗口建的贷款账户，不进代付账户下拉（服务端同样只认 settlement）。
       if (option.kind !== "settlement") continue;
+      if (initialAdvance && !initialAdvance.accountIds.includes(option.id)) continue;
       // SS hierarchy options are plain SmartSelectOption rows without counterpartyId.
       const counterpartyId = ((option as Partial<AccountOption>).counterpartyId ?? "").trim();
       if (counterpartyId !== counterpartyInstitutionId) continue;
@@ -1487,7 +1492,7 @@ export function TransactionFormModal({
       options.push(qualify(option));
     }
     return options;
-  }, [txType, counterpartyInstitutionId, advanceCounterpartyName, localAdvanceAccounts, displayAccountOptions, accountList, qualifyCounterpartyAccountLabel]);
+  }, [txType, counterpartyInstitutionId, advanceCounterpartyName, localAdvanceAccounts, displayAccountOptions, accountList, qualifyCounterpartyAccountLabel, initialAdvance]);
   const advanceAccountPlaceholder = useMemo(() => {
     if (!counterpartyInstitutionId || advanceAccountOptions.some((option) => option.id === advanceAccountId)) {
       return t("txForm.selectPlaceholder");
@@ -1506,9 +1511,10 @@ export function TransactionFormModal({
     setAdvanceAccountId((current) => {
       if (current && advanceAccountPinnedRef.current) return current;
       if (current && advanceAccountOptions.some((option) => option.id === current)) return current;
+      if (initialAdvance && advanceAccountOptions.length !== 1) return "";
       return advanceAccountOptions[0]?.id ?? "";
     });
-  }, [open, txType, advanceAccountOptions]);
+  }, [open, txType, advanceAccountOptions, initialAdvance]);
   // Advance-edit self-heal: some legacy advance rows store a dangling
   // counterparty ref from old/external data (e.g. `counterparty_<32hex>`) that
   // no longer matches any Counterparty row. The counterparty dropdown only
@@ -2924,6 +2930,8 @@ export function TransactionFormModal({
             defaultAccountId,
             original?.accountId,
             original?.toAccountId,
+            txType === "advance" ? advanceAccountId : "",
+            original?.advanceAccountId,
             fixedAssetLinked ? fixedAssetAccountId : "",
           ]);
 
@@ -3168,6 +3176,16 @@ export function TransactionFormModal({
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (submitting) return;
+    if (initialAdvance) {
+      if (!advanceAccountOptions.some(option => option.id === advanceAccountId)) {
+        window.alert(t("reimburse.alert.advanceAccountRequired"));
+        return;
+      }
+      if (!(parseMoneyDraft(amount) > 0)) {
+        window.alert(t("reimburse.alert.itemAmountInvalid"));
+        return;
+      }
+    }
 
     if (openSpecialTransferTargetIfNeeded()) return;
 
@@ -3960,11 +3978,11 @@ export function TransactionFormModal({
                             mode="single"
                             value={counterpartyInstitutionId}
                             onChange={(id: string) => { advanceAccountPinnedRef.current = false; setCounterpartyInstitutionId(id); setAdvanceAccountId(""); }}
-                            options={((localNestedFieldData ?? nestedFieldData)?.counterpartyId ?? [])
+                            options={((initialAdvance ? nestedFieldData : localNestedFieldData ?? nestedFieldData)?.counterpartyId ?? [])
                               .filter((item) => isSettlementCounterpartyType(item.type))
                               .map((item) => ({ id: item.id, label: item.name }))}
                             placeholder={t("txForm.selectPlaceholder")}
-                            onCreateClick={() => setCounterpartyNestedOpen(true)}
+                            onCreateClick={initialAdvance ? undefined : () => setCounterpartyNestedOpen(true)}
                             createLabel={t("txForm.addCounterparty")}
                             searchable
                           />
@@ -3976,8 +3994,8 @@ export function TransactionFormModal({
                             value={advanceAccountId}
                             onChange={(id: string) => { advanceAccountPinnedRef.current = Boolean(id); setAdvanceAccountId(id); }}
                             options={advanceAccountOptions.map((option) => ({ id: option.id, label: option.label, subLabel: option.subLabel }))}
-                            placeholder={advanceAccountPlaceholder}
-                            onCreateClick={() => { void openAccountCreate("advance"); }}
+                            placeholder={initialAdvance ? t("txForm.selectPlaceholder") : advanceAccountPlaceholder}
+                            onCreateClick={initialAdvance ? undefined : () => { void openAccountCreate("advance"); }}
                             createLabel={t("txForm.addAdvanceAccount")}
                             behavior={{ ...accountSelectBehavior, clearable: true }}
                           />
@@ -4195,7 +4213,7 @@ export function TransactionFormModal({
                       <CalcInput ref={amountInputRef} value={amount} onChange={(value) => {
                         setAmount(value);
                         if (createInstallment) syncInstallmentFromPayment(value);
-                      }} placeholder={txType === "expense" ? t("txForm.amountPlaceholderExpense") : t("txForm.amountPlaceholderIncome")} label={txType === "income" ? t("txForm.amount") : t("txForm.paidAmount")} precision={2} />
+                      }} placeholder={initialAdvance ? t("txForm.amountExample") : txType === "expense" ? t("txForm.amountPlaceholderExpense") : t("txForm.amountPlaceholderIncome")} label={txType === "income" ? t("txForm.amount") : t("txForm.paidAmount")} precision={2} />
                     </div>
                   </div>
 

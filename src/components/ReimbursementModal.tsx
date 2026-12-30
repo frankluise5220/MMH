@@ -12,7 +12,9 @@ import { DateStepper } from "./DateStepper";
 import { AdvancedDataTable, ROW_ACTION_BUTTON_BOX_CLASS, type AdvancedDataTableColumn } from "@/components/AdvancedDataTable";
 import { reimbursementErrorMessage } from "@/lib/reimbursement-error";
 import { filterReimbursementCandidates } from "@/lib/reimbursement-candidates";
-import { accountNumberTail, buildAccountDisplayOption } from "@/lib/account-display";
+import { reimbursementContent, replaceReimbursementAccount } from "@/lib/reimbursement-ledger";
+import { ReimbursementLedger } from "@/components/ReimbursementLedger";
+import { accountNumberTail, buildAccountDisplayOption, type AccountDisplaySource } from "@/lib/account-display";
 import { useAccountDisplaySettings } from "@/lib/client/account-display-settings";
 import { ReimbursementDocumentModal } from "@/components/ReimbursementDocumentModal";
 import type { ReimbursementFormEntry, ReimbursementObjectOption } from "@/components/ReimbursementFormModal";
@@ -22,9 +24,12 @@ import { CalcInput } from "@/components/CalcInput";
 import type {
   ReimbursementActionResult,
   ReimbursementBatchData,
+  ReimbursementCandidateData,
   ReimbursementData,
   ReimbursementOverviewData,
 } from "@/lib/server/sidebar-actions/reimbursement-actions";
+
+export type ReimbursementAdvanceAccount = AccountDisplaySource & { isActive: boolean; counterpartyId: string | null };
 
 export type ReimbursementCashAccountOption = {
   id: string;
@@ -60,6 +65,8 @@ function reimbursementOccurredLabel(reimbursement: ReimbursementData) {
 type ReimbursementBatchEditField = "kind" | "travelStartDate" | "travelEndDate" | "travelReason" | "note";
 
 export type ReimbursementActions = {
+  getEntryOptions: typeof import("@/lib/server/sidebar-actions/reimbursement-actions").getReimbursementEntryOptions;
+  createTransaction: typeof import("@/lib/server/sidebar-actions/transaction-actions").createTransaction;
   getData: (objectId: string, objectType: "counterparty" | "institution", advanceAccountId: string) => Promise<ReimbursementOverviewData>;
   createBatch: (formData: FormData) => Promise<ReimbursementActionResult & { batchId?: string }>;
   updateBatch: (formData: FormData) => Promise<ReimbursementActionResult>;
@@ -90,6 +97,7 @@ export function ReimbursementWorkspace({
   objectName,
   accountName,
   advanceAccountId,
+  advanceAccounts,
   cashAccountOptions,
   objectOptions = [],
   actions,
@@ -103,6 +111,7 @@ export function ReimbursementWorkspace({
   accountName: string;
   /** Empty in global mode; the server aggregates every reimbursable account. */
   advanceAccountId: string;
+  advanceAccounts: ReimbursementAdvanceAccount[];
   cashAccountOptions: ReimbursementCashAccountOption[];
   /** Reimbursable objects with their advance account ids; used in global mode. */
   objectOptions?: ReimbursementObjectOption[];
@@ -116,11 +125,14 @@ export function ReimbursementWorkspace({
   const router = useRouter();
   const [data, setData] = useState<ReimbursementOverviewData | null>(null);
   const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<{ accountId?: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [ledgerMode, setLedgerMode] = useState<boolean | null>(null);
+  const [createSources, setCreateSources] = useState<ReimbursementCandidateData[]>([]);
   const [showCreate, setShowCreate] = useState(initialShowCreate);
   const [showCreateBatch, setShowCreateBatch] = useState(false);
-  const [batchObjectId, setBatchObjectId] = useState("");
+  const [batchAccountId, setBatchAccountId] = useState("");
+  const [ledgerAccountOverride, setLedgerAccountOverride] = useState<string | null>(null);
   const [batchTitle, setBatchTitle] = useState("");
   const [batchNote, setBatchNote] = useState("");
   const [batchStartDate, setBatchStartDate] = useState("");
@@ -170,12 +182,18 @@ export function ReimbursementWorkspace({
     router.replace(target);
   };
 
-  const load = async () => {
+  const load = async (affectedAccountId?: string) => {
     setLoading(true);
     setLoadError(null);
     try {
-      const next = await actions.getData(objectId, objectType, advanceAccountId);
-      setData(next);
+      const ownerId = globalMode && affectedAccountId
+        ? advanceAccounts.find(account => account.id === affectedAccountId)?.counterpartyId
+        : null;
+      if (globalMode && affectedAccountId && !ownerId) throw new Error("REIMBURSEMENT_ACCOUNT_NOT_FOUND");
+      const next = await actions.getData(ownerId ?? objectId, objectType, affectedAccountId || advanceAccountId);
+      setData(current => current && affectedAccountId && globalMode
+        ? replaceReimbursementAccount(current, affectedAccountId, next)
+        : next);
     } catch (error) {
       console.error("Failed to load reimbursement overview", {
         objectId,
@@ -184,7 +202,7 @@ export function ReimbursementWorkspace({
         errorMessage: error instanceof Error ? error.message : String(error),
         errorStack: error instanceof Error ? error.stack : undefined,
       });
-      setLoadError(error instanceof Error ? error.message : String(error));
+      setLoadError({ accountId: affectedAccountId });
     } finally {
       setLoading(false);
     }
@@ -234,6 +252,20 @@ export function ReimbursementWorkspace({
     () => (data?.batches ?? []).find((batch) => batch.id === selectedBatchId) ?? data?.batches[0] ?? null,
     [data, selectedBatchId],
   );
+  const accountDisplaySettings = useAccountDisplaySettings();
+  const { accountOptions, accountLabels, accountLabel } = useMemo(() => {
+    const options = advanceAccounts.map(account => ({
+      ...buildAccountDisplayOption(account, undefined, accountDisplaySettings), isActive: account.isActive,
+    }));
+    const labels = new Map(options.map(option => [option.id, option.listLabel]));
+    return {
+      accountOptions: options.filter(option => option.isActive),
+      accountLabels: labels,
+      accountLabel: (row: ReimbursementBatchData | ReimbursementData) => labels.get(row.advanceAccountId ?? "") ?? row.advanceAccountName ?? "",
+    };
+  }, [advanceAccounts, accountDisplaySettings]);
+  const activeAccount = accountOptions.find(option => option.id === advanceAccountId);
+  const ledgerAccountId = advanceAccountId || (ledgerAccountOverride ?? selectedBatch?.advanceAccountId ?? "");
   const batchReimbursements = useMemo(
     () => (data?.reimbursements ?? []).filter((reimbursement) => reimbursement.batchId === selectedBatch?.id),
     [data, selectedBatch],
@@ -300,7 +332,11 @@ export function ReimbursementWorkspace({
   // The detail-selection entry seeds the form with picked rows; once the user closes
   // that form (or saves it), fall back to the full candidate list.
   const [seedsConsumed, setSeedsConsumed] = useState(!initialShowCreate);
-  const createSeedEntries = seedsConsumed ? [] : (initialCreateEntries ?? []);
+  const createSource = createSources[0];
+  const createSeedEntries = createSource ? createSources : seedsConsumed ? [] : (initialCreateEntries ?? []);
+  const createBatches = createSource
+    ? data?.batches.filter(batch => batch.advanceAccountId === createSource.advanceAccountId && batch.status !== "reimbursed") ?? []
+    : data?.batches ?? [];
   const batchColumns = useMemo<AdvancedDataTableColumn<ReimbursementBatchData>[]>(() => [
     {
       key: "title",
@@ -313,14 +349,14 @@ export function ReimbursementWorkspace({
     },
     ...(globalMode ? [{
       key: "advanceAccountName",
-      label: t("reimburse.form.objectLabel"),
+      label: t("txForm.advanceAccount"),
       width: 140,
       minWidth: 100,
       hideable: true,
-      filterText: (batch: ReimbursementBatchData) => batch.advanceAccountName ?? "",
-      sortValue: (batch: ReimbursementBatchData) => batch.advanceAccountName ?? "",
+      filterText: accountLabel,
+      sortValue: accountLabel,
       truncate: true,
-      render: (batch: ReimbursementBatchData) => <span className="text-slate-500">{batch.advanceAccountName ?? "-"}</span>,
+      render: (batch: ReimbursementBatchData) => <span className="text-slate-500">{accountLabel(batch) || "-"}</span>,
     } satisfies AdvancedDataTableColumn<ReimbursementBatchData>] : []),
     {
       key: "note",
@@ -394,7 +430,7 @@ export function ReimbursementWorkspace({
       sortValue: (batch) => batch.status,
       render: (batch) => <span className="text-slate-600">{t(`reimburse.document.status.${batch.status}`)}</span>,
     },
-  ], [t, globalMode]);
+  ], [t, globalMode, accountLabel]);
 
   const documentColumns = useMemo<AdvancedDataTableColumn<ReimbursementData>[]>(() => [
     {
@@ -406,16 +442,34 @@ export function ReimbursementWorkspace({
       sortValue: (reimbursement) => reimbursement.documentNumber || reimbursement.title,
       render: (reimbursement) => <span className="font-medium text-slate-700">{reimbursement.documentNumber || reimbursement.title || "-"}</span>,
     },
+    {
+      key: "content",
+      label: t("reimburse.document.content"),
+      width: 240,
+      minWidth: 150,
+      truncate: true,
+      filterText: doc => reimbursementContent(doc, t),
+      render: doc => {
+        const content = reimbursementContent(doc, t);
+        return (
+          <button type="button" className="block max-w-full truncate text-left text-blue-700 hover:underline" disabled={busy}
+            title={content} onDoubleClick={event => event.stopPropagation()}
+            onClick={event => { event.stopPropagation(); setEditingReimbId(doc.id); }}>
+            {content || t("reimburse.itemCount", { count: doc.items.length })}
+          </button>
+        );
+      },
+    },
     ...(globalMode ? [{
       key: "advanceAccountName",
-      label: t("reimburse.form.objectLabel"),
+      label: t("txForm.advanceAccount"),
       width: 140,
       minWidth: 100,
       hideable: true,
-      filterText: (reimbursement: ReimbursementData) => reimbursement.advanceAccountName ?? "",
-      sortValue: (reimbursement: ReimbursementData) => reimbursement.advanceAccountName ?? "",
+      filterText: accountLabel,
+      sortValue: accountLabel,
       truncate: true,
-      render: (reimbursement: ReimbursementData) => <span className="text-slate-500">{reimbursement.advanceAccountName ?? "-"}</span>,
+      render: (reimbursement: ReimbursementData) => <span className="text-slate-500">{accountLabel(reimbursement) || "-"}</span>,
     } satisfies AdvancedDataTableColumn<ReimbursementData>] : []),
     {
       key: "occurredDate",
@@ -506,7 +560,7 @@ export function ReimbursementWorkspace({
       sortValue: (reimbursement) => reimbursement.approvalStatus,
       render: (reimbursement) => <span className="text-slate-500">{t(`reimburse.document.status.${reimbursement.approvalStatus}`)}</span>,
     },
-  ], [t, globalMode]);
+  ], [t, globalMode, busy, accountLabel]);
 
   const openCreate = () => {
     setShowCreate(true);
@@ -518,21 +572,16 @@ export function ReimbursementWorkspace({
     setBatchStartDate("");
     setBatchEndDate("");
     setEditingBatchId(null);
-    setBatchObjectId(objectOptions[0]?.id ?? "");
+    setBatchAccountId(accountOptions.find(option => option.id === ledgerAccountId)?.id ?? (accountOptions.length === 1 ? accountOptions[0].id : ""));
     setShowCreateBatch(true);
-  };
-
-  const resolveBatchAdvanceAccountId = () => {
-    if (!globalMode) return advanceAccountId;
-    return objectOptions.find((option) => option.id === batchObjectId)?.advanceAccountIds?.[0] ?? "";
   };
 
   const submitCreateBatch = async () => {
     const title = batchTitle.trim();
     if (!title || busy) return;
-    const resolvedAdvanceAccountId = resolveBatchAdvanceAccountId();
+    const resolvedAdvanceAccountId = advanceAccountId || batchAccountId;
     if (!resolvedAdvanceAccountId) {
-      window.alert(t("reimburse.alert.objectRequired"));
+      window.alert(t("reimburse.alert.advanceAccountRequired"));
       return;
     }
     const formData = new FormData();
@@ -552,9 +601,10 @@ export function ReimbursementWorkspace({
       setBatchNote("");
       setBatchStartDate("");
       setBatchEndDate("");
-      setBatchObjectId("");
+      setBatchAccountId("");
       setShowCreateBatch(false);
-      await load();
+      await load(resolvedAdvanceAccountId);
+      setLedgerAccountOverride(null);
       setSelectedBatchId(result.batchId);
     } finally {
       setBusy(false);
@@ -619,8 +669,11 @@ export function ReimbursementWorkspace({
         }
         return;
       }
-      if (selectedBatchId === batch.id) setSelectedBatchId(null);
-      await load();
+      if (selectedBatch?.id === batch.id) {
+        setSelectedBatchId(null);
+        setLedgerAccountOverride(null);
+      }
+      await load(batch.advanceAccountId);
     } finally {
       setBusy(false);
     }
@@ -832,7 +885,7 @@ export function ReimbursementWorkspace({
   };
 
   const linkTransactions = async (reimbursement: ReimbursementData, txRecordIds: string[]) => {
-    if (busy) return;
+    if (busy || !reimbursement.advanceAccountId || !txRecordIds.length) return;
     const formData = new FormData();
     formData.set("reimbursementId", reimbursement.id);
     formData.set("txRecordIds", JSON.stringify(txRecordIds));
@@ -843,50 +896,41 @@ export function ReimbursementWorkspace({
         window.alert(reimbursementErrorMessage(result.error, t));
         return;
       }
-      await load();
+      await load(reimbursement.advanceAccountId);
       setLinkingReimbursementId(null);
       setLinkTransactionIds([]);
+    } catch (error) {
+      console.error("Failed to link reimbursement transactions", error);
+      window.alert(t("reimburse.alert.unknown"));
     } finally {
       setBusy(false);
     }
   };
 
-  const unlinkTransaction = async (reimbursement: ReimbursementData, itemId: string) => {
+  const changeAssignment = async (accountId: string, documentId: string, itemId: string, link: boolean) => {
     if (busy) return;
     const formData = new FormData();
-    formData.set("reimbursementId", reimbursement.id);
+    formData.set("reimbursementId", documentId);
     formData.set("txRecordId", itemId);
     setBusy(true);
     try {
-      const result = await actions.unlinkTransaction(formData);
+      const result = await (link ? actions.linkTransaction : actions.unlinkTransaction)(formData);
       if (!result.ok) {
         window.alert(reimbursementErrorMessage(result.error, t));
         return;
       }
-      await load();
+      await load(accountId);
+    } catch (error) {
+      console.error("Failed to change reimbursement assignment", error);
+      window.alert(t("reimburse.alert.unknown"));
     } finally {
       setBusy(false);
     }
   };
 
-  const accountDisplaySettings = useAccountDisplaySettings();
-  const advanceAccountOption = cashAccountOptions.find((option) => option.id === advanceAccountId);
-  const accountHoverTitle = advanceAccountOption
-    ? buildAccountDisplayOption(
-        {
-          id: advanceAccountOption.id,
-          name: accountName,
-          kind: advanceAccountOption.kind ?? "cash",
-          currency: advanceAccountOption.currency ?? null,
-          numberMasked: advanceAccountOption.numberMasked ?? null,
-          Institution: advanceAccountOption.institutionName
-            ? { name: advanceAccountOption.institutionName }
-            : null,
-        },
-        undefined,
-        accountDisplaySettings,
-      ).tableHoverTitle
-    : accountName;
+  const unlinkTransaction = (doc: ReimbursementData, itemId: string) => {
+    if (doc.advanceAccountId) void changeAssignment(doc.advanceAccountId, doc.id, itemId, false);
+  };
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-transparent">
@@ -896,10 +940,18 @@ export function ReimbursementWorkspace({
         <div className="flex min-h-14 flex-wrap items-center justify-between gap-2 px-4 py-2 md:px-5">
           <div className="flex min-w-0 flex-wrap items-center gap-3 text-sm">
             <span className="page-title">{t("reimburse.workspaceTitle")}</span>
+            <div className="inline-flex rounded-lg bg-slate-100 p-0.5" role="group" aria-label={t("reimburse.workspaceTitle")}>
+              {[false, true].map(ledger => (
+                <button key={String(ledger)} type="button" aria-pressed={Boolean(ledgerMode) === ledger} onClick={() => setLedgerMode(ledger)}
+                  className="rounded-md px-4 py-1.5 text-xs font-medium text-slate-600 aria-pressed:bg-white aria-pressed:text-blue-700 aria-pressed:shadow-sm">
+                  {t(ledger ? "txForm.record" : "reimburse.entry")}
+                </button>
+              ))}
+            </div>
             {accountName ? (
               <span className="inline-flex min-w-0 items-center gap-1 text-xs text-slate-500">
                 <ReceiptText className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate" title={accountHoverTitle}>{accountName}</span>
+                <span className="truncate" title={activeAccount?.tableHoverTitle ?? accountName}>{activeAccount?.listLabel ?? accountName}</span>
               </span>
             ) : null}
           </div>
@@ -920,8 +972,8 @@ export function ReimbursementWorkspace({
         <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-4">
           {loadError ? (
             <div className="flex shrink-0 items-center justify-between gap-3 rounded border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs text-rose-700">
-              <span className="min-w-0 break-all">{loadError || t("reimburse.loadFailed")}</span>
-              <button type="button" onClick={() => void load()} className="secondary-button h-7 shrink-0 px-2 text-xs" disabled={loading}>
+              <span className="min-w-0 break-all">{t("reimburse.loadFailed")}</span>
+              <button type="button" onClick={() => void load(loadError.accountId)} className="secondary-button h-7 shrink-0 px-2 text-xs" disabled={loading}>
                 {t("reimburse.retryLoad")}
               </button>
             </div>
@@ -931,7 +983,17 @@ export function ReimbursementWorkspace({
               {t("liabilityShell.saving")}
             </div>
           ) : data ? (
-            <div className="min-h-0 flex-1">
+            <>
+            <div className={ledgerMode ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
+              {ledgerMode !== null && <ReimbursementLedger data={data} busy={busy || loading || !!loadError} globalMode={globalMode}
+                actions={actions} advanceAccountId={ledgerAccountId} onRecorded={load}
+                accountLabels={accountLabels} onAccountChange={setLedgerAccountOverride}
+                onAssign={(row, id) => void changeAssignment(row.advanceAccountId, id, row.id, true)}
+                onLinkSelected={linkTransactions}
+                onUnlink={unlinkTransaction} onOpen={setEditingReimbId}
+                onCreate={rows => { setCreateSources(rows); openCreate(); }} />}
+            </div>
+            <div className={ledgerMode ? "hidden" : "min-h-0 flex-1"}>
             <div className="grid h-full min-h-0 w-full grid-rows-[minmax(14rem,1fr)_minmax(12rem,0.8fr)] gap-3 overflow-hidden">
               {/* Upper pane: batches */}
               <section className="flex h-full min-h-0 flex-col overflow-hidden">
@@ -980,7 +1042,7 @@ export function ReimbursementWorkspace({
                     toolbarMode="none"
                     rowActionsWidth={104}
                     rowActionsMinWidth={96}
-                    onRowClick={(batch) => setSelectedBatchId(batch.id)}
+                    onRowClick={(batch) => { setSelectedBatchId(batch.id); setLedgerAccountOverride(null); }}
                     rowClassName={(batch) => `cursor-pointer ${batch.id === selectedBatch?.id ? "bg-blue-50 hover:bg-blue-50" : "hover:bg-slate-50"}`}
                     rowActions={(batch) => (
                       <div className="flex items-center gap-1">
@@ -1175,6 +1237,7 @@ export function ReimbursementWorkspace({
               </section>
             </div>
             </div>
+            </>
           ) : null}
         </div>
       </div>
@@ -1182,23 +1245,25 @@ export function ReimbursementWorkspace({
       {showCreate ? (
         <ReimbursementDocumentModal
           mode="create"
+          defaultKind={createSource ? "general" : undefined}
           objectId={objectId || undefined}
           objectName={objectName || undefined}
-          advanceAccountId={advanceAccountId}
+          advanceAccountId={createSource?.advanceAccountId ?? advanceAccountId}
           objectType={objectType}
           objectOptions={objectOptions}
           entries={createSeedEntries}
           candidates={data?.candidates ?? []}
-          batchId={selectedBatch?.id}
-          batches={data?.batches ?? []}
+          batchId={createBatches.find(batch => batch.id === selectedBatch?.id)?.id}
+          batches={createBatches}
           actions={actions}
           onClose={() => {
+            setCreateSources([]);
             setSeedsConsumed(true);
             setShowCreate(false);
           }}
           onCreated={() => {
             setSeedsConsumed(true);
-            void load();
+            void load(createSource?.advanceAccountId);
           }}
         />
       ) : null}
@@ -1222,16 +1287,17 @@ export function ReimbursementWorkspace({
             <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
               {globalMode && !editingBatchId ? (
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-600">{t("reimburse.form.objectLabel")}</label>
+                  <label htmlFor="batch-account" className="mb-1 block text-xs font-medium text-slate-600">{t("txForm.advanceAccount")}</label>
                   <select
-                    value={batchObjectId}
-                    onChange={(event) => setBatchObjectId(event.target.value)}
+                    id="batch-account"
+                    value={batchAccountId}
+                    onChange={(event) => setBatchAccountId(event.target.value)}
                     className="form-input h-9 w-full"
                   >
-                    <option value="">{t("reimburse.form.objectPlaceholder")}</option>
-                    {objectOptions.map((option) => (
+                    <option value="">{t("reimburse.alert.advanceAccountRequired")}</option>
+                    {accountOptions.map((option) => (
                       <option key={option.id} value={option.id}>
-                        {option.name}
+                        {option.listLabel}
                       </option>
                     ))}
                   </select>
@@ -1480,9 +1546,9 @@ export function ReimbursementWorkspace({
         </ModalLayer>
       ) : null}
 
-      {approvalTarget || editingReimb ? (
+      {editorReimb ? (
         <ReimbursementDocumentModal
-          reimbursement={editorReimb!}
+          reimbursement={editorReimb}
           batches={data?.batches ?? []}
           candidates={data?.candidates ?? []}
           mode={approvalTarget ? "audit" : "edit"}
@@ -1510,7 +1576,7 @@ export function ReimbursementWorkspace({
             setApprovalTarget(null);
             setEditingReimbId(null);
           }}
-          onSaved={async () => { await load(); }}
+          onSaved={async () => { await load(editorReimb.advanceAccountId ?? undefined); }}
         />
       ) : null}
 

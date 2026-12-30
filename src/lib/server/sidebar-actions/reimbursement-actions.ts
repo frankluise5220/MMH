@@ -2,7 +2,9 @@
 
 import { AccountKind, Prisma, ReimbursementExpenseItem, ReimbursementKind, ReimbursementStatus, TransactionType } from "@prisma/client";
 import { prisma } from "@/lib/db/prisma";
-import { isPureInvestmentAccount } from "@/lib/account-kind-utils";
+import { isIncomeExpenseOptionSourceAccount, isPureInvestmentAccount } from "@/lib/account-kind-utils";
+import { loadCommonData } from "@/lib/server/cached-data";
+import { getHouseholdBaseCurrency } from "@/lib/server/fx-rates";
 import { computeLoanPrincipalBalancesAsOf, recalcAndSaveAccountBalance } from "@/lib/server/account-balance";
 import { getHouseholdScope } from "@/lib/server/household-scope";
 import { revalidateAfterReimbursementChange, revalidateAfterTxChange } from "@/lib/server/revalidate";
@@ -165,6 +167,7 @@ type ReimbursementItemInput = {
 };
 
 export type ReimbursementCandidateData = {
+  advanceAccountName?: string | null;
   id: string;
   date: string;
   amount: number;
@@ -317,12 +320,18 @@ async function resolveReimbursementObjectScope(db: Db, householdId: string, obje
   return { advanceAccountIds: accounts.map((account) => account.id), matchingObjectIds };
 }
 
-async function collectUsedAdvanceRecordIds(db: Db, householdId: string) {
-  const links = await db.reimbursementTransaction.findMany({
-    where: { Reimbursement: { deletedAt: null, householdId } },
-    select: { txRecordId: true },
-  });
-  return links.map((link) => link.txRecordId);
+async function collectUsedAdvanceRecordIds(db: Db, householdId: string, recordIds: string[]) {
+  // A transfer can change accounts after linking. Check its unique ID across documents.
+  const used = new Set<string>();
+  const chunkSize = 500;
+  for (let i = 0; i < recordIds.length; i += chunkSize) {
+    const links = await db.reimbursementTransaction.findMany({
+      where: { txRecordId: { in: recordIds.slice(i, i + chunkSize) }, Reimbursement: { deletedAt: null, householdId } },
+      select: { txRecordId: true },
+    });
+    for (const link of links) used.add(link.txRecordId);
+  }
+  return used;
 }
 
 function inferTravelExpenseItem(categoryName: string | null | undefined, note: string | null | undefined) {
@@ -366,6 +375,37 @@ function resolveTravelAmounts(item: {
   };
 }
 
+// Load entry options only when recording an advance, without reading transaction history.
+export async function getReimbursementEntryOptions(advanceAccountId: string) {
+  const { householdId } = await getHouseholdScope();
+  const [{ accounts, categories, tags, counterparties }, baseCurrency] = await Promise.all([
+    loadCommonData({ householdId }), getHouseholdBaseCurrency(householdId),
+  ]);
+  const eligible = accounts.filter(account => account.isActive && isIncomeExpenseOptionSourceAccount(account)
+    && (account.kind !== AccountKind.settlement || (
+      (!advanceAccountId || account.id === advanceAccountId) && account.liabilityDirection === "receivable"
+      && account.Counterparty?.isReimbursable
+    )));
+  const owners = new Set(eligible.filter(account => account.kind === AccountKind.settlement).map(account => account.counterpartyId));
+  return {
+    baseCurrency,
+    accounts: eligible.map(({ id, name, kind, currency, groupId, institutionId, counterpartyId, numberMasked, liabilityDirection,
+      isAggregate, parentId, allowForeignCurrency, billingDay, Institution, Counterparty, AccountGroup }) => ({
+      id, name, kind, currency, groupId, institutionId, counterpartyId, numberMasked, liabilityDirection,
+      isAggregate, parentId, allowForeignCurrency, billingDay,
+      Institution: Institution && { name: Institution.name, shortName: Institution.shortName, type: Institution.type },
+      Counterparty: Counterparty && { name: Counterparty.name, shortName: Counterparty.shortName },
+      AccountGroup: AccountGroup && { id: AccountGroup.id, name: AccountGroup.name },
+    })),
+    counterparties: counterparties.filter(item => owners.has(item.id)).map(item => ({
+      id: item.id, name: item.shortName?.trim() || item.name, type: item.type ?? "organization",
+    })),
+    categories: categories.filter(item => item.type === "advance").map(({ id, name, parentId, type, sortOrder, isSystem }) =>
+      ({ id, name, parentId, type, sortOrder, isSystem })),
+    tags: tags.map(({ id, name, color, isActive }) => ({ id, name, color, isActive })),
+  };
+}
+
 export async function getReimbursementOverview(
   objectId: string,
   objectType: "counterparty" | "institution",
@@ -403,22 +443,21 @@ export async function getReimbursementOverview(
       });
       if (account) advanceAccountNames.set(account.id, accountDisplayName(account));
     }
-    const usedIds = await collectUsedAdvanceRecordIds(prisma, householdId);
-
-    const records = advanceAccountIds.length > 0
+    const incoming = advanceAccountIds.length > 0
       ? await prisma.txRecord.findMany({
         where: {
           deletedAt: null,
           householdId,
           ...REIMBURSABLE_TRANSFER_SCOPE,
           toAccountId: { in: advanceAccountIds },
-          ...(usedIds.length > 0 ? { id: { notIn: usedIds } } : {}),
         },
         orderBy: [{ date: "asc" }, { createdAt: "asc" }],
         select: { id: true, date: true, amount: true, principalAmount: true, categoryName: true, note: true, toAccountId: true },
         })
       : [];
 
+    const usedIds = await collectUsedAdvanceRecordIds(prisma, householdId, incoming.map(record => record.id));
+    const records = incoming.filter(record => !usedIds.has(record.id));
     const reimbursements = await prisma.reimbursement.findMany({
     where: { householdId, advanceAccountId: { in: advanceAccountIds }, deletedAt: null },
     include: {
@@ -538,6 +577,7 @@ export async function getReimbursementOverview(
       pendingApprovalCount: batch.reimbursements.filter((item) => item.approvedAmount == null && !isReimbursed(item.paymentTxRecordId)).length,
     })),
     candidates: records.map((record) => ({
+      advanceAccountName: advanceAccountNames.get(record.toAccountId ?? "") ?? null,
       id: record.id,
       date: record.date.toISOString().slice(0, 10),
       // 与核销取数一致：有本金用本金（借出记录 amount 是含手续费的现金流），否则取转账金额绝对值。
@@ -781,12 +821,11 @@ export async function createReimbursement(formData: FormData): Promise<Reimburse
       }
     >();
     if (linkedIds.length > 0) {
-      const usedIds = await collectUsedAdvanceRecordIds(prisma, householdId);
-      // `in` and `notIn` must live in the same `id` filter — spreading a second
-      // `id` key would overwrite the first one and drop the `in` constraint.
+      const usedIds = await collectUsedAdvanceRecordIds(prisma, householdId, linkedIds);
+      if (usedIds.size) return { ok: false as const, error: "REIMBURSEMENT_ITEM_INVALID" };
       const records = await prisma.txRecord.findMany({
         where: {
-          id: usedIds.length > 0 ? { in: linkedIds, notIn: usedIds } : { in: linkedIds },
+          id: { in: linkedIds },
           householdId,
           deletedAt: null,
           ...REIMBURSABLE_TRANSFER_SCOPE,
@@ -1937,7 +1976,7 @@ export async function linkReimbursementTransaction(formData: FormData): Promise<
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : "REIMBURSEMENT_ITEM_INVALID" };
   }
-  revalidateAfterTxChange();
+  revalidateAfterReimbursementChange();
   return { ok: true };
 }
 
@@ -1991,7 +2030,7 @@ export async function linkReimbursementTransactions(formData: FormData): Promise
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : "REIMBURSEMENT_ITEM_INVALID" };
   }
-  revalidateAfterTxChange();
+  revalidateAfterReimbursementChange();
   return { ok: true };
 }
 
@@ -2014,7 +2053,7 @@ export async function unlinkReimbursementTransaction(formData: FormData): Promis
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : "REIMBURSEMENT_ITEM_NOT_FOUND" };
   }
-  revalidateAfterTxChange();
+  revalidateAfterReimbursementChange();
   return { ok: true };
 }
 

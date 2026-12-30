@@ -43,7 +43,7 @@ export function revalidateAfterEntryOrderChange() {
  * 用户看到的就是「保存要等好几秒」。这里只立即过期 `common-data`（往来款余额链读它），
  * 不动 `entries`、不动 `category-usage`、不带任何 `revalidatePath`。
  *
- * 真正写流水的动作（结算、删除单据撤流水、关联/取消关联）仍走 `revalidateAfterTxChange`。
+ * Linking only changes ReimbursementTransaction. Settlement and reversal still invalidate ledger data.
  */
 export function revalidateAfterReimbursementChange() {
   // 立即过期而不是 "max"：报销页保存后客户端会立刻重新拉一次概览，

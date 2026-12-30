@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useI18n } from "@/lib/i18n";
-import { ReimbursementWorkspace, type ReimbursementActions, type ReimbursementCashAccountOption } from "@/components/ReimbursementModal";
+import { ReimbursementWorkspace, type ReimbursementActions, type ReimbursementAdvanceAccount, type ReimbursementCashAccountOption } from "@/components/ReimbursementModal";
 import type { ReimbursementFormEntry, ReimbursementObjectOption } from "@/components/ReimbursementFormModal";
 
 export function ReimbursementView({
@@ -11,6 +11,7 @@ export function ReimbursementView({
   objectName,
   accountName,
   advanceAccountId,
+  advanceAccounts,
   cashAccountOptions,
   objectOptions,
   initialShowCreate,
@@ -20,6 +21,7 @@ export function ReimbursementView({
   objectName: string;
   accountName: string;
   advanceAccountId: string;
+  advanceAccounts: ReimbursementAdvanceAccount[];
   cashAccountOptions: ReimbursementCashAccountOption[];
   objectOptions?: ReimbursementObjectOption[];
   initialShowCreate: boolean;
@@ -51,11 +53,13 @@ export function ReimbursementView({
 
   return (
     <ReimbursementWorkspace
+      key={advanceAccountId}
       objectId={objectId}
       objectType="counterparty"
       objectName={objectName}
       accountName={accountName}
       advanceAccountId={advanceAccountId}
+      advanceAccounts={advanceAccounts}
       cashAccountOptions={cashAccountOptions}
       objectOptions={objectOptions}
       actions={actions}

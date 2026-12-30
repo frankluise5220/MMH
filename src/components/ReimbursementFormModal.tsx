@@ -110,7 +110,7 @@ export function ReimbursementFormModal({
   const [travelReason, setTravelReason] = useState("");
   const [attachmentCount, setAttachmentCount] = useState("");
   const [rows, setRows] = useState<DraftRow[]>(() =>
-    entries.map((entry) => ({
+    entries.slice(0, MAX_EXPENSE_ROWS).map((entry) => ({
       key: makeKey(),
       txRecordId: entry.id,
       advanceAccountId: entry.advanceAccountId,
@@ -155,6 +155,8 @@ export function ReimbursementFormModal({
   const resolvedObjectName =
     objectName ?? objectOptions.find((option) => option.id === resolvedObjectId)?.name ?? "";
   const resolvedAdvanceAccountId = advanceAccountId
+    || batchAdvanceAccountId
+    || entries[0]?.advanceAccountId
     || objectOptions.find((option) => option.id === resolvedObjectId)?.advanceAccountIds?.[0]
     || "";
 
@@ -283,9 +285,9 @@ export function ReimbursementFormModal({
     if (patch.batchId !== undefined) {
       // 换批次就是换 advance 账户（对象由批次决定）：原关联交易已不属于新批次的对象，
       // 留着会让整单校验失败（后端要求所有 transactionIds 都能在目标账户下查到）。
-      const nextAdvanceAccountId = batches.find((batch) => batch.id === patch.batchId)?.advanceAccountId ?? null;
-      const currentAdvanceAccountId = batches.find((batch) => batch.id === pickedBatchId)?.advanceAccountId ?? null;
-      if (nextAdvanceAccountId !== currentAdvanceAccountId) {
+      const nextAdvanceAccountId = batches.find((batch) => batch.id === patch.batchId)?.advanceAccountId
+        || advanceAccountId || entries[0]?.advanceAccountId || "";
+      if (nextAdvanceAccountId !== resolvedAdvanceAccountId) {
         setLinkedSources([]);
         setRows((current) => current.map((row) => (row.txRecordId ? { ...row, txRecordId: null } : row)));
       }
@@ -444,6 +446,9 @@ export function ReimbursementFormModal({
             {t("reimburse.source.add")}
           </button>
         </div>
+        {linkedSources.length > MAX_EXPENSE_ROWS && (
+          <div className="mb-1 text-xs text-amber-600">{t("reimburse.source.rowLimit")}</div>
+        )}
         {linkedSources.length > 0 ? (
           <div className={`overflow-auto border border-slate-300 bg-white ${SOURCE_SCROLL_MAX_H}`}>
             <table className="w-full border-collapse text-xs">

@@ -3,6 +3,7 @@ import { AccountKind } from "@prisma/client";
 import { ReimbursementView } from "@/components/ReimbursementView";
 import { prisma } from "@/lib/db/prisma";
 import { getHouseholdScope } from "@/lib/server/household-scope";
+import { createTransaction } from "@/lib/server/sidebar-actions/transaction-actions";
 import {
   createReimbursement,
   createReimbursementBatch,
@@ -11,6 +12,7 @@ import {
   deleteReimbursement,
   deleteReimbursementItem,
   getReimbursementOverview,
+  getReimbursementEntryOptions,
   linkReimbursementTransaction,
   linkReimbursementTransactions,
   reimburseReimbursement,
@@ -40,7 +42,8 @@ export default async function ReimbursementsPage({
     prisma.account.findMany({
       where: {
         householdId,
-        isActive: true,
+        // The global overview includes history from inactive accounts.
+        isActive: params.accountId ? true : undefined,
         // 与侧边栏「费用报销」入口的判定保持同一口径（未标记的占位账户一律排除）。
         isPlaceholder: { not: true },
         kind: { in: [AccountKind.loan, AccountKind.settlement] },
@@ -49,7 +52,12 @@ export default async function ReimbursementsPage({
       },
       select: {
         id: true,
+        isActive: true,
         name: true,
+        kind: true,
+        currency: true,
+        numberMasked: true,
+        Institution: { select: { name: true, shortName: true } },
         counterpartyId: true,
         Counterparty: { select: { name: true, shortName: true } },
       },
@@ -78,7 +86,7 @@ export default async function ReimbursementsPage({
   const objectOptions = (() => {
     const byCounterparty = new Map<string, { id: string; name: string; advanceAccountIds: string[] }>();
     for (const account of accounts) {
-      if (!account.counterpartyId) continue;
+      if (!account.isActive || !account.counterpartyId) continue;
       const name = account.Counterparty?.shortName?.trim() || account.Counterparty?.name || account.name;
       const existing = byCounterparty.get(account.counterpartyId);
       if (existing) {
@@ -92,6 +100,8 @@ export default async function ReimbursementsPage({
 
   const actions = {
     getData: getReimbursementOverview,
+    getEntryOptions: getReimbursementEntryOptions,
+    createTransaction,
     createBatch: createReimbursementBatch,
     updateBatch: updateReimbursementBatch,
     deleteBatch: deleteReimbursementBatch,
@@ -136,6 +146,7 @@ export default async function ReimbursementsPage({
         objectName=""
         accountName=""
         advanceAccountId=""
+        advanceAccounts={accounts}
         cashAccountOptions={cashAccountOptions}
         objectOptions={objectOptions}
         initialShowCreate={params.create === "1"}
@@ -154,6 +165,7 @@ export default async function ReimbursementsPage({
       objectName={objectName}
       accountName={selected.name}
       advanceAccountId={selected.id}
+      advanceAccounts={[selected]}
       cashAccountOptions={cashAccountOptions}
       objectOptions={objectOptions}
       initialShowCreate={params.create === "1" && !!selected.counterpartyId}
