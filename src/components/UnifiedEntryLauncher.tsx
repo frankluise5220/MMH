@@ -560,7 +560,7 @@ function dispatchEntryAction(
       }
       return;
     case "opening-setup":
-      // 统一「期初建账」窗口（股票 / 开放式基金 / 货币基金 / 理财 / 存款 / 保险 多页签切换）。
+      // 统一「期初建账」窗口（股票 / 基金 / 货基 / 理财 / 存款 / 保险 / 固定资产 / 贷款 / 往来款 / 其他 多页签切换）。
       window.dispatchEvent(new CustomEvent("mmh:opening-setup:open", { detail: { requestId } }));
       return;
   }

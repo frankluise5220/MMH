@@ -1054,6 +1054,7 @@ export function ReimbursementWorkspace({
                         selectAllScope="renderedRows"
                         selectedKeys={selectedDocumentIds}
                         onSelectionChange={setSelectedDocumentIds}
+                        onRowDoubleClick={(reimbursement) => setEditingReimbId(reimbursement.id)}
                         batchActionSlot={(
                           <>
                             {selectedDocuments.length > 0 ? (

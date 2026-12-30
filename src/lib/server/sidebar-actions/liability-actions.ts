@@ -673,10 +673,11 @@ export async function createLiabilityTransaction(formData: FormData) {
       };
       const syncCollateralAssetLink = async () => {
         if (mode !== "borrow_in") return;
-        // 抵押贷的固定资产必填（上面已校验）；房贷是可选关联，选了才建立抵押关系。
-        // 房贷同样要写贷款侧 collateralAssetId（2026-11-16）：售出 / 处置前的反查只看这个
-        // 字段，房贷链路不写就等于「房贷中的房子可以随便卖」。
-        if (!isCollateralLoanTypeValue && !isHomeLoanTypeValue) return;
+        // 抵押贷的固定资产必填（上面已校验）；房贷与期初贷款是可选关联，选了才建立抵押关系。
+        // 房贷/期初贷款同样要写贷款侧 collateralAssetId（2026-11-16）：售出 / 处置前的反查只看这个
+        // 字段，不写就等于「抵押中的资产可以随便卖」。
+        const isOpeningCollateral = isOpening && Boolean(fixedAssetAccountId && fixedAssetAssetId);
+        if (!isCollateralLoanTypeValue && !isHomeLoanTypeValue && !isOpeningCollateral) return;
         if (!fixedAssetAccountId || !fixedAssetAssetId) {
           if (isCollateralLoanTypeValue) throw new Error("COLLATERAL_ASSET_REQUIRED");
           return;
@@ -1333,8 +1334,13 @@ export async function createLiabilityTransaction(formData: FormData) {
         await attachEntryTags({ tx, entryId: createdBorrow.id, householdId, tagIds });
       }
 
-      // 抵押贷 / 房贷：建借入记录时把固定资产写成抵押物（房贷没选资产时内部直接返回）。
-      if (!isOpening && mode === "borrow_in" && (isCollateralLoanTypeValue || isHomeLoanTypeValue)) {
+      // 抵押贷 / 房贷 / 选了抵押物的期初贷款：建借入记录时把固定资产写成抵押物（没选资产时内部直接返回）。
+      if (
+        mode === "borrow_in" &&
+        (isCollateralLoanTypeValue ||
+          isHomeLoanTypeValue ||
+          (isOpening && Boolean(fixedAssetAccountId && fixedAssetAssetId)))
+      ) {
         await syncCollateralAssetLink();
       }
       // 直购 / 房贷的固定资产成本关联（抵押贷不走这里，它的关联由上面负责）。

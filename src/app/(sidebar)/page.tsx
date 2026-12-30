@@ -3884,6 +3884,9 @@ export default async function Home({
                   nestedFieldData,
                   action: createLiabilityTransaction,
                 }}
+                other={{
+                  groupOptions: nestedFieldData.groupId,
+                }}
               />
               {!isInsuranceView ? (
                 <InsuranceEntryEditBridge

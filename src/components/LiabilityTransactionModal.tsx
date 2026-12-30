@@ -828,7 +828,7 @@ export function LiabilityTransactionModal({
   }, [fixedAssetAccountSSOptions]);
 
   useEffect(() => {
-    if (!open || !isLoanDialog || embedded) {
+    if (!open || !isLoanDialog) {
       setFixedAssetAssets([]);
       setFixedAssetAssetsLoading(false);
       setFixedAssetLinkedTx(undefined);
@@ -1708,6 +1708,11 @@ export function LiabilityTransactionModal({
         formData.set("repaymentPlanAmount", openingMonthlyPayment);
         // 未填总期数时用剩余期数兜底，服务端仍以剩余期数优先。
         formData.set("loanTotalRuns", loanTotalRuns.trim() ? loanTotalRuns : openingRemainingRuns);
+        // 期初贷款可选关联固定资产建立抵押关系（不生成资产成本流水）。
+        if (fixedAssetAccountId && fixedAssetAssetId) {
+          formData.set("fixedAssetAccountId", fixedAssetAccountId);
+          formData.set("fixedAssetAssetId", fixedAssetAssetId);
+        }
       } else {
         // 往来款期初不建还款计划（自由还款、0 期），只记剩余未还金额。
         formData.set("cashAccountId", "");
@@ -1719,10 +1724,12 @@ export function LiabilityTransactionModal({
         formData.set("firstRepaymentDate", "");
       }
       formData.delete("loanPurposeCategoryId");
-      formData.delete("fixedAssetLinked");
-      formData.delete("fixedAssetAccountId");
-      formData.delete("fixedAssetAssetId");
       formData.delete("tagIds");
+      if (!isLoanDialog || !fixedAssetAccountId || !fixedAssetAssetId) {
+        formData.delete("fixedAssetLinked");
+        formData.delete("fixedAssetAccountId");
+        formData.delete("fixedAssetAssetId");
+      }
     }
 
     setSubmitting(true);
@@ -2815,12 +2822,12 @@ export function LiabilityTransactionModal({
 
   // 固定资产 SS：抵押贷（抵押物，必选、全类型）与房贷（购入房产，可选、仅房产型）共用，
   // 选中资产后自动带出其固定资产账户。
-  const renderRequiredFixedAssetField = (options?: { required?: boolean; clearable?: boolean; optionalHint?: boolean }) => {
+  const renderRequiredFixedAssetField = (options?: { required?: boolean; clearable?: boolean; optionalHint?: boolean; label?: string }) => {
     const isRequired = options?.required ?? true;
     return (
     <div className="space-y-1">
       <div className="form-label">
-        {t("txForm.fixedAssetToggle")}
+        {options?.label ?? t("txForm.fixedAssetToggle")}
         {isRequired ? <span className="text-red-500"> *</span> : options?.optionalHint ? <span className="text-slate-400"> {t("stockFee.optional")}</span> : null}
       </div>
       <SmartSelect
@@ -3296,6 +3303,12 @@ export function LiabilityTransactionModal({
                                 />
                               </div>
                             </div>
+                            {renderRequiredFixedAssetField({
+                              required: false,
+                              clearable: true,
+                              optionalHint: true,
+                              label: t("openingSetup.loan.linkedFixedAsset"),
+                            })}
                             {isFixedRepaymentMethod ? (
                               <>
                                 {!openingMonthlyPayment.trim() && loanSchedulePreview ? (
