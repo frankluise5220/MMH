@@ -3,7 +3,7 @@ import { z } from "zod";
 import { TransactionType, AccountKind } from "@prisma/client";
 import { createHash } from "node:crypto";
 import { prisma } from "@/lib/db/prisma";
-import { addDaysUtc, parseDateTimeInputToUtc, parseFlexibleDateToYmd, resolvePostedAtUtc, toStatementMonth, businessTodayUtcStart } from "@/lib/date-utils";
+import { addDaysUtc, parseFlexibleDateTimeInputToUtc, parseFlexibleDateToYmd, resolvePostedAtUtc, toStatementMonth, businessTodayUtcStart } from "@/lib/date-utils";
 import { getCurrentUser } from "@/lib/server/auth";
 import { getHouseholdScope } from "@/lib/server/household-scope";
 import { getHouseholdTimeZone } from "@/lib/server/household-preferences";
@@ -260,17 +260,9 @@ function buildStatementFingerprint(items: ParsedItem[], defaultAccountName?: str
 function parseDate(date?: string) {
   const raw = String(date ?? "").trim();
   if (!raw) return new Date();
-  const parsed = parseDateTimeInputToUtc(raw);
-  if (parsed) return parsed;
-  // Lenient fallback for day-first ("26-02-2026") and other shapes that the
-  // year-first parser misses; avoids silently mapping invalid dates to
-  // "today".
-  const ymd = parseFlexibleDateToYmd(raw);
-  if (ymd) {
-    const [ry, rm, rd] = ymd.split("-").map(Number);
-    return new Date(Date.UTC(ry, rm - 1, rd));
-  }
-  return new Date();
+  // Year-first wall-clock first, then lenient day-first ("26-02-2026 14:30")
+  // while keeping the clock; avoids silently mapping invalid dates to "today".
+  return parseFlexibleDateTimeInputToUtc(raw) ?? new Date();
 }
 
 function normalizeDateOnlyText(value?: string | null) {

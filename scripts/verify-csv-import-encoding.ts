@@ -118,7 +118,7 @@ assert.ok(alipay, "GBK Alipay bill must hit the Alipay template");
 assert.equal(alipay.rows.length - 1, 2, "sample must yield 2 data rows");
 assert.deepEqual(alipay.rows[0], expectedHeaders, "normalized headers must be the fixed MMH columns");
 const expenseRow = alipay.rows[1];
-assert.equal(expenseRow[0], "2026-10-28", "date must normalize to YYYY-MM-DD");
+assert.equal(expenseRow[0], "2026-10-28 12:00:00", "date must normalize to YYYY-MM-DD HH:mm:ss and keep the clock");
 assert.equal(expenseRow[1], expenseText, "major type must be expense");
 assert.equal(expenseRow[2], "33", "outflow must be 33");
 assert.equal(expenseRow[3], "", "inflow must be empty");
@@ -174,7 +174,7 @@ const repaymentRows = [
 ];
 const repayment = normalizeAlipayWorkbookRows([{ sheetName: "alipay", rows: repaymentRows }]);
 assert.ok(repayment, "alipay repayment bill must hit the alipay template");
-assert.equal(repayment.rows[1][0], "2026-10-20", "repayment date must normalize");
+assert.equal(repayment.rows[1][0], "2026-10-20 11:17", "repayment date must normalize and keep the clock");
 assert.equal(repayment.rows[1][1], "转账", "auto repayment must be a transfer, not an expense");
 assert.equal(repayment.rows[1][2], "2188.42", "repayment must be an outflow");
 assert.equal(repayment.rows[1][3], "", "repayment must not be an inflow");
@@ -263,7 +263,7 @@ const fundBillRows = [
 ];
 const fundTrades = extractAlipayFundTrades([{ sheetName: "alipay", rows: fundBillRows }], "\u6d4b\u8bd5\u7528\u6237");
 assert.equal(fundTrades.length, 2, "withdrawals and Yu'ebao yields must stay out of the fund channel");
-assert.equal(fundTrades[0]?.date, "2026-10-28");
+assert.equal(fundTrades[0]?.date, "2026-10-28 10:01:51");
 assert.equal(fundTrades[0]?.subtype, "buy");
 assert.equal(fundTrades[0]?.fundName, "\u6469\u6839\u6807\u666e500\u6307\u6570(QDII)A");
 assert.equal(fundTrades[0]?.cashAccount, "\u6d4b\u8bd5\u7528\u6237\u652f\u4ed8\u5b9d\u4f59\u989d\u5b9d");

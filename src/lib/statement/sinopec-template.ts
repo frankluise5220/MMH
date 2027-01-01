@@ -14,6 +14,7 @@
  */
 
 import { readStatementSheetRows } from "@/lib/statement/statement-sheet-reader";
+import { normalizeStatementDate } from "@/lib/statement/header-utils";
 
 export type SinopecWorkbookSheetRows = {
   sheetName: string;
@@ -165,11 +166,7 @@ function parseAmount(value: unknown): number | null {
 function normalizeDate(value: unknown): string {
   const raw = cleanText(value);
   if (!raw) return "";
-  const dateTime = raw.match(/^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})/);
-  if (dateTime) return `${dateTime[1]}-${dateTime[2].padStart(2, "0")}-${dateTime[3].padStart(2, "0")}`;
-  const cn = raw.match(/^(\d{4})\u5e74(\d{1,2})\u6708(\d{1,2})/);
-  if (cn) return `${cn[1]}-${cn[2].padStart(2, "0")}-${cn[3].padStart(2, "0")}`;
-  return raw.slice(0, 10);
+  return normalizeStatementDate(raw);
 }
 
 /** 原表可读文本：跳过空值与字面量 "null"。 */

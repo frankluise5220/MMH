@@ -3,7 +3,7 @@ import { generateObject } from "ai";
 import { z } from "zod";
 import { AccountKind, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db/prisma";
-import { parseDateInputToUtc, parseDateTimeInputToUtc, parseFlexibleDateToYmd, resolvePostedAtUtc, toStatementMonth } from "@/lib/date-utils";
+import { parseFlexibleDateTimeInputToUtc, resolvePostedAtUtc, toStatementMonth } from "@/lib/date-utils";
 import { normalizeDefaultCategoryHierarchyForHousehold, type CategorySnapshot, type ResolveCategorySnapshotInput } from "@/lib/default-categories";
 import { defaultModel, localProvider } from "@/lib/ai/config";
 import { aiFailurePayload, classifyAiFailure, describeAiFailureForLog } from "@/lib/ai/errors";
@@ -221,22 +221,11 @@ function accountSideAmountForImportItem(item: ParsedItem) {
 }
 
 function parseDate(date?: string) {
-  const raw = String(date ?? "").trim();
-  if (!raw) return new Date();
-  const wallClock = parseDateTimeInputToUtc(raw);
-  if (wallClock) return wallClock;
-  const ymd = parseFlexibleDateToYmd(raw);
-  const fallback = ymd ? parseDateInputToUtc(ymd) : null;
-  return fallback ?? new Date();
+  return parseFlexibleDateTimeInputToUtc(date) ?? new Date();
 }
 
 function parseOptionalDateTime(value?: string) {
-  const text = String(value ?? "").trim();
-  if (!text) return null;
-  const wallClock = parseDateTimeInputToUtc(text);
-  if (wallClock) return wallClock;
-  const ymd = parseFlexibleDateToYmd(text);
-  return ymd ? parseDateInputToUtc(ymd) : null;
+  return parseFlexibleDateTimeInputToUtc(value);
 }
 
 function normalizeAccountCell(value?: string) {

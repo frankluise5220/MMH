@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/db/prisma";
 import { parseImportAccountId, resolveImportAccountFromList } from "@/lib/account-import-match";
-import { addDaysUtc, formatDateUtc, parseDateInputToUtc } from "@/lib/date-utils";
+import { addDaysUtc, formatDateUtc, parseDateInputToUtc, parseFlexibleDateToYmd } from "@/lib/date-utils";
 import { recalcAndSaveAccountBalance } from "@/lib/server/account-balance";
 
 /**
@@ -245,7 +245,9 @@ export async function detectStatementImportDuplicates(
   const rows: ResolvedRow[] = [];
   for (let index = 0; index < items.length; index++) {
     const item = items[index];
-    const date = parseDateInputToUtc(String(item.date ?? ""));
+    // 导入行日期可能带时刻（银行/支付宝/财智等账单），判重只按业务日历日比对。
+    const ymd = parseFlexibleDateToYmd(item.date);
+    const date = ymd ? parseDateInputToUtc(ymd) : null;
     if (!date) continue;
     const amountKey = amountKeyOf(item);
     if (!amountKey) continue;

@@ -59,10 +59,9 @@ function buildStatementDate(year: number, month: number, day: number, timePart: 
 /**
  * 日期归一：`2026-10-28 16:34:22` / `2026/10/28` / `2026年10月28日` / `10/28/2026`
  * → `YYYY-MM-DD[ HH:mm[:ss]]`。认不出来的原样返回（宁可透传错值，也不要悄悄改成今天）。
- * `keepTime: false` 只留日期 —— 支付宝交易明细只按日入账。
+ * 数据库 `TIMESTAMP(3)` 能存下时刻，一律保留账单里带的时间（同日排序要用）。
  */
-export function normalizeStatementDate(value: unknown, options?: { keepTime?: boolean }) {
-  const keepTime = options?.keepTime !== false;
+export function normalizeStatementDate(value: unknown) {
   const raw = cleanStatementText(value).replace(/\s+/g, " ");
 
   const yearFirst = raw.match(YEAR_FIRST_DATE_PATTERN);
@@ -72,7 +71,7 @@ export function normalizeStatementDate(value: unknown, options?: { keepTime?: bo
         Number(yearFirst[1]),
         Number(yearFirst[2]),
         Number(yearFirst[3]),
-        keepTime ? (yearFirst[4]?.trim() ?? "") : "",
+        yearFirst[4]?.trim() ?? "",
       ) || raw
     );
   }
@@ -86,7 +85,7 @@ export function normalizeStatementDate(value: unknown, options?: { keepTime?: bo
         year,
         Number(monthFirst[1]),
         Number(monthFirst[2]),
-        keepTime ? (monthFirst[4]?.trim() ?? "") : "",
+        monthFirst[4]?.trim() ?? "",
       ) || raw
     );
   }

@@ -6,6 +6,8 @@ import { useRouter } from "next/navigation";
 
 import { useIsMobileDevice } from "@/components/DeviceKindProvider";
 import SettingsSwitch from "@/components/settings/SettingsSwitch";
+import { SmartSelect, type SmartSelectOption } from "@/components/SmartSelect";
+import { COMMON_TIME_ZONE_NAMES, listTimeZoneChoices } from "@/lib/client/time-zone-options";
 
 import {
   DEFAULT_ACCOUNT_LABEL_FIELDS,
@@ -79,17 +81,6 @@ import { useI18n } from "@/lib/i18n";
 import { ChevronLeft, GripVertical, X } from "lucide-react";
 
 type ColorScheme = "red_up_green_down" | "green_up_red_down";
-
-function buildTimeZoneOptions(t: (key: string) => string) {
-  return [
-    { value: "Asia/Shanghai", label: t("settings.display.timezone.beijing") },
-    { value: "Asia/Hong_Kong", label: t("settings.display.timezone.hongKong") },
-    { value: "Asia/Tokyo", label: t("settings.display.timezone.tokyo") },
-    { value: "Europe/London", label: t("settings.display.timezone.london") },
-    { value: "America/New_York", label: t("settings.display.timezone.newYork") },
-    { value: "America/Los_Angeles", label: t("settings.display.timezone.losAngeles") },
-  ];
-}
 
 const DISPLAY_LANGUAGE_OPTIONS: ReadonlyArray<{ value: DisplayLanguage; labelKey: string }> = [
   { value: "zh-CN", labelKey: "settings.display.language.zhCN" },
@@ -267,6 +258,7 @@ export default function DisplaySettingsPage() {
   const [dateDisplayFormat, setDateDisplayFormat] = useState<DateDisplayFormat>("yyyy-mm-dd");
   const [baseCurrency, setBaseCurrency] = useState("CNY");
   const [timeZone, setTimeZone] = useState("Asia/Shanghai");
+  const [deviceTimeZone, setDeviceTimeZone] = useState("");
   const [accountLabelFields, setAccountLabelFieldsState] = useState<AccountLabelField[]>(DEFAULT_ACCOUNT_LABEL_FIELDS);
   const [sidebarGroupBy, setSidebarGroupBy] = useState<SidebarGroupMode>("kind");
   const [sidebarHideZero, setSidebarHideZero] = useState(false);
@@ -326,6 +318,11 @@ export default function DisplaySettingsPage() {
     setDisplayLanguage(getDisplayLanguagePreference());
     setDateDisplayFormat(getDateDisplayFormatPreference());
     setTimeZone(getTimeZonePreference());
+    try {
+      setDeviceTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone || "");
+    } catch {
+      setDeviceTimeZone("");
+    }
     setAccountLabelFieldsState(getAccountLabelFieldsPreference());
   }, []);
 
@@ -535,6 +532,37 @@ export default function DisplaySettingsPage() {
       setSavingTimeZone(false);
     }
   }
+
+  // 设备时区始终可见；点「使用设备时区」只是把具体 IANA 名写进账簿设置，
+  // 不引入随设备变化的动态模式，避免同一账簿在不同设备上算出不同的「今天」。
+  const renderTimeZoneControl = () => (
+    <div className="w-full lg:max-w-xs">
+      <SmartSelect
+        mode="single"
+        value={timeZone}
+        onChange={(id) => { if (!savingTimeZone) void saveTimeZone(id); }}
+        options={timeZoneOptions}
+        placeholder={t("settings.display.timeZone")}
+        searchable
+        behavior={{ search: true }}
+      />
+      {deviceTimeZone ? (
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
+          <span>{t("settings.display.timeZoneDevice", { timeZone: deviceTimeZone })}</span>
+          {deviceTimeZone !== timeZone ? (
+            <button
+              type="button"
+              disabled={savingTimeZone}
+              onClick={() => void saveTimeZone(deviceTimeZone)}
+              className="font-medium text-blue-600 hover:underline disabled:opacity-50"
+            >
+              {t("settings.display.timeZoneSystem")}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
 
   async function saveAccountLabelFields(next: AccountLabelField[]) {
     const normalized = normalizeAccountLabelFields(next);
@@ -1019,7 +1047,24 @@ export default function DisplaySettingsPage() {
     () => ACCOUNT_LABEL_FIELD_OPTIONS.filter((option) => !accountLabelFields.includes(option.value)),
     [accountLabelFields]
   );
-  const timeZoneOptions = useMemo(() => buildTimeZoneOptions(t), [t]);
+  const timeZoneOptions = useMemo<SmartSelectOption[]>(() => (
+    listTimeZoneChoices(deviceTimeZone).map((choice) => {
+      const commonNameKey = COMMON_TIME_ZONE_NAMES[choice.value];
+      const subLabels = [
+        commonNameKey ? t(commonNameKey) : "",
+        choice.value === deviceTimeZone
+          ? t("settings.display.timeZoneDeviceOption", { timeZone: deviceTimeZone })
+          : "",
+      ].filter(Boolean);
+      return {
+        id: choice.value,
+        label: `${choice.offsetLabel} · ${choice.value}`,
+        subLabel: subLabels.join(" · ") || undefined,
+        searchAliases: commonNameKey ? [t(commonNameKey)] : undefined,
+        title: choice.value,
+      };
+    })
+  ), [t, deviceTimeZone]);
   const hideSettingDescriptions = sidebarHideInitialData;
 
   const colorOptions: { value: ColorScheme; label: string; preview: { up: string; down: string } }[] = [
@@ -1181,19 +1226,7 @@ export default function DisplaySettingsPage() {
           </MobileSettingRow>
 
           <MobileSettingRow anchor="timeZone" highlighted={highlightedAnchor === "timeZone"} title={t("settings.display.timeZone")} desc={t("settings.display.timeZoneDesc")} hideDesc={hideSettingDescriptions}>
-            <select
-              value={timeZone}
-              onChange={(e) => void saveTimeZone(e.target.value)}
-              disabled={savingTimeZone}
-              className={mobileSelectClass}
-              aria-label={t("settings.display.timeZone")}
-            >
-              {timeZoneOptions.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
+            {renderTimeZoneControl()}
           </MobileSettingRow>
 
           <MobileSettingRow anchor="accountFormat" highlighted={highlightedAnchor === "accountFormat"} title={t("settings.display.accountFormat")} desc={t("settings.display.accountFormatDesc")} hideDesc={hideSettingDescriptions}>
@@ -1629,18 +1662,7 @@ export default function DisplaySettingsPage() {
             </select>
           </SettingRow>
           <SettingRow anchor="timeZone" highlighted={highlightedAnchor === "timeZone"} title={t("settings.display.timeZone")} desc={t("settings.display.timeZoneDesc")} hideDesc={hideSettingDescriptions}>
-            <select
-              value={timeZone}
-              onChange={(e) => void saveTimeZone(e.target.value)}
-              disabled={savingTimeZone}
-              className="form-input"
-            >
-              {timeZoneOptions.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
+            {renderTimeZoneControl()}
           </SettingRow>
           <SettingRow anchor="dateFormat" highlighted={highlightedAnchor === "dateFormat"} title={t("settings.display.dateFormat")} desc={t("settings.display.dateFormatDesc")} hideDesc={hideSettingDescriptions}>
             <select

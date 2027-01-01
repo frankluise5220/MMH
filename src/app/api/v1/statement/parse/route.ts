@@ -682,7 +682,8 @@ function normalizeStatementMonthDayCell(value?: string, period?: ReturnType<type
   const fullDate = normalizeDateTimeCell(value);
   if (fullDate) return fullDate;
 
-  const match = String(value ?? "").trim().replace(/\s+/g, "").match(/^(\d{1,2})[\/.\-](\d{1,2})$/);
+  const match = String(value ?? "").trim().replace(/\s+/g, " ")
+    .match(/^(\d{1,2})[\/.\-](\d{1,2})(?:[ T]+(\d{1,2}:\d{2}(?::\d{2})?))?$/);
   if (!match) return undefined;
 
   const month = Number(match[1]);
@@ -702,7 +703,10 @@ function normalizeStatementMonthDayCell(value?: string, period?: ReturnType<type
     const ymd = ymdFromParts(year, month, day);
     if (!ymd) continue;
     const serial = Date.UTC(year, month - 1, day);
-    if (serial >= startSerial && serial <= endSerial) return ymd;
+    if (serial >= startSerial && serial <= endSerial) {
+      const time = match[3]?.replace(/^(\d):/, "0$1");
+      return time ? `${ymd} ${time}` : ymd;
+    }
   }
 
   return ymdFromParts(period.end.year, month, day);

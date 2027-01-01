@@ -109,9 +109,9 @@ function findAlipayHeaderRow(rows: string[][]) {
   return bestIndex;
 }
 
-/** 支付宝交易明细只按日入账，时间部分丢掉；新旧两种日期写法由共性解析器兼容。 */
+/** 支付宝交易明细的新旧两种日期写法由共性解析器兼容，保留账单里的时刻。 */
 function normalizeAlipayDate(value: string) {
-  return normalizeStatementDate(value, { keepTime: false });
+  return normalizeStatementDate(value);
 }
 
 function unwrapHeaderValue(value: string) {

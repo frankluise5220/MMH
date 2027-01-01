@@ -49,6 +49,8 @@ import {
   isHuaxiaCreditCardStatement,
   parseHuaxiaCreditCardStatement,
 } from "../src/lib/statement/hxb-credit-card";
+import { normalizeCaizhiWorkbookRows } from "../src/lib/statement/caizhi-template";
+import { normalizeSinopecWorkbookRows, SINOPEC_RAW_HEADERS } from "../src/lib/statement/sinopec-template";
 
 type Sheet = { sheetName: string; rows: string[][] };
 
@@ -218,6 +220,32 @@ check("京东表头命中 jd", () => {
 check("京东缺「收/付款方式」仍命中 jd", () => {
   const out = parse("jd-no-payment", dropColumn(JD, "收/付款方式"));
   assert.equal(out.template, "jd");
+});
+
+console.log("[5b] 导入时刻一律保留（DB TIMESTAMP(3) 可存）");
+check("支付宝保留交易时刻", () => {
+  const out = parse("alipay", ALIPAY, "支付宝交易明细(20260101-20260131).csv");
+  assert.equal(out.rows[1][COL.date], "2026-01-01 10:00:00");
+});
+check("财智保留交易时刻", () => {
+  const out = normalizeCaizhiWorkbookRows([{
+    sheetName: "Sheet1",
+    rows: [
+      ["日期", "流入", "流出", "活动类型", "标签", "余额", "备注"],
+      ["2026/11/03 16:10:47", "", "30.00", "商户消费", "", "970.00", "午饭"],
+    ],
+  }], "测试账户");
+  assert.equal(out?.rows[1][0], "2026-11-03 16:10:47");
+});
+check("中石化加油卡保留交易时刻", () => {
+  const out = normalizeSinopecWorkbookRows([{
+    sheetName: "Sheet1",
+    rows: [
+      [...SINOPEC_RAW_HEADERS],
+      ["2026-11-22 14:30:05", "", "200.00", "加油", "", "800.00", "中石化加油站"],
+    ],
+  }]);
+  assert.equal(out?.rows[1][0], "2026-11-22 14:30:05");
 });
 
 console.log("[6] 文件名先验");

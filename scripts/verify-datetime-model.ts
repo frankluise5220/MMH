@@ -8,15 +8,19 @@
  *   trade clock so both dates participate in same-day ordering.
  * - Editing through a date-only form keeps a stored clock on the same day.
  * - The AI text parser must not drop an explicit clock time.
+ * - Lenient import fallback for day-first dates must keep the clock too.
  */
 import {
   formatDateUtc,
   hasTimeOfDayUtc,
   parseDateTimeInputToUtc,
+  parseFlexibleDateTimeInputToUtc,
+  parseFlexibleDateToYmd,
   preserveTimeOfDayUtc,
   resolvePostedAtUtc,
 } from "../src/lib/date-utils";
 import { normalizeDate } from "../src/lib/ai/parser";
+import { listTimeZoneChoices } from "../src/lib/client/time-zone-options";
 
 let failures = 0;
 function check(name: string, condition: boolean, detail = "") {
@@ -68,6 +72,31 @@ check(
 );
 check("ai parser keeps hh:mm", normalizeDate("2026/12/16 09:05", "", now) === "2026-12-16 09:05");
 check("ai parser date only", normalizeDate("2026-12-16", "", now) === "2026-12-16");
+check(
+  "date-only calendar key ignores clock (dedupe)",
+  parseFlexibleDateToYmd("2026-12-16 14:30:05") === "2026-12-16",
+);
+check(
+  "lenient import fallback keeps clock",
+  iso(parseFlexibleDateTimeInputToUtc("26-02-2026 14:30:05")) === "2026-02-26T14:30:05.000Z",
+);
+check(
+  "lenient import fallback date only",
+  iso(parseFlexibleDateTimeInputToUtc("26-02-2026")) === "2026-02-26T00:00:00.000Z",
+);
+
+const timeZoneChoices = listTimeZoneChoices("Asia/Shanghai");
+const distinctHourOffsets = new Set(timeZoneChoices.map((choice) => Math.trunc(choice.offsetMinutes / 60)));
+check(
+  "time zone picker covers every UTC hour offset",
+  distinctHourOffsets.size >= 24,
+  `got ${distinctHourOffsets.size} distinct hour offsets`,
+);
+check(
+  "time zone picker includes device and common zones",
+  timeZoneChoices.some((choice) => choice.value === "Asia/Shanghai")
+  && timeZoneChoices.some((choice) => choice.value === "America/New_York"),
+);
 
 if (failures > 0) {
   console.error(`\n[check:datetime] ${failures} assertion(s) failed — see AGENTS.md「Date & timezone contract」.`);

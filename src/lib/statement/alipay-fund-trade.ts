@@ -93,9 +93,9 @@ function detectSubtype(product: string): AlipayFundTradeSubtype | null {
   return null;
 }
 
-/** 基金买卖只按日入账，时间部分丢掉。 */
+/** 基金买卖日期同样保留账单里的时刻。 */
 function normalizeAlipayDate(value: string) {
-  return normalizeStatementDate(value, { keepTime: false });
+  return normalizeStatementDate(value);
 }
 
 function isFundDistributor(value: string) {

@@ -376,6 +376,23 @@ export function parseFlexibleDateToYmd(value: unknown): string | null {
   return null;
 }
 
+/**
+ * 导入账单的统一日期解析：先按年首「业务日期 + 墙上时间」原样解析，
+ * 认不出的日/月/年等写法再用 `parseFlexibleDateToYmd` 取日历日，
+ * 并保留末尾 `HH:mm[:ss]`，避免宽松兜底把订单时刻丢掉。
+ * 带显式时区/偏移的字符串不做拼接，以免把本地钟点错配到 UTC 日键上。
+ */
+export function parseFlexibleDateTimeInputToUtc(value: unknown): Date | null {
+  const direct = parseDateTimeInputToUtc(value);
+  if (direct) return direct;
+  const raw = String(value ?? "").trim();
+  if (!raw || /(?:GMT|UTC|Z)$/i.test(raw) || /\d{2}:\d{2}(?::\d{2})?\s*[+-]\d{2}:?\d{2}$/.test(raw)) return null;
+  const ymd = parseFlexibleDateToYmd(raw);
+  if (!ymd) return null;
+  const time = raw.match(/(?:[T\s]+)(\d{1,2}:\d{2}(?::\d{2})?)\s*$/)?.[1];
+  return parseDateTimeInputToUtc(time ? `${ymd} ${time}` : ymd);
+}
+
 const CN_FUND_HOLIDAYS = new Set<string>([
   "2024-01-01",
   "2024-02-10", "2024-02-11", "2024-02-12", "2024-02-13", "2024-02-14", "2024-02-15", "2024-02-16", "2024-02-17",

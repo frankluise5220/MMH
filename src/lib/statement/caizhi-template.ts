@@ -22,6 +22,7 @@ import {
   isTemplateSampleRowValue,
 } from "@/lib/import-template-sample";
 import { readStatementSheetRows } from "@/lib/statement/statement-sheet-reader";
+import { normalizeStatementDate } from "@/lib/statement/header-utils";
 export type CaizhiWorkbookSheetRows = {
   sheetName: string;
   rows: string[][];
@@ -132,20 +133,7 @@ function isBalanceAdjust(activityType: string): boolean {
 function normalizeDate(value: unknown): string {
   const raw = cleanText(value);
   if (!raw) return "";
-  // Accept several common date shapes, including CJK date suffixes.
-  const slashMatch = raw.match(/^(\d{4})\/(\d{1,2})\/(\d{1,2})/);
-  if (slashMatch) {
-    return `${slashMatch[1]}-${slashMatch[2].padStart(2, "0")}-${slashMatch[3].padStart(2, "0")}`;
-  }
-  const hyphenMatch = raw.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
-  if (hyphenMatch) {
-    return `${hyphenMatch[1]}-${hyphenMatch[2].padStart(2, "0")}-${hyphenMatch[3].padStart(2, "0")}`;
-  }
-  const cnMatch = raw.match(/^(\d{4})\u5e74(\d{1,2})\u6708(\d{1,2})/);
-  if (cnMatch) {
-    return `${cnMatch[1]}-${cnMatch[2].padStart(2, "0")}-${cnMatch[3].padStart(2, "0")}`;
-  }
-  return raw.slice(0, 10);
+  return normalizeStatementDate(raw);
 }
 
 function buildCaizhiHeaderIndex(headerRow: string[]): CaizhiColumnIndex | null {
