@@ -38,7 +38,7 @@ if (markerIndex < 0 || start < 0 || end < 0) {
   process.exit(1);
 }
 // 与构建脚本同源：模板字面量按同样方式求值，避免校验的是另一份代码。
-const generated = new Function("return `" + buildScript.slice(start + 1, end) + "`")();
+const generated = new Function("require", "return `" + buildScript.slice(start + 1, end) + "`")(require);
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mmh-win-sqlite-"));
 const appDir = path.join(tmp, "app");

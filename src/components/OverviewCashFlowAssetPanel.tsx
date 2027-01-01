@@ -1,6 +1,8 @@
 "use client";
 
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
+import type { OverviewFace as PanelFace, useOverviewReports } from "@/lib/client/useOverviewReport";
+import type { OverviewAssetLevelRow, OverviewInvestPnLRow } from "@/lib/server/overview-summary";
 import Link from "next/link";
 import dynamic from "next/dynamic";
 import { ChevronRight, LineChart, PieChart, TrendingUp } from "lucide-react";
@@ -18,21 +20,6 @@ const AssetFlowStatisticsTable = dynamic(
   () => import("@/components/AssetFlowStatisticsTable").then((m) => m.default),
   { ssr: false, loading: () => <div style={{ height: 320 }} aria-hidden /> },
 );
-
-export type OverviewAssetLevelRow = {
-  month: string;
-  netAssetCost: number;
-  netAssetMarketValue: number;
-  insurance: number;
-  propertyCost: number;
-  propertyMarket: number;
-  settlement: number;
-};
-
-export type OverviewInvestPnLRow = {
-  month: string;
-  totalProfit: number;
-};
 
 /** 收支 + 资产快照合并成 AssetFlowStatisticsTable 的 points。 */
 function buildAssetFlowPoints(
@@ -54,8 +41,6 @@ function buildAssetFlowPoints(
   }));
 }
 
-type PanelFace = "investPnL" | "cashFlow" | "assets";
-
 /**
  * 概览三面统计卡（共用同一套默认日期范围：滚动 12 个月）：
  * - 左：投资盈亏表（逐月投资盈亏）
@@ -65,37 +50,20 @@ type PanelFace = "investPnL" | "cashFlow" | "assets";
  */
 export function OverviewCashFlowAssetPanel({
   monthlyCashFlow,
-  assetLevels,
-  investPnLRows = [],
+  reports,
   isRedUp,
   className,
 }: {
   monthlyCashFlow: Array<{ month: string; income: number; expense: number }>;
-  assetLevels: OverviewAssetLevelRow[];
-  investPnLRows?: OverviewInvestPnLRow[];
+  reports: ReturnType<typeof useOverviewReports>;
   isRedUp: boolean;
   className?: string;
 }) {
   const { t } = useI18n();
-  const [face, setFace] = useState<PanelFace>("cashFlow");
+  const { face, setFace, investment, assets } = reports;
   const touchStartX = useRef<number | null>(null);
-  const assetFlowPoints = useMemo(
-    () => buildAssetFlowPoints(monthlyCashFlow, assetLevels),
-    [monthlyCashFlow, assetLevels],
-  );
-
-  const hasFlow = monthlyCashFlow.length > 0;
-  const hasAssets = assetLevels.length > 0;
-  const hasInvestPnL = investPnLRows.length > 0;
-
-  // 空数据跟原行为一致：整块不画（调用方已兜底，这里再防一次）。
-  if (!hasFlow && !hasAssets && !hasInvestPnL) return null;
-
-  const faces: PanelFace[] = [
-    ...(hasInvestPnL ? ["investPnL" as const] : []),
-    ...(hasFlow ? ["cashFlow" as const] : []),
-    ...(hasAssets ? ["assets" as const] : []),
-  ];
+  const faces: PanelFace[] = ["investPnL", "cashFlow", "assets"];
+  const activeReport = face === "assets" ? assets : face === "investPnL" ? investment : null;
   const faceIndex = faces.indexOf(face);
   const nextFace = faceIndex >= 0 && faceIndex < faces.length - 1 ? faces[faceIndex + 1]! : null;
 
@@ -158,15 +126,26 @@ export function OverviewCashFlowAssetPanel({
         </span>
       </div>
 
-      {face === "cashFlow" && hasFlow ? (
+      {face === "cashFlow" ? (
         <MonthlyCashFlowChart rows={monthlyCashFlow} isRedUp={isRedUp} />
       ) : null}
 
-      {face === "assets" && hasAssets ? (
-        <AssetFlowStatisticsTable points={assetFlowPoints} isRedUp={isRedUp} showCashFlow={false} />
+      {activeReport && !activeReport.data ? (
+        <div className="flex h-[220px] items-center justify-center gap-2 text-sm text-slate-500" role="status">
+          {activeReport.failed ? (
+            <>
+              {t("stats.loadFailed")}
+              <button type="button" className="text-blue-600" onClick={activeReport.retry}>{t("errorPage.retry")}</button>
+            </>
+          ) : t("common.loading")}
+        </div>
       ) : null}
 
-      {face === "investPnL" && hasInvestPnL ? <InvestPnLTable rows={investPnLRows} isRedUp={isRedUp} /> : null}
+      {face === "assets" && assets.data ? (
+        <AssetFlowStatisticsTable points={buildAssetFlowPoints(monthlyCashFlow, assets.data.assetLevels)} isRedUp={isRedUp} showCashFlow={false} />
+      ) : null}
+
+      {face === "investPnL" && investment.data ? <InvestPnLTable rows={investment.data.investPnLRows} isRedUp={isRedUp} /> : null}
     </section>
   );
 }

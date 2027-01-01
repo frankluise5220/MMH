@@ -51,6 +51,7 @@
     "check:hints": "node scripts/check-hint-system.cjs",
     "check:client-boundary": "node scripts/check-client-boundary.cjs",
     "check:mobile-card": "node scripts/check-mobile-card.cjs",
+    "check:report-snapshots": "node --import tsx scripts/verify-report-snapshots.cjs",
     "check:mobile-overview": "tsx scripts/verify-mobile-overview-credit-bills.ts",
     "check:pinyin": "tsx scripts/verify-pinyin-initials.ts",
     "gen:pinyin-initials": "node scripts/generate-pinyin-initials.cjs",

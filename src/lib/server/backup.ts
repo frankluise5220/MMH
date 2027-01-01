@@ -1346,6 +1346,11 @@ async function rebuildSqliteTableWithoutBrokenTxRecordCashEntryFk(
   createSql: string,
 ) {
   if (!(await sqliteTableHasBrokenTxRecordCashEntryFk(tableName))) return;
+  // A legacy table rebuild also drops its change triggers. Fall back to live
+  // reports until native initialization reinstalls them and rotates the epoch.
+  if (await sqliteTableExists("ReportSnapshot")) {
+    await prisma.$executeRaw`DELETE FROM "ReportSnapshot" WHERE scope = '' AND slot = 'epoch'`;
+  }
   const tempName = `${tableName}__txrecord_fk_fix`;
   const columns = [...(await sqliteColumnNames(tableName))];
   if (columns.length === 0) return;

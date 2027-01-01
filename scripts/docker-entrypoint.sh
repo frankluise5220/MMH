@@ -1286,5 +1286,10 @@ else
 fi
 
 rm -f "$PUSH_OUTPUT"
+# db push creates the table but cannot express the invalidation triggers.
+# Only install them on schemas that include the derived table.
+if [ "$(psql_mmh -At -c "SELECT count(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'ReportSnapshot'")" = "1" ]; then
+  psql_mmh -v ON_ERROR_STOP=1 -1 -f prisma/migrations/20270101_report_snapshots/migration.sql
+fi
 mmh_log "starting app..."
 exec node server.js

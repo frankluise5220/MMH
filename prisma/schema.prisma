@@ -1958,6 +1958,16 @@ model SettlementAgreement {
   @@index([householdId, dueDate])
 }
 
+/// Rebuildable report projections and their transactional change markers.
+/// Not part of the portable ledger or the system settings.
+model ReportSnapshot {
+  scope String
+  slot  String
+  value String
+
+  @@id([scope, slot])
+}
+
 model SystemSetting {
   key       String   @id
   value     String

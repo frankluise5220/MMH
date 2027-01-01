@@ -4042,6 +4042,13 @@ const MIGRATIONS = [
       addColumnIfMissing(db, "WealthProduct", "maturityDate", "DATETIME");
     },
   },
+  {
+    version: "20270101_report_snapshots",
+    description: "Create the derived report store before installing change triggers",
+    apply(db) {
+      db.exec('CREATE TABLE IF NOT EXISTS ReportSnapshot (scope TEXT NOT NULL, slot TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(scope, slot))');
+    },
+  },
 ];
 
 // 到期日「周年 − 1 天」→ 周年；返回 null 表示不是旧口径。
@@ -5029,6 +5036,7 @@ try {
     recordWriterVersion(db);
     console.log(\`SQLite database already initialized and migrated at \${dbPath}\`);
   }
+  (${require("./report-snapshot-sqlite.cjs").toString()})(db);
 } finally {
   db.close();
 }

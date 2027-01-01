@@ -52,6 +52,7 @@ const INTENTIONAL_EXCLUSIONS = new Map(
     MmhSchemaMeta: "Schema bookkeeping owned by the migration runner.",
     DetailFilterState:
       "View state, not bookkeeping data: it only remembers which table-header filters a user last applied per account. Restoring it would open the detail page pre-filtered by another device's stale conditions, and the server already purges rows untouched for 30 days.",
+    ReportSnapshot: "Derived report projections and change markers are rebuilt locally.",
     BenchmarkCache: "Derived cache, rebuilt on demand.",
     FundNavCache: "Derived cache, rebuilt on demand.",
     FundProfile: "Fund reference data fetched from the vendor API, rebuilt on demand.",

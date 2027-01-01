@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useOverviewReports, type OverviewScope } from "@/lib/client/useOverviewReport";
 import {
   Building2,
   CreditCard,
@@ -10,12 +11,11 @@ import {
 } from "lucide-react";
 
 import type { MonthlyCashFlowItem } from "@/components/MonthlyCashFlowChart";
-import { OverviewCashFlowAssetPanel, type OverviewAssetLevelRow, type OverviewInvestPnLRow } from "@/components/OverviewCashFlowAssetPanel";
+import { OverviewCashFlowAssetPanel } from "@/components/OverviewCashFlowAssetPanel";
 import { formatCurrencyMoney, formatMoney, formatMoneyYuan, formatPercent } from "@/lib/format";
 import { pnlClassFromRedUp } from "@/lib/client/colors";
 import { InsuranceOverviewCard, type InsuranceOverview } from "@/components/InsuranceOverviewCard";
 import { getInvestmentAccountView } from "@/lib/account-kind-utils";
-import { MobileOverviewDashboard } from "@/components/mobile/MobileOverviewDashboard";
 import { useI18n } from "@/lib/i18n";
 
 type AssetDistItem = {
@@ -124,10 +124,7 @@ export type OverviewDashboardProps = {
   monthExpense: number;
   /** 近 12 个月（含本月）收支，服务端按业务日截止统计；缺失时不渲染柱形图。 */
   monthlyCashFlow?: MonthlyCashFlowItem[];
-  /** 资产统计表数据：与 monthlyCashFlow 同一套滚动 12 个月的月末净资产快照。 */
-  assetLevels?: OverviewAssetLevelRow[];
-  /** 投资盈亏表数据：与 monthlyCashFlow 同一套滚动 12 个月的逐月投资盈亏。 */
-  investPnLRows?: OverviewInvestPnLRow[];
+  reportScope: OverviewScope;
   accountList: AccountItem[];
   creditAccountList: CreditAccountItem[];
   liabilityAccountList?: AccountItem[];
@@ -139,7 +136,6 @@ export type OverviewDashboardProps = {
   investmentFloatingPnL?: number;
   investmentFloatingPnLRate?: number;
   investmentTotalReturn?: number;
-  investmentThisYearProfit?: number;
   fixedAssetAccountList?: FixedAssetItem[];
   fixedAssetCount?: number;
   fixedAssetMarketValue?: number;
@@ -234,11 +230,8 @@ export function OverviewDashboard({
   netWorth,
   accountTypeTotals,
   assetDistribution,
-  monthIncome,
-  monthExpense,
   monthlyCashFlow = [],
-  assetLevels,
-  investPnLRows,
+  reportScope,
   accountList,
   creditAccountList,
   liabilityAccountList = [],
@@ -250,7 +243,6 @@ export function OverviewDashboard({
   investmentFloatingPnL,
   investmentFloatingPnLRate,
   investmentTotalReturn,
-  investmentThisYearProfit,
   fixedAssetAccountList = [],
   fixedAssetCount,
   fixedAssetMarketValue,
@@ -309,6 +301,9 @@ export function OverviewDashboard({
   const showInvestmentOverview = investmentAccountCount == null
     ? topPositions.length > 0 || investMarketValue !== 0 || investCost !== 0
     : investmentAccountCount > 0;
+  const reports = useOverviewReports(reportScope, showInvestmentOverview);
+  const yearProfit = reports.investment.data?.investmentThisYearProfit;
+  const profitPending = t(reports.investment.failed ? "stats.loadFailed" : "common.loading");
   const showInsuranceOverview = insuranceAccountCount == null
     ? (insuranceOverview?.productCount ?? 0) > 0 || totals.insuranceAsset !== 0
     : insuranceAccountCount > 0;
@@ -332,42 +327,7 @@ export function OverviewDashboard({
     `panel-surface ${overviewModuleCount === 3 && index === 0 ? "xl:col-span-2" : ""}`;
 
   return (
-    <>
-    <div className="h-full desktop:hidden">
-      <MobileOverviewDashboard
-        netWorth={netWorth}
-        accountTypeTotals={accountTypeTotals}
-        assetDistribution={assetDistribution}
-        monthIncome={monthIncome}
-        monthExpense={monthExpense}
-        monthlyCashFlow={monthlyCashFlow}
-        assetLevels={assetLevels}
-        investPnLRows={investPnLRows}
-        accountList={accountList}
-        creditAccountList={creditAccountList}
-        liabilityAccountList={liabilityAccountList}
-        topPositions={topPositions}
-        investmentAccountCount={investmentAccountCount}
-        insuranceAccountCount={insuranceAccountCount}
-        investmentMarketValue={investmentMarketValue}
-        investmentCost={investmentCost}
-        investmentFloatingPnL={investmentFloatingPnL}
-        investmentFloatingPnLRate={investmentFloatingPnLRate}
-        investmentTotalReturn={investmentTotalReturn}
-        investmentThisYearProfit={investmentThisYearProfit}
-        fixedAssetAccountList={fixedAssetAccountList}
-        fixedAssetCount={fixedAssetCount}
-        fixedAssetMarketValue={fixedAssetMarketValue}
-        fixedAssetCost={fixedAssetCost}
-        fixedAssetFloatingPnL={fixedAssetFloatingPnL}
-        fixedAssetFloatingPnLRate={fixedAssetFloatingPnLRate}
-        insuranceOverview={insuranceOverview}
-        baseCurrency={baseCurrency}
-        missingFxCurrencies={missingFxCurrencies}
-        isRedUp={isRedUp}
-      />
-    </div>
-    <div className="hidden h-full desktop:flex desktop:flex-col">
+    <div className="flex h-full flex-col">
     <div className="page-body bg-transparent">
       <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-4 py-4 md:px-5 md:py-5">
         <section className="panel-surface overflow-hidden">
@@ -409,12 +369,11 @@ export function OverviewDashboard({
 
         {/* 收支统计表（默认面）+ 左侧投资盈亏表 + 右侧资产统计表：三面共用同一套滚动
             12 个月数据，点左/右箭头或水平滑动切换。 */}
-        {monthlyCashFlow.length > 0 || (assetLevels ?? []).length > 0 || (investPnLRows ?? []).length > 0 ? (
+        {monthlyCashFlow.length > 0 ? (
           <OverviewCashFlowAssetPanel
             className="panel-surface overflow-hidden px-2 py-3 md:px-3"
             monthlyCashFlow={monthlyCashFlow}
-            assetLevels={assetLevels ?? []}
-            investPnLRows={investPnLRows ?? []}
+            reports={reports}
             isRedUp={isRedUp}
           />
         ) : null}
@@ -439,7 +398,7 @@ export function OverviewDashboard({
                   <MetricCard label={t("overview.floatingPnL")} value={formatMoneyYuan(investFloatingPnL)} valueClass={directionalClass(investFloatingPnL, isRedUp)} />
                   <MetricCard label={t("overview.floatingRate")} value={formatRate(investFloatingRate)} valueClass={directionalClass(investFloatingRate, isRedUp)} />
                   <MetricCard label={t("overview.investTotalReturn")} value={formatMoneyYuan(investmentTotalReturn ?? 0)} valueClass={directionalClass(investmentTotalReturn ?? 0, isRedUp)} />
-                  <MetricCard label={t("overview.investThisYearProfit")} value={formatMoneyYuan(investmentThisYearProfit ?? 0)} valueClass={directionalClass(investmentThisYearProfit ?? 0, isRedUp)} />
+                  <MetricCard label={t("overview.investThisYearProfit")} value={yearProfit == null ? profitPending : formatMoneyYuan(yearProfit)} valueClass={yearProfit == null ? undefined : directionalClass(yearProfit, isRedUp)} />
                 </div>
               </div>
               <div className="divide-y divide-slate-100 border-t border-slate-100">
@@ -640,7 +599,6 @@ export function OverviewDashboard({
       </div>
     </div>
     </div>
-    </>
   );
 }
 

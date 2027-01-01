@@ -3,6 +3,8 @@ import { AccountKind, FundCashFlowKind, FundSubtype, PropertyTransactionAction, 
 import { isPureInvestmentAccount } from "@/lib/account-kind-utils";
 import { isTradingClosedDate, toNumber, businessTodayUtcStart } from "@/lib/date-utils";
 import { resolveHouseholdTimeZone } from "@/lib/server/business-time-zone";
+import { z } from "zod";
+import { loadReportSnapshots } from "@/lib/server/report-snapshots";
 import { prisma } from "@/lib/db/prisma";
 import {
   calculateFundPositionsFromEntries,
@@ -1060,6 +1062,7 @@ function stockCashFlows(params: {
 }
 
 async function applyStockValuationProfit(params: {
+  todayKey: string;
   rows: Map<string, InvestmentProfitReportRow>;
   buckets: Bucket[];
   accounts: StockAccount[];
@@ -1114,7 +1117,7 @@ async function applyStockValuationProfit(params: {
     }
   }
 
-  const todayKey = ymd(new Date());
+  const { todayKey } = params;
   const today = new Date(`${todayKey}T00:00:00.000Z`);
   const missingPriceByKey = new Map<string, InvestmentProfitMissingStockPrice>();
   let previousSnapshot = 0;
@@ -1203,6 +1206,7 @@ function propertyFixedMarketValueOnOrBefore(
  * floating-and-realized unified column semantics.
  */
 async function applyFixedAssetValuationProfit(params: {
+  todayKey: string;
   rows: Map<string, InvestmentProfitReportRow>;
   buckets: Bucket[];
   householdId: string;
@@ -1296,7 +1300,7 @@ async function applyFixedAssetValuationProfit(params: {
     return total;
   };
 
-  const todayKey = ymd(new Date());
+  const { todayKey } = params;
   const today = new Date(`${todayKey}T00:00:00.000Z`);
   let previousSnapshot = 0;
   for (const [index, bucket] of params.buckets.entries()) {
@@ -1335,6 +1339,7 @@ async function applyFixedAssetValuationProfit(params: {
 }
 
 async function applyFundValuationProfit(params: {
+  todayKey: string;
   rows: Map<string, InvestmentProfitReportRow>;
   buckets: Bucket[];
   accounts: FundLikeAccount[];
@@ -1349,7 +1354,7 @@ async function applyFundValuationProfit(params: {
   const fundCodes = new Set<string>();
   const fundMetaByCode = new Map<string, FundNavMeta>();
   const missingNavByKey = new Map<string, InvestmentProfitMissingNav>();
-  const todayKey = ymd(new Date());
+  const { todayKey } = params;
   const { refundAmountByBuyId } = allocateBuyFailedRefunds(params.txRows.map((row) => ({
     id: row.id,
     date: row.date,
@@ -1574,6 +1579,21 @@ async function findFirstDataYearFromDb(params: {
   return years.length ? Math.min(...years) : params.currentYear;
 }
 
+const profitNumbers = z.object({
+  fundProfit: z.number(), stockProfit: z.number(), wealthProfit: z.number(), depositProfit: z.number(),
+  fixedAssetProfit: z.number(), totalProfit: z.number(), dividendIncome: z.number(), count: z.number(),
+});
+const missingQuote = z.object({ date: z.string(), accountId: z.string(), accountName: z.string() });
+const annualProfitSchema = z.object({
+  rows: z.array(profitNumbers.extend({ key: z.string(), label: z.string(), subLabel: z.string() })).length(12),
+  totals: profitNumbers, eventCount: z.number(), dataFirstYear: z.number(),
+  start: z.string(), end: z.string(), baselineDate: z.string(),
+  missingNavs: z.array(missingQuote.extend({ fundCode: z.string() })),
+  missingStockPrices: z.array(missingQuote.extend({
+    market: z.string(), stockCode: z.string(), stockName: z.string().nullable(),
+  })),
+});
+
 export async function loadInvestmentProfitReport(
   ctx: HouseholdContext,
   params: {
@@ -1588,12 +1608,29 @@ export async function loadInvestmentProfitReport(
   },
   language: DisplayLanguage = "zh-CN",
 ) {
+  const timeZone = await resolveHouseholdTimeZone(ctx.hidFilter.householdId);
+  const today = businessTodayUtcStart(timeZone);
   const key = investmentReportCacheKey(ctx, params, language);
-  const cached = readInvestmentReportCache<Awaited<ReturnType<typeof buildInvestmentProfitReport>>>(key);
-  if (cached) return cached;
-  const promise = buildInvestmentProfitReport(ctx, params, language);
-  writeInvestmentReportCache(key, promise);
-  return promise;
+  const compute = (revision?: string) => {
+    const cacheKey = JSON.stringify([key, timeZone, ymd(today), revision]);
+    const cached = readInvestmentReportCache<Awaited<ReturnType<typeof buildInvestmentProfitReport>>>(cacheKey);
+    if (cached) return cached;
+    const promise = buildInvestmentProfitReport(ctx, params, language, today);
+    writeInvestmentReportCache(cacheKey, promise);
+    return promise;
+  };
+  // Filter combinations are unbounded. Only the shared twelve-bucket report
+  // gets a durable snapshot. Keep its metadata and missing quotes together.
+  if (params.period !== "month" || params.accountIds?.length || params.tagIds?.length) return compute();
+  const period = String(params.year);
+  const reports = await loadReportSnapshots(ctx, "investment", [{
+    period, slot: `investment:${params.year % 3}:${language}:${params.fundValuationMode ?? "profit"}`,
+    inputs: JSON.stringify([timeZone, ymd(today), key]),
+  }], annualProfitSchema, async (_, revision) => {
+    const report = revision ? await compute(revision) : await buildInvestmentProfitReport(ctx, params, language, today);
+    return new Map([[period, report]]);
+  });
+  return reports.get(period)!;
 }
 
 function investmentReportCacheKey(
@@ -1630,9 +1667,10 @@ async function buildInvestmentProfitReport(
     tagIds?: string[] | null;
     fundValuationMode?: FundValuationMode;
   },
-  language: DisplayLanguage = "zh-CN",
+  language: DisplayLanguage,
+  today: Date,
 ) {
-  const currentYear = businessTodayUtcStart(await resolveHouseholdTimeZone(ctx.hidFilter.householdId)).getUTCFullYear();
+  const currentYear = today.getUTCFullYear();
   const accountIds = Array.from(new Set(params.accountIds?.filter(Boolean) ?? []));
   const tagIds = Array.from(new Set(params.tagIds?.filter(Boolean) ?? []));
 
@@ -1680,18 +1718,19 @@ async function buildInvestmentProfitReport(
     }));
   const snapshotAccountIds = new Set(snapshotAccounts.map((account) => account.id));
 
-  const maxSnapshotDate = params.period === "year"
+  const periodLastDay = params.period === "year"
     ? utcDay(currentYear, 11, 31)
     : params.period === "day"
       ? endOfMonth(params.year, params.month)
       : endOfMonth(params.year, 12);
+  const snapshotEndExclusive = new Date(Math.min(periodLastDay.getTime(), today.getTime()) + 86_400_000);
   const fundBusinessRows = snapshotAccountIds.size > 0
     ? await prisma.fundTransaction.findMany({
         where: {
           householdId: ctx.householdId,
           deletedAt: null,
           fundAccountId: { in: Array.from(snapshotAccountIds) },
-          applyDate: { lte: maxSnapshotDate },
+          applyDate: { lt: snapshotEndExclusive },
         },
         include: { cashFlows: true },
         orderBy: [{ confirmDate: "asc" }, { applyDate: "asc" }, { createdAt: "asc" }, { id: "asc" }],
@@ -1713,7 +1752,7 @@ async function buildInvestmentProfitReport(
           deletedAt: null,
           type: TransactionType.investment,
           fundCode: { not: null },
-          date: { lte: maxSnapshotDate },
+          date: { lt: snapshotEndExclusive },
           ...snapshotAccountFilter,
         },
         select: {
@@ -1748,7 +1787,7 @@ async function buildInvestmentProfitReport(
           householdId: ctx.householdId,
           deletedAt: null,
           stockAccountId: { in: stockAccountIds },
-          tradeDate: { lte: maxSnapshotDate },
+          tradeDate: { lt: snapshotEndExclusive },
         },
         select: {
           id: true,
@@ -1777,7 +1816,8 @@ async function buildInvestmentProfitReport(
     : [];
 
   const broadStart = params.period === "year" ? utcDay(1970, 0, 1) : periodStart(params.period, params.year, params.month, params.year);
-  const broadEndExclusive = periodEndExclusive(params.period, params.year, params.month, currentYear);
+  const tomorrow = utcDay(currentYear, today.getUTCMonth(), today.getUTCDate() + 1);
+  const broadEndExclusive = new Date(Math.min(tomorrow.getTime(), periodEndExclusive(params.period, params.year, params.month, currentYear).getTime()));
   const eventAccountFilter = investmentAccountIds.length
     ? { OR: [{ accountId: { in: investmentAccountIds } }, { toAccountId: { in: investmentAccountIds } }] }
     : {};
@@ -1919,23 +1959,28 @@ async function buildInvestmentProfitReport(
     : params.year;
   const buckets = buildBuckets(params.period, params.year, params.month, currentYear, firstYear, language);
   const rows = new Map(buckets.map((bucket) => [bucket.key, createRow(bucket)]));
+  const completedBuckets = buckets.filter(bucket => bucket.start <= today)
+    .map(bucket => bucket.end > today ? { ...bucket, end: today } : bucket);
 
   const missingNavs = await applyFundValuationProfit({
+    todayKey: ymd(today),
     rows,
-    buckets,
+    buckets: completedBuckets,
     accounts: snapshotAccounts,
     txRows: fundTxRows,
     valuationMode: params.fundValuationMode,
   });
   const missingStockPrices = await applyStockValuationProfit({
+    todayKey: ymd(today),
     rows,
-    buckets,
+    buckets: completedBuckets,
     accounts: stockAccounts,
     txRows: stockTxRows,
   });
   await applyFixedAssetValuationProfit({
+    todayKey: ymd(today),
     rows,
-    buckets,
+    buckets: completedBuckets,
     householdId: ctx.householdId,
     accountIds: propertyAccountIds,
   });
@@ -1976,7 +2021,7 @@ async function buildInvestmentProfitReport(
     }),
     ...fundStatisticEntries.flatMap((entry) => eventsFromEntry(entry)),
     ...wealthEntries.flatMap((entry) => eventsFromEntry(entry)),
-  ].filter((event) => event.profit !== 0 && event.kind !== "deposit");
+  ].filter((event) => event.date < tomorrow && event.profit !== 0 && event.kind !== "deposit");
 
   for (const event of events) {
     const row = rows.get(eventBucketKey(event.date, params.period));
@@ -1992,7 +2037,7 @@ async function buildInvestmentProfitReport(
   // 2) Stock dividend cash: StockTransactionAction.dividend rows, valued with
   //    the shared stockCashAmount (net of fees) exactly like stockCashFlows.
   for (const entry of fundStatisticEntries) {
-    if (entry.fundSubtype !== FundSubtype.dividend_cash) continue;
+    if (entry.date >= tomorrow || entry.fundSubtype !== FundSubtype.dividend_cash) continue;
     const amount = Math.abs(toNumber(entry.amount));
     if (amount <= 0.005) continue;
     const row = rows.get(eventBucketKey(entry.date, params.period));

@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useOverviewReports } from "@/lib/client/useOverviewReport";
 import { useState } from "react";
 import {
   ChevronRight,
@@ -48,8 +49,7 @@ export function MobileOverviewDashboard({
   monthIncome,
   monthExpense,
   monthlyCashFlow = [],
-  assetLevels,
-  investPnLRows,
+  reportScope,
   creditAccountList,
   topPositions = [],
   investmentAccountCount,
@@ -59,7 +59,6 @@ export function MobileOverviewDashboard({
   investmentFloatingPnL,
   investmentFloatingPnLRate,
   investmentTotalReturn,
-  investmentThisYearProfit,
   fixedAssetAccountList = [],
   fixedAssetCount,
   fixedAssetMarketValue,
@@ -97,6 +96,9 @@ export function MobileOverviewDashboard({
   const showInvestmentOverview = investmentAccountCount == null
     ? topPositions.length > 0 || investMarketValue !== 0
     : investmentAccountCount > 0;
+  const reports = useOverviewReports(reportScope, showInvestmentOverview);
+  const yearProfit = reports.investment.data?.investmentThisYearProfit;
+  const profitPending = t(reports.investment.failed ? "stats.loadFailed" : "common.loading");
   const showInsuranceOverview = insuranceAccountCount == null
     ? totals.insuranceAsset !== 0
     : insuranceAccountCount > 0;
@@ -150,13 +152,12 @@ export function MobileOverviewDashboard({
         ) : null}
 
         {/* 收支统计表 + 左右切换（投资盈亏表/资产统计表）：与桌面同位（Hero 卡下方、卡片上方）。 */}
-        {monthlyCashFlow.length > 0 || (assetLevels ?? []).length > 0 || (investPnLRows ?? []).length > 0 ? (
+        {monthlyCashFlow.length > 0 ? (
           <section className="overflow-hidden rounded-2xl bg-white px-2 shadow-sm ring-1 ring-slate-200">
             <div className="px-1 pb-2">
               <OverviewCashFlowAssetPanel
                 monthlyCashFlow={monthlyCashFlow}
-                assetLevels={assetLevels ?? []}
-                investPnLRows={investPnLRows ?? []}
+                reports={reports}
                 isRedUp={isRedUp}
               />
             </div>
@@ -190,7 +191,7 @@ export function MobileOverviewDashboard({
                 <TinyPanel label={t("overview.holdingCost")} value={amount(investCost)} />
                 <TinyPanel label={t("overview.floatingRate")} value={percent(investFloatingRate)} valueClass={valueClass(investFloatingRate)} align="right" />
                 <TinyPanel label={t("overview.investTotalReturn")} value={amount(investmentTotalReturn ?? 0)} valueClass={valueClass(investmentTotalReturn ?? 0)} />
-                <TinyPanel label={t("overview.investThisYearProfit")} value={amount(investmentThisYearProfit ?? 0)} valueClass={valueClass(investmentThisYearProfit ?? 0)} align="right" />
+                <TinyPanel label={t("overview.investThisYearProfit")} value={yearProfit == null ? profitPending : amount(yearProfit)} valueClass={yearProfit == null ? undefined : valueClass(yearProfit)} align="right" />
               </div>
 
             </div>

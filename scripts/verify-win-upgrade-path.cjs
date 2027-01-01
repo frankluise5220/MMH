@@ -91,7 +91,7 @@ try {
     throw new Error("template missing");
   }
   const initScriptPath = path.join(workDir, "init-sqlite.cjs");
-  fs.writeFileSync(initScriptPath, new Function("return `" + buildScript.slice(start + 1, end) + "`")(), "utf8");
+  fs.writeFileSync(initScriptPath, new Function("require", "return `" + buildScript.slice(start + 1, end) + "`")(require), "utf8");
 
   // 4. 真实升级 + 全列断言。
   const result = lib.simulateUpgrade({

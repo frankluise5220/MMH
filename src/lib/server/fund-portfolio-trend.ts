@@ -333,10 +333,11 @@ async function loadBenchmarkMonthly(
 function navOnOrBeforeMonthEnd(
   series: Array<{ day: number; nav: number }> | undefined,
   month: string,
+  asOf: number,
 ): { nav: number; navDate: Date } | null {
   if (!series || series.length === 0) return null;
   const [y, m] = month.split("-").map(Number);
-  const monthEnd = Date.UTC(y, m - 1 + 1, 0); // last day of month
+  const monthEnd = Math.min(asOf, Date.UTC(y, m, 0));
   let lo = 0;
   let hi = series.length - 1;
   let found: { day: number; nav: number } | null = null;
@@ -470,14 +471,14 @@ export async function loadFundPortfolioTrendData(
   // from the earliest transaction (so cost basis inside the window is
   // correct), but only months >= startMonth are returned.
   let minDate = transactions[0]!.applyDate;
-  let maxDate = transactions[transactions.length - 1]!.applyDate;
+
   if (optStart) {
     const [y, m] = optStart.split("-").map(Number);
     const d = new Date(Date.UTC(y, m - 1, 1));
     if (d < minDate) minDate = d;
   }
   const now = businessTodayUtcStart(timeZone);
-  if (maxDate < now) maxDate = now;
+  let maxDate = now;
   if (optEnd) {
     const [y, m] = optEnd.split("-").map(Number);
     const d = new Date(Date.UTC(y, m, 0)); // last day of end month
@@ -521,7 +522,9 @@ export async function loadFundPortfolioTrendData(
   for (const tx of transactions) {
     // Use confirmDate (fallback applyDate) for month attribution —
     // matches recalcPosition's entryCalcDate ordering.
-    const month = toMonth(tx.confirmDate ?? tx.applyDate);
+    const effective = tx.confirmDate ?? tx.applyDate;
+    if (effective.getTime() >= now.getTime() + 86_400_000) continue;
+    const month = toMonth(effective);
     const list = txIndexByMonth.get(month) ?? [];
     list.push(tx);
     txIndexByMonth.set(month, list);
@@ -698,7 +701,7 @@ export async function loadFundPortfolioTrendData(
         const cacheKey = `${pos.fundCode}:${month}`;
         let navInfo = navLookupCache.get(cacheKey);
         if (navInfo === undefined) {
-          navInfo = navOnOrBeforeMonthEnd(navSeriesByCode.get(pos.fundCode), month);
+          navInfo = navOnOrBeforeMonthEnd(navSeriesByCode.get(pos.fundCode), month, now.getTime());
           navLookupCache.set(cacheKey, navInfo);
         }
         if (navInfo && navInfo.nav > 0) {

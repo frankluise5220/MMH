@@ -777,6 +777,7 @@ try {
     applyRuntimeMigrations(db);
     console.log("MMH SQLite database already initialized and migrated at " + dbPath);
   }
+  (${require("./report-snapshot-sqlite.cjs").toString()})(db);
 } finally {
   db.close();
 }

@@ -31,6 +31,8 @@
  */
 
 import { AccountKind, FundSubtype, StockTransactionAction, TransactionType } from "@prisma/client";
+import { z } from "zod";
+import { loadReportSnapshots, monthSlot } from "@/lib/server/report-snapshots";
 import { prisma } from "@/lib/db/prisma";
 import { partitionCreditCycles } from "@/lib/server/credit-cycles";
 import { toNumber, todayDateBusinessYmd } from "@/lib/date-utils";
@@ -52,20 +54,14 @@ import { loadFundPortfolioTrendData, type FundTrendPoint } from "@/lib/server/fu
 import { convertCurrencyAmounts, getHouseholdBaseCurrency } from "@/lib/server/fx-rates";
 import { normalizeCurrency } from "@/lib/currency";
 
-type AssetFlowMonthEndLevel = {
-  netAssetCost: number;
-  netAssetMarketValue: number;
-  /** Insurance cash value included in both net totals. */
-  insurance: number;
-  /** Fixed-asset cost included in netAssetCost. */
-  propertyCost: number;
-  /** Fixed-asset market value included in netAssetMarketValue. */
-  propertyMarket: number;
-  /** 往来款 (settlement) net: receivables positive, payables negative. Loans are not included. */
-  settlement: number;
-};
+const assetLevelSchema = z.object({
+  netAssetCost: z.number(), netAssetMarketValue: z.number(),
+  insurance: z.number(), propertyCost: z.number(), propertyMarket: z.number(), settlement: z.number(),
+});
+type AssetFlowMonthEndLevel = z.infer<typeof assetLevelSchema>;
 
 type AssetFlowMonthEndLevels = Map<string, AssetFlowMonthEndLevel>;
+const pendingAssetLevels = new Map<string, Promise<AssetFlowMonthEndLevels>>();
 
 // 口径是 UTC（名称沿用历史）：DB 日历日字段存 UTC 零点。
 function localDateKey(date: Date) {
@@ -79,11 +75,6 @@ function monthEndDayKey(month: string) {
   const [y, m] = month.split("-").map(Number);
   const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
   return `${month}-${String(lastDay).padStart(2, "0")}`;
-}
-
-// 「当前月」按业务时区：UTC getter 在北京时间 1 号 00:00–08:00 还停在上个月。
-function currentMonth(timeZone: string) {
-  return todayDateBusinessYmd(timeZone).slice(0, 7);
 }
 
 function round2(value: number) {
@@ -138,20 +129,52 @@ export async function loadAssetMonthEndLevels(
     fundPoints?: FundTrendPoint[];
   } = {},
 ): Promise<AssetFlowMonthEndLevels> {
-  const nowMonth = currentMonth(await getHouseholdTimeZone(ctx.householdId));
+  if (!options.months?.length) return new Map();
+  const timeZone = await getHouseholdTimeZone(ctx.householdId);
+  const today = todayDateBusinessYmd(timeZone);
+  const nowMonth = today.slice(0, 7);
   const seen = new Set<string>();
   const months: string[] = [];
-  for (const raw of options.months ?? []) {
-    if (!/^\d{4}-\d{2}$/.test(raw)) continue;
+  for (const raw of options.months) {
+    if (!/^\d{4}-(?:0[1-9]|1[0-2])$/.test(raw)) continue;
     if (raw > nowMonth || seen.has(raw)) continue;
     seen.add(raw);
     months.push(raw);
   }
   months.sort();
-  const result: AssetFlowMonthEndLevels = new Map();
-  if (months.length === 0) return result;
+  if (!months.length) return new Map();
+  // A caller-provided series may be filtered and must not populate shared slots.
+  if (options.fundPoints) return computeLevels(ctx, months, today, timeZone, options.fundPoints);
+  return loadReportSnapshots(ctx, "assets", months.map(period => ({
+    period, slot: monthSlot("assets", period),
+    inputs: JSON.stringify([timeZone, period === nowMonth ? today : null]),
+  })), assetLevelSchema, missing => computeLevels(ctx, missing, today, timeZone), pendingAssetLevels);
+}
 
-  const boundaries: Boundary[] = months.map((month) => ({ month, dayKey: monthEndDayKey(month) }));
+// The fund simulation reads fund business rows, cash-flow links, accounts and
+// NAVs, never ordinary transactions. A grocery purchase must not replay the
+// full fund history. Persist only the two values used by this report.
+async function loadFundLevels(ctx: HouseholdContext, months: string[], today: string, timeZone: string) {
+  return loadReportSnapshots(ctx, "assetFunds", months.map(period => ({
+    period, slot: monthSlot("assetFunds", period),
+    inputs: JSON.stringify([timeZone, period === today.slice(0, 7) ? today : null]),
+  })), z.object({ cost: z.number(), marketValue: z.number() }), async missing => {
+    const { points } = await loadFundPortfolioTrendData(ctx, {
+      includeBenchmark: false, startMonth: missing[0], endMonth: missing.at(-1),
+    });
+    const byMonth = new Map(points.map(point => [point.month, point]));
+    return new Map(missing.map(month => {
+      const point = byMonth.get(month);
+      return [month, { cost: point?.cost ?? 0, marketValue: point?.marketValue ?? 0 }];
+    }));
+  });
+}
+
+async function computeLevels(ctx: HouseholdContext, months: string[], today: string, timeZone: string, suppliedPoints?: FundTrendPoint[]) {
+  const result: AssetFlowMonthEndLevels = new Map();
+  const boundaries: Boundary[] = months.map(month => ({
+    month, dayKey: month === today.slice(0, 7) ? today : monthEndDayKey(month),
+  }));
 
   // ── Accounts ──────────────────────────────────────────────────────────────
   const accounts = await prisma.account.findMany({
@@ -259,15 +282,18 @@ export async function loadAssetMonthEndLevels(
     for (const account of txWalkAccounts) {
       const isLiabilityish = liabilityLikeKinds.has(account.kind);
       const isDepositKind = account.kind === AccountKind.deposit || isLegacyDepositAccount(account);
+      // Resolve the account-side posting day once rather than twice per sort
+      // comparison. Keep the canonical order for all same-day anchors and legs.
       const rows = (txByAccountId.get(account.id) ?? [])
-        .slice()
-        .sort((a, b) => compareDetailEntriesAsc(a, b, account.id));
+        .map(entry => ({ entry, dayKey: localDateKey(getDetailEntryDisplayDate(entry, account.id)) }))
+        .sort((a, b) => a.dayKey === b.dayKey
+          ? compareDetailEntriesAsc(a.entry, b.entry, account.id)
+          : a.dayKey < b.dayKey ? -1 : 1);
 
       const snapshots = new Array<number>(boundaries.length).fill(0);
       const walker = makeBoundaryWalker(boundaries);
       let balance = 0;
-      for (const entry of rows) {
-        const dayKey = localDateKey(getDetailEntryDisplayDate(entry, account.id));
+      for (const { entry, dayKey } of rows) {
         walker.flushBefore(dayKey, (index) => { snapshots[index] = balance; });
         if (isLiabilityish) {
           if (getBalanceReconcileTarget(entry) != null) {
@@ -358,14 +384,9 @@ export async function loadAssetMonthEndLevels(
   }
 
   // ── 3. Fund/money accounts: reuse the portfolio trend simulation ──────────
-  const fundPoints = options.fundPoints
-    ?? (await loadFundPortfolioTrendData(ctx, { includeBenchmark: false })).points;
-  const fundCostByMonth = new Map<string, number>();
-  const fundMarketByMonth = new Map<string, number>();
-  for (const point of fundPoints) {
-    fundCostByMonth.set(point.month, point.cost);
-    fundMarketByMonth.set(point.month, point.marketValue);
-  }
+  const fundLevels = suppliedPoints
+    ? new Map(suppliedPoints.map(point => [point.month, point]))
+    : await loadFundLevels(ctx, months, today, timeZone);
 
   // ── 4. Wealth accounts: principal buckets per month ───────────────────────
   const wealthSnapshots = new Map<string, { cost: number[]; market: number[] }>();
@@ -825,14 +846,13 @@ export async function loadAssetMonthEndLevels(
         if (list) list.push({ ...entry, accountId });
       }
 
-      const todayKey = todayDateBusinessYmd(await getHouseholdTimeZone(ctx.householdId));
       for (const account of insuranceAccounts) {
         const snapshots = new Array<number>(boundaries.length).fill(0);
         const walker = makeBoundaryWalker(boundaries);
         let cashValue = 0;
         for (const entry of entriesByAccount.get(account.id) ?? []) {
           const dayKey = localDateKey(entry.tradeDate);
-          if (dayKey > todayKey) continue;
+          if (dayKey > today) continue;
           walker.flushBefore(dayKey, (index) => { snapshots[index] = cashValue; });
           cashValue += insuranceCashValueDelta(entry);
         }
@@ -959,8 +979,9 @@ export async function loadAssetMonthEndLevels(
     }
 
     const month = boundaries[index]!.month;
-    const fundCost = fundCostByMonth.get(month) ?? 0;
-    const fundMarket = fundMarketByMonth.get(month) ?? 0;
+    const fundLevel = fundLevels.get(month);
+    const fundCost = fundLevel?.cost ?? 0;
+    const fundMarket = fundLevel?.marketValue ?? 0;
 
     result.set(month, {
       netAssetCost: round2(netBase

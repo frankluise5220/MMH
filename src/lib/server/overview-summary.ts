@@ -6,6 +6,8 @@ import { buildAccountDisplayOption,
 import { normalizeCurrency } from "@/lib/currency";
 import { toNumber, todayDateBusinessYmd } from "@/lib/date-utils";
 import { resolveHouseholdTimeZone } from "@/lib/server/business-time-zone";
+import { z } from "zod";
+import { loadReportSnapshots, monthSlot } from "@/lib/server/report-snapshots";
 import { prisma } from "@/lib/db/prisma";
 import { getAccountDisplayDomain, visibleCurrencyRows } from "@/lib/account-display-policy";
 import { translate } from "@/lib/i18n-core";
@@ -268,12 +270,61 @@ function buildDistribution(rows: AccountListRow[], language: DisplayLanguage) {
     .sort((a, b) => b.value - a.value);
 }
 
+function overviewMonths(todayYear: number, todayMonth: number) {
+  return Array.from({ length: 12 }, (_, offset) => {
+    const cursor = new Date(Date.UTC(todayYear, todayMonth - 1 - (11 - offset), 1));
+    return `${cursor.getUTCFullYear()}-${String(cursor.getUTCMonth() + 1).padStart(2, "0")}`;
+  });
+}
+
+export async function getOverviewMonths(ctx: HouseholdContext) {
+  const today = todayDateBusinessYmd(await resolveHouseholdTimeZone(ctx.householdId));
+  return overviewMonths(Number(today.slice(0, 4)), Number(today.slice(5, 7)));
+}
+
+export async function loadOverviewAssets(ctx: HouseholdContext, assetFlowMonths: string[]) {
+  const assetLevelsMap = await loadAssetMonthEndLevels(ctx, { months: assetFlowMonths });
+  const assetLevels: OverviewAssetLevelRow[] = assetFlowMonths.flatMap((month) => {
+    const levels = assetLevelsMap.get(month);
+    return levels ? [{ month, ...levels }] : [];
+  });
+  return { assetLevels };
+}
+
+export async function loadOverviewInvestment(ctx: HouseholdContext, assetFlowMonths: string[], language: DisplayLanguage) {
+  const todayYear = Number(assetFlowMonths[assetFlowMonths.length - 1].slice(0, 4));
+  const yearReport = await loadInvestmentProfitReport(
+    ctx,
+    { period: "month", year: todayYear, month: 1, fundValuationMode: "daily_nav_delta" },
+    language,
+  );
+  const investPnLRows: OverviewInvestPnLRow[] = assetFlowMonths.flatMap((month) => {
+    const row = yearReport.rows.find((item) => item.key === month);
+    return row ? [{ month, totalProfit: row.totalProfit }] : [];
+  });
+  return { investPnLRows, investmentThisYearProfit: yearReport.totals.totalProfit };
+}
+
+// The public summary still returns the complete report. Web renders the core first.
 export async function computeOverviewSummary(
   ctx: HouseholdContext,
   creditCardLabelTemplate: string = DEFAULT_CREDIT_CARD_LABEL_TEMPLATE,
   language: DisplayLanguage = "zh-CN",
   options?: { accountLabelFields?: AccountLabelField[] | null },
 ): Promise<OverviewSummary> {
+  const core = await computeOverviewCore(ctx, creditCardLabelTemplate, language, options);
+  const months = core.monthlyCashFlow.map(({ month }) => month);
+  const assets = await loadOverviewAssets(ctx, months);
+  const investment = await loadOverviewInvestment(ctx, months, language);
+  return { ...core, ...assets, ...investment };
+}
+
+export async function computeOverviewCore(
+  ctx: HouseholdContext,
+  creditCardLabelTemplate: string = DEFAULT_CREDIT_CARD_LABEL_TEMPLATE,
+  language: DisplayLanguage = "zh-CN",
+  options?: { accountLabelFields?: AccountLabelField[] | null },
+): Promise<Omit<OverviewSummary, "assetLevels" | "investPnLRows" | "investmentThisYearProfit">> {
   const { hidFilter } = ctx;
   const accountLabelFields = options?.accountLabelFields ?? null;
   // 「本月/本年」按账簿设置的时区取：UTC getter 在月初 00:00–08:00 还停在上个月。
@@ -323,30 +374,6 @@ export async function computeOverviewSummary(
     accounts.map((account) => account.currency),
   );
 
-  // 资产统计表（近 12 个月月末净资产快照）：月份窗口与上面的 cashFlowMonths
-  // 同一套滚动 12 个月，资产口径复用 /statistics 的 loadAssetMonthEndLevels。
-  const assetFlowMonths = Array.from({ length: 12 }, (_, offset) => {
-    const cursor = new Date(Date.UTC(todayYear, todayMonth - 1 - (11 - offset), 1));
-    return `${cursor.getUTCFullYear()}-${String(cursor.getUTCMonth() + 1).padStart(2, "0")}`;
-  });
-  const assetLevelsMap = await loadAssetMonthEndLevels(ctx, { months: assetFlowMonths });
-  const assetLevels: OverviewAssetLevelRow[] = assetFlowMonths.flatMap((month) => {
-    const levels = assetLevelsMap.get(month);
-    return levels ? [{ month, ...levels }] : [];
-  });
-
-  // 投资盈亏表（近 12 个月逐月）：复用投资收益报表引擎（月视图的 12 个桶），
-  // 只取滚动窗口覆盖的那几个月。桶序恒为当年 1-12 月，本位币口径与报表页一致。
-  const yearReport = await loadInvestmentProfitReport(
-    ctx,
-    { period: "month", year: todayYear, month: 1, fundValuationMode: "daily_nav_delta" },
-    language,
-  );
-  const investPnLRows: OverviewInvestPnLRow[] = assetFlowMonths.flatMap((month) => {
-    const row = yearReport.rows.find((item) => item.key === month);
-    return row ? [{ month, totalProfit: row.totalProfit }] : [];
-  });
-
   const currencyOf = (account: { currency?: string | null }) => normalizeCurrency(account.currency);
 
   const legacyDepositAccounts = accounts.filter(isLegacyDepositAccount);
@@ -393,27 +420,32 @@ export async function computeOverviewSummary(
 
   // 近 12 个月收支：与「本月收入/支出」同一遍统计（分桶后本月桶就是原来的两个数字），
   // 所以窗口从当月扩到滚动 12 个月，而不是另写一套口径 —— 否则柱形图和卡片会对不上。
-  const cashFlowMonths: string[] = [];
-  const cashFlowMonthIndexByKey = new Map<string, number>();
-  for (let offset = 11; offset >= 0; offset -= 1) {
-    const cursor = new Date(Date.UTC(todayYear, todayMonth - 1 - offset, 1));
-    const key = `${cursor.getUTCFullYear()}-${String(cursor.getUTCMonth() + 1).padStart(2, "0")}`;
-    cashFlowMonthIndexByKey.set(key, cashFlowMonths.length);
-    cashFlowMonths.push(key);
-  }
-  const monthlyCashFlow: MonthlyCashFlowRow[] = cashFlowMonths.map((month) => ({ month, income: 0, expense: 0 }));
-  const cashFlowStart = new Date(Date.UTC(todayYear, todayMonth - 12, 1));
-
-  let monthIncome = 0;
-  let monthExpense = 0;
-
-  if (monthlyStatAccountIds.length > 0) {
-    const statAccountIdSet = new Set(monthlyStatAccountIds);
+  const cashFlowMonths = overviewMonths(todayYear, todayMonth);
+  const cashInputs = JSON.stringify([fx.baseCurrency, [...monthlyStatAccountIds].sort().map(id => {
+    const currency = monthlyStatCurrencyByAccountId.get(id);
+    return [id, currency, fx.rateOf(currency)?.rate ?? null];
+  })]);
+  const statAccountIdSet = new Set(monthlyStatAccountIds);
+  const cashRows = await loadReportSnapshots(ctx, "cash", cashFlowMonths.map(period => ({
+    period, slot: monthSlot("cash", period), inputs: cashInputs, live: period === businessToday.slice(0, 7),
+  })), z.object({ month: z.string(), income: z.number(), expense: z.number() }), async missing => {
+    const buckets = new Map(missing.map(month => [month, { month, income: 0, expense: 0 }]));
+    if (!statAccountIdSet.size) return buckets;
+    // Merge adjacent misses so a cold open still uses one contiguous date range.
+    const ranges: { date: { gte: Date; lt: Date } }[] = [];
+    for (const period of missing) {
+      const [year, month] = period.split("-").map(Number);
+      const gte = new Date(Date.UTC(year, month - 1, 1));
+      const lt = new Date(Math.min(Date.UTC(year, month, 1), monthQueryEnd.getTime()));
+      const previous = ranges.at(-1);
+      if (previous && previous.date.lt.getTime() === gte.getTime()) previous.date.lt = lt;
+      else ranges.push({ date: { gte, lt } });
+    }
     const monthEntries = await prisma.txRecord.findMany({
       where: {
         deletedAt: null,
         ...hidFilter,
-        date: { gte: cashFlowStart, lt: monthQueryEnd },
+        AND: { OR: ranges },
         OR: [
           { accountId: { in: monthlyStatAccountIds } },
           { toAccountId: { in: monthlyStatAccountIds } },
@@ -451,16 +483,17 @@ export async function computeOverviewSummary(
 
       const date = entry.date;
       const key = `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}`;
-      const index = cashFlowMonthIndexByKey.get(key);
-      if (index === undefined) continue;
-      monthlyCashFlow[index].income += income;
-      monthlyCashFlow[index].expense += expense;
+      const bucket = buckets.get(key);
+      if (!bucket) continue;
+      bucket.income += income;
+      bucket.expense += expense;
     }
-
-    const currentMonth = monthlyCashFlow[monthlyCashFlow.length - 1];
-    monthIncome = currentMonth?.income ?? 0;
-    monthExpense = currentMonth?.expense ?? 0;
-  }
+    return buckets;
+  });
+  const monthlyCashFlow = Array.from(cashRows.values());
+  const currentMonth = cashRows.get(businessToday.slice(0, 7));
+  const monthIncome = currentMonth?.income ?? 0;
+  const monthExpense = currentMonth?.expense ?? 0;
 
   const dailyRows = dailyAccounts.map((account) => {
     const display = buildAccountDisplayOption(
@@ -834,11 +867,6 @@ export async function computeOverviewSummary(
 
   const investmentTotalReturn = investmentFloatingPnL + investmentRealizedPnL;
 
-  // Reuse the investment report engine to aggregate the current calendar year,
-  // matching the daily-pnl year mode. 投资盈亏表已在上方加载过同一份月视图报表
-  // （缓存键相同），这里直接取总和，不再重复计算。
-  const investmentThisYearProfit = yearReport.totals.totalProfit;
-
   const fixedAssetAccountList: FixedAssetRow[] = fixedAssetAccounts
     .map((account) => {
       const detail = investBalByAccountId.get(account.id);
@@ -938,8 +966,6 @@ export async function computeOverviewSummary(
     creditAccountList,
     liabilityAccountList,
     monthlyCashFlow,
-    assetLevels,
-    investPnLRows,
     accountTypeTotals,
     creditUsedTotal,
     creditLimitTotal,
@@ -951,7 +977,6 @@ export async function computeOverviewSummary(
     investmentFloatingPnL,
     investmentFloatingPnLRate,
     investmentTotalReturn,
-    investmentThisYearProfit,
     fixedAssetAccountList,
     fixedAssetCount: fixedAssetAccounts.length,
     fixedAssetMarketValue,
