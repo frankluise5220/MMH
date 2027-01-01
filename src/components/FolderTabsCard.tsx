@@ -15,7 +15,8 @@ import { useI18n } from "@/lib/i18n";
  *      任何字号下标签页都到不了卡片上缘以下，不会穿出卡片
  *      （几何不变量见 `@/app/login/FolderTabs` 文件头，改样式前必读）；
  *   2. 页签组靠左、**等宽**：靠 `FolderTabRuler` 隐形量尺按最长标签定宽（等宽但只占最长标签的宽度，
- *      不铺满整行）；页签组整宽 = N × 最长标签 + 边距，窄容器下等比例收缩并省略号裁切；
+ *      不铺满整行）；页签组整宽 = N × (最长标签 + 文字两侧留白) + 边距，超出容器时整组不收缩、
+ *      由外层横向滚动及左右翻页箭头承接；
  *      活动页签额外挂 `ft-card-tab-active`：把 `folderTabClass` 的 6/3 内边距改成 4/5，
  *      标签在页签里垂直居中（详情见 globals.css 该类的注释）；
  *   3. 内容板 = `.ft-card-surface`（米色卡片 + 圆角 + 边框 + 阴影，几何与配色见 globals.css），
@@ -90,8 +91,9 @@ export function FolderTabsCard({
   /** 卡片色阶：`paper` = 米色 `#fbfaf7`（默认，页签同色衔接）；`white` = 白底卡片 + 白色页签 */
   tone?: "paper" | "white";
   /**
-   * 窄版页签（页签多时用）：不挂隐形量尺、每个页签按自身标签定宽，左右内边距收窄；
-   * 仍不收缩、不省略，超出容器照样横向滚动。默认 false（等宽量尺，与原样式一致）。
+   * 窄版等宽页签（页签多时用）：文字两侧留白比标准版窄一档（12px / 16px），
+   * 但仍挂隐形量尺保持全部页签等宽；超出容器不收缩，靠左右翻页箭头横向滚动。
+   * 默认 false（标准留白 + 等宽量尺）。
    */
   compactTabs?: boolean;
   /** 滚动区（字段区）额外类名 */
@@ -209,7 +211,7 @@ export function FolderTabsCard({
                     >
                       {/* 活动页签不能 overflow-hidden（下缘凹角画在按钮盒外），裁切交给内层 span。 */}
                       <span className="relative block overflow-hidden text-ellipsis whitespace-nowrap">
-                        {compactTabs ? null : <FolderTabRuler labels={ruler} />}
+                        <FolderTabRuler labels={ruler} />
                         {tab.label}
                       </span>
                     </button>

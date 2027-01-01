@@ -568,6 +568,13 @@ function applyRuntimeMigrations(db) {
   // household-preferences.ts 全列 findUnique，存量库缺列会让首屏/侧边栏抛 "no such column"。
   // 与 prisma/migrations/20261228_add_loan_debt_includes_unpaid_interest 及 build-fnos-package.cjs 同义。
   addColumnIfMissing(db, "HouseholdPreference", "loanDebtIncludesUnpaidInterest", "BOOLEAN NOT NULL DEFAULT 0");
+  // 2027-01-01 理财产品赎回规则。与 prisma/migrations/20270101_add_wealth_product_liquidity
+  // 及 build-fnos-package.cjs 的 MIGRATIONS 同义。全列 findMany 会读整行，缺列会报错。
+  addColumnIfMissing(db, "WealthProduct", "liquidityType", "TEXT NOT NULL DEFAULT 'open'");
+  addColumnIfMissing(db, "WealthProduct", "holdDays", "INTEGER");
+  addColumnIfMissing(db, "WealthProduct", "openDayOfMonth", "INTEGER");
+  addColumnIfMissing(db, "WealthProduct", "openEveryMonths", "INTEGER");
+  addColumnIfMissing(db, "WealthProduct", "maturityDate", "DATETIME");
   // 2026-11-22 附属卡：卡片所有人（用户自定义填写）与所属主卡。
   // 与 prisma/migrations/20261122_add_supplementary_card 及
   // build-fnos-package.cjs 的 MIGRATIONS 同义。漏掉这段：升级后的桌面库

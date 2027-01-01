@@ -48,7 +48,7 @@
 import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db/prisma";
-import { AccountKind, FundCashFlowKind, TransactionType, FundSubtype, IntervalUnit, Prisma, RegularInvestStatus } from "@prisma/client";
+import { AccountKind, FundCashFlowKind, TransactionType, FundProductType, FundSubtype, IntervalUnit, Prisma, RegularInvestStatus } from "@prisma/client";
 import { getApiHouseholdScope } from "@/lib/server/api-auth";
 import { recalcFundPositions } from "@/lib/fund/recalcPosition";
 import { recalcPreciousMetalPositions } from "@/lib/metal/recalcPosition";
@@ -80,6 +80,7 @@ import { applyInsuranceTerminalPolicyStatus } from "@/lib/server/insurance-polic
 import { resolveOrCreateDepositAccount } from "@/lib/server/deposit-account";
 import { resolveOrCreateDepositProduct } from "@/lib/server/deposit-product";
 import { resolveOrCreateWealthProduct } from "@/lib/server/wealth-product";
+import { assertWealthRedeemWithinRules } from "@/lib/server/wealth-redeem-guard";
 import { depositLotBelongsToAccount } from "@/lib/server/deposit-lot-options";
 import { resolveOrCreateWealthAccount } from "@/lib/server/wealth-account";
 import { createBondEntry, editBondEntry, bondEntryInputFromFormData } from "@/lib/server/bond-transactions";
@@ -544,6 +545,10 @@ async function createSplitWealthTransactionFromBody(body: Record<string, unknown
   const isWriteOff = subtype === FundSubtype.write_off;
   const isCashIn = isWealthCashInSubtype(subtype);
   const isDividend = subtype === FundSubtype.dividend_cash;
+  const isDividendReinvest = subtype === FundSubtype.dividend_reinvest;
+  if (isDividendReinvest && String(body.fundProductType ?? body.productType ?? "").trim() === "advisor") {
+    throw new Error("投顾组合不支持分红再投");
+  }
   const wealthSourceValue = String(body.source ?? "").trim() || "manual";
   const isOpeningEntry = wealthSourceValue === "opening";
   const amountAbs = Math.abs(parseMoney(body.amount));
@@ -556,43 +561,51 @@ async function createSplitWealthTransactionFromBody(body: Record<string, unknown
   const productNameInput = String(body.fundName ?? "").trim();
   const wealthProductIdInput = String(body.wealthProductId ?? "").trim();
   const note = String(body.note ?? body.memo ?? "").trim();
-  const units = isWriteOff ? null : positiveNumber(body.fundUnits);
-  const nav = isWriteOff ? null : positiveNumber(body.fundNav);
+  // 分红再投（含现金管理类收益结转）：按除权日净值折份额，净值缺省 1（即 1:1），不产生新本金与现金流水。
+  const units = isWriteOff
+    ? null
+    : isDividendReinvest
+      ? (positiveNumber(body.fundUnits) ?? Number((amountAbs / (positiveNumber(body.fundNav) ?? 1)).toFixed(6)))
+      : positiveNumber(body.fundUnits);
+  const nav = isWriteOff ? null : isDividendReinvest ? (positiveNumber(body.fundNav) ?? 1) : positiveNumber(body.fundNav);
   const annualRate = positiveNumber(body.depositAnnualRate);
   const feeRaw = parseNonNegativeMoney(body.fundFee);
-  const fee = isWriteOff ? null : Object.prototype.hasOwnProperty.call(body, "fundFee") ? feeRaw : null;
+  const fee = isWriteOff || isDividendReinvest ? null : Object.prototype.hasOwnProperty.call(body, "fundFee") ? feeRaw : null;
   const interestRaw = parseMoney(body.depositInterest);
   const interest = isWriteOff
     ? null
-    : Object.prototype.hasOwnProperty.call(body, "depositInterest")
-      ? interestRaw
-      : isDividend
-        ? amountAbs
-        : null;
+    : isDividendReinvest
+      ? amountAbs
+      : Object.prototype.hasOwnProperty.call(body, "depositInterest")
+        ? interestRaw
+        : isDividend
+          ? amountAbs
+          : null;
   const arrivalDate = toDateOrNull(body.fundArrivalDate) ?? (isCashIn ? date : null);
   const arrivalAmountRaw = parseNonNegativeMoney(body.fundArrivalAmount);
   const principalAmount = isCashIn && !isDividend && units && nav ? Number((units * nav).toFixed(2)) : amountAbs;
-  const grossAmount = isCashIn && !isDividend ? principalAmount : amountAbs;
-  const arrivalAmount = isWriteOff
+  const grossAmount = isDividendReinvest ? 0 : isCashIn && !isDividend ? principalAmount : amountAbs;
+  const arrivalAmount = isWriteOff || isDividendReinvest
     ? null
     : isDividend
       ? (arrivalAmountRaw > 0 ? Math.abs(arrivalAmountRaw) : amountAbs)
       : isCashIn
         ? (arrivalAmountRaw > 0 ? Math.abs(arrivalAmountRaw) : Number(Math.max(0, principalAmount + (interest ?? 0) - Math.max(0, fee ?? 0)).toFixed(2)))
         : null;
+  const reinvestedProfit = isDividendReinvest ? Number(((units ?? amountAbs) * (nav ?? 1)).toFixed(2)) : 0;
 
   const touchedAccountIds = new Set<string>();
   const result = await prisma.$transaction(async (tx) => {
     // 核销 / 期初建账无现金流动：不需要资金账户，理财账户必须显式给出。
-    const cashAcc = isWriteOff || isOpeningEntry
+    const cashAcc = isWriteOff || isOpeningEntry || isDividendReinvest
       ? null
       : await tx.account.findUnique({
           where: { id: cashAccountId },
           select: { id: true, name: true, currency: true },
         });
-    if (!cashAcc && !isWriteOff && !isOpeningEntry) throw new Error(isCashIn ? "请选择到账账户" : "请选择资金来源账户");
+    if (!cashAcc && !isWriteOff && !isOpeningEntry && !isDividendReinvest) throw new Error(isCashIn ? "请选择到账账户" : "请选择资金来源账户");
 
-    const wealthAcc = isWriteOff || isCashIn || isOpeningEntry
+    const wealthAcc = isWriteOff || isCashIn || isOpeningEntry || isDividendReinvest
       ? await tx.account.findUnique({
           where: { id: requestedWealthAccountId },
           select: { id: true, name: true, institutionId: true, currency: true },
@@ -619,7 +632,16 @@ async function createSplitWealthTransactionFromBody(body: Record<string, unknown
     });
     if (!wealthProduct) throw new Error("请选择或新增理财产品");
     if (cashAcc) assertSameWealthCurrency(cashAcc, wealthAcc);
-    if (!isCashIn && !isDividend && !isWriteOff && !isOpeningEntry) {
+    if (isCashIn && !isDividend) {
+      await assertWealthRedeemWithinRules({
+        householdId,
+        accountId: wealthAcc.id,
+        wealthProductId: wealthProduct.id,
+        tradeDate: date,
+        units,
+      });
+    }
+    if (!isCashIn && !isDividend && !isWriteOff && !isOpeningEntry && !isDividendReinvest) {
       await assertWealthUnitsWhenRequiredInTx(tx, {
         householdId,
         accountId: wealthAcc.id,
@@ -637,7 +659,7 @@ async function createSplitWealthTransactionFromBody(body: Record<string, unknown
       ? await resolveCategorySnapshot(tx, householdId, { categoryName: investmentCategoryName, type: "investment" })
       : null;
     // 核销 / 期初建账：单边记录（无对向账户），理财账户余额直接增加/扣减。
-    const signedCashAmount = isOpeningEntry
+    const signedCashAmount = isOpeningEntry || isDividendReinvest
       ? amountAbs
       : isWriteOff ? -amountAbs : isCashIn ? Math.abs(arrivalAmount ?? amountAbs) : -amountAbs;
     const cashNote = buildWealthCashFlowNote({
@@ -652,16 +674,26 @@ async function createSplitWealthTransactionFromBody(body: Record<string, unknown
         householdId,
         date: isCashIn ? (arrivalDate ?? date) : date,
         type: TransactionType.investment,
-        accountId: isOpeningEntry || isCashIn || isWriteOff ? wealthAcc.id : cashAcc!.id,
-        accountName: isOpeningEntry || isCashIn || isWriteOff ? wealthAcc.name : cashAcc!.name,
-        toAccountId: isOpeningEntry ? null : isCashIn ? cashAcc!.id : isWriteOff ? null : wealthAcc.id,
-        toAccountName: isOpeningEntry ? null : isCashIn ? cashAcc!.name : isWriteOff ? null : wealthAcc.name,
+        accountId: isOpeningEntry || isCashIn || isWriteOff || isDividendReinvest ? wealthAcc.id : cashAcc!.id,
+        accountName: isOpeningEntry || isCashIn || isWriteOff || isDividendReinvest ? wealthAcc.name : cashAcc!.name,
+        toAccountId: isOpeningEntry || isDividendReinvest ? null : isCashIn ? cashAcc!.id : isWriteOff ? null : wealthAcc.id,
+        toAccountName: isOpeningEntry || isDividendReinvest ? null : isCashIn ? cashAcc!.name : isWriteOff ? null : wealthAcc.name,
         amount: signedCashAmount,
         categoryId: investmentCategory?.id ?? null,
         categoryName: investmentCategory?.name ?? investmentCategoryName ?? null,
         currency: cashAcc?.currency ?? wealthAcc.currency ?? "CNY",
         source: wealthSourceValue,
         note: cashNote,
+        ...(isDividendReinvest
+          ? {
+              fundProductType: FundProductType.wealth,
+              fundSubtype: FundSubtype.dividend_reinvest,
+              fundUnits: units,
+              fundNav: nav,
+              wealthProductId: wealthProduct.id,
+              realizedProfit: reinvestedProfit,
+            }
+          : {}),
       },
     });
 
@@ -687,11 +719,13 @@ async function createSplitWealthTransactionFromBody(body: Record<string, unknown
         annualRate,
         realizedProfit: isWriteOff
           ? -amountAbs
-          : subtype === FundSubtype.dividend_cash
-            ? calculateWealthCashDividendProfit({ arrivalAmount, grossAmount })
-            : isCashIn
-              ? (interest ?? 0) - Math.max(0, fee ?? 0)
-              : null,
+          : isDividendReinvest
+            ? reinvestedProfit
+            : subtype === FundSubtype.dividend_cash
+              ? calculateWealthCashDividendProfit({ arrivalAmount, grossAmount })
+              : isCashIn
+                ? (interest ?? 0) - Math.max(0, fee ?? 0)
+                : null,
         note: note || null,
       },
     });
@@ -703,7 +737,7 @@ async function createSplitWealthTransactionFromBody(body: Record<string, unknown
       businessEntryId: null,
       wealthTransactionId: wealthTransaction.id,
       businessType: "wealth",
-      cashFlowDirection: isOpeningEntry ? "none" : signedCashAmount < 0 ? "outflow" : signedCashAmount > 0 ? "inflow" : "none",
+      cashFlowDirection: isOpeningEntry || isDividendReinvest ? "none" : signedCashAmount < 0 ? "outflow" : signedCashAmount > 0 ? "inflow" : "none",
       source: isOpeningEntry ? "opening" : "manual",
       note: "Linked cash flow to wealth transaction",
       metadata: { splitRecord: true, independentBusinessTransaction: true },
@@ -736,6 +770,7 @@ async function editSplitWealthTransactionFromBody(body: Record<string, unknown>,
   const isWriteOff = subtype === FundSubtype.write_off;
   const isCashIn = isWealthCashInSubtype(subtype);
   const isDividend = subtype === FundSubtype.dividend_cash;
+  const isDividendReinvest = subtype === FundSubtype.dividend_reinvest;
   const wealthEditSourceValue = String(body.source ?? "").trim();
   const amountAbs = Math.abs(parseMoney(body.amount));
   if (!amountAbs) throw new Error("金额不正确");
@@ -747,30 +782,38 @@ async function editSplitWealthTransactionFromBody(body: Record<string, unknown>,
   const productNameInput = String(body.fundName ?? "").trim();
   const wealthProductIdInput = String(body.wealthProductId ?? "").trim();
   const note = String(body.note ?? body.memo ?? "").trim();
-  const units = isWriteOff ? null : positiveNumber(body.fundUnits);
-  const nav = isWriteOff ? null : positiveNumber(body.fundNav);
+  // 分红再投（含现金管理类收益结转）：按除权日净值折份额，净值缺省 1（即 1:1），不产生新本金与现金流水。
+  const units = isWriteOff
+    ? null
+    : isDividendReinvest
+      ? (positiveNumber(body.fundUnits) ?? Number((amountAbs / (positiveNumber(body.fundNav) ?? 1)).toFixed(6)))
+      : positiveNumber(body.fundUnits);
+  const nav = isWriteOff ? null : isDividendReinvest ? (positiveNumber(body.fundNav) ?? 1) : positiveNumber(body.fundNav);
   const annualRate = positiveNumber(body.depositAnnualRate);
   const feeRaw = parseNonNegativeMoney(body.fundFee);
-  const fee = isWriteOff ? null : Object.prototype.hasOwnProperty.call(body, "fundFee") ? feeRaw : null;
+  const fee = isWriteOff || isDividendReinvest ? null : Object.prototype.hasOwnProperty.call(body, "fundFee") ? feeRaw : null;
   const interestRaw = parseMoney(body.depositInterest);
   const interest = isWriteOff
     ? null
-    : Object.prototype.hasOwnProperty.call(body, "depositInterest")
-      ? interestRaw
-      : isDividend
-        ? amountAbs
-        : null;
+    : isDividendReinvest
+      ? amountAbs
+      : Object.prototype.hasOwnProperty.call(body, "depositInterest")
+        ? interestRaw
+        : isDividend
+          ? amountAbs
+          : null;
   const arrivalDate = toDateOrNull(body.fundArrivalDate) ?? (isCashIn ? date : null);
   const arrivalAmountRaw = parseNonNegativeMoney(body.fundArrivalAmount);
   const principalAmount = isCashIn && !isDividend && units && nav ? Number((units * nav).toFixed(2)) : amountAbs;
-  const grossAmount = isCashIn && !isDividend ? principalAmount : amountAbs;
-  const arrivalAmount = isWriteOff
+  const grossAmount = isDividendReinvest ? 0 : isCashIn && !isDividend ? principalAmount : amountAbs;
+  const arrivalAmount = isWriteOff || isDividendReinvest
     ? null
     : isDividend
       ? (arrivalAmountRaw > 0 ? Math.abs(arrivalAmountRaw) : amountAbs)
       : isCashIn
         ? (arrivalAmountRaw > 0 ? Math.abs(arrivalAmountRaw) : Number(Math.max(0, principalAmount + (interest ?? 0) - Math.max(0, fee ?? 0)).toFixed(2)))
         : null;
+  const reinvestedProfit = isDividendReinvest ? Number(((units ?? amountAbs) * (nav ?? 1)).toFixed(2)) : 0;
 
   const touchedAccountIds = new Set<string>();
   let previousCashEntry: EntryBalanceChange["previous"] = null;
@@ -825,15 +868,15 @@ async function editSplitWealthTransactionFromBody(body: Record<string, unknown>,
     if (wealthRow.cashAccountId) touchedAccountIds.add(wealthRow.cashAccountId);
 
     const fallbackCashAccountId = cashAccountIdInput || wealthRow.cashAccountId || (isCashIn ? oldCashEntry?.toAccountId : oldCashEntry?.accountId) || "";
-    const cashAcc = isWriteOff || isOpeningEntry
+    const cashAcc = isWriteOff || isOpeningEntry || isDividendReinvest
       ? null
       : await tx.account.findUnique({
           where: { id: fallbackCashAccountId },
           select: { id: true, name: true, currency: true },
         });
-    if (!cashAcc && !isWriteOff && !isOpeningEntry) throw new Error(isCashIn ? "请选择到账账户" : "请选择资金来源账户");
+    if (!cashAcc && !isWriteOff && !isOpeningEntry && !isDividendReinvest) throw new Error(isCashIn ? "请选择到账账户" : "请选择资金来源账户");
 
-    const wealthAcc = isWriteOff || isCashIn || isOpeningEntry
+    const wealthAcc = isWriteOff || isCashIn || isOpeningEntry || isDividendReinvest
       ? await tx.account.findUnique({
           where: { id: requestedWealthAccountId || wealthRow.accountId },
           select: { id: true, name: true, institutionId: true, currency: true },
@@ -860,7 +903,17 @@ async function editSplitWealthTransactionFromBody(body: Record<string, unknown>,
     });
     if (!wealthProduct) throw new Error("请选择或新增理财产品");
     if (cashAcc) assertSameWealthCurrency(cashAcc, wealthAcc);
-    if (!isCashIn && !isDividend && !isWriteOff && !isOpeningEntry) {
+    if (isCashIn && !isDividend) {
+      await assertWealthRedeemWithinRules({
+        householdId,
+        accountId: wealthAcc.id,
+        wealthProductId: wealthProduct.id,
+        tradeDate: date,
+        units,
+        excludeEntryId: wealthRow.id,
+      });
+    }
+    if (!isCashIn && !isDividend && !isWriteOff && !isOpeningEntry && !isDividendReinvest) {
       await assertWealthUnitsWhenRequiredInTx(tx, {
         householdId,
         accountId: wealthAcc.id,
@@ -870,7 +923,7 @@ async function editSplitWealthTransactionFromBody(body: Record<string, unknown>,
       });
     }
 
-    const signedCashAmount = isOpeningEntry
+    const signedCashAmount = isOpeningEntry || isDividendReinvest
       ? amountAbs
       : isWriteOff ? -amountAbs : isCashIn ? Math.abs(arrivalAmount ?? amountAbs) : -amountAbs;
     const investmentCategoryName = getInvestmentCategoryName({
@@ -891,10 +944,10 @@ async function editSplitWealthTransactionFromBody(body: Record<string, unknown>,
       householdId,
       date: isCashIn ? (arrivalDate ?? date) : date,
       type: TransactionType.investment,
-      accountId: isOpeningEntry || isCashIn || isWriteOff ? wealthAcc.id : cashAcc!.id,
-      accountName: isOpeningEntry || isCashIn || isWriteOff ? wealthAcc.name : cashAcc!.name,
-      toAccountId: isOpeningEntry ? null : isCashIn ? cashAcc!.id : isWriteOff ? null : wealthAcc.id,
-      toAccountName: isOpeningEntry ? null : isCashIn ? cashAcc!.name : isWriteOff ? null : wealthAcc.name,
+      accountId: isOpeningEntry || isCashIn || isWriteOff || isDividendReinvest ? wealthAcc.id : cashAcc!.id,
+      accountName: isOpeningEntry || isCashIn || isWriteOff || isDividendReinvest ? wealthAcc.name : cashAcc!.name,
+      toAccountId: isOpeningEntry || isDividendReinvest ? null : isCashIn ? cashAcc!.id : isWriteOff ? null : wealthAcc.id,
+      toAccountName: isOpeningEntry || isDividendReinvest ? null : isCashIn ? cashAcc!.name : isWriteOff ? null : wealthAcc.name,
       amount: signedCashAmount,
       categoryId: investmentCategory?.id ?? null,
       categoryName: investmentCategory?.name ?? investmentCategoryName ?? null,
@@ -902,19 +955,19 @@ async function editSplitWealthTransactionFromBody(body: Record<string, unknown>,
       source: isOpeningEntry ? "opening" : (wealthEditSourceValue || "manual"),
       note: cashNote,
       fundCode: null,
-      fundProductType: null,
-      fundSubtype: null,
+      fundProductType: isDividendReinvest ? FundProductType.wealth : null,
+      fundSubtype: isDividendReinvest ? FundSubtype.dividend_reinvest : null,
       fundName: null,
-      wealthProductId: null,
-      fundUnits: null,
-      fundNav: null,
+      wealthProductId: isDividendReinvest ? wealthProduct.id : null,
+      fundUnits: isDividendReinvest ? units : null,
+      fundNav: isDividendReinvest ? nav : null,
       fundFee: null,
       fundConfirmDate: null,
       fundArrivalDate: null,
       fundArrivalAmount: null,
       depositAnnualRate: null,
       depositInterest: null,
-      realizedProfit: null,
+      realizedProfit: isDividendReinvest ? reinvestedProfit : null,
       deletedAt: null,
     };
     const cashEntry = oldCashEntry
@@ -943,11 +996,13 @@ async function editSplitWealthTransactionFromBody(body: Record<string, unknown>,
         annualRate,
         realizedProfit: isWriteOff
           ? -amountAbs
-          : subtype === FundSubtype.dividend_cash
-            ? calculateWealthCashDividendProfit({ arrivalAmount, grossAmount })
-            : isCashIn
-              ? (interest ?? 0) - Math.max(0, fee ?? 0)
-              : null,
+          : isDividendReinvest
+            ? reinvestedProfit
+            : subtype === FundSubtype.dividend_cash
+              ? calculateWealthCashDividendProfit({ arrivalAmount, grossAmount })
+              : isCashIn
+                ? (interest ?? 0) - Math.max(0, fee ?? 0)
+                : null,
         note: note || null,
         deletedAt: null,
       },
@@ -969,7 +1024,7 @@ async function editSplitWealthTransactionFromBody(body: Record<string, unknown>,
       businessEntryId: null,
       wealthTransactionId: wealthRow.id,
       businessType: "wealth",
-      cashFlowDirection: isOpeningEntry ? "none" : signedCashAmount < 0 ? "outflow" : signedCashAmount > 0 ? "inflow" : "none",
+      cashFlowDirection: isOpeningEntry || isDividendReinvest ? "none" : signedCashAmount < 0 ? "outflow" : signedCashAmount > 0 ? "inflow" : "none",
       source: isOpeningEntry ? "opening" : "manual",
       note: "Linked cash flow to wealth transaction",
       metadata: { splitRecord: true, independentBusinessTransaction: true },

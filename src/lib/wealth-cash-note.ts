@@ -16,6 +16,7 @@ function wealthActionLabel(action: FundSubtype | string | null | undefined, prod
   const isAdvisor = productType === "advisor";
   if (action === FundSubtype.redeem || action === FundSubtype.switch_out) return isAdvisor ? "投顾赎回" : "理财赎回";
   if (action === FundSubtype.dividend_cash) return isAdvisor ? "投顾分红" : "理财分红";
+  if (action === FundSubtype.dividend_reinvest) return isAdvisor ? "投顾分红再投" : "理财分红再投";
   if (action === FundSubtype.write_off) return isAdvisor ? "投顾核销" : "理财核销";
   return isAdvisor ? "投顾买入" : "理财买入";
 }

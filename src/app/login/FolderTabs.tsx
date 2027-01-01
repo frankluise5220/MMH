@@ -192,7 +192,8 @@ export function folderTabNeighbors(order: readonly string[], id: string, activeI
  *                非活动页签在首位 / 末位时该侧缩进 12px（`ml-3`/`mr-3`，= 内容板倒角半径）
  * @param neighbors 左右邻居是否活动。紧邻活动页签的那一侧 margin 必须从 3px 收到 1px，
  *                  详见函数体内 `sideMargin` 的推导（2026-10-05 用户反馈「中间页签左侧倒角多一根横线」）
- * @param compact 窄版：左右内边距从 16px 收到 8px，让页签数量多时更紧凑（配合不挂量尺按各自标签定宽）
+ * @param compact 窄版等宽：左右内边距从 16px 收到 12px，仍配 `FolderTabRuler` 保持等宽；
+ *                页签数量多时由外层横向滚动与左右翻页箭头承接，不按各自标签定宽
  */
 export function folderTabClass(
   active: boolean,
@@ -203,7 +204,7 @@ export function folderTabClass(
   compact = false,
 ) {
   const width = variant === "stretch" ? "flex-1 basis-0 min-w-0" : variant === "auto" ? "flex-none" : "min-w-[7.5rem]";
-  const padX = compact ? "px-2" : "px-4";
+  const padX = compact ? "px-3" : "px-4";
   if (active) {
     return [
       // 上缘保留凸圆角；下缘**不用** `rounded-b-*`——那会让竖边往内收、与内容板上沿接不上。

@@ -3,7 +3,8 @@
  *
  * 一笔理财业务记录只有「本金金额 + 份额」，赎回页签要的是**按产品聚合后的剩余本金与
  * 剩余份额**，并且按交易日回放（`movements` / `unitMovements`），这样选日期时才能算出
- * 「该日期可交易份额」。
+ * 「该日期可交易份额」。同时维护逐笔份额批次（lots，先进先出），配合产品赎回规则
+ * （`wealth-liquidity.ts`）算出「截至某日已解锁的份额/本金」。
  *
  * 这份聚合是唯一的真源：服务端页面（RSC props）与 `/api/v1/wealth/holdings` 都调它。
  * 页面侧不能只在 RSC 里算——理财保存走的是 tag 失效、不重渲染当前路由（见
@@ -11,6 +12,7 @@
  * 在赎回页签里看不到，非得手动刷新浏览器。
  */
 import { formatDateUtc, toNumber } from "@/lib/date-utils";
+import { isCashManagementProduct, type WealthLot } from "@/lib/wealth-liquidity";
 
 type WealthHoldingMovement = { date: string; delta: number };
 
@@ -27,6 +29,17 @@ export type WealthHoldingOption = {
   hasUnits?: boolean;
   annualRate?: number | null;
   termDays?: number | null;
+  /** 赎回规则（见 `wealth-liquidity.ts`）。 */
+  liquidityType?: string | null;
+  holdDays?: number | null;
+  openDayOfMonth?: number | null;
+  openEveryMonths?: number | null;
+  maturityDate?: string | null;
+  isCashManagement?: boolean;
+  /** 逐笔份额批次（先进先出），用于按日期判断可赎份额。 */
+  lots?: WealthLot[];
+  /** 最近一次分红/收益结转金额（现金管理类「按上次收益补记」的默认值）。 */
+  lastIncomeAmount?: number | null;
   firstDate: string;
   movements: WealthHoldingMovement[];
   unitMovements: WealthHoldingMovement[];
@@ -47,6 +60,25 @@ function toYmdOrNull(value: unknown): string | null {
   const date = value instanceof Date ? value : new Date(value as string | number);
   if (Number.isNaN(date.getTime())) return null;
   return formatDateUtc(date);
+}
+
+/** 赎回时按先进先出消耗批次：有份额按份额消耗并等比扣本金，无份额按本金消耗。 */
+function consumeLotsFifo(lots: WealthLot[], unitsToConsume: number, principalToConsume: number) {
+  let uLeft = unitsToConsume;
+  let pLeft = principalToConsume;
+  for (const lot of lots) {
+    if (lot.units > 1e-9 && uLeft > 1e-9) {
+      const take = Math.min(lot.units, uLeft);
+      const ratio = take / lot.units;
+      lot.units -= take;
+      lot.principal = Math.max(0, lot.principal - lot.principal * ratio);
+      uLeft -= take;
+    } else if (uLeft <= 1e-9 && lot.units <= 1e-9 && pLeft > 1e-9 && lot.principal > 1e-9) {
+      const take = Math.min(lot.principal, pLeft);
+      lot.principal -= take;
+      pLeft -= take;
+    }
+  }
 }
 
 export function buildWealthHoldingOptions(params: {
@@ -73,6 +105,14 @@ export function buildWealthHoldingOptions(params: {
     hasUnits: boolean;
     annualRate: number | null;
     termDays: number | null;
+    liquidityType: string | null;
+    holdDays: number | null;
+    openDayOfMonth: number | null;
+    openEveryMonths: number | null;
+    maturityDate: string | null;
+    lots: WealthLot[];
+    lastIncomeAmount: number | null;
+    lastIncomeDate: string;
     firstDate: string;
     movements: WealthHoldingMovement[];
     unitMovements: WealthHoldingMovement[];
@@ -82,11 +122,12 @@ export function buildWealthHoldingOptions(params: {
     if ((entry.fundProductType !== "wealth" && entry.fundProductType !== "advisor" && entry.fundProductType !== "bond") || entry.deletedAt) continue;
     const amountValue = toNumber(entry.amount);
     const principalAmountValue = entry.wealthPrincipalAmount != null ? toNumber(entry.wealthPrincipalAmount) : amountValue;
+    const isDividendEntry = entry.fundSubtype === "dividend_cash";
+    const isDividendReinvestEntry = entry.fundSubtype === "dividend_reinvest";
     const isRedeemEntry =
       entry.fundSubtype === "redeem" ||
       entry.fundSubtype === "switch_out" ||
-      (amountValue > 0 && accountIdSet.has(entry.accountId ?? "") && entry.fundSubtype !== "dividend_cash");
-    const isDividendEntry = entry.fundSubtype === "dividend_cash";
+      (amountValue > 0 && accountIdSet.has(entry.accountId ?? "") && entry.fundSubtype !== "dividend_cash" && !isDividendReinvestEntry);
     const wealthAccountId = (isRedeemEntry ? entry.accountId : entry.toAccountId) ?? "";
     if (!wealthAccountId || !accountIdSet.has(wealthAccountId)) continue;
 
@@ -115,37 +156,68 @@ export function buildWealthHoldingOptions(params: {
     const unitsValue = entry.fundUnits == null ? null : Math.abs(toNumber(entry.fundUnits));
     const unitsDelta = unitsValue == null || isDividendEntry ? 0 : isRedeemEntry ? -unitsValue : unitsValue;
     const movementDate = toYmdOrNull(entry.date) ?? "";
+    const incomeAmount = isDividendEntry || isDividendReinvestEntry
+      ? Math.abs(principalAmountValue) || Math.abs(amountValue)
+      : 0;
 
-    if (existing) {
-      existing.remainingAmount += principalDelta;
-      if (unitsValue != null) {
-        existing.hasUnits = true;
-        existing.remainingUnits += unitsDelta;
-      }
-      if (principalDelta !== 0 && movementDate) {
-        existing.movements.push({ date: movementDate, delta: Number(principalDelta.toFixed(2)) });
-      }
-      if (unitsValue != null && unitsDelta !== 0 && movementDate) {
-        existing.unitMovements.push({ date: movementDate, delta: Number(unitsDelta.toFixed(6)) });
-      }
-      if (existing.annualRate == null && annualRate != null) existing.annualRate = annualRate;
-      if (existing.termDays == null && productInfo?.termDays != null) existing.termDays = productInfo.termDays;
-    } else {
-      buckets.set(key, {
-        id: key,
-        label: productLabel,
-        fundName: productName,
-        wealthProductId: entry.wealthProductId ?? null,
-        wealthAccountId,
-        wealthAccountLabel: accountNameById.get(wealthAccountId) ?? entry.toAccountName ?? entry.accountName ?? "",
-        remainingAmount: principalDelta,
-        remainingUnits: unitsDelta,
-        hasUnits: unitsValue != null,
-        annualRate,
-        termDays: productInfo?.termDays ?? null,
-        firstDate: movementDate,
-        movements: principalDelta !== 0 && movementDate ? [{ date: movementDate, delta: Number(principalDelta.toFixed(2)) }] : [],
-        unitMovements: unitsValue != null && unitsDelta !== 0 && movementDate ? [{ date: movementDate, delta: Number(unitsDelta.toFixed(6)) }] : [],
+    const bucket = existing ?? {
+      id: key,
+      label: productLabel,
+      fundName: productName,
+      wealthProductId: entry.wealthProductId ?? null,
+      wealthAccountId,
+      wealthAccountLabel: accountNameById.get(wealthAccountId) ?? entry.toAccountName ?? entry.accountName ?? "",
+      remainingAmount: 0,
+      remainingUnits: 0,
+      hasUnits: false,
+      annualRate,
+      termDays: productInfo?.termDays ?? null,
+      liquidityType: productInfo?.liquidityType ?? null,
+      holdDays: productInfo?.holdDays ?? null,
+      openDayOfMonth: productInfo?.openDayOfMonth ?? null,
+      openEveryMonths: productInfo?.openEveryMonths ?? null,
+      maturityDate: toYmdOrNull(productInfo?.maturityDate),
+      lots: [] as WealthLot[],
+      lastIncomeAmount: null,
+      lastIncomeDate: "",
+      firstDate: movementDate,
+      movements: [] as WealthHoldingMovement[],
+      unitMovements: [] as WealthHoldingMovement[],
+    };
+    if (!existing) buckets.set(key, bucket);
+
+    bucket.remainingAmount += principalDelta;
+    if (unitsValue != null) {
+      bucket.hasUnits = true;
+      bucket.remainingUnits += unitsDelta;
+    }
+    if (principalDelta !== 0 && movementDate) {
+      bucket.movements.push({ date: movementDate, delta: Number(principalDelta.toFixed(2)) });
+    }
+    if (unitsValue != null && unitsDelta !== 0 && movementDate) {
+      bucket.unitMovements.push({ date: movementDate, delta: Number(unitsDelta.toFixed(6)) });
+    }
+    if (bucket.annualRate == null && annualRate != null) bucket.annualRate = annualRate;
+    if (bucket.termDays == null && productInfo?.termDays != null) bucket.termDays = productInfo.termDays;
+    if (bucket.liquidityType == null && productInfo?.liquidityType != null) bucket.liquidityType = productInfo.liquidityType;
+    if (bucket.holdDays == null && productInfo?.holdDays != null) bucket.holdDays = productInfo.holdDays;
+    if (bucket.openDayOfMonth == null && productInfo?.openDayOfMonth != null) bucket.openDayOfMonth = productInfo.openDayOfMonth;
+    if (bucket.openEveryMonths == null && productInfo?.openEveryMonths != null) bucket.openEveryMonths = productInfo.openEveryMonths;
+    if (bucket.maturityDate == null && productInfo?.maturityDate != null) bucket.maturityDate = toYmdOrNull(productInfo.maturityDate);
+
+    if (incomeAmount > 0 && movementDate >= bucket.lastIncomeDate) {
+      bucket.lastIncomeDate = movementDate;
+      bucket.lastIncomeAmount = Number(incomeAmount.toFixed(2));
+    }
+
+    if (isRedeemEntry) {
+      consumeLotsFifo(bucket.lots, unitsValue ?? 0, Math.abs(principalAmountValue));
+    } else if (!isDividendEntry && (movementDate || principalDelta !== 0)) {
+      // 买入 / 期初 / 分红再投（收益结转）：形成新的份额批次（再投金额计入成本）。
+      bucket.lots.push({
+        date: movementDate,
+        units: unitsValue ?? 0,
+        principal: Number(Math.abs(principalAmountValue).toFixed(2)),
       });
     }
   }
@@ -164,6 +236,20 @@ export function buildWealthHoldingOptions(params: {
       hasUnits: holding.hasUnits,
       annualRate: holding.annualRate,
       termDays: holding.termDays,
+      liquidityType: holding.liquidityType,
+      holdDays: holding.holdDays,
+      openDayOfMonth: holding.openDayOfMonth,
+      openEveryMonths: holding.openEveryMonths,
+      maturityDate: holding.maturityDate,
+      isCashManagement: isCashManagementProduct({ liquidityType: holding.liquidityType }),
+      lots: holding.lots
+        .filter((lot) => lot.units > 1e-9 || lot.principal > 1e-9)
+        .map((lot) => ({
+          date: lot.date,
+          units: Number(lot.units.toFixed(6)),
+          principal: Number(lot.principal.toFixed(2)),
+        })),
+      lastIncomeAmount: holding.lastIncomeAmount,
       firstDate: holding.firstDate,
       movements: holding.movements,
       unitMovements: holding.unitMovements,

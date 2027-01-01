@@ -4028,6 +4028,20 @@ const MIGRATIONS = [
       addColumnIfMissing(db, "HouseholdPreference", "loanDebtIncludesUnpaidInterest", "BOOLEAN NOT NULL DEFAULT 0");
     },
   },
+  {
+    // 2027-01-01 理财产品赎回规则（随时可赎/现金管理/最短持有期/定期开放/封闭式）。
+    // 与 prisma/migrations/20270101_add_wealth_product_liquidity 及 build-win-desktop.cjs 同义。
+    version: "20270101_add_wealth_product_liquidity",
+    description: "Add WealthProduct liquidity rules",
+    apply(db) {
+      if (!tableExists(db, "WealthProduct")) return;
+      addColumnIfMissing(db, "WealthProduct", "liquidityType", "TEXT NOT NULL DEFAULT 'open'");
+      addColumnIfMissing(db, "WealthProduct", "holdDays", "INTEGER");
+      addColumnIfMissing(db, "WealthProduct", "openDayOfMonth", "INTEGER");
+      addColumnIfMissing(db, "WealthProduct", "openEveryMonths", "INTEGER");
+      addColumnIfMissing(db, "WealthProduct", "maturityDate", "DATETIME");
+    },
+  },
 ];
 
 // 到期日「周年 − 1 天」→ 周年；返回 null 表示不是旧口径。

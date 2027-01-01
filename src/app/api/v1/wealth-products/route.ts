@@ -21,6 +21,18 @@ function parsePositiveNumber(raw: unknown) {
   return Number.isFinite(value) && value > 0 ? value : null;
 }
 
+function normalizeLiquidityType(raw: unknown) {
+  const value = String(raw ?? "").trim();
+  return value === "cash" || value === "min_hold" || value === "periodic" || value === "closed" ? value : "open";
+}
+
+function parseDateOrNull(raw: unknown): Date | null {
+  const value = String(raw ?? "").trim();
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
 /**
  * GET /api/v1/wealth-products
  * Returns the bank wealth product master data for the current household.
@@ -100,6 +112,11 @@ export async function GET(req: NextRequest) {
         currency: item.currency,
         annualRate: item.annualRate == null ? null : Number(item.annualRate),
         termDays: item.termDays,
+        liquidityType: item.liquidityType,
+        holdDays: item.holdDays,
+        openDayOfMonth: item.openDayOfMonth,
+        openEveryMonths: item.openEveryMonths,
+        maturityDate: item.maturityDate ? item.maturityDate.toISOString().slice(0, 10) : null,
         note: item.note,
         recordCount: recordCountByProductId.get(item.id) ?? 0,
         holdingCount: holdingCounts.get(item.id) ?? 0,
@@ -140,6 +157,11 @@ export async function POST(req: NextRequest) {
     const requestedCurrency = normalizeOptionalCurrency(body.currency);
     const annualRate = parsePositiveNumber(body.annualRate);
     const termDays = parsePositiveNumber(body.termDays);
+    const liquidityType = normalizeLiquidityType(body.liquidityType);
+    const holdDays = parsePositiveNumber(body.holdDays);
+    const openDayOfMonth = parsePositiveNumber(body.openDayOfMonth);
+    const openEveryMonths = parsePositiveNumber(body.openEveryMonths);
+    const maturityDate = parseDateOrNull(body.maturityDate);
     const note = String(body.note ?? "").trim() || null;
 
     if (!name) return NextResponse.json({ ok: false, code: "PRODUCT_NAME_REQUIRED", error: "产品名称必填" }, { status: 400 });
@@ -174,6 +196,11 @@ export async function POST(req: NextRequest) {
           currency: requestedCurrency ? normalizeCurrency(requestedCurrency) : "CNY",
           annualRate,
           termDays: termDays == null ? null : Math.round(termDays),
+          liquidityType,
+          holdDays: holdDays == null ? null : Math.round(holdDays),
+          openDayOfMonth: openDayOfMonth == null ? null : Math.round(openDayOfMonth),
+          openEveryMonths: openEveryMonths == null ? null : Math.round(openEveryMonths),
+          maturityDate,
           note,
           isActive: true,
         },
@@ -189,6 +216,11 @@ export async function POST(req: NextRequest) {
           currency: created.currency,
           annualRate: created.annualRate == null ? null : Number(created.annualRate),
           termDays: created.termDays,
+          liquidityType: created.liquidityType,
+          holdDays: created.holdDays,
+          openDayOfMonth: created.openDayOfMonth,
+          openEveryMonths: created.openEveryMonths,
+          maturityDate: created.maturityDate ? created.maturityDate.toISOString().slice(0, 10) : null,
           note: created.note,
         },
       });

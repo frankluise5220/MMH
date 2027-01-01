@@ -28,6 +28,7 @@ import {
   parseSignedNumber,
 } from "./primitives";
 import { todayDateLocalYmd } from "@/lib/date-utils";
+import { eligibleWealthLots, hasWealthRedeemRestriction } from "@/lib/wealth-liquidity";
 import type {
   HoldingEntryAccountOption,
   HoldingEntryEditDetail,
@@ -123,6 +124,7 @@ export function useHoldingEntryForm(options: UseHoldingEntryFormOptions) {
   const { t } = useI18n();
 
   const initIsDividend = mode === "edit" && entry?.fundSubtype === "dividend_cash";
+  const initIsDividendReinvest = mode === "edit" && entry?.fundSubtype === "dividend_reinvest";
   const initIsWriteOff = mode === "edit" && entry?.fundSubtype === "write_off";
   const initIsRedeem = mode === "edit" && entry
     ? entry.fundSubtype
@@ -136,7 +138,7 @@ export function useHoldingEntryForm(options: UseHoldingEntryFormOptions) {
   const initMemo = mode === "edit" && entry?.note ? entry.note : "";
   const initUnits = mode === "edit" && entry?.fundUnits != null ? String(Math.abs(entry.fundUnits)) : "";
   const initNav = mode === "edit" && entry?.fundNav != null ? String(Math.abs(entry.fundNav)) : "";
-  const initOutgoing = initIsRedeem || initIsDividend || initIsWriteOff;
+  const initOutgoing = initIsRedeem || initIsDividend || initIsDividendReinvest || initIsWriteOff;
   const initCashAccountId = mode === "edit" && entry
     ? (initIsWriteOff ? "" : initOutgoing ? (entry.toAccountId ?? "") : (entry.accountId ?? ""))
     : "";
@@ -145,7 +147,9 @@ export function useHoldingEntryForm(options: UseHoldingEntryFormOptions) {
     : defaultAccountId;
   const [open, setOpen] = useState(false);
   const [subtype, setSubtype] = useState<HoldingEntrySubtype>(
-    initIsDividend ? "dividend_cash" : initIsWriteOff ? "write_off" : initIsRedeem ? "redeem" : "buy",
+    initIsDividend ? "dividend_cash"
+      : initIsDividendReinvest ? "dividend_reinvest"
+        : initIsWriteOff ? "write_off" : initIsRedeem ? "redeem" : "buy",
   );
   /** 期初建账：无资金来源、不生成现金分录（source 记 opening）。 */
   const [openingMode, setOpeningMode] = useState(false);
@@ -232,8 +236,9 @@ export function useHoldingEntryForm(options: UseHoldingEntryFormOptions) {
   const { ownerFilterLabel: cfLabel, cycleOwnerFilter: cfCycle, filteredOptions: cashFiltered } = useAccountSSFilter(baseCashSSOpts);
   const isRedeem = subtype === "redeem";
   const isDividend = subtype === "dividend_cash";
+  const isDividendReinvest = subtype === "dividend_reinvest";
   const isWriteOff = subtype === "write_off";
-  const isHoldingAction = isRedeem || isDividend || isWriteOff;
+  const isHoldingAction = isRedeem || isDividend || isDividendReinvest || isWriteOff;
 
   const selectedCashAccount = useMemo(
     () => cashAccountList.find((account) => account.id === cashAccountId) ?? null,
@@ -369,11 +374,11 @@ export function useHoldingEntryForm(options: UseHoldingEntryFormOptions) {
         if (!isHoldingAction) return true;
         // 分红（现金分红/收息）：登记日之后清仓的产品仍会分红，申请日余额已是 0，
         // 改用「申请日或之前曾持有过」放行；赎回/核销仍必须当日有余额，避免赎回已清仓的 0 余额产品。
-        if (isDividend) return heldBeforeDate(holding, holdingFilterDate);
+        if (isDividend || isDividendReinvest) return heldBeforeDate(holding, holdingFilterDate);
         if (holding.hasUnits) return holdingUnitsAt(holding, holdingFilterDate) > 0.000001;
         return holdingAmountAt(holding, holdingFilterDate) > 0.0001;
       }),
-    [effectiveHoldingOptions, holdingFilterDate, isDividend, isHoldingAction, toAccountId],
+    [effectiveHoldingOptions, holdingFilterDate, isDividend, isDividendReinvest, isHoldingAction, toAccountId],
   );
   const holdingSelectOptions: SmartSelectOption[] = useMemo(
     () =>
@@ -402,6 +407,29 @@ export function useHoldingEntryForm(options: UseHoldingEntryFormOptions) {
   const selectedHoldingUnitsAtDate = useMemo(
     () => (selectedHolding ? holdingUnitsAt(selectedHolding, holdingFilterDate) : 0),
     [holdingFilterDate, selectedHolding],
+  );
+  // 产品赎回规则（最短持有期/定期开放/封闭式）：按先进先出批次算截至申请日已解锁的份额/本金。
+  // 没配置限制的产品（open/cash）或历史持仓没有批次时返回 null，沿用「全部剩余可赎」。
+  const selectedHoldingEligibility = useMemo(() => {
+    if (!selectedHolding) return null;
+    if (!hasWealthRedeemRestriction(selectedHolding)) return null;
+    const lots = selectedHolding.lots ?? [];
+    if (lots.length === 0) return null;
+    return eligibleWealthLots(
+      {
+        liquidityType: selectedHolding.liquidityType,
+        holdDays: selectedHolding.holdDays,
+        openDayOfMonth: selectedHolding.openDayOfMonth,
+        openEveryMonths: selectedHolding.openEveryMonths,
+        maturityDate: selectedHolding.maturityDate,
+      },
+      lots,
+      holdingFilterDate || todayDateLocalYmd(),
+    );
+  }, [holdingFilterDate, selectedHolding]);
+  const selectedHoldingRestricted = useMemo(
+    () => (selectedHolding ? hasWealthRedeemRestriction(selectedHolding) : false),
+    [selectedHolding],
   );
   const selectedBuyProductRequiresUnits = useMemo(() => {
     if (!requiresUnitsOnBuy || isHoldingAction || !toAccountId) return false;
@@ -619,8 +647,12 @@ export function useHoldingEntryForm(options: UseHoldingEntryFormOptions) {
     setMemo(source.note ?? "");
     const isOpeningEntry = source.source === "opening";
     setOpeningMode(isOpeningEntry);
-    const outgoing = opts.nextSubtype === "redeem" || opts.nextSubtype === "dividend_cash" || opts.nextSubtype === "write_off";
-    setCashAccountId(opts.nextSubtype === "write_off" || isOpeningEntry ? "" : outgoing ? (source.toAccountId ?? "") : (source.accountId ?? ""));
+    const outgoing = opts.nextSubtype === "redeem" || opts.nextSubtype === "dividend_cash" || opts.nextSubtype === "dividend_reinvest" || opts.nextSubtype === "write_off";
+    setCashAccountId(
+      opts.nextSubtype === "write_off" || opts.nextSubtype === "dividend_reinvest" || isOpeningEntry
+        ? ""
+        : outgoing ? (source.toAccountId ?? "") : (source.accountId ?? ""),
+    );
     const nextAccountId = isOpeningEntry
       ? (source.accountId ?? defaultAccountId)
       : outgoing ? (source.accountId ?? defaultAccountId) : (source.toAccountId ?? defaultAccountId);
@@ -700,8 +732,9 @@ export function useHoldingEntryForm(options: UseHoldingEntryFormOptions) {
     if (mode !== "edit" || !entry || !openSignal) return;
     const nextSubtype: HoldingEntrySubtype =
       entry.fundSubtype === "dividend_cash" ? "dividend_cash"
-        : entry.fundSubtype === "write_off" ? "write_off"
-          : initIsRedeem ? "redeem" : "buy";
+        : entry.fundSubtype === "dividend_reinvest" ? "dividend_reinvest"
+          : entry.fundSubtype === "write_off" ? "write_off"
+            : initIsRedeem ? "redeem" : "buy";
     applyDraft(entry, { nextSubtype, eventPath: false, keepZeroAmount: true });
     setOpen(true);
   }, [defaultAccountId, entry, initIsRedeem, mode, openSignal, today, accountList, typedHoldingOptions]);
@@ -715,8 +748,9 @@ export function useHoldingEntryForm(options: UseHoldingEntryFormOptions) {
       if (!detail?.requestId || !detail.entryId) return;
       const nextSubtype: HoldingEntrySubtype =
         detail.fundSubtype === "dividend_cash" ? "dividend_cash"
-          : detail.fundSubtype === "write_off" ? "write_off"
-            : detail.fundSubtype === "redeem" ? "redeem" : "buy";
+          : detail.fundSubtype === "dividend_reinvest" ? "dividend_reinvest"
+            : detail.fundSubtype === "write_off" ? "write_off"
+              : detail.fundSubtype === "redeem" ? "redeem" : "buy";
       applyDraft(
         { ...detail, id: detail.entryId, entryId: detail.entryId },
         { nextSubtype, eventPath: true, requestId: detail.requestId, keepZeroAmount: false },
@@ -823,16 +857,24 @@ export function useHoldingEntryForm(options: UseHoldingEntryFormOptions) {
     setProductId(selectedHolding.wealthProductId ?? "");
     setFundName(selectedHolding.fundName);
     if (isRedeem && !editEntryId) {
-      // 用户填过（或切页签时保留下来的）金额优先，只有没填过才按持仓剩余本金带出。
+      // 有限制的产品只按「已解锁」的份额/本金带出（未到期部分不能赎）。
+      const eligibleAmount = selectedHoldingEligibility ? selectedHoldingEligibility.principal : selectedHoldingAmountAtDate;
+      const eligibleUnits = selectedHoldingEligibility ? selectedHoldingEligibility.units : selectedHoldingUnitsAtDate;
+      // 用户填过（或切页签时保留下来的）金额优先，只有没填过才按可赎本金带出。
       if (!amountEditedRef.current) {
-        setAmount(selectedHoldingAmountAtDate > 0 ? selectedHoldingAmountAtDate.toFixed(2) : "");
+        setAmount(eligibleAmount > 0 ? eligibleAmount.toFixed(2) : "");
       }
       const autoFillKey = `${selectedHoldingId}:${holdingFilterDate}`;
       // 用户手动改过份额后一律不覆盖；只有自动回填且日期/持仓变化时才刷新（见产品规则）。
       if (!unitsEditedRef.current && autoFilledUnitsForRef.current !== autoFillKey) {
-        setUnits(selectedHolding.hasUnits && selectedHoldingUnitsAtDate > 0 ? selectedHoldingUnitsAtDate.toFixed(6) : "");
+        setUnits(selectedHolding.hasUnits && eligibleUnits > 0 ? eligibleUnits.toFixed(6) : "");
         autoFilledUnitsForRef.current = autoFillKey;
       }
+    }
+    if (isDividendReinvest && !editEntryId && !amountEditedRef.current) {
+      // 现金管理类/分红再投：默认带出最近一次收益结转金额，减少重复输入。
+      const lastIncome = selectedHolding.lastIncomeAmount;
+      if (lastIncome != null && lastIncome > 0) setAmount(lastIncome.toFixed(2));
     }
     setAnnualRate(
       selectedHolding.annualRate != null && Number.isFinite(selectedHolding.annualRate)
@@ -859,8 +901,8 @@ export function useHoldingEntryForm(options: UseHoldingEntryFormOptions) {
       setArrivalEdited(false);
     }
   }, [
-    editEntryId, holdingFilterDate, isHoldingAction, isRedeem, selectedHolding,
-    selectedHoldingAmountAtDate, selectedHoldingId, selectedHoldingUnitsAtDate, toAccountId,
+    editEntryId, holdingFilterDate, isDividendReinvest, isHoldingAction, isRedeem, selectedHolding,
+    selectedHoldingAmountAtDate, selectedHoldingEligibility, selectedHoldingId, selectedHoldingUnitsAtDate, toAccountId,
   ]);
 
   useEffect(() => {
@@ -877,10 +919,14 @@ export function useHoldingEntryForm(options: UseHoldingEntryFormOptions) {
   }, [arrivalAmount, arrivalEdited, interestEdited, isRedeem, redeemPrincipalNumber]);
 
   useEffect(() => {
+    if (isDividendReinvest) {
+      if (cashAccountId) setCashAccountId("");
+      return;
+    }
     if (!isHoldingAction) return;
     if (cashAccountId && redeemCashOptions.some((account) => account.id === cashAccountId)) return;
     setCashAccountId(redeemCashOptions[0]?.id ?? "");
-  }, [cashAccountId, isHoldingAction, redeemCashOptions]);
+  }, [cashAccountId, isDividendReinvest, isHoldingAction, redeemCashOptions]);
 
   /** 账户弹窗里新建了分组/机构后，保持嵌套选项是最新的。 */
   function handleNestedOptionCreated(id: string, name: string, extra?: { kind?: string; type?: string }) {
@@ -958,6 +1004,7 @@ export function useHoldingEntryForm(options: UseHoldingEntryFormOptions) {
     // 动作与持仓
     isRedeem,
     isDividend,
+    isDividendReinvest,
     isWriteOff,
     openingMode,
     isHoldingAction,
@@ -967,6 +1014,8 @@ export function useHoldingEntryForm(options: UseHoldingEntryFormOptions) {
     selectedHolding,
     selectedHoldingAmountAtDate,
     selectedHoldingUnitsAtDate,
+    selectedHoldingEligibility,
+    selectedHoldingRestricted,
     selectedBuyProductRequiresUnits,
     shouldListenForEditEvents,
     // 数值

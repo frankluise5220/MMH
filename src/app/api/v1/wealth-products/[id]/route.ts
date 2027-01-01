@@ -71,6 +71,27 @@ export async function PUT(req: NextRequest, ctx: { params: Promise<{ id: string 
       const annualRate = Number(String(body.annualRate ?? "").trim());
       data.annualRate = Number.isFinite(annualRate) && annualRate > 0 ? annualRate : null;
     }
+    if (body.liquidityType !== undefined) {
+      const value = String(body.liquidityType ?? "").trim();
+      data.liquidityType = value === "cash" || value === "min_hold" || value === "periodic" || value === "closed" ? value : "open";
+    }
+    if (body.holdDays !== undefined) {
+      const value = Number(String(body.holdDays ?? "").trim());
+      data.holdDays = Number.isFinite(value) && value > 0 ? Math.round(value) : null;
+    }
+    if (body.openDayOfMonth !== undefined) {
+      const value = Number(String(body.openDayOfMonth ?? "").trim());
+      data.openDayOfMonth = Number.isFinite(value) && value >= 1 && value <= 28 ? Math.round(value) : null;
+    }
+    if (body.openEveryMonths !== undefined) {
+      const value = Number(String(body.openEveryMonths ?? "").trim());
+      data.openEveryMonths = Number.isFinite(value) && value >= 1 ? Math.round(value) : null;
+    }
+    if (body.maturityDate !== undefined) {
+      const raw = String(body.maturityDate ?? "").trim();
+      const date = raw ? new Date(raw) : null;
+      data.maturityDate = date && !Number.isNaN(date.getTime()) ? date : null;
+    }
 
     // 身份口径 = (householdId, institutionId, name)，改名 / 改机构都可能撞上已有产品。
     const nextName = (data.name as string | undefined) ?? product.name;
@@ -96,6 +117,11 @@ export async function PUT(req: NextRequest, ctx: { params: Promise<{ id: string 
         institutionId: updated.institutionId,
         annualRate: updated.annualRate == null ? null : Number(updated.annualRate),
         termDays: updated.termDays,
+        liquidityType: updated.liquidityType,
+        holdDays: updated.holdDays,
+        openDayOfMonth: updated.openDayOfMonth,
+        openEveryMonths: updated.openEveryMonths,
+        maturityDate: updated.maturityDate ? updated.maturityDate.toISOString().slice(0, 10) : null,
         note: updated.note,
       },
     });

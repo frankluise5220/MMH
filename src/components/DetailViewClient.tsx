@@ -888,6 +888,7 @@ function investmentCategoryLabel(
     if (subtype === "buy") return t("systemCategory.advisorBuy");
   }
   if (productType === "wealth") {
+    if (subtype === "dividend_reinvest") return t("detailView.dividendReinvest");
     if (subtype === "redeem") return t("detailView.wealthRedeem");
     if (isRegularInvestRefundEntry({ fundSubtype: subtype, source })) return t("detailView.buyRefund");
     if (subtype === "buy_failed") return t("detailView.buyFailed");

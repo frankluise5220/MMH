@@ -278,9 +278,13 @@ export async function loadWealthTransactionEntryLike(params: {
   for (const row of rows) {
     const isCashIn = isCashInAction(row.action);
     const isDividend = row.action === FundSubtype.dividend_cash;
+    const isDividendReinvest = row.action === FundSubtype.dividend_reinvest;
     const key = `${row.accountId}:${row.wealthProductId ?? row.productName ?? `wealth:${row.id}`}`;
     const bucket = unitBuckets.get(key) ?? { principal: 0, units: 0, cycleHasUnits: false };
-    const grossAmount = Math.abs(toNumber(row.grossAmount));
+    // 分红再投：净值恒 1，新增份额的市值就是分红金额，计入可赎回金额。
+    const grossAmount = isDividendReinvest
+      ? Math.abs(toNumber(row.units)) * (toNumber(row.nav) || 1)
+      : Math.abs(toNumber(row.grossAmount));
     const units = row.units == null ? null : Math.abs(toNumber(row.units));
 
     if (!isDividend) {
@@ -321,8 +325,11 @@ export async function loadWealthTransactionEntryLike(params: {
   const projectedRows = rows.map((row) => {
     const isCashIn = isCashInAction(row.action);
     const isDividend = row.action === FundSubtype.dividend_cash;
+    const isDividendReinvest = row.action === FundSubtype.dividend_reinvest;
     const isOpening = row.source === "opening";
-    const grossAmount = Math.abs(toNumber(row.grossAmount));
+    const grossAmount = isDividendReinvest
+      ? Math.abs(toNumber(row.units)) * (toNumber(row.nav) || 1)
+      : Math.abs(toNumber(row.grossAmount));
     const arrivalAmount = row.arrivalAmount == null ? null : Math.abs(toNumber(row.arrivalAmount));
     const displayNav = inferWealthUnitNav({
       nav: row.nav,
@@ -347,7 +354,7 @@ export async function loadWealthTransactionEntryLike(params: {
       accountName: isOpening ? row.Account.name : isCashIn ? row.Account.name : row.CashAccount?.name ?? "",
       toAccountId: isOpening ? null : isCashIn ? row.cashAccountId : row.accountId,
       toAccountName: isOpening ? "" : isCashIn ? row.CashAccount?.name ?? "" : row.Account.name,
-      amount: isOpening ? grossAmount : isCashIn ? arrivalAmount ?? grossAmount : -grossAmount,
+      amount: isOpening || isDividendReinvest ? grossAmount : isCashIn ? arrivalAmount ?? grossAmount : -grossAmount,
       wealthPrincipalAmount: grossAmount,
       fundCode: null,
       fundName: row.WealthProduct?.name ?? row.productName ?? "",
@@ -362,7 +369,7 @@ export async function loadWealthTransactionEntryLike(params: {
       ),
       depositAnnualRate: row.annualRate ?? row.WealthProduct?.annualRate ?? null,
       depositInterest: row.interest,
-      realizedProfit: isCashIn ? profit : null,
+      realizedProfit: isCashIn || isDividendReinvest ? profit : null,
       wealthProductId: row.wealthProductId,
       WealthProduct: row.WealthProduct,
       source: row.source,

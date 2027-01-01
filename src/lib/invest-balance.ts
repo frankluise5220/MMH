@@ -157,6 +157,11 @@ function isDividendSubtype(subtype: FundSubtype | string | null | undefined) {
   return subtype === FundSubtype.dividend_cash;
 }
 
+/** 分红再投：净值恒 1，按 1:1 增加份额并计入已实现收益，本金与成本不动。 */
+function isDividendReinvestSubtype(subtype: FundSubtype | string | null | undefined) {
+  return subtype === FundSubtype.dividend_reinvest;
+}
+
 function wealthProfitFromParts(params: {
   realizedProfit?: unknown;
   interest?: unknown;
@@ -608,7 +613,10 @@ export const computeInvestBalances = cache(
     }
 
     for (const row of acctTransactions) {
-      const gross = Math.abs(toNumber(row.grossAmount));
+      const isReinvest = row.action === FundSubtype.dividend_reinvest;
+      const gross = isReinvest
+        ? Math.abs(toNumber(row.units)) * (toNumber(row.nav) || 1)
+        : Math.abs(toNumber(row.grossAmount));
       const productKey = row.wealthProductId ?? row.productName ?? `wealth:${row.id}`;
       events.push({
         key: productKey,
@@ -1190,7 +1198,7 @@ export const computePositionDisplay = cache(
       productName: string;
       tradeDate: string;
       createdAt: Date;
-      action: "buy" | "cash_in" | "dividend";
+      action: "buy" | "cash_in" | "dividend" | "dividend_reinvest";
       buyAmount: number;
       principalOut: number;
       units: number | null;
@@ -1227,7 +1235,13 @@ export const computePositionDisplay = cache(
         productName,
         tradeDate,
         createdAt: row.createdAt,
-        action: isDividendSubtype(row.action) ? "dividend" : isCashInSubtype(row.action) ? "cash_in" : "buy",
+        action: isDividendReinvestSubtype(row.action)
+          ? "dividend_reinvest"
+          : isDividendSubtype(row.action)
+            ? "dividend"
+            : isCashInSubtype(row.action)
+              ? "cash_in"
+              : "buy",
         buyAmount: gross,
         principalOut: gross,
         units,
@@ -1281,6 +1295,17 @@ export const computePositionDisplay = cache(
         // 清仓后补齐的分红不再属于任何一轮持仓，不能凭空造出一条空周期。
         if (bucket.totalBuyAmount > 0) {
           bucket.historicalProfit += event.arrival;
+          bucket.clearedDate = event.tradeDate;
+        }
+      } else if (event.action === "dividend_reinvest") {
+        // 分红再投/收益结转：份额与成本同增（再投金额计入成本），收益只记一次。
+        if (bucket.totalBuyAmount > 0) {
+          if (event.units != null) {
+            bucket.cycleHasUnits = true;
+            bucket.remainingUnits += event.units;
+          }
+          bucket.remaining += event.profit;
+          bucket.historicalProfit += event.profit;
           bucket.clearedDate = event.tradeDate;
         }
       } else if (event.action === "cash_in") {
@@ -1348,8 +1373,9 @@ export const computePositionDisplay = cache(
       const hasActiveHolding = !isWealthHoldingCleared(bucket.cycleHasUnits, remaining, remainingUnits);
       if (hasActiveHolding) {
         const manualNavInfo = manualNavByKey.get(bucket.fundCode);
-        const displayNav = manualNavInfo ? manualNavInfo.nav : 1;
-        const marketValue = manualNavInfo && bucket.cycleHasUnits && remainingUnits > 0
+        // 没录手动净值就不存在可展示的净值：不能拿 1.0000 冒充（否则份额×净值与按本金兜底的市值自相矛盾）。
+        const displayNav = manualNavInfo ? manualNavInfo.nav : null;
+        const marketValue = displayNav != null && bucket.cycleHasUnits && remainingUnits > 0
           ? roundMoney(remainingUnits * displayNav)
           : remaining;
         const floatingPnL = roundMoney(marketValue - remaining);

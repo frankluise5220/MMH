@@ -448,7 +448,7 @@ export function getInvestmentStatisticItems(entry: InvestmentStatisticEntryLike)
   const kind = classifyInvestmentProduct(entry);
   const subtype = entry.fundSubtype ?? "";
 
-  if (subtype === "dividend_cash") {
+  if (subtype === "dividend_cash" || (kind === "wealth" && subtype === "dividend_reinvest")) {
     const amount = Math.abs(toNumber(entry.amount));
     if (amount > 0) {
       const category = kind === "wealth"

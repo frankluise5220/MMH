@@ -138,7 +138,7 @@ export function EntryModalShell({
   onTabChange?: (id: string) => void;
   rulerLabels?: readonly ReactNode[];
   tone?: "paper" | "white";
-  /** 窄版页签（见 `FolderTabsCard` 的 `compactTabs`）：页签多时用，按各自标签定宽 */
+  /** 窄版等宽页签（见 `FolderTabsCard` 的 `compactTabs`）：页签多时留白收窄一档，仍保持等宽 */
   compactTabs?: boolean;
   /** 卡片底部固定页脚（保存 / 保存并继续等按钮） */
   footer?: ReactNode;

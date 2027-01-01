@@ -72,13 +72,14 @@ type WealthProductOption = {
   annualRate?: number | null;
   termDays?: number | null;
   productType?: string | null;
+  liquidityType?: string | null;
   maturityDate?: string | null;
   payoutFrequency?: string | null;
   interestCalcBasis?: string | null;
   firstPayoutDate?: string | null;
   note?: string | null;
 };
-type WealthSubtype = "buy" | "redeem" | "dividend_cash" | "write_off";
+type WealthSubtype = "buy" | "redeem" | "dividend_cash" | "dividend_reinvest" | "write_off";
 /** 稳定引用：默认空持仓若用字面量 `[]`，每次渲染都是新数组，同步 effect 会自激成死循环。 */
 const EMPTY_WEALTH_HOLDING_OPTIONS: WealthHoldingOption[] = [];
 const TERM_PRESETS = [
@@ -251,7 +252,7 @@ export function WealthFormModal({
   });
   const {
     open, setOpen, subtype, date,
-    arrivalDate, amount, setAmount, units, setUnits, nav,
+    arrivalDate, amount, setAmount, units, setUnits, nav, setNav,
     productId: wealthProductId, setProductId: setWealthProductId, fundName, setFundName,
     annualRate, setAnnualRate, termDays, setTermDays, interestAmount,
     arrivalAmount, setArrivalAmount, arrivalEdited, setArrivalEdited,
@@ -259,13 +260,13 @@ export function WealthFormModal({
     memo, setMemo, pendingAttachmentFiles, setPendingAttachmentFiles, submitting, setSubmitting,
     requestId, editEntryId, editBusinessTransactionId, conversionEntry,
     setInvestmentAccountList, setLocalInvestSSOpts, setNestedEntityType,
-    isRedeem, isDividend, isWriteOff, openingMode, isHoldingAction,
+    isRedeem, isDividend, isDividendReinvest, isWriteOff, openingMode, isHoldingAction,
     selectedCashAccount, accountIds: wealthAccountIds,
     selectableAccountIds: selectableWealthAccountIds,
     selectOptions: wealthSelectOptions, selectedInvestAccount: selectedWealthAccount,
     unrestrictedAccounts, setUnrestrictedAccounts,
     productInstitutionId, redeemCashOptions,
-    selectedHolding, selectedHoldingId, selectedBuyProductRequiresUnits,
+    selectedHolding, selectedHoldingId, selectedHoldingEligibility, selectedHoldingRestricted, selectedBuyProductRequiresUnits,
     interestNumber, redeemPrincipalNumber, arrivalPreview,
     accountUsage, cfLabel, cfCycle,
     ownerFilterLabel: wealthOwnerLabel, cycleOwnerFilter: cycleWealthOwner, cashSelectOptions,
@@ -504,7 +505,7 @@ export function WealthFormModal({
     const selectedProduct = wealthProducts.find((product) => product.id === wealthProductId);
     const resolvedFundName = selectedHolding?.fundName || selectedProduct?.name || fundName.trim();
     if (!resolvedFundName) { window.alert(label("wealthForm.alert.selectOrCreateProductName")); return; }
-    if (!isWriteOff && !openingMode && !cashAccountId) { window.alert(isHoldingAction ? label("wealthForm.alert.selectArrivalAccount") : t("txForm.alert.selectCashSourceAccount")); return; }
+    if (!isWriteOff && !isDividendReinvest && !openingMode && !cashAccountId) { window.alert(isHoldingAction ? label("wealthForm.alert.selectArrivalAccount") : t("txForm.alert.selectCashSourceAccount")); return; }
     if (toAccountId && !wealthAccountIds.has(toAccountId)) { window.alert(label("wealthForm.alert.selectWealthAccount")); return; }
     if (!isHoldingAction && toAccountId && !selectableWealthAccountIds.has(toAccountId)) {
       window.alert(label("wealthForm.alert.wealthAccountScope"));
@@ -512,8 +513,23 @@ export function WealthFormModal({
     }
     if (isHoldingAction && !toAccountId) { window.alert(label("wealthForm.alert.selectWealthAccount")); return; }
     if (isHoldingAction && !selectedHoldingId) { window.alert(label("wealthForm.alert.selectHoldingProduct")); return; }
-    if (isHoldingAction && !isWriteOff && !openingMode && !cashAccountId) { window.alert(label("wealthForm.alert.selectArrivalAccount")); return; }
-    const unitsValue = parseNumber(units);
+    if (isHoldingAction && !isWriteOff && !isDividendReinvest && !openingMode && !cashAccountId) { window.alert(label("wealthForm.alert.selectArrivalAccount")); return; }
+    // 分红再投/收益结转：按除权日净值折份额（净值缺省 1 即 1:1），不产生现金流水。
+    const reinvestNavValue = parseNumber(nav) > 0 ? parseNumber(nav) : 1;
+    const unitsValue = isDividendReinvest
+      ? (parseNumber(units) > 0 ? parseNumber(units) : Number((amt / reinvestNavValue).toFixed(6)))
+      : parseNumber(units);
+    if (isRedeem && selectedHoldingRestricted && selectedHoldingEligibility) {
+      const eligibleUnits = selectedHoldingEligibility.units;
+      if (eligibleUnits <= 0.000001) {
+        window.alert(label("wealthForm.alert.notRedeemableYet", { date: selectedHoldingEligibility.nextUnlockDate || "-" }));
+        return;
+      }
+      if (unitsValue > 0 && unitsValue > eligibleUnits + 0.000001) {
+        window.alert(label("wealthForm.alert.exceedsRedeemable", { units: eligibleUnits.toFixed(6) }));
+        return;
+      }
+    }
     if (!isHoldingAction && selectedBuyProductRequiresUnits && unitsValue <= 0) {
       window.alert(label("wealthForm.alert.unitsRequiredForExisting"));
       return;
@@ -523,6 +539,7 @@ export function WealthFormModal({
       const fd = new FormData();
       fd.set("type", "investment");
       fd.set("subtype", subtype);
+      fd.set("fundSubtype", subtype);
       // 提交 fundProductType=wealth|advisor：服务端据此解析/校验对应类型的投资账户。
       fd.set("productType", advisorMode ? "advisor" : "wealth");
       fd.set("date", date);
@@ -536,14 +553,15 @@ export function WealthFormModal({
         fd.set("accountId", toAccountId);
         fd.set("toAccountId", toAccountId);
       }
-      if (!isWriteOff && !openingMode) fd.set("cashAccountId", cashAccountId);
+      if (!isWriteOff && !isDividendReinvest && !openingMode) fd.set("cashAccountId", cashAccountId);
       if (openingMode) fd.set("source", "opening");
       if ((isRedeem || isDividend) && !isWriteOff) fd.set("fundArrivalDate", arrivalDate || date);
       if (unitsValue > 0) fd.set("fundUnits", String(unitsValue));
-      const enteredNavValue = parseNumber(nav);
-      const navValue = enteredNavValue > 0
-        ? enteredNavValue
-        : (!isHoldingAction && unitsValue > 0 ? amt / unitsValue : 0);
+      const navValue = isDividendReinvest
+        ? reinvestNavValue
+        : parseNumber(nav) > 0
+          ? parseNumber(nav)
+          : (!isHoldingAction && unitsValue > 0 ? amt / unitsValue : 0);
       if (navValue > 0) fd.set("fundNav", String(navValue));
       const rateValue = parseNumber(annualRate);
       if (rateValue > 0 && !isWriteOff) fd.set("depositAnnualRate", String(rateValue));
@@ -660,6 +678,8 @@ export function WealthFormModal({
 
   const accountLabelText = label("wealthForm.accountLabel");
   const accountPlaceholderText = label("wealthForm.selectWealthAccount");
+  const selectedProductIsCashManagement =
+    wealthProducts.find((product) => product.id === wealthProductId)?.liquidityType === "cash";
 
   // 「不限账户种类」锁形开关：挂在账户类 SS 下拉的 headerExtra 上。
   // 锁 = 按账户种类/机构过滤（默认）；开锁 = 解除过滤（服务端规则仍兜底）。
@@ -747,6 +767,7 @@ export function WealthFormModal({
               { id: "buy", label: t("fund.subtype.buy") },
               { id: "redeem", label: t("fund.subtype.redeem") },
               { id: "dividend_cash", label: t("stockPanel.action.dividend") },
+              { id: "dividend_reinvest", label: label(selectedProductIsCashManagement ? "wealthForm.subtype.incomeSweep" : "wealthForm.subtype.dividendReinvest") },
               { id: "write_off", label: t("fund.subtype.write_off") },
             ]}
         activeTabId={subtype}
@@ -769,9 +790,9 @@ export function WealthFormModal({
             <button
               type="submit"
               disabled={submitting}
-              className={`h-9 rounded-[10px] px-4 text-sm text-white disabled:opacity-50 ${isRedeem ? "bg-orange-600 hover:bg-orange-700" : isDividend ? "bg-emerald-600 hover:bg-emerald-700" : isWriteOff ? "bg-slate-600 hover:bg-slate-700" : "primary-button"}`}
+              className={`h-9 rounded-[10px] px-4 text-sm text-white disabled:opacity-50 ${isRedeem ? "bg-orange-600 hover:bg-orange-700" : isDividend || isDividendReinvest ? "bg-emerald-600 hover:bg-emerald-700" : isWriteOff ? "bg-slate-600 hover:bg-slate-700" : "primary-button"}`}
             >
-              {submitting ? t("txForm.saving") : mode === "edit" ? t("txForm.saveChanges") : openingMode ? t("common.save") : isRedeem ? label("wealthForm.recordRedeem") : isDividend ? label("wealthForm.recordDividend") : isWriteOff ? label("wealthForm.recordWriteOff") : label("wealthForm.recordBuy")}
+              {submitting ? t("txForm.saving") : mode === "edit" ? t("txForm.saveChanges") : openingMode ? t("common.save") : isRedeem ? label("wealthForm.recordRedeem") : isDividend ? label("wealthForm.recordDividend") : isDividendReinvest ? label("wealthForm.recordDividendReinvest") : isWriteOff ? label("wealthForm.recordWriteOff") : label("wealthForm.recordBuy")}
             </button>
           </>
         )}
@@ -816,7 +837,54 @@ export function WealthFormModal({
         }
       >
 
-              {isWriteOff ? (
+              {isDividendReinvest ? (
+                <>
+                  <HoldingHoldingFields
+                    form={form}
+                    accountLabel={accountLabelText}
+                    accountPlaceholder={accountPlaceholderText}
+                    holdingLabel={label("wealthForm.dividendProductLabel")}
+                    holdingPlaceholder={label("wealthForm.selectDividendHolding")}
+                    noHoldingPlaceholder={label("wealthForm.noAvailableHolding")}
+                    holdingHint={label("wealthForm.holdingHint")}
+                    showUnits
+                    showAccount
+                  />
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    <div className="space-y-1 sm:col-span-2">
+                      <div className="form-label">{label("wealthForm.dividendAmount")}</div>
+                      <CalcInput
+                        value={amount}
+                        onChange={setAmount}
+                        placeholder="0.00"
+                        label={label("wealthForm.dividendAmount")}
+                        precision={2}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <div className="form-label">{label("wealthForm.fixedNavLabel")}</div>
+                      <CalcInput
+                        value={nav}
+                        onChange={setNav}
+                        placeholder="1.0000"
+                        label={t("viewImport.nav")}
+                        precision={6}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <div className="form-label">{t("viewImport.units")}</div>
+                      <CalcInput
+                        value={units}
+                        onChange={(value) => { unitsEditedRef.current = true; setUnits(value); }}
+                        placeholder={parseNumber(amount) > 0 ? (parseNumber(amount) / (parseNumber(nav) > 0 ? parseNumber(nav) : 1)).toFixed(2) : "-"}
+                        label={t("viewImport.units")}
+                        precision={6}
+                      />
+                    </div>
+                  </div>
+                  <div className="text-[11px] leading-5 text-slate-500">{label("wealthForm.dividendReinvestHint")}</div>
+                </>
+              ) : isWriteOff ? (
                 <>
                   <HoldingHoldingFields
                     form={form}
@@ -898,6 +966,17 @@ export function WealthFormModal({
                             label={label("wealthForm.redeemUnits")}
                             precision={6}
                           />
+                          {selectedHoldingRestricted && selectedHoldingEligibility ? (
+                            <div className="text-[11px] leading-4 text-slate-500">
+                              {label("wealthForm.redeemEligibleHint", {
+                                units: selectedHoldingEligibility.units.toFixed(6),
+                                amount: selectedHoldingEligibility.principal.toFixed(2),
+                              })}
+                              {selectedHoldingEligibility.nextUnlockDate
+                                ? ` · ${label("wealthForm.redeemLockedUntil", { date: selectedHoldingEligibility.nextUnlockDate })}`
+                                : ""}
+                            </div>
+                          ) : null}
                         </div>
                         <div className="space-y-1">
                           <div className="form-label">{t("viewImport.nav")}</div>

@@ -151,6 +151,7 @@ export function getInvestmentCategoryName(entry: {
     if (subtype === "write_off") return isBond ? SYSTEM_BOND_WRITE_OFF_CATEGORY : SYSTEM_WEALTH_WRITE_OFF_CATEGORY;
     if (subtype === "redeem" || subtype === "switch_out") return isBond ? SYSTEM_BOND_REDEEM_CATEGORY : SYSTEM_WEALTH_REDEEM_CATEGORY;
     if (subtype === "dividend_cash") return isBond ? SYSTEM_BOND_INTEREST_CATEGORY : SYSTEM_WEALTH_DIVIDEND_CATEGORY;
+    if (subtype === "dividend_reinvest") return SYSTEM_FUND_REINVEST_DIVIDEND_CATEGORY;
     return isBond ? SYSTEM_BOND_BUY_CATEGORY : SYSTEM_WEALTH_BUY_CATEGORY;
   }
 

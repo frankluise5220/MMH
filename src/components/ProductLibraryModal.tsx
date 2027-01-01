@@ -39,6 +39,8 @@ type FieldSpec = {
   /** select 专用：值与 i18n key 一一对应 */
   optionValues?: string[];
   optionKeys?: string[];
+  /** 按当前草稿决定是否展示（如最短持有天数只在选「最短持有期」时出现）。 */
+  visibleWhen?: (draft: Record<string, string>) => boolean;
 };
 
 type ProductRow = {
@@ -51,6 +53,10 @@ type ProductRow = {
   note: string | null;
   annualRate?: number | null;
   termDays?: number | null;
+  liquidityType?: string | null;
+  holdDays?: number | null;
+  openDayOfMonth?: number | null;
+  openEveryMonths?: number | null;
   maturityDate?: string | null;
   firstPayoutDate?: string | null;
   payoutFrequency?: string | null;
@@ -92,6 +98,31 @@ type DeleteState = {
 
 /** 机构筛选里「未指定机构」的伪 id（真实机构 id 都是 cuid）。 */
 const NO_INSTITUTION_KEY = "__no_institution__";
+
+/** 列表行里的赎回规则短标签：让用户不点开编辑也能分辨「什么时候能取」。 */
+function liquidityShortLabel(
+  row: ProductRow,
+  t: (key: string, params?: Record<string, string | number>) => string,
+): string {
+  const type = row.liquidityType ?? "open";
+  if (type === "cash") return t("productLibrary.liquidityShort.cash");
+  if (type === "min_hold") {
+    return row.holdDays
+      ? t("productLibrary.liquidityShort.min_hold", { days: row.holdDays })
+      : t("productLibrary.liquidityShort.min_holdNoDays");
+  }
+  if (type === "periodic") {
+    return row.openDayOfMonth && row.openEveryMonths
+      ? t("productLibrary.liquidityShort.periodic", { every: row.openEveryMonths, day: row.openDayOfMonth })
+      : t("productLibrary.liquidityShort.periodicNoRule");
+  }
+  if (type === "closed") {
+    return row.maturityDate
+      ? t("productLibrary.liquidityShort.closed", { date: row.maturityDate })
+      : t("productLibrary.liquidityShort.closedNoDate");
+  }
+  return t("productLibrary.liquidityShort.open");
+}
 
 /** 列表里「交易所标准品种」的伪分组：逆回购不属于任何券商机构，单独成组。 */
 const EXCHANGE_GROUP_KEY = "__exchange_products__";
@@ -155,6 +186,50 @@ const DEPOSIT_FIELDS: FieldSpec[] = [
  * 投顾组合产品：只有名称 / 简称 / 所属机构 / 币种 / 备注。
  * 投顾没有票面利率与期限（按「份额 × 组合净值」估值），机构必填（2026-11-03 用户裁定）。
  */
+const WEALTH_FIELDS: FieldSpec[] = [
+  ...SHARED_HEAD,
+  { key: "annualRate", labelKey: "productLibrary.annualRate", kind: "number" },
+  { key: "termDays", labelKey: "productLibrary.termDays", kind: "number" },
+  {
+    key: "liquidityType",
+    labelKey: "productLibrary.liquidityType",
+    kind: "select",
+    optionValues: ["open", "cash", "min_hold", "periodic", "closed"],
+    optionKeys: [
+      "wealthLiquidity.open",
+      "wealthLiquidity.cash",
+      "wealthLiquidity.min_hold",
+      "wealthLiquidity.periodic",
+      "wealthLiquidity.closed",
+    ],
+  },
+  {
+    key: "holdDays",
+    labelKey: "productLibrary.holdDays",
+    kind: "number",
+    visibleWhen: (d) => d.liquidityType === "min_hold",
+  },
+  {
+    key: "openDayOfMonth",
+    labelKey: "productLibrary.openDayOfMonth",
+    kind: "number",
+    visibleWhen: (d) => d.liquidityType === "periodic",
+  },
+  {
+    key: "openEveryMonths",
+    labelKey: "productLibrary.openEveryMonths",
+    kind: "number",
+    visibleWhen: (d) => d.liquidityType === "periodic",
+  },
+  {
+    key: "maturityDate",
+    labelKey: "productLibrary.maturityDate",
+    kind: "date",
+    visibleWhen: (d) => d.liquidityType === "closed",
+  },
+  { key: "note", labelKey: "detail.column.remark", kind: "note", span2: true },
+];
+
 const ADVISOR_FIELDS: FieldSpec[] = [
   { key: "name", labelKey: "investForm.productNameLabel", kind: "text", required: true },
   { key: "shortName", labelKey: "entityForm.shortNameLabel", kind: "text" },
@@ -295,14 +370,14 @@ const FAMILY_CONFIG: Record<ProductLibraryFamily, FamilyConfig> = {
   wealth: {
     titleKey: "productLibrary.title.wealth",
     listUrl: "/api/v1/wealth-products",
-    fields: DEPOSIT_FIELDS,
+    fields: WEALTH_FIELDS,
     // 往来人员 / 往来组织 / 家庭成员不是理财产品的发行方：不进「所属机构」下拉。
     // 保险公司同样排除——理财产品落到保险公司名下会被服务端拒绝（INSTITUTION_IS_INSURER），
     // 列出来只会让用户选中后「保存不成功」。
     excludedInstitutionTypes: [...PERSONAL_INSTITUTION_TYPES, "insurance"],
     createUrl: "/api/v1/wealth-products",
-    createBody: (draft) => ({ ...buildPayload(DEPOSIT_FIELDS, draft), mode: "master" }),
-    update: (id, draft) => jsonPut(`/api/v1/wealth-products/${id}`, buildPayload(DEPOSIT_FIELDS, draft)),
+    createBody: (draft) => ({ ...buildPayload(WEALTH_FIELDS, draft), mode: "master" }),
+    update: (id, draft) => jsonPut(`/api/v1/wealth-products/${id}`, buildPayload(WEALTH_FIELDS, draft)),
     remove: (id, opts) => jsonDelete(`/api/v1/wealth-products/${id}`, opts),
     allowNoInstitution: true,
   },
@@ -375,6 +450,10 @@ function normalizeRow(family: ProductLibraryFamily, raw: Record<string, unknown>
     note: str(raw.note),
     annualRate: num(raw.annualRate),
     termDays: num(raw.termDays),
+    liquidityType: str(raw.liquidityType),
+    holdDays: num(raw.holdDays),
+    openDayOfMonth: num(raw.openDayOfMonth),
+    openEveryMonths: num(raw.openEveryMonths),
     maturityDate: str(raw.maturityDate),
     firstPayoutDate: str(raw.firstPayoutDate),
     payoutFrequency: str(raw.payoutFrequency),
@@ -400,6 +479,9 @@ function draftFromRow(family: ProductLibraryFamily, row: ProductRow | null): Rec
   }
   if (family !== "insurance" && !row) {
     draft.currency = "CNY";
+  }
+  if (family === "wealth" && !row) {
+    draft.liquidityType = "open";
   }
   return draft;
 }
@@ -1130,6 +1212,9 @@ export function ProductLibraryModal({
                                     {t("productLibrary.termUnitDay")}
                                   </span>
                                 ) : null}
+                                {family === "wealth" ? (
+                                  <span className="text-slate-400">· {liquidityShortLabel(row, t)}</span>
+                                ) : null}
                                 <span className="tabular-nums text-slate-400">
                                   · {row.holdingCount}
                                   {t("productLibrary.holdingUnit")}
@@ -1224,7 +1309,7 @@ export function ProductLibraryModal({
                   {isCreating ? t("productLibrary.newProduct") : t("productLibrary.editingProduct")}
                 </div>
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                  {config.fields.map((field) => (
+                  {config.fields.filter((field) => !field.visibleWhen || field.visibleWhen(draft)).map((field) => (
                     <div key={field.key} className={`space-y-1 ${field.span2 ? "md:col-span-2" : ""}`}>
                       <div className="flex items-center justify-between gap-2">
                         <div className="form-label">

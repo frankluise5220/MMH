@@ -443,7 +443,10 @@ export async function loadAssetMonthEndLevels(
           costSnapshots[index] = totals.cost;
           marketSnapshots[index] = totals.market;
         });
-        const gross = Math.abs(toNumber(row.grossAmount));
+        // 分红再投的 grossAmount 只记「新增本金」=0，实际份额按 1 元/份折算，市值增加额等于份额。
+        const gross = row.action === FundSubtype.dividend_reinvest
+          ? Math.abs(toNumber(row.units))
+          : Math.abs(toNumber(row.grossAmount));
         if (row.action === FundSubtype.dividend_cash) continue;
         const key = row.wealthProductId ?? row.productName ?? `wealth:${row.id}`;
         const bucket = buckets.get(key) ?? { principal: 0, units: 0, cycleHasUnits: false };

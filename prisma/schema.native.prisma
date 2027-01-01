@@ -1764,6 +1764,14 @@ model WealthProduct {
   shortName         String?
   // 产品家族：wealth=理财（默认），advisor=投顾组合。两类互不混排（2026-11-03）。
   productType       String              @default("wealth")
+  // 赎回规则（通行口径）：open=随时可赎；cash=现金管理类（净值恒 1，收益按日结转）；
+  // min_hold=最短持有期（每笔份额持有满 holdDays 天）；periodic=定期开放（每 openEveryMonths
+  // 月的 openDayOfMonth 日开放）；closed=封闭式（到期日才可赎）。
+  liquidityType     String              @default("open")
+  holdDays          Int?
+  openDayOfMonth    Int?
+  openEveryMonths   Int?
+  maturityDate      DateTime?
   currency          String              @default("CNY")
   annualRate        Decimal?
   termDays          Int?

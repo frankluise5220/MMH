@@ -3414,21 +3414,21 @@ export function FundShell(props: Props) {
           filterKind: "numberRange",
           filterText: (e: any) => {
             const profit = e.realizedProfit != null ? toNumber(e.realizedProfit) : null;
-            return e.fundSubtype === "redeem" || e.fundSubtype === "dividend_cash" ? numberFilterText(profit) : null;
+            return e.fundSubtype === "redeem" || e.fundSubtype === "dividend_cash" || e.fundSubtype === "dividend_reinvest" ? numberFilterText(profit) : null;
           },
           filterNumber: (e: any) => {
             const profit = e.realizedProfit != null ? toNumber(e.realizedProfit) : null;
-            return e.fundSubtype === "redeem" || e.fundSubtype === "dividend_cash" ? profit : null;
+            return e.fundSubtype === "redeem" || e.fundSubtype === "dividend_cash" || e.fundSubtype === "dividend_reinvest" ? profit : null;
           },
           sortValue: (e: any) => {
             const profit = e.realizedProfit != null ? toNumber(e.realizedProfit) : null;
-            return e.fundSubtype === "redeem" || e.fundSubtype === "dividend_cash" ? profit : null;
+            return e.fundSubtype === "redeem" || e.fundSubtype === "dividend_cash" || e.fundSubtype === "dividend_reinvest" ? profit : null;
           },
           render: (e: any) => {
             const profit = e.realizedProfit != null ? toNumber(e.realizedProfit) : null;
             return (
               <span className={`tabular-nums ${pnl(profit ?? 0)}`}>
-                {profit != null && (e.fundSubtype === "redeem" || e.fundSubtype === "dividend_cash") ? formatMoney(profit) : <span className="text-slate-300">-</span>}
+                {profit != null && (e.fundSubtype === "redeem" || e.fundSubtype === "dividend_cash" || e.fundSubtype === "dividend_reinvest") ? formatMoney(profit) : <span className="text-slate-300">-</span>}
               </span>
             );
           },
@@ -4509,7 +4509,7 @@ export function FundShell(props: Props) {
                 const detailSubtypeLabel = isSingleNormalFundScope ? (info as { shortLabel?: string }).shortLabel ?? info.label : info.label;
                 const cashInfo = cashAccountInfoOf(e);
                 const status = statusOf(e);
-                const profit = e.realizedProfit != null && (e.fundSubtype === "redeem" || e.fundSubtype === "dividend_cash")
+                const profit = e.realizedProfit != null && (e.fundSubtype === "redeem" || e.fundSubtype === "dividend_cash" || e.fundSubtype === "dividend_reinvest")
                   ? toNumber(e.realizedProfit)
                   : null;
                 const businessLinkInfo = entryBusinessLinkInfo(e);

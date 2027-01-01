@@ -67,6 +67,11 @@ function isDividendAction(action: FundSubtype | string | null | undefined) {
   return action === FundSubtype.dividend_cash;
 }
 
+/** 分红再投：净值恒 1，分红按 1:1 折成份额，成本不动、收益按已实现入账。 */
+function isDividendReinvestAction(action: FundSubtype | string | null | undefined) {
+  return action === FundSubtype.dividend_reinvest;
+}
+
 function netArrivalAmount(entry: WealthPositionEntryLike) {
   if (entry.arrivalAmount != null) return absNum(entry.arrivalAmount);
   const gross = absNum(entry.grossAmount);
@@ -132,6 +137,21 @@ export function calculateWealthPositionsFromEntries(
     if (isDividendAction(action)) {
       const profit = calculateWealthCashDividendProfit(entry);
       bucket.historicalProfit += profit;
+      realizedProfitByTransactionId.set(entry.id, profit);
+      holdings.set(productKey, bucket);
+      continue;
+    }
+
+    if (isDividendReinvestAction(action)) {
+      const nav = inferWealthUnitNav(entry) ?? 1;
+      const profit = roundMoney((units ?? 0) * nav || (positiveNum(entry.interest) ?? 0));
+      if (units != null && units > UNITS_EPS) {
+        bucket.cycleHasUnits = true;
+        bucket.units = roundFundUnits(bucket.units + units, fundUnitsDecimals);
+      }
+      // 再投/结转金额计入成本（份额与成本同增）：否则赎回时会把同一笔分红再算一次收益。
+      bucket.cost = roundMoney(bucket.cost + profit);
+      bucket.historicalProfit = roundMoney(bucket.historicalProfit + profit);
       realizedProfitByTransactionId.set(entry.id, profit);
       holdings.set(productKey, bucket);
       continue;
@@ -258,8 +278,8 @@ export async function recalcWealthPositions(accountId: string) {
 
   for (const row of rows) {
     const action = row.action;
-    // write_off 的已实现损失（=-核销额）也要回写，与 redeem/dividend 同等地位。
-    if (!isCashInAction(action) && !isWriteOffAction(action)) continue;
+    // write_off 的已实现损失（=-核销额）、dividend_reinvest 的已实现收益也要回写，与 redeem/dividend 同等地位。
+    if (!isCashInAction(action) && !isWriteOffAction(action) && !isDividendReinvestAction(action)) continue;
     const realizedProfit = calc.realizedProfitByTransactionId.get(row.id) ?? null;
     if (isBond) {
       await prisma.bondTransaction.update({

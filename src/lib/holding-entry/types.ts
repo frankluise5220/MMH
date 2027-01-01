@@ -6,7 +6,7 @@
  * 契约（Entry 字段与接口返回），在此沿用字段名，不做领域改名。
  */
 
-export type HoldingEntrySubtype = "buy" | "redeem" | "dividend_cash" | "write_off";
+export type HoldingEntrySubtype = "buy" | "redeem" | "dividend_cash" | "dividend_reinvest" | "write_off";
 
 export type HoldingEntryEntry = {
   id?: string;
@@ -63,6 +63,17 @@ export type HoldingEntryHoldingOption = {
   hasUnits?: boolean;
   annualRate?: number | null;
   termDays?: number | null;
+  /** 赎回规则（见 lib/wealth-liquidity.ts）。 */
+  liquidityType?: string | null;
+  holdDays?: number | null;
+  openDayOfMonth?: number | null;
+  openEveryMonths?: number | null;
+  maturityDate?: string | null;
+  isCashManagement?: boolean;
+  /** 逐笔份额批次（先进先出）。 */
+  lots?: Array<{ date: string; units: number; principal: number }>;
+  /** 最近一次分红/收益结转金额。 */
+  lastIncomeAmount?: number | null;
   movements?: Array<{ date: string; delta: number }>;
   unitMovements?: Array<{ date: string; delta: number }>;
 };
