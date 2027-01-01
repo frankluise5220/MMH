@@ -863,7 +863,7 @@ export function LoginPageClient({ householdName, fnosGatewayUser }: { householdN
         authMode: loginMode === "mmh" ? "mmh" : "local",
       });
       if (data.ok) {
-        window.location.href = withBasePath("/");
+        window.location.href = withBasePath("/overview");
         return;
       }
       if (data.code === "AMBIGUOUS_USER" && data.households?.length) {
@@ -894,7 +894,7 @@ export function LoginPageClient({ householdName, fnosGatewayUser }: { householdN
     try {
       const data = await verifyLogin({ ...credentials, householdId, authMode: credentials.authMode ?? "local" });
       if (data.ok) {
-        window.location.href = withBasePath("/");
+        window.location.href = withBasePath("/overview");
         return;
       }
       setError(data.error ?? t("login.error.loginFailed"));
@@ -938,7 +938,7 @@ export function LoginPageClient({ householdName, fnosGatewayUser }: { householdN
         ? await res.json().catch(() => null) as AuthVerifyResponse | null
         : null;
       if (!data) { setError(t("login.error.loginFailed")); return; }
-      if (data.ok) { window.location.href = withBasePath("/"); return; }
+      if (data.ok) { window.location.href = withBasePath("/overview"); return; }
       if (data.code === "AMBIGUOUS_USER" && data.households?.length) {
         setHouseholdChoices(data.households);
         setPendingFnos(true);
@@ -1129,7 +1129,7 @@ export function LoginPageClient({ householdName, fnosGatewayUser }: { householdN
           return;
         }
       }
-      window.location.href = withBasePath("/");
+      window.location.href = withBasePath("/overview");
     } catch {
       setError(t("login.error.createRetry"));
     } finally {
@@ -1311,7 +1311,7 @@ export function LoginPageClient({ householdName, fnosGatewayUser }: { householdN
         );
         return;
       }
-      window.location.href = withBasePath("/");
+      window.location.href = withBasePath("/overview");
     } catch {
       setRegisterError(t("login.register.error.failed"));
     } finally {
