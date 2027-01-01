@@ -6308,6 +6308,7 @@ const I18N_MESSAGES = {
     "settings.database.restoreStatusFailedHttp": "读取恢复进度失败（HTTP {status}）",
     "settings.database.restoreComplete": "恢复完成",
     "settings.database.restoreFailed": "恢复失败",
+    "settings.database.restoreSnapshotRequiresPortable": "此备份是 SQLite 数据库快照，不能直接导入 Docker/PostgreSQL。请在飞牛版重新导出账簿备份后再试。",
     "settings.database.restoreQueryFailed": "恢复进度查询失败",
     "settings.database.waitingServerDetail": "正在等待服务响应，恢复任务仍在后台执行",
     "settings.database.restoreTimeout": "恢复任务超过 90 分钟仍未完成，请检查服务日志",

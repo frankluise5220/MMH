@@ -6263,6 +6263,7 @@ const MESSAGES = {
     "settings.database.restoreStatusFailedHttp": "復元進行の読み込みに失敗しました（HTTP {status}）",
     "settings.database.restoreComplete": "復元が完了しました",
     "settings.database.restoreFailed": "復元に失敗しました",
+    "settings.database.restoreSnapshotRequiresPortable": "このバックアップは SQLite データベーススナップショットのため、Docker/PostgreSQL には直接インポートできません。fnOS から帳簿を再度バックアップしてやり直してください。",
     "settings.database.restoreQueryFailed": "復元進行の問い合わせに失敗しました",
     "settings.database.waitingServerDetail": "サーバーの応答を待っています。復元タスクはバックグラウンドで実行中です",
     "settings.database.restoreTimeout": "復元タスクが90分を超えても完了していません。サーバーログを確認してください。",

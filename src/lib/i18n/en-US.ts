@@ -6248,6 +6248,7 @@ const MESSAGES = {
     "settings.database.restoreStatusFailedHttp": "Failed to read restore progress (HTTP {status})",
     "settings.database.restoreComplete": "Restore complete",
     "settings.database.restoreFailed": "Restore failed",
+    "settings.database.restoreSnapshotRequiresPortable": "This backup is a SQLite database snapshot and cannot be imported directly into Docker/PostgreSQL. Export a new ledger backup from fnOS and try again.",
     "settings.database.restoreQueryFailed": "Failed to query restore progress",
     "settings.database.waitingServerDetail": "Waiting for the server response; the restore task is still running in the background",
     "settings.database.restoreTimeout": "The restore task exceeded 90 minutes without completing. Check the server logs.",

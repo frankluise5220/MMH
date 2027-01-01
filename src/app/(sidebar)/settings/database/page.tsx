@@ -213,6 +213,7 @@ type RestoreTask = {
   progress?: RestoreProgressState;
   summary?: { counts?: Record<string, number> };
   error?: string;
+  errorCode?: string;
 };
 
 const RESTORE_PROGRESS_IDLE: RestoreProgressState = {
@@ -488,6 +489,13 @@ async function fetchRestoreStatus(restoreId: string): Promise<RestoreStatusLooku
   }
 }
 
+function restoreTaskErrorMessage(task: RestoreTask, t: I18nT): string {
+  if (task.errorCode === "SQLITE_SNAPSHOT_REQUIRES_SQLITE") {
+    return t("settings.database.restoreSnapshotRequiresPortable");
+  }
+  return task.error || task.progress?.detail || t("settings.database.restoreFailed");
+}
+
 async function pollRestoreTask(
   restoreId: string,
   onProgress: (progress: RestoreProgressState) => void,
@@ -527,7 +535,7 @@ async function pollRestoreTask(
       };
     }
     if (result.task.status === "error") {
-      throw new Error(result.task.error || result.task.progress?.detail || t("settings.database.restoreFailed"));
+      throw new Error(restoreTaskErrorMessage(result.task, t));
     }
   }
 

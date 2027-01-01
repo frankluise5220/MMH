@@ -24,7 +24,6 @@ import {
   createSystemBackupJsonStream,
   decryptBackupBytes,
   decryptBackupPackage,
-  encryptBackupBytes,
   encryptBackupPayloadFromJsonChunks,
   ensureSqliteRestoreCompatibilitySchema,
   restoreHouseholdBackup,
@@ -38,7 +37,6 @@ import {
 import {
   alignRestoredSnapshotHousehold,
   captureSnapshotLoginUser,
-  createSqliteSnapshotBuffer,
   isSqliteFileDatabase,
   reinstateSnapshotLoginUser,
   restoreSqliteSnapshotBuffer,
@@ -54,6 +52,18 @@ export const runtime = "nodejs";
 const RESTORE_TASK_TTL_MS = 60 * 60 * 1000;
 
 type RestoreTaskState = "queued" | "running" | "success" | "error";
+const RESTORE_ERROR_SQLITE_SNAPSHOT_REQUIRES_SQLITE = "SQLITE_SNAPSHOT_REQUIRES_SQLITE";
+
+class BackupRestoreError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = "BackupRestoreError";
+    this.code = code;
+  }
+}
+
 type RestoreFallbackAdmin = {
   name: string;
   role: string;
@@ -72,6 +82,7 @@ type RestoreTask = {
     counts: { transactions: number };
   };
   error?: string;
+  errorCode?: string;
   createdAt: number;
   updatedAt: number;
 };
@@ -115,6 +126,7 @@ function publicRestoreTask(task: RestoreTask) {
     progress: task.progress,
     summary: task.summary,
     error: task.error,
+    errorCode: task.errorCode,
     createdAt: task.createdAt,
     updatedAt: task.updatedAt,
   };
@@ -168,6 +180,16 @@ async function runRestoreTask(
       const bytes = await decryptBackupBytes(rawPayload, { passphrase: packagePassphrase });
       rawPayload = null;
       packagePassphrase = "";
+
+      // A SQLite file snapshot cannot be mounted as a PostgreSQL database.
+      // Manual exports are portable now; ask older snapshot files to be exported again
+      // instead of passing DATABASE_URL to mkdir and surfacing a misleading EACCES.
+      if (!isSqliteFileDatabase()) {
+        throw new BackupRestoreError(
+          RESTORE_ERROR_SQLITE_SNAPSHOT_REQUIRES_SQLITE,
+          "SQLite database snapshots cannot be restored into PostgreSQL. Export a new portable MMH backup from the fnOS source and retry.",
+        );
+      }
 
       // The snapshot carries the exporter's installation id; keeping the local
       // one is what stops two deployments from being registered as one ledger
@@ -275,6 +297,7 @@ async function runRestoreTask(
     updateRestoreTask(task, {
       status: "error",
       error: restoreFailureMessage(error),
+      errorCode: error instanceof BackupRestoreError ? error.code : undefined,
       progress: restoreProgress({
         stage: "done",
         percent: task.progress.percent,
@@ -429,9 +452,6 @@ async function exportBackupPackage(req: NextRequest) {
     }
 
     const { householdId, user } = await getHouseholdScope();
-    const household = await prisma.household.findUnique({ where: { id: householdId } });
-    const householdName = household?.name ?? "default";
-    const exportedAt = new Date();
     // An empty passphrase exports a plain package; a non-empty one encrypts it.
     const passphrase = credentials.backupPassphrase.trim();
     const backupScope = credentials.backupScope;
@@ -442,36 +462,9 @@ async function exportBackupPackage(req: NextRequest) {
       );
     }
 
-    // 单账簿部署里「这本账簿」和「整台设备」是同一批行，快照就是最忠实的账簿备份：
-    // 一份文件、恢复时换文件（秒级），行情缓存和 AI 通道也一起带走。
-    // 多账簿部署不能这么做——快照会带上别人的账簿，仍走逐行的可移植包。
-    // 快照比可移植包多带 deployment 级的数据（installationId、迁移记录），所以这条
-    // 捷径只对管理员开放，普通用户仍然拿逐行包。
-    const snapshotCoversEverything =
-      backupScope === "system"
-      || (isAdmin(currentUser) && (await prisma.household.count()) === 1);
-    if (isSqliteFileDatabase() && snapshotCoversEverything) {
-      const snapshotBytes = await createSqliteSnapshotBuffer();
-      const encryptedPayload = await encryptBackupBytes(
-        snapshotBytes,
-        // `backupScope` 保留用户的选择：它决定恢复端「成员来自哪里、你还用哪个账号」。
-        // `container` 说明载荷是整库文件，恢复端据此要求整库覆盖确认。
-        { householdId, householdName, backupScope, container: "sqlite-snapshot" },
-        exportedAt,
-        { passphrase },
-      );
-      const fileName = buildBackupFileName(householdName, exportedAt, "mmh-backup");
-      return new Response(new Uint8Array(encodeBackupPackage(encryptedPayload)), {
-        status: 200,
-        headers: {
-          "Content-Type": "application/octet-stream",
-          "Content-Disposition": attachmentDisposition(fileName),
-          "Cache-Control": "no-store",
-          // 让界面说清楚这个包是整库快照，不是只含一本账簿的逐行包。
-          "X-MMH-Backup-Container": "sqlite-snapshot",
-        },
-      });
-    }
+    // 手动导出统一使用可移植账簿包。SQLite 文件快照只能在 SQLite 部署上换文件，
+    // 不能直接导入 Docker/PostgreSQL；此前 fnOS 单账簿导出的快照会在目标端把
+    // DATABASE_URL 当成本地路径 mkdir，最终报 EACCES。旧快照需在源端重新导出。
 
     // 系统备份要带上所有账簿（多账簿部署换机时才不用一本一本手动导），
     // 账簿备份只带当前这一本。两者都走流式序列化：大表分批读、边写边压，
