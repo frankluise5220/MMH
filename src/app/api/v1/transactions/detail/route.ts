@@ -45,7 +45,7 @@
  * - cookie session (browser users)
  * - X-Api-Key header (Android client, password verified)
  */
-import { createHash } from "node:crypto";
+import { detailEtagOf, detailVersionQuery } from "@/lib/server/detail-version";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db/prisma";
 import { AccountKind, FundCashFlowKind, TransactionType, FundProductType, FundSubtype, IntervalUnit, Prisma, RegularInvestStatus } from "@prisma/client";
@@ -59,11 +59,10 @@ import {
   applyEntryChangesToAccountBalances,
   balanceEntrySnapshotChanged,
   BALANCE_ENTRY_SELECT,
-  recalcAndSaveAccountBalance,
   type EntryBalanceChange,
 } from "@/lib/server/account-balance";
 import { mobileEntryFields } from "@/lib/server/mobile-transaction-rows";
-import { readCashEditBalances } from "@/lib/server/scoped-account-balances";
+import { loadDetailCashBalanceUpdate, readCashEditBalances } from "@/lib/server/scoped-account-balances";
 import { createPlainLedgerEntry } from "@/lib/server/ledger-entry-create";
 import { fundArrivalDate as computeFundArrivalDate, resolveFundDates } from "@/lib/fund/confirmDays";
 import { getFundFeeRateByDate } from "@/lib/fund/feeRate";
@@ -1916,26 +1915,6 @@ async function getFundLinkCandidateEntries(record: {
 
 /* ────────────────── ETag：让刷新不再重算整份明细 ────────────────── */
 
-/**
- * 明细列表数据的版本指纹。
- *
- * 刷新页面时浏览器带着 `If-None-Match` 回来：版本没变就 304、直接用本地那份 JSON。
- * 「全部」一次要传十几 MB，而真正贵的是服务端每次重排逐笔余额 —— 304 把这笔
- * 开销整个省掉。
- *
- * 指纹取「条目数 + 最新 updatedAt + 最新 createdAt + 标签数 + 附件数」：
- * - 条目数覆盖新增 / 软删除；
- * - `updatedAt` 覆盖改金额、改日期、改分类、对账钉余额、重排 dayOrder —— 这些
- *   都走 Prisma 写入，`@updatedAt` 会自动刷新；
- * - 标签 / 附件是关联表、没有 updatedAt，只能按条数近似。
- *
- * 已知盲区（写在这里，免得以后当成缓存 bug 排查）：Tag 改名、附件内容替换。
- * 这两类改动不改变明细里的数值，容忍度可以接受；要更严就把它们的时间戳也拼进来。
- */
-function detailEtagOf(parts: Array<string | number | null | undefined>) {
-  return `W/"${createHash("sha256").update(parts.map((part) => String(part ?? "")).join("|")).digest("base64url").slice(0, 40)}"`;
-}
-
 async function detailRowsVersion(accountIds: string[], householdId: string) {
   if (accountIds.length === 0) return "empty";
   const entryScope: Prisma.TxRecordWhereInput = {
@@ -1943,12 +1922,11 @@ async function detailRowsVersion(accountIds: string[], householdId: string) {
     deletedAt: null,
     OR: [{ accountId: { in: accountIds } }, { toAccountId: { in: accountIds } }],
   };
-  const [agg, tagCount, attachmentAgg] = await Promise.all([
-    prisma.txRecord.aggregate({
-      where: entryScope,
-      _count: { _all: true },
-      _max: { updatedAt: true, createdAt: true },
-    }),
+  const url = process.env.DATABASE_URL ?? "";
+  const [versions, tagCount, attachmentAgg] = await Promise.all([
+    prisma.$queryRaw<{ version: string | null }[]>(
+      detailVersionQuery(accountIds, householdId, url === ":memory:" || url.startsWith("file:")),
+    ),
     prisma.entryTag.count({ where: { transactions: entryScope } }),
     prisma.attachment.aggregate({
       where: { transactions: entryScope },
@@ -1957,9 +1935,9 @@ async function detailRowsVersion(accountIds: string[], householdId: string) {
     }),
   ]);
   return [
-    agg._count._all,
-    agg._max.updatedAt?.toISOString() ?? "",
-    agg._max.createdAt?.toISOString() ?? "",
+    "detail-v2",
+    householdId,
+    versions[0]?.version ?? "empty",
     tagCount,
     attachmentAgg._count._all,
     attachmentAgg._max.updatedAt?.toISOString() ?? "",
@@ -2001,6 +1979,7 @@ function detailCacheResponse(req: Request, etag: string, body: () => NextRespons
  * 两处的 etag 无法一致。
  */
 async function detailListEtag(parts: {
+  storedBalance?: string;
   accountIds: string[];
   householdId: string;
   accountId: string;
@@ -2014,6 +1993,7 @@ async function detailListEtag(parts: {
   return detailEtagOf([
     await detailRowsVersion(parts.accountIds, parts.householdId),
     parts.accountId,
+    parts.storedBalance,
     String(parts.page),
     String(parts.pageSize),
     parts.sortAccountId ?? "",
@@ -2507,7 +2487,10 @@ export async function GET(req: Request) {
           filters: detailFilters, dateRange: detailDateRange, sort: detailSort,
         });
         const refs = result.pageIds.map((id) => [id, result.rowVersions?.[id] ?? null, result.runningBalanceById[id]]);
-        return NextResponse.json({ ok: true, data: { accountId, totalCount: result.totalCount, refs } },
+        return NextResponse.json({ ok: true, data: {
+          accountId, totalCount: result.totalCount, refs,
+          ...await loadDetailCashBalanceUpdate(scope, account, result.ledgerClosingBalance),
+        } },
           { headers: { "Cache-Control": "private, no-store" } });
       }
       let ids: unknown;
@@ -2528,6 +2511,7 @@ export async function GET(req: Request) {
     // 放在 bounds / facets / locateDate 之后：那三种请求的 body 形状不同，
     // 不能让它们共用列表的 ETag。
     const listEtag = gapIds ? null : await detailListEtag({
+      storedBalance: account?.balance.toString(),
       accountIds: normalizedListAccountIds,
       householdId: hidFilter.householdId ?? "",
       accountId,
@@ -2543,7 +2527,7 @@ export async function GET(req: Request) {
     }
 
     const [pageData, displayBalances] = await Promise.all([
-      gapIds ? { pageIds: gapIds, runningBalanceById: {}, page: 1, totalCount: gapIds.length } : queryDetailPage({
+      gapIds ? { pageIds: gapIds, ledgerClosingBalance: undefined, runningBalanceById: {}, page: 1, totalCount: gapIds.length } : queryDetailPage({
         accountIds: normalizedListAccountIds,
         householdId: scope.householdId,
         page,
@@ -2898,6 +2882,7 @@ export async function GET(req: Request) {
       return NextResponse.json({ ok: true, data: { accountId, entries: entries.map(pickListEntryFields) } },
         { headers: { "Cache-Control": "private, no-store" } });
     }
+    const cashUpdate = await loadDetailCashBalanceUpdate(scope, account, pageData.ledgerClosingBalance);
     const accountDisplayBalance = displayBalances?.balanceByAccountId.get(accountId) ?? 0;
 
     // 列表响应带 ETag：同一账户 + 同一范围/筛选/排序/页码，数据没变就回 304，
@@ -2908,6 +2893,7 @@ export async function GET(req: Request) {
       data: {
         accountId: allCashScope ? ALL_CASH_DETAIL_SCOPE_ID : account!.id,
         accountBalance: accountDisplayBalance,
+        ...cashUpdate,
         totalCount: pageData.totalCount,
         page: pageData.page,
         pageSize,

@@ -1,3 +1,4 @@
+import { syncDetailCashBalance } from "@/lib/client/refresh";
 import { DETAIL_ALL_CHUNK_SIZE } from "@/lib/detail-pagination-preference";
 
 export type CachedDetailRow = { id: string; updatedAt?: string | null };
@@ -53,6 +54,7 @@ export async function loadAccountProjection<T extends CachedDetailRow>(
     if (range) params.set("range", range);
     if (filtersJson) params.set("filters", filtersJson);
     const data = await get(params);
+    void syncDetailCashBalance(accountId, data);
     const refs: unknown[] = data.refs;
     if (!Array.isArray(refs) || !refs.every(validRef) || !Number.isSafeInteger(data.totalCount)
       || (expectedTotal !== undefined && expectedTotal !== data.totalCount)

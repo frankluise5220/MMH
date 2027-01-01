@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { resolveAccountCurrencyDisplayValue } from "@/lib/account-currency-display";
 import { formatCurrencyMoney } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
-import { balanceRefreshScope, FINANCE_DATA_CHANGED_EVENT, type FinanceDataChangedDetail } from "@/lib/client/refresh";
+import { syncDetailCashBalance, type DetailCashBalanceUpdate, balanceRefreshScope, FINANCE_DATA_CHANGED_EVENT, type FinanceDataChangedDetail } from "@/lib/client/refresh";
 import {
   type ScopedAccountBalancesPayload,
   coversBalanceScope,
@@ -29,6 +29,7 @@ export function LiveAccountBalance({
   creditBillStorageId,
   isAggregate,
   initialValue,
+  cashUpdate,
   netWorthById,
   isRedUp,
   mode,
@@ -41,6 +42,7 @@ export function LiveAccountBalance({
   creditBillStorageId?: string;
   isAggregate?: boolean | null;
   initialValue: number;
+  cashUpdate?: DetailCashBalanceUpdate;
   netWorthById?: Record<string, number>;
   isRedUp: boolean;
   mode: "total" | "account";
@@ -139,6 +141,13 @@ export function LiveAccountBalance({
       pendingScopedAccountIds.current = null;
     };
   }, [accountDisplayMode, accountId, baseCurrency, creditBillStorageId, isAggregate, mode]);
+
+  useEffect(() => {
+    if (mode !== "account" || !accountId || !cashUpdate) return;
+    // Let the layout sidebar subscribe before sharing the initial snapshot.
+    const timer = setTimeout(() => void syncDetailCashBalance(accountId, cashUpdate), 0);
+    return () => clearTimeout(timer);
+  }, [accountId, mode, cashUpdate]);
 
   const displayValue = value * displayMultiplier;
   if (semantic === "inherit" && !missingFxRate) return <>{formatCurrencyMoney(displayValue, displayCurrency)}</>;

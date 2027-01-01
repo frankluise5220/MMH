@@ -1,5 +1,7 @@
 "use client";
 
+import { syncDetailCashBalance } from "@/lib/client/refresh";
+
 import { DETAIL_ALL_CHUNK_SIZE, DETAIL_ALL_FIRST_PAGE_SIZE } from "@/lib/detail-pagination-preference";
 
 type ChunkedDetailLoadOptions<T> = {
@@ -63,6 +65,7 @@ async function fetchDetailPage<T>(
   if (!response.ok || !payload?.ok) {
     throw new Error(payload?.error ?? errorMessage ?? "Failed to load entries");
   }
+  if (payload.data) void syncDetailCashBalance(payload.data.accountId, payload.data);
   const entries: T[] = Array.isArray(payload.data?.entries) ? payload.data.entries : [];
   const nextTotalCount = Number(payload.data?.totalCount);
   return { entries, totalCount: Number.isFinite(nextTotalCount) ? nextTotalCount : Number.NaN };

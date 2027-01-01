@@ -1,5 +1,7 @@
 import { prisma } from "@/lib/db/prisma";
-import { AccountKind } from "@prisma/client";
+import { cashBalanceNeedsRepair } from "@/lib/server/account-balance";
+import { canWrite } from "@/lib/server/auth";
+import { type Account, AccountKind } from "@prisma/client";
 import type { HouseholdContext } from "@/lib/server/household-scope";
 import { toNumber } from "@/lib/date-utils";
 import { loadAccountDisplayBalances, netWorthContributions } from "@/lib/server/account-display-balances";
@@ -35,6 +37,30 @@ export async function loadScopedAccountBalances(ctx: HouseholdContext, ids: stri
   ]);
 
   const displayBalances = await loadAccountDisplayBalances(ctx, accounts);
+  return formatScopedBalances(householdId, baseCurrency, accounts, displayBalances);
+}
+
+// A detail read has the current ledger value even if the maintained copy is
+// stale. Share it with both views without waiting for (or requiring) a write.
+export async function loadDetailCashBalanceUpdate(
+  ctx: HouseholdContext, account: Account | null, closingBalance: number | undefined,
+) {
+  if (!account || account.householdId !== ctx.householdId || account.isPlaceholder || closingBalance == null
+    || !cashBalanceNeedsRepair(account, closingBalance)) return undefined;
+  const balanceByAccountId = new Map([[account.id, closingBalance]]);
+  const currentBalances = await formatScopedBalances(
+    ctx.householdId, await getHouseholdBaseCurrency(ctx.householdId), [account],
+    { balanceByAccountId, netValueByAccountId: balanceByAccountId, creditBillStorageIdByAccountId: new Map() },
+  );
+  return { accountBalance: closingBalance, currentBalances, repairBalance: canWrite(ctx.user) };
+}
+
+async function formatScopedBalances(
+  householdId: string, baseCurrency: string,
+  accounts: Pick<Account, "id" | "kind" | "currency" | "balance" | "isActive" | "isPlaceholder" | "parentId">[],
+  displayBalances: Pick<Awaited<ReturnType<typeof loadAccountDisplayBalances>>,
+    "balanceByAccountId" | "netValueByAccountId" | "creditBillStorageIdByAccountId">,
+) {
   const creditBillStorageIdByAccountId = displayBalances.creditBillStorageIdByAccountId;
   const enriched = accounts.map((a) => {
     return { ...a, balance: displayBalances.balanceByAccountId.get(a.id) ?? toNumber(a.balance) };

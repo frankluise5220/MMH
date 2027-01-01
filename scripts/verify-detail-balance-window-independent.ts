@@ -218,6 +218,7 @@ async function verifyAccount(account: AccountRow, deps: Deps) {
   const collect = async (spec: { dateRange: { from: string; to: string } | null; filters?: unknown }) => {
     const balanceById: Record<string, number> = {};
     const ids: string[] = [];
+    let closingBalance: number | undefined;
     for (let page = 1; page <= MAX_PAGES; page += 1) {
       const args = {
         accountIds: [account.id],
@@ -230,9 +231,11 @@ async function verifyAccount(account: AccountRow, deps: Deps) {
         filters: spec.filters,
       } as Parameters<typeof queryDetailPage>[0];
       const result = await queryDetailPage(args);
+      if (page === 1) closingBalance = result.ledgerClosingBalance;
+      else assert.equal(result.ledgerClosingBalance, closingBalance, "Paging must not change the current balance");
       ids.push(...result.pageIds);
       for (const [id, value] of Object.entries(result.runningBalanceById)) balanceById[id] = value;
-      if (result.pageIds.length < PAGE_SIZE) return { ids, balanceById };
+      if (result.pageIds.length < PAGE_SIZE) return { ids, balanceById, closingBalance };
     }
     throw new Error("翻页超过上限，检查 pageSize 与总数");
   };
@@ -288,7 +291,10 @@ async function verifyAccount(account: AccountRow, deps: Deps) {
   let futureRows = 0;
   /** 默认口径（截止到今天为止）的最新一行余额：未来行的余额必须停在它上面。 */
   const defaultTopBalance = baseline.balanceById[baseline.ids[0]!];
-  const checkOne = (label: string, result: { ids: string[]; balanceById: Record<string, number> }, range?: { from: string; to: string } | null) => {
+  assert.equal(baseline.closingBalance, defaultTopBalance);
+  const checkOne = (label: string, result: typeof baseline, range?: { from: string; to: string } | null) => {
+    assert.equal(result.closingBalance, defaultTopBalance,
+      "The current balance must be independent of the first visible row and date range");
     for (const id of result.ids) {
       const expected = baseline.balanceById[id];
       const actual = result.balanceById[id];

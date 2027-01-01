@@ -59,6 +59,7 @@ type DetailPageQueryResult = {
   page: number;
   pageIds: string[];
   runningBalanceById: Record<string, number>;
+  ledgerClosingBalance?: number;
   rowVersions?: Record<string, number | null>;
   /** 仅在传了 `unfilteredCountFilters` 时有值。 */
   unfilteredTotalCount?: number;
@@ -291,7 +292,7 @@ function buildOrderingCtesSql(args: {
   // 全部收支（sortAccountId 为空）保持原样：那里一行只按一个方向统计，
   // 券包腿是唯一能体现这 2 元的位置。
   const voucherLegExclusionSql = sortAccountIdValue
-    ? Prisma.sql`AND NOT (t."source" = 'voucher' AND t."accountId" = CAST(${sortAccountIdValue} AS TEXT))`
+    ? Prisma.sql`AND NOT (COALESCE(t."source", '') = 'voucher' AND t."accountId" = CAST(${sortAccountIdValue} AS TEXT))`
     : Prisma.empty;
   const scopedSource = Prisma.sql`
     FROM "transactions" t
@@ -735,6 +736,31 @@ async function countEntries(
   return Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
 }
 
+// Rank one is the latest account state, not the first row of a display window.
+// Future postings and anchors have zero effect in ledger_balanced.
+const currentLedgerBalanceSql = Prisma.sql`
+  SELECT COALESCE(b."anchorBalance", 0) + b."groupBalance"
+  FROM "ledger_balanced" b WHERE b."rowNumber" = 1
+`;
+
+function readClosingBalance(value: unknown) {
+  // SQLite may return floating point residue after an anchored window sum.
+  if (value == null || !Number.isFinite(Number(value))) return undefined;
+  return Number(Number(value).toFixed(2));
+}
+
+export async function queryCurrentCashLedgerBalance(accountId: string, householdId: string) {
+  if (!accountId || !householdId) return undefined;
+  const orderingCtes = buildOrderingCtesSql({
+    accountIds: [accountId], householdId, sortAccountId: accountId,
+    timeZone: await getHouseholdTimeZone(householdId),
+  });
+  const rows = await prisma.$queryRaw<Array<{ balance: unknown }>>(Prisma.sql`
+    ${orderingCtes} SELECT (${currentLedgerBalanceSql}) AS "balance"
+  `);
+  return readClosingBalance(rows[0]?.balance);
+}
+
 export async function queryDetailPage(args: DetailPageQueryArgs): Promise<DetailPageQueryResult> {
   const accountIds = normalizedAccountIds(args.accountIds);
   if (accountIds.length === 0) {
@@ -850,90 +876,54 @@ export async function queryDetailPage(args: DetailPageQueryArgs): Promise<Detail
   // 总行数。以前这里先发一条只数 `visible` 的查询，等于把候选表关联 +
   // 分类 CASE 再算一遍（实测 1493 行的账户约 120-250ms，占整次明细查询的四成）。
   // 现在总数随这一页一起回来，两条 CTE 只算一次。
-  const pageOffset = (requestedPage - 1) * pageSize;
-  const limit = pageOffset + fetchRows;
-  // 余额取折叠集合（全量账本）算出的值，页码取显示集合的编号：范围 / 筛选只影响
-  // 「列出哪些行」，不影响「每行余额是多少」。
-  const rows = await prisma.$queryRaw<Array<{ id: string; runningBalance: unknown; totalCount: unknown; unfilteredCount?: unknown; dayKey: string; rowVersion?: Date | string }>>(Prisma.sql`
-    ${orderingCtes}
-    SELECT
-      p."id" AS "id",
-      (COALESCE(lb."anchorBalance", 0) + lb."groupBalance") AS "runningBalance",
-      CAST(lb."dayKey" AS TEXT) AS "dayKey",
-      ${args.includeRowVersions ? Prisma.sql`lb."updatedAt" AS "rowVersion",` : Prisma.empty}
-      (SELECT MAX(p2."rowNumber") FROM "paged" p2) AS "totalCount"${unfilteredCountColumn}
-    FROM "paged" p
-    INNER JOIN "ledger_balanced" lb ON lb."id" = p."id"
-    WHERE p."rowNumber" > ${pageOffset}
-      AND p."rowNumber" <= ${limit}
-    ORDER BY p."rowNumber" ASC
+  // Keep one summary row even if the display filter matches nothing. The page
+  // and its current balance share the same account-scoped ledger and snapshot.
+  const singleAccount = accountIds.length === 1 && accountIds[0] === args.sortAccountId;
+  const readPage = (offset: number) => prisma.$queryRaw<Array<{
+    id: string | null; runningBalance: unknown; closingBalance: unknown;
+    totalCount: unknown; unfilteredCount?: unknown; rowVersion?: Date | string;
+  }>>(Prisma.sql`
+    ${orderingCtes}, "page_rows" AS (
+      SELECT p."id", p."rowNumber",
+        ${args.includeRowVersions ? Prisma.sql`lb."updatedAt" AS "rowVersion",` : Prisma.empty}
+        (COALESCE(lb."anchorBalance", 0) + lb."groupBalance") AS "runningBalance"
+      FROM "paged" p
+      INNER JOIN "ledger_balanced" lb ON lb."id" = p."id"
+      WHERE p."rowNumber" > ${offset} AND p."rowNumber" <= ${offset + fetchRows}
+    )
+    SELECT r.*, totals.*
+    FROM (
+      SELECT MAX("rowNumber") AS "totalCount"${unfilteredCountColumn},
+        ${singleAccount ? Prisma.sql`(${currentLedgerBalanceSql})` : Prisma.sql`NULL`} AS "closingBalance"
+      FROM "paged"
+    ) totals LEFT JOIN "page_rows" r ON 1=1
+    ORDER BY r."rowNumber" ASC
   `);
-
-  // 页码越界（URL 里带着过期的 detailPage）时窗口取不到行，才回退到单独计数并夹到
-  // 最后一页重取 —— 正常翻页一次都不会走到这里。
-  let totalCount = rows.length > 0 ? Math.max(0, Math.floor(Number(rows[0].totalCount) || 0)) : 0;
-  let page = Math.min(requestedPage, Math.max(1, Math.ceil(totalCount / pageSize)));
-  let pageRows = rows;
-  if (pageRows.length === 0) {
-    totalCount = await countEntries(
-      accountIds,
-      args.householdId,
-      await getHouseholdTimeZone(args.householdId),
-      args.sortAccountId,
-      args.filters,
-      args.dateRange,
-    );
-    page = Math.min(requestedPage, Math.max(1, Math.ceil(totalCount / pageSize)));
-    const retryOffset = (page - 1) * pageSize;
-    if (retryOffset !== pageOffset) {
-      pageRows = await prisma.$queryRaw<Array<{ id: string; runningBalance: unknown; totalCount: unknown; unfilteredCount?: unknown; dayKey: string; rowVersion?: Date | string }>>(Prisma.sql`
-        ${orderingCtes}
-        SELECT
-          p."id" AS "id",
-          (COALESCE(lb."anchorBalance", 0) + lb."groupBalance") AS "runningBalance",
-          CAST(lb."dayKey" AS TEXT) AS "dayKey",
-          ${args.includeRowVersions ? Prisma.sql`lb."updatedAt" AS "rowVersion",` : Prisma.empty}
-          (SELECT MAX(p2."rowNumber") FROM "paged" p2) AS "totalCount"${unfilteredCountColumn}
-        FROM "paged" p
-        INNER JOIN "ledger_balanced" lb ON lb."id" = p."id"
-        WHERE p."rowNumber" > ${retryOffset}
-          AND p."rowNumber" <= ${retryOffset + fetchRows}
-        ORDER BY p."rowNumber" ASC
-      `);
-    }
-  }
-
+  let rows = await readPage((requestedPage - 1) * pageSize);
+  const totalCount = Math.max(0, Math.floor(Number(rows[0]?.totalCount) || 0));
+  const page = Math.min(requestedPage, Math.max(1, Math.ceil(totalCount / pageSize)));
+  if (page !== requestedPage && totalCount > 0) rows = await readPage((page - 1) * pageSize);
+  const closingBalance = rows[0]?.closingBalance;
   const runningBalanceById: Record<string, number> = {};
+  const pageIds: string[] = [];
   const rowVersions: Record<string, number | null> | undefined = args.includeRowVersions ? {} : undefined;
-  for (const row of pageRows) {
+  for (const row of rows) {
+    if (row.id == null) continue;
+    pageIds.push(row.id);
     if (rowVersions) {
       const version = row.rowVersion == null ? NaN : new Date(row.rowVersion).getTime();
       rowVersions[row.id] = Number.isFinite(version) ? version : null;
     }
     const value = Number(row.runningBalance);
-    if (Number.isFinite(value)) runningBalanceById[String(row.id)] = value;
+    if (Number.isFinite(value)) runningBalanceById[row.id] = value;
   }
-
   return {
-    totalCount,
-    page,
-    pageIds: pageRows.map((row) => String(row.id)),
-    runningBalanceById,
+    totalCount, page, pageIds, runningBalanceById,
+    ledgerClosingBalance: readClosingBalance(closingBalance),
     ...(rowVersions ? { rowVersions } : {}),
-    ...(args.unfilteredCountFilters === undefined
-      ? {}
-      : {
-          unfilteredTotalCount: pageRows.length > 0
-            ? Math.max(0, Math.floor(Number(pageRows[0].unfilteredCount) || 0))
-            : await countEntries(
-                accountIds,
-                args.householdId,
-                await getHouseholdTimeZone(args.householdId),
-                args.sortAccountId,
-                args.unfilteredCountFilters,
-                args.dateRange,
-              ),
-        }),
+    ...(args.unfilteredCountFilters === undefined ? {} : {
+      unfilteredTotalCount: Math.max(0, Math.floor(Number(rows[0]?.unfilteredCount) || 0)),
+    }),
   };
 }
 

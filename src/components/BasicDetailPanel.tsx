@@ -29,6 +29,7 @@ import {
   classifyFinanceEntryChange,
   financeChangeAffectsAccount,
   isBulkFinanceEntryChange,
+  syncDetailCashBalance,
   type FinanceDataChangedDetail,
   type OptimisticDetailRowPatchDetail,
 } from "@/lib/client/refresh";
@@ -116,6 +117,7 @@ async function loadDetailPagePayload(
     return null;
   });
   if (!response.ok || !payload?.ok) throw new Error(payload?.error ?? errorMessage);
+  if (payload.data) void syncDetailCashBalance(payload.data.accountId, payload.data);
   const entries = Array.isArray(payload.data?.entries) ? (payload.data.entries as DetailEntry[]) : [];
   const totalCount = Number(payload.data?.totalCount);
   return { entries, totalCount: Number.isFinite(totalCount) ? totalCount : null };

@@ -56,6 +56,7 @@ const CreditBillDetailPanel = nextDynamic(() =>
 
 import { calculateWealthCashDividendProfit, recalcWealthPositions } from "@/lib/wealth-position";
 import { computeDepositCashValueByAccount } from "@/lib/server/deposit-lot-balance";
+import { loadDetailCashBalanceUpdate } from "@/lib/server/scoped-account-balances";
 import { computeDepositNonCertificateBalances } from "@/lib/server/account-balance";
 import { resolveStockFundingAccount } from "@/lib/server/brokerage-cash-account";
 import { loadAccountDisplayBalances, netWorthContributions } from "@/lib/server/account-display-balances";
@@ -2032,7 +2033,9 @@ export default async function Home({
     selectedAccount?.kind === AccountKind.bank_credit &&
     !creditBillingDay;
 
-  const selectedAccountRawBalanceValue = selectedAccount ? accountDisplayValueById.get(selectedAccount.id) ?? 0 : 0;
+  const cashUpdate = await loadDetailCashBalanceUpdate(ctx, selectedAccount, pagedDetailData?.ledgerClosingBalance);
+  const selectedAccountRawBalanceValue = cashUpdate?.accountBalance
+    ?? (selectedAccount ? accountDisplayValueById.get(selectedAccount.id) ?? 0 : 0);
   const selectedAccountFxRate = selectedAccount ? fxRateByCurrency.get(normalizeCurrency(selectedAccount.currency)) : null;
   const selectedAccountCurrency = selectedAccount ? normalizeCurrency(selectedAccount.currency) : baseCurrency;
   const showSelectedAccountFxInline = !!selectedAccount && selectedAccountCurrency !== baseCurrency;
@@ -3287,6 +3290,7 @@ export default async function Home({
                   creditBillStorageId={displayBalances.creditBillStorageIdByAccountId.get(selectedAccount.id)}
                   isAggregate={selectedAccount.isAggregate}
                   initialValue={selectedAccountRawBalanceValue}
+                  cashUpdate={cashUpdate}
                   isRedUp={isRedUp}
                   semantic={selectedAccount.kind === AccountKind.bank_credit ? "liability" : "default"}
                   displayMultiplier={selectedAccount.kind === AccountKind.bank_credit ? -1 : 1}

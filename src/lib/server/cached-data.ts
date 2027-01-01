@@ -244,6 +244,7 @@ async function _loadEntriesPageForAccount(
       .map((id) => pageRowById.get(id))
       .filter((entry): entry is (typeof pageRows)[number] => !!entry),
     runningBalanceById: pageData.runningBalanceById,
+    ledgerClosingBalance: pageData.ledgerClosingBalance,
     totalCount: pageData.totalCount,
     unfilteredTotalCount: pageData.unfilteredTotalCount,
     page: pageData.page,

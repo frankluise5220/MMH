@@ -1,6 +1,8 @@
+import { isCashLedgerAccount, type AccountKindLike } from "@/lib/account-kind-utils";
 import { prisma } from "@/lib/db/prisma";
 import { AccountKind, FundSubtype, Prisma, TransactionType } from "@prisma/client";
 import { toNumber, todayDateBusinessYmd } from "@/lib/date-utils";
+import { queryCurrentCashLedgerBalance } from "@/lib/server/detail-page-query";
 import { resolveHouseholdTimeZone } from "@/lib/server/business-time-zone";
 import { compareDetailEntriesAsc, getDetailEntryDisplayDate } from "@/lib/detail-entry-order";
 import {
@@ -919,15 +921,31 @@ async function advanceStoredBalanceToToday(
   });
 }
 
+function isStandaloneCash(account: AccountKindLike & { parentId?: string | null }) {
+  return isCashLedgerAccount(account) && account.kind !== AccountKind.bank_credit
+    && !account.parentId && !account.isAggregate && account.investProductType !== "deposit";
+}
+
+export function cashBalanceNeedsRepair(
+  account: (AccountKindLike & { parentId?: string | null; balance: unknown }) | null | undefined,
+  ledgerClosingBalance: number | undefined,
+) {
+  return !!account && isStandaloneCash(account) && ledgerClosingBalance != null
+    && Number.isFinite(ledgerClosingBalance) && Math.abs(ledgerClosingBalance - toNumber(account.balance)) >= 0.005;
+}
+
 async function writeAccountBalance(
   accountId: string,
   balance: number,
   asOf: Date,
   expectedAsOf: Date | null | undefined,
+  expectedBalance: Prisma.Decimal,
 ) {
   const updated = await prisma.account.updateMany({
     where: {
       id: accountId,
+      // Every same-day write shares the same cutoff. Guard the actual baseline too.
+      balance: expectedBalance,
       balanceRecomputedAt: expectedAsOf ?? null,
     },
     data: {
@@ -969,6 +987,7 @@ async function advanceAccountBalanceStep(accountId: string) {
       kind: true,
       investProductType: true,
       billingDay: true,
+      balance: true,
       balanceRecomputedAt: true,
       // 下面写完余额要判断要不要刷新父级聚合账户，所以 parentId 必须一起取；
       // 多币种信用卡父卡本身是聚合账户，余额由子户账单折算汇总，不能被写成 0。
@@ -995,7 +1014,7 @@ async function advanceAccountBalanceStep(accountId: string) {
       return recomputed != null;
     }
     if (acc.balanceRecomputedAt && localDateKey(acc.balanceRecomputedAt) >= todayKey) return false;
-    const saved = await writeAccountBalance(accountId, 0, todayEnd, acc.balanceRecomputedAt).catch(() => false);
+    const saved = await writeAccountBalance(accountId, 0, todayEnd, acc.balanceRecomputedAt, acc.balance).catch(() => false);
     if (acc.parentId) await refreshParentAggregateBalance(prisma, [accountId]).catch(() => {});
     return saved;
   }
@@ -1019,9 +1038,9 @@ async function advanceAccountBalanceStep(accountId: string) {
  * Recalculate an account's display balance and persist it to Account.balance.
  * For incoming-side records, the receiver always treats the flow as positive.
  */
-export async function recalcAndSaveAccountBalance(accountId: string) {
+export async function recalcAndSaveAccountBalance(accountId: string, cashRepair?: { householdId: string }) {
   const acc = await prisma.account.findUnique({
-    where: { id: accountId },
+    where: { id: accountId, ...(cashRepair ? { householdId: cashRepair.householdId, isPlaceholder: false } : {}) },
     select: {
       id: true,
       householdId: true,
@@ -1034,7 +1053,7 @@ export async function recalcAndSaveAccountBalance(accountId: string) {
       parentId: true,
     },
   });
-  if (!acc) return false;
+  if (!acc || (cashRepair && !isStandaloneCash(acc))) return false;
   // 多币种父账户没有自己的明细（2026-10-18）：余额 = 子户按本位币折算合计。
   // 走下面的记录重算会把它冲成 0，所以这里直接交给聚合重算。
   if (acc.isAggregate) {
@@ -1052,7 +1071,7 @@ export async function recalcAndSaveAccountBalance(accountId: string) {
   // treated as a plain account. Skip the full transaction-history scan
   // entirely so saving entries on a credit card does not pull its ledger.
   if (acc.kind === AccountKind.bank_credit) {
-    const saved = await writeAccountBalance(accountId, 0, asOf, acc.balanceRecomputedAt).catch(() => false);
+    const saved = await writeAccountBalance(accountId, 0, asOf, acc.balanceRecomputedAt, acc.balance).catch(() => false);
     // 多币种信用卡的父卡余额来自各币种子户的账单显示余额，子户变化后必须同步刷新。
     if (acc.parentId) await refreshParentAggregateBalance(prisma, [accountId]).catch(() => {});
     return saved;
@@ -1065,12 +1084,20 @@ export async function recalcAndSaveAccountBalance(accountId: string) {
     billingDay: acc.billingDay,
   };
   let newBalance = 0;
-  if (isDepositAccountLike(account)) {
-    const depositBalances = await computeAccountDisplayBalances(
+  if (cashRepair) {
+    const current = await queryCurrentCashLedgerBalance(accountId, acc.householdId);
+    if (current == null) return false;
+    newBalance = roundMoney(current);
+    if (acc.balanceRecomputedAt?.getTime() === asOf.getTime()
+      && !cashBalanceNeedsRepair(acc, newBalance)) return true;
+  } else if (isDepositAccountLike(account)) {
+    const computed = await computeAccountDisplayBalances(
       [account],
       { householdId: acc.householdId },
     );
-    newBalance = depositBalances.get(accountId) ?? 0;
+    const value = computed.get(accountId);
+    if (value == null || !Number.isFinite(value)) throw new Error("ACCOUNT_BALANCE_UNAVAILABLE");
+    newBalance = value;
   } else {
     const anchor = await loadLastBalanceAnchor(accountId, todayKey, { householdId: acc.householdId });
     const anchorDay = anchor ? localDateKey(getDetailEntryDisplayDate(anchor, accountId)) : null;
@@ -1080,7 +1107,10 @@ export async function recalcAndSaveAccountBalance(accountId: string) {
     });
   }
 
-  const saved = await writeAccountBalance(accountId, newBalance, asOf, acc.balanceRecomputedAt).catch(() => false);
+  const saved = await writeAccountBalance(accountId, newBalance, asOf, acc.balanceRecomputedAt, acc.balance).catch(error => {
+    logger.warn("Account balance persistence failed", "account-balance", { accountId, error });
+    return false;
+  });
   // 乐观锁输给并发写入时不重试，但要标脏：否则这一轮的「正确值」被丢掉，而
   // 存储列里留下的是别人基于旧基线算出来的数，误差就永久固化了。
   if (!saved) await markAccountBalancesDirty([accountId]);
@@ -1122,8 +1152,11 @@ export async function applyEntryChangesToAccountBalances(
 
 async function applyEntryChangesWithLoadedRows(changes: EntryBalanceChange[], scopedAccountIds?: Set<string> | null) {
   // 单账户重算失败不能静默跳过：标脏，让后台维护重新折叠一次。
-  const recalcOrMarkDirty = (accountId: string) =>
-    recalcAndSaveAccountBalance(accountId).catch(() => markAccountBalancesDirty([accountId]));
+  const recalcOrMarkDirty = (accountId: string, cashRepair?: { householdId: string }) =>
+    recalcAndSaveAccountBalance(accountId, cashRepair).catch(error => {
+      logger.warn("Account balance recompute failed", "account-balance", { accountId, error });
+      return markAccountBalancesDirty([accountId]);
+    });
   // 一次查回所有变更行，再按 id 映射回各自 change：批量删除 / 对账时避免 N 次 findUnique。
   const entryIds = Array.from(new Set(changes.map((change) => change.entryId)));
   const currentById = new Map(
@@ -1168,6 +1201,7 @@ async function applyEntryChangesWithLoadedRows(changes: EntryBalanceChange[], sc
       balance: true,
       balanceRecomputedAt: true,
       isAggregate: true,
+      parentId: true,
     },
   });
   // 「今天」按业务时区算：容器未设置 TZ 时进程时区是 UTC，会比北京时间晚 8 小时。
@@ -1217,22 +1251,33 @@ async function applyEntryChangesWithLoadedRows(changes: EntryBalanceChange[], sc
       continue;
     }
 
+    // A type conversion can leave the source amount unchanged. Do not carry a
+    // stale imported balance through the zero-delta shortcut on that account.
+    if (isStandaloneCash(account) && balanceRows.some(({ change: { previous }, current }) =>
+      previous && current && previous.type !== current.type &&
+      (previous.type === TransactionType.transfer || current.type === TransactionType.transfer) &&
+      entryTouchesAccount(previous, account.id) && entryTouchesAccount(current, account.id)
+    )) {
+      await recalcOrMarkDirty(account.id, { householdId: account.householdId });
+      continue;
+    }
+
     const anchor = await loadLastBalanceAnchor(account.id, todayKey, {
       householdId: account.householdId,
     });
-    let previousDelta = 0;
     let currentDelta = 0;
     let requiresFullFold = false;
     for (const { change, current } of balanceRows) {
       const previous = displayBalanceEntry(change.previous ?? null);
       const currentDisplay = displayBalanceEntry(current);
-      const previousActive = previous && !previous.deletedAt && entryAffectsBalance(previous, account.id, anchor, todayKey);
-      const currentActive = currentDisplay && !currentDisplay.deletedAt && entryAffectsBalance(currentDisplay, account.id, anchor, todayKey);
-      if (previousActive && previous) {
-        const delta = balanceEntryDelta(previous, accountLike);
-        if (delta == null) requiresFullFold = true;
-        else previousDelta += delta;
+      // The new last anchor is never "after" itself. Check both snapshots
+      // before filtering by that anchor, including moves and soft deletes.
+      if ([previous, currentDisplay].some(row => row && !row.deletedAt && entryTouchesAccount(row, account.id)
+        && isBalanceAnchorEntry(row) && localDateKey(getDetailEntryDisplayDate(row, account.id)) <= todayKey)) {
+        requiresFullFold = true;
+        break;
       }
+      const currentActive = currentDisplay && !currentDisplay.deletedAt && entryAffectsBalance(currentDisplay, account.id, anchor, todayKey);
       if (currentActive && currentDisplay) {
         const delta = balanceEntryDelta(currentDisplay, accountLike);
         if (delta == null) requiresFullFold = true;
@@ -1240,7 +1285,7 @@ async function applyEntryChangesWithLoadedRows(changes: EntryBalanceChange[], sc
       }
     }
     if (requiresFullFold) {
-      await recalcAndSaveAccountBalance(account.id).catch(() => {});
+      await recalcOrMarkDirty(account.id);
       continue;
     }
 
@@ -1248,7 +1293,7 @@ async function applyEntryChangesWithLoadedRows(changes: EntryBalanceChange[], sc
       // 没有「已校验到哪一天」的时间戳 = 存储值不可信（升级前遗留，或被标脏）。
       // 这里不能再「沿用现有 balance + 本次增量」——那正好把不可信的旧值当成
       // 基线固化成新的存储余额。直接全量重算。
-      await recalcAndSaveAccountBalance(account.id).catch(() => {});
+      await recalcOrMarkDirty(account.id);
       continue;
     }
 
@@ -1278,6 +1323,7 @@ async function applyEntryChangesWithLoadedRows(changes: EntryBalanceChange[], sc
       baseBalance + delta,
       asOf,
       account.balanceRecomputedAt,
+      account.balance,
     ).catch(() => false);
     if (!saved) await recalcOrMarkDirty(account.id);
   }

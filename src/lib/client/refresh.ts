@@ -1,6 +1,6 @@
 "use client";
 
-import { invalidateBalanceRequests, type ScopedAccountBalancesPayload } from "@/lib/client/account-balances-fetch";
+import { coversBalanceScope, invalidateBalanceRequests, type ScopedAccountBalancesPayload } from "@/lib/client/account-balances-fetch";
 import type { EntryEditField } from "@/lib/entry-edit-refresh";
 
 export const FINANCE_DATA_CHANGED_EVENT = "mmh:finance:changed";
@@ -73,6 +73,34 @@ export function dispatchFinanceDataChanged(detail: FinanceDataChangedDetail = {}
   window.dispatchEvent(new CustomEvent(FINANCE_DATA_CHANGED_EVENT, { detail }));
 }
 
+const pendingCashRepairs = new Set<string>();
+
+export type DetailCashBalanceUpdate = {
+  currentBalances?: ScopedAccountBalancesPayload;
+  repairBalance?: boolean;
+};
+
+export async function syncDetailCashBalance(accountId: string, update?: DetailCashBalanceUpdate) {
+  if (!accountId || !update) return;
+  const { currentBalances, repairBalance } = update;
+  if (coversBalanceScope(currentBalances, [accountId])) {
+    dispatchFinanceDataChanged({ reason: "cash-balance-repair", accountIds: [accountId], balances: currentBalances });
+  }
+  if (!repairBalance || pendingCashRepairs.has(accountId)) return;
+  pendingCashRepairs.add(accountId);
+  try {
+    const res = await fetch(`/api/v1/accounts/balances?accountId=${encodeURIComponent(accountId)}`, { method: "POST" });
+    if (!res.ok) throw new Error(`Cash balance repair failed: ${res.status}`);
+    const balances: ScopedAccountBalancesPayload = await res.json();
+    if (!coversBalanceScope(balances, [accountId])) throw new Error("Missing repaired account balance");
+    dispatchFinanceDataChanged({ reason: "cash-balance-repair", accountIds: [accountId], balances });
+  } catch (error) {
+    console.warn("Unable to refresh cash balance", error);
+  } finally {
+    pendingCashRepairs.delete(accountId);
+  }
+}
+
 export function dispatchBatchEntryChange(reason: string, result: FinanceDataChangedDetail) {
   const { accountIds, balanceAccountIds, balanceChanged, editFields } = result;
   dispatchFinanceDataChanged({ reason, accountIds, balanceAccountIds, balanceChanged, editFields });
@@ -93,6 +121,7 @@ export function dispatchOptimisticDetailRowPatch(detail: OptimisticDetailRowPatc
  * 执行了定投并写流水时必须改派 `startup-auto-execute`（结构事件），不能用它掩盖。
  */
 const ENTRY_NEUTRAL_REASONS = new Set([
+  "cash-balance-repair",
   "startup-check",
   "nav-add",
   "wealth-nav-add",
