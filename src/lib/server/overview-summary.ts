@@ -387,6 +387,7 @@ export async function computeOverviewSummary(
   const {
     balanceByAccountId, creditOutstandingByAccountId, investmentByAccountId: investBalByAccountId,
     creditBillStorageIdByAccountId: creditStorageIdByAccountId, foreignConvertedByAccountId,
+    transactedAccountIds,
   } = await loadAccountDisplayBalances(ctx, accounts);
   const liabilityDisplaySummary = summarizeLiabilityBalances(liabilityAccounts, balanceByAccountId, fx);
 
@@ -497,6 +498,7 @@ export async function computeOverviewSummary(
       fxRateMissing: fx.isMissing(accountCurrency),
       parentId: account.parentId ?? null,
       isAggregate: account.isAggregate === true,
+      hasTransactions: transactedAccountIds.has(account.id),
     };
   });
 

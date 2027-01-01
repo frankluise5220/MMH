@@ -224,6 +224,7 @@ export default async function AccountsPage({ searchParams }: { searchParams: Sea
           return rate == null ? null : balance * rate;
         })(),
         parentId: account.parentId ?? null,
+        hasTransactions: displayBalances.transactedAccountIds.has(account.id),
       };
     });
 

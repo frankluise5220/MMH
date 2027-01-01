@@ -112,6 +112,7 @@ async function getSidebarData() {
       // 否则客户端只能看到一排平铺账户（父账户与子账户还会被重复统计）。
       parentId: account.parentId ?? null,
       isAggregate: account.isAggregate === true,
+      hasTransactions: displayBalances.transactedAccountIds.has(account.id),
       // 合并账单组内每张卡显示同一份账单余额，客户端节合计按这个键去重。
       creditBillStorageId: account.kind === AccountKind.bank_credit
         ? (creditBillStorageIdByAccountId.get(account.id) ?? account.id)

@@ -38,8 +38,27 @@ for (const kind of ["cash", "bank_debit", "ewallet", "settlement", "bank_credit"
   for (const amount of [0, 5, -5, 0]) {
     usd.balance = amount;
     assert.deepEqual(visibleCurrencyRows(rows, "JPY").map(row => row.id),
-      amount && kind !== "bank_credit" ? [kind, "local", "usd"] : [kind]);
+      kind === "bank_credit" ? [kind] : amount ? [kind, "local", "usd"] : [kind, "local"],
+      "a funded base-currency child stays visible while foreign children are empty");
   }
+  local.balance = 0;
+  usd.balance = 0;
+  assert.deepEqual(visibleCurrencyRows(rows, "JPY").map(row => row.id), [kind],
+    "no funded child collapses the family to the parent row");
+  local.balance = 100;
+}
+for (const kind of ["cash", "bank_debit", "ewallet"]) {
+  const root = { id: kind, kind, currency: "CNY", balance: 100 };
+  const cny = { ...root, id: "cny", parentId: kind, balance: 0, hasTransactions: true };
+  const usd = { ...root, id: "usd", parentId: kind, currency: "USD", balance: 0, hasTransactions: true };
+  const hkd = { ...root, id: "hkd", parentId: kind, currency: "HKD", balance: 0, hasTransactions: false };
+  assert.deepEqual(visibleCurrencyRows([root, cny, usd, hkd], "CNY").map(row => row.id),
+    [kind, "cny", "usd"],
+    "a child with ledger history stays visible at zero balance; a never-used currency child stays hidden");
+  usd.hasTransactions = false;
+  assert.deepEqual(visibleCurrencyRows([root, cny, usd, hkd], "CNY").map(row => row.id), [kind, "cny"]);
+  cny.hasTransactions = false;
+  assert.deepEqual(visibleCurrencyRows([root, cny, usd, hkd], "CNY").map(row => row.id), [kind]);
 }
 const payable = { kind: "settlement", currency: "USD", balance: -10, counterpartyId: "vendor" };
 assert.deepEqual(visibleCurrencyRows([payable, { ...payable, balance: 0 }], "JPY"), [payable]);

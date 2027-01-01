@@ -112,6 +112,8 @@ type AccountItem = {
   parentId?: string | null;
   /** 聚合账户（父账户）：只参与统计，本身没有明细。 */
   isAggregate?: boolean | null;
+  /** 子账户是否有过流水：决定外币子户在侧边栏是否显示。 */
+  hasTransactions?: boolean | null;
   /**
    * 合并账单组（同机构 + 同所有人）的存储账户 id。
    * 组内每张卡显示同一份账单余额，汇总时必须按它去重，否则负债会算成 N 倍。
@@ -462,6 +464,7 @@ function getSidebarItemSignature(item: AccountItem): string {
     item.fixedAssetType ?? "",
     item.parentId ?? "",
     item.isAggregate ? "1" : "0",
+    item.hasTransactions ? "1" : "0",
     item.creditBillStorageId ?? "",
     item.creditBillGroupKey ?? "",
     childSignature,
@@ -511,6 +514,7 @@ function toSidebarAccountItem(a: any, t: (key: string, params?: Record<string, s
     fixedAssetType: a.fixedAssetType ?? null,
     parentId: a.parentId ?? null,
     isAggregate: a.isAggregate === true,
+    hasTransactions: a.hasTransactions === true,
     creditBillStorageId: a.creditBillStorageId ?? null,
     // 合并账单组键由 `/api/v1/accounts/internal` 一并返回。余额刷新会用这里
     // 重建整个侧边栏列表，漏掉它侧边栏的折叠会立刻失效（只剩逐张卡）。

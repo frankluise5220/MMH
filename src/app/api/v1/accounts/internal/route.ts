@@ -157,6 +157,7 @@ export async function GET(request: Request) {
         fxRate: rate?.rate ?? null,
         fxRateDate: rate?.rateDate ?? null,
         fxRateMissing: rate?.missing ?? false,
+        hasTransactions: displayBalances.transactedAccountIds.has(account.id),
       };
     });
 

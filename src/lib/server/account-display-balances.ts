@@ -63,6 +63,29 @@ async function loadFundAggregateBalances(ctx: HouseholdContext, parents: Account
   return totals;
 }
 
+// Currency children are hidden in the sidebar unless they hold a balance or have
+// ledger history, so the display policy needs one bounded "has any live record" read.
+async function loadTransactedAccountIds(ctx: HouseholdContext, accountIds: readonly string[]) {
+  const ids = Array.from(new Set(accountIds.filter(Boolean)));
+  const transacted = new Set<string>();
+  if (ids.length === 0) return transacted;
+  const [fromRows, toRows] = await Promise.all([
+    prisma.txRecord.groupBy({
+      by: ["accountId"],
+      where: { ...ctx.hidFilter, accountId: { in: ids }, deletedAt: null },
+      _count: { _all: true },
+    }),
+    prisma.txRecord.groupBy({
+      by: ["toAccountId"],
+      where: { ...ctx.hidFilter, toAccountId: { in: ids }, deletedAt: null },
+      _count: { _all: true },
+    }),
+  ]);
+  for (const row of fromRows) if (row._count._all > 0) transacted.add(row.accountId);
+  for (const row of toRows) if (row.toAccountId && row._count._all > 0) transacted.add(row.toAccountId);
+  return transacted;
+}
+
 export async function loadAccountDisplayBalances(
   ctx: HouseholdContext,
   accounts: readonly AccountDisplayBalanceLike[],
@@ -84,8 +107,11 @@ export async function loadAccountDisplayBalances(
     }
   }
   const investmentIds = investments.map((account) => account.id);
+  const currencyChildIds = accounts
+    .filter((account) => account.parentId && account.kind !== AccountKind.bank_credit)
+    .map((account) => account.id);
 
-  const [investmentByAccountId, maintainedByAccountId, creditGroup, insuranceByAccountId, aggregates] =
+  const [investmentByAccountId, maintainedByAccountId, creditGroup, insuranceByAccountId, aggregates, transactedAccountIds] =
     await Promise.all([
       options.investmentBalances ?? (investmentIds.length > 0
         ? computeInvestBalances(ctx, investmentIds)
@@ -106,6 +132,7 @@ export async function loadAccountDisplayBalances(
         ? computeInsuranceAccountDisplayBalances(insurance.map((account) => account.id), ctx.hidFilter)
         : Promise.resolve(new Map<string, number>()),
       loadFundAggregateBalances(ctx, maintained.filter(account => account.isAggregate && account.currency)),
+      loadTransactedAccountIds(ctx, currencyChildIds),
     ]);
 
   const balanceSources = {
@@ -131,5 +158,6 @@ export async function loadAccountDisplayBalances(
     creditBalanceByAccountId: creditGroup.balanceByAccountId,
     foreignConvertedByAccountId: creditGroup.foreignConvertedByAccountId,
     creditBillStorageIdByAccountId: creditGroup.billStorageIdByAccountId,
+    transactedAccountIds,
   };
 }
