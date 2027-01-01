@@ -199,13 +199,16 @@ export function TableColumnFilter({
     setDraftState(next);
   }, []);
   const effectiveSelectedValues = draftValues ?? committedSelectedValues;
+  const keywordActive = keyword.trim().length > 0;
+  // A search alone applies all matches. Once edited, only checked matches count.
+  const valuesToApply = useMemo(() => {
+    if (!keywordActive) return draftValues;
+    if (draftValues === null) return visibleOptions;
+    const checked = new Set(draftValues);
+    return visibleOptions.filter((value) => checked.has(value));
+  }, [draftValues, keywordActive, visibleOptions]);
 
-  /**
-   * 勾一下就地提交。
-   *
-   * 空集＝全不选、全选＝清除筛选，与本地过滤模式、服务端下推模式共用同一套语义。
-   * 只在「确定 / 关闭」时调用（草稿下发），不在勾选那一刻调用。
-   */
+  // Encode an empty selection only at the table boundary, never in the draft.
   const commitValues = useCallback((values: string[]) => {
     if (values.length === 0) {
       onChange([NO_MATCH_VALUE]);
@@ -218,11 +221,10 @@ export function TableColumnFilter({
 
   /** 把草稿按「确定」下发一次，然后清掉草稿。 */
   const commitDraft = useCallback(() => {
-    const pending = draftRef.current;
-    if (pending === null) return;
+    if (draftRef.current === null || valuesToApply === null) return;
     setDraft(null);
-    commitValues(pending);
-  }, [commitValues, setDraft]);
+    commitValues(valuesToApply);
+  }, [commitValues, setDraft, valuesToApply]);
 
   const handleClose = useCallback(() => {
     commitDraft();
@@ -232,12 +234,16 @@ export function TableColumnFilter({
   // 打开时清空草稿；从任何一条路径关掉（X / Esc / 点外面 / 切到别的列把 open 置 false）
   // 都当作「确定」下发一次。只在 open 真正翻转时动手：候选值分块补齐会让
   // `commitDraft` 换引用，effect 重跑不能把用户勾到一半的草稿清掉。
-  const prevOpenRef = useRef(open);
+  // Switching columns removes the old options before the close effect runs.
+  const lastOpenCommit = useRef<(() => void) | null>(null);
   useEffect(() => {
-    if (open === prevOpenRef.current) return;
-    prevOpenRef.current = open;
-    if (open) setDraft(null);
-    else commitDraft();
+    if (open) {
+      if (!lastOpenCommit.current) setDraft(null);
+      lastOpenCommit.current = commitDraft;
+    } else {
+      lastOpenCommit.current?.();
+      lastOpenCommit.current = null;
+    }
   }, [commitDraft, open, setDraft]);
 
   /**
@@ -253,20 +259,13 @@ export function TableColumnFilter({
     const next = effectiveSelectedValues.includes(value)
       ? effectiveSelectedValues.filter((item) => item !== value)
       : Array.from(new Set([...effectiveSelectedValues, value]));
-    // 一个都不剩：用哨兵表达「全不选」（空数组的含义是全选，不能混）。
-    setDraft(next.length === 0 ? [NO_MATCH_VALUE] : next);
+    setDraft(next);
   }, [effectiveSelectedValues, optionsComplete, setDraft]);
 
-  /**
-   * 反选（只进草稿）：把当前勾选集合相对**完整候选集**取反。
-   *
-   * 与「全选 / 全不选」走同一条路径——点「确认」或关窗才真正执行筛选；
-   * 一个都不剩时用哨兵表达「全不选」（空数组的含义是全选，不能混）。
-   */
   const invertSelection = useCallback(() => {
     const selected = new Set(effectiveSelectedValues);
     const next = options.filter((value) => !selected.has(value));
-    setDraft(next.length === 0 ? [NO_MATCH_VALUE] : next);
+    setDraft(next);
   }, [effectiveSelectedValues, options, setDraft]);
 
   /**
@@ -299,22 +298,11 @@ export function TableColumnFilter({
   }, [handleClose, open]);
 
   function applyConfirm() {
-    // 关键字确定：把命中的候选值整批应用；一个都没命中时筛成空，而不是「什么都没发生」。
-    const query = (inputRef.current?.value ?? keyword).trim();
-    if (query) {
-      const matchedOptions = filterOptionsByKeyword(query);
-      setDraft(null);
-      commitValues(matchedOptions.length > 0 ? matchedOptions : [NO_MATCH_VALUE]);
-      onClose();
-      return;
-    }
-    // 没有关键字：把勾选框草稿按确定下发。
-    commitDraft();
+    setDraft(null);
+    if (valuesToApply !== null) commitValues(valuesToApply);
     onClose();
   }
 
-  const keywordActive = keyword.trim().length > 0;
-  const keywordMatchedCount = visibleOptions.length;
   // 选项名被截断时用统一提示补全文（与表头提示同一套视觉和 300ms 触发）。
   const optionHint = useHintTrigger();
   const triggerHint = useHint(`table-filter-trigger:${label}`, [{ label: filterTitle }], { maxShows: TABLE_HINT_MAX_SHOWS, countKey: "table-filter-trigger" });
@@ -347,7 +335,7 @@ export function TableColumnFilter({
             <button type="button" onClick={() => setDraft(options.slice())} className="rounded border border-slate-200 px-2 py-1 text-xs text-slate-600 hover:bg-slate-50">
               {t("table.selectAllValues")}
             </button>
-            <button type="button" onClick={() => setDraft([NO_MATCH_VALUE])} className="rounded border border-slate-200 px-2 py-1 text-xs text-slate-600 hover:bg-slate-50">
+            <button type="button" onClick={() => setDraft([])} className="rounded border border-slate-200 px-2 py-1 text-xs text-slate-600 hover:bg-slate-50">
               {t("table.selectNoValues")}
             </button>
             <button type="button" onClick={invertSelection} className="rounded border border-slate-200 px-2 py-1 text-xs text-slate-600 hover:bg-slate-50">
@@ -383,16 +371,12 @@ export function TableColumnFilter({
               onClick={applyConfirm}
               className="h-8 shrink-0 rounded border border-blue-200 bg-blue-50 px-3 text-xs text-blue-700 hover:bg-blue-100"
             >
-              {keywordActive
-                ? `${t("table.confirm")} (${keywordMatchedCount})`
-                : draftValues
-                  ? `${t("table.confirm")} (${draftValues.filter((value) => value !== NO_MATCH_VALUE).length})`
-                  : t("table.confirm")}
+              {valuesToApply === null ? t("table.confirm") : `${t("table.confirm")} (${valuesToApply.length})`}
             </button>
           </div>
-          {keywordActive ? (
+          {keywordActive && valuesToApply !== null ? (
             <div className="mb-2 rounded-md bg-blue-50 px-2 py-1 text-[11px] text-blue-700">
-              {t("tableFilter.applyHint", { count: keywordMatchedCount })}
+              {t("tableFilter.applyHint", { count: valuesToApply.length })}
             </div>
           ) : null}
           {!optionsComplete ? (

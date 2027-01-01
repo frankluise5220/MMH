@@ -10,7 +10,6 @@ import {
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
-  type DragEvent as ReactDragEvent,
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
@@ -1511,7 +1510,7 @@ export function AdvancedDataTable<T>({
   const [dragTarget, setDragTarget] = useState<{ key: string; position: AdvancedDataTableDropPosition } | null>(null);
   // 长按拖拽：draggedRowKey 由 pointer 手势驱动（触屏上 HTML5 drag 不会触发，握把在手机上等于没用）。
   const [longPressRowKey, setLongPressRowKey] = useState<string | null>(null);
-  const [pointerDragActive, setPointerDragActive] = useState(false);
+  const pointerDragActive = draggedRowKey !== null;
   const longPressRef = useRef<PendingRowLongPress | null>(null);
   const pointerDragRef = useRef<PointerDragSession | null>(null);
   const rowDragGhostRef = useRef<RowDragGhost | null>(null);
@@ -1575,7 +1574,6 @@ export function AdvancedDataTable<T>({
   // 拾起列松手后浏览器会在源表头补一个 click，屏蔽掉，别顺手触发排序。
   const suppressHeaderSortClickRef = useRef(false);
   const suppressNextClickRef = useRef(false);
-  const dragCancelledRef = useRef(false);
   const headerSortClickTimerRef = useRef<number | null>(null);
   const resizeCleanupRef = useRef<(() => void) | null>(null);
   const lastResetKeyRef = useRef(resetKey);
@@ -3420,43 +3418,12 @@ export function AdvancedDataTable<T>({
     }, HEADER_SORT_CLICK_DELAY_MS);
   }
 
-  function handleRowDragStart(event: ReactDragEvent<HTMLElement>, key: string, dragDisabled: boolean) {
-    const fromHandle = event.target instanceof Element && !!event.target.closest("[data-row-drag-handle]");
-    if (!draggableRows || dragDisabled || !fromHandle) {
-      event.preventDefault();
-      return;
-    }
-    event.dataTransfer.effectAllowed = "move";
-    event.dataTransfer.setData("text/plain", key);
-    dragCancelledRef.current = false;
-    setDraggedRowKey(key);
-    suppressNextClickRef.current = true;
-  }
-
-  function getDropPosition(event: ReactDragEvent<HTMLTableRowElement>): AdvancedDataTableDropPosition {
-    return getDropPositionFromClientY(event.currentTarget, event.clientY);
-  }
-
   const canDropOnRow = useCallback((targetRow: T, targetIndex: number, targetKey: string, dragDisabled: boolean, position: AdvancedDataTableDropPosition) => {
     if (!draggableRows || dragDisabled || !draggedRowKey || draggedRowKey === targetKey) return false;
     const sourceIndex = orderedRows.findIndex((row, index) => rowKey(row, index) === draggedRowKey);
     if (sourceIndex < 0) return false;
     return rowDropAllowed?.(orderedRows[sourceIndex], targetRow, sourceIndex, targetIndex, position) ?? true;
   }, [draggableRows, draggedRowKey, orderedRows, rowDropAllowed, rowKey]);
-
-  function handleRowDragOver(event: ReactDragEvent<HTMLTableRowElement>, row: T, index: number, key: string, dragDisabled: boolean) {
-    const position = getDropPosition(event);
-    if (!canDropOnRow(row, index, key, dragDisabled, position)) {
-      if (key === draggedRowKey && dragTarget) {
-        event.preventDefault();
-        event.dataTransfer.dropEffect = "move";
-      }
-      return;
-    }
-    event.preventDefault();
-    event.dataTransfer.dropEffect = "move";
-    setDragTarget({ key, position });
-  }
 
   const getRowItemByKey = useCallback((key: string) => {
     const targetIndex = orderedRows.findIndex((row, index) => rowKey(row, index) === key);
@@ -3538,22 +3505,10 @@ export function AdvancedDataTable<T>({
   const updateGlobalDragTarget = useCallback((clientX: number, clientY: number) => {
     const target = getAllowedGlobalDragTarget(clientX, clientY);
     if (!target) return false;
-    setDragTarget({ key: target.key, position: target.position });
+    setDragTarget((current) => current?.key === target.key && current.position === target.position
+      ? current : { key: target.key, position: target.position });
     return true;
   }, [getAllowedGlobalDragTarget]);
-
-  const handleRowDragEnd = useCallback(() => {
-    setDraggedRowKey(null);
-    setDragTarget(null);
-    window.setTimeout(() => {
-      suppressNextClickRef.current = false;
-    }, 0);
-  }, []);
-
-  const cancelRowDrag = useCallback(() => {
-    dragCancelledRef.current = true;
-    handleRowDragEnd();
-  }, [handleRowDragEnd]);
 
   function hasActiveTextSelection(root?: Node | null) {
     if (typeof window === "undefined") return false;
@@ -3604,101 +3559,7 @@ export function AdvancedDataTable<T>({
     return true;
   }, [onRowReorder, orderedRows, resolveRawDropPosition, rowDropAllowed, rowDragDisabled, rowKey]);
 
-  function handleRowDrop(event: ReactDragEvent<HTMLTableRowElement>, targetRow: T, targetIndex: number, targetKey: string, dragDisabled: boolean) {
-    if (!draggableRows || dragDisabled) return;
-    const sourceKey = draggedRowKey ?? event.dataTransfer.getData("text/plain");
-    if (!sourceKey) return;
-    if (sourceKey === targetKey) {
-      if (!dragTarget) return;
-    } else if (!canDropOnRow(targetRow, targetIndex, targetKey, dragDisabled, getDropPosition(event))) {
-      return;
-    }
-    event.preventDefault();
-    event.stopPropagation();
-    const position = getDropPosition(event);
-    dropOnRowAtPosition(event, sourceKey, targetRow, targetIndex, targetKey, dragDisabled, position);
-  }
-
-  function dropOnRowAtPosition(
-    event: ReactDragEvent<HTMLTableRowElement>,
-    sourceKey: string,
-    targetRow: T,
-    targetIndex: number,
-    targetKey: string,
-    dragDisabled: boolean,
-    position: AdvancedDataTableDropPosition,
-  ) {
-    if (dragDisabled || !sourceKey) return;
-    if (sourceKey === targetKey) {
-      dropOnPreviewTarget(sourceKey);
-      handleRowDragEnd();
-      return;
-    }
-    const sourceIndex = orderedRows.findIndex((row, index) => rowKey(row, index) === sourceKey);
-    if (sourceIndex < 0) return;
-    if (!(rowDropAllowed?.(orderedRows[sourceIndex], targetRow, sourceIndex, targetIndex, position) ?? true)) return;
-    handleRowDragEnd();
-    void onRowReorder?.(
-      orderedRows[sourceIndex],
-      targetRow,
-      sourceIndex,
-      targetIndex,
-      resolveRawDropPosition(sourceKey, targetKey, position),
-    );
-  }
-
-  useEffect(() => {
-    if (!draggableRows || !draggedRowKey) return;
-
-    const handleGlobalDragOver = (event: DragEvent) => {
-      const viewport = viewportRef.current;
-      if (viewport && event.clientX < viewport.getBoundingClientRect().left) {
-        event.preventDefault();
-        cancelRowDrag();
-        return;
-      }
-      event.preventDefault();
-      if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
-      updateGlobalDragTarget(event.clientX, event.clientY);
-    };
-    const handleGlobalDrop = (event: DragEvent) => {
-      if (event.defaultPrevented) return;
-      event.preventDefault();
-      if (dragCancelledRef.current || event.dataTransfer?.dropEffect !== "move") {
-        handleRowDragEnd();
-        return;
-      }
-      const sourceKey = draggedRowKey;
-      const target = getAllowedGlobalDragTarget(event.clientX, event.clientY);
-      if (target) {
-        dropOnResolvedTarget(sourceKey, target);
-      } else {
-        dropOnPreviewTarget(sourceKey);
-      }
-      handleRowDragEnd();
-    };
-    const handleGlobalDragEnd = () => {
-      handleRowDragEnd();
-    };
-    const handleGlobalKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      cancelRowDrag();
-    };
-
-    window.addEventListener("dragover", handleGlobalDragOver);
-    window.addEventListener("drop", handleGlobalDrop);
-    window.addEventListener("dragend", handleGlobalDragEnd);
-    window.addEventListener("keydown", handleGlobalKeyDown);
-    return () => {
-      window.removeEventListener("dragover", handleGlobalDragOver);
-      window.removeEventListener("drop", handleGlobalDrop);
-      window.removeEventListener("dragend", handleGlobalDragEnd);
-      window.removeEventListener("keydown", handleGlobalKeyDown);
-    };
-  }, [cancelRowDrag, draggableRows, draggedRowKey, dropOnPreviewTarget, dropOnResolvedTarget, getAllowedGlobalDragTarget, handleRowDragEnd, updateGlobalDragTarget]);
-
-  /* ---------- 长按整行拖拽（pointer 手势，触屏可用） ---------- */
+  // Mouse handles and long presses share a single pointer session.
 
   const clearPendingRowLongPress = useCallback(() => {
     const pending = longPressRef.current;
@@ -3707,7 +3568,7 @@ export function AdvancedDataTable<T>({
     setLongPressRowKey(null);
   }, []);
 
-  const activateRowLongPressDrag = useCallback((press: PendingRowLongPress) => {
+  const activateRowDrag = useCallback((press: PendingRowLongPress) => {
     if (longPressRef.current !== press) return;
     longPressRef.current = null;
     setLongPressRowKey(null);
@@ -3717,7 +3578,6 @@ export function AdvancedDataTable<T>({
       lastX: press.startX,
       lastY: press.startY,
     };
-    dragCancelledRef.current = false;
     // 长按结束时浏览器仍会补发一次 click（会选中行或打开编辑弹窗），提前吞掉。
     suppressNextClickRef.current = true;
     // 「拿起」：整行拷贝成悬浮卡片跟着指针走，原行留在原位当占位。
@@ -3734,7 +3594,6 @@ export function AdvancedDataTable<T>({
         press.startY,
       );
     }
-    setPointerDragActive(true);
     setDraggedRowKey(press.key);
     setDragTarget(null);
     // 长按往往已经选中了文字，清掉再进入拖拽，否则会出现"拖着一段蓝色选字"的错觉。
@@ -3758,12 +3617,15 @@ export function AdvancedDataTable<T>({
   const endPointerRowDrag = useCallback((clientX: number, clientY: number, commit: boolean) => {
     const session = pointerDragRef.current;
     pointerDragRef.current = null;
+    const viewport = viewportRef.current;
+    if (session && viewport?.hasPointerCapture(session.pointerId)) {
+      viewport.releasePointerCapture(session.pointerId);
+    }
     removeRowDragGhost(rowDragGhostRef.current);
     rowDragGhostRef.current = null;
-    setPointerDragActive(false);
     setDraggedRowKey(null);
     setDragTarget(null);
-    if (commit && session) {
+    if (commit && session && viewport && clientX >= viewport.getBoundingClientRect().left) {
       const target = getAllowedGlobalDragTarget(clientX, clientY);
       if (target) dropOnResolvedTarget(session.key, target);
       else dropOnPreviewTarget(session.key);
@@ -3785,7 +3647,7 @@ export function AdvancedDataTable<T>({
     const fromDragHandle = event.target instanceof Element && !!event.target.closest("[data-row-drag-handle]");
     // 其余按钮、输入框、链接自己的手势（勾选、打开弹窗、删除）优先级更高。
     if (!fromDragHandle && isInteractiveRowTarget(event.target)) return;
-    if (hasActiveTextSelection()) return;
+    if (!fromDragHandle && hasActiveTextSelection(event.currentTarget)) return;
     const press: PendingRowLongPress = {
       key,
       pointerId: event.pointerId,
@@ -3794,8 +3656,16 @@ export function AdvancedDataTable<T>({
       timer: null,
     };
     longPressRef.current = press;
+    if (fromDragHandle && event.pointerType === "mouse") {
+      // The preview moves the source row. Capture on the stable viewport instead
+      // of relying on a native drop event on a moving DOM node.
+      event.preventDefault();
+      viewportRef.current?.setPointerCapture(event.pointerId);
+      activateRowDrag(press);
+      return;
+    }
     setLongPressRowKey(key);
-    press.timer = window.setTimeout(() => activateRowLongPressDrag(press), ROW_LONG_PRESS_DRAG_DELAY_MS);
+    press.timer = window.setTimeout(() => activateRowDrag(press), ROW_LONG_PRESS_DRAG_DELAY_MS);
   }
 
   // 待触发阶段：一旦移动/滚动/松手就取消，保证正常滑动列表与点选行的手感不变。
@@ -3822,7 +3692,6 @@ export function AdvancedDataTable<T>({
     const blockContextMenu = (event: Event) => event.preventDefault();
     window.addEventListener("scroll", cancelPending, true);
     window.addEventListener("contextmenu", blockContextMenu, true);
-    // 桌面端从握把直接拖走是原生 HTML5 拖拽，长按不能与它抢同一个手势。
     window.addEventListener("dragstart", cancelPending, true);
     return () => {
       window.removeEventListener("pointermove", handlePointerMove);
@@ -3835,7 +3704,7 @@ export function AdvancedDataTable<T>({
   }, [clearPendingRowLongPress, longPressRowKey]);
 
   // 拖拽阶段：跟手更新目标行、贴边自动滚动，松手落位。
-  useEffect(() => {
+  usePaintEffect(() => {
     if (!pointerDragActive) return;
     let autoScrollFrame: number | null = null;
 
@@ -3871,6 +3740,12 @@ export function AdvancedDataTable<T>({
       if (!session || event.pointerId !== session.pointerId) return;
       session.lastX = event.clientX;
       session.lastY = event.clientY;
+      const viewport = viewportRef.current;
+      if (viewport && event.clientX < viewport.getBoundingClientRect().left) {
+        stopAutoScroll();
+        endPointerRowDrag(0, 0, false);
+        return;
+      }
       moveRowDragGhost(rowDragGhostRef.current, event.clientX, event.clientY);
       updateGlobalDragTarget(event.clientX, event.clientY);
       ensureAutoScroll();
@@ -3883,8 +3758,9 @@ export function AdvancedDataTable<T>({
       stopAutoScroll();
       endPointerRowDrag(event.clientX, event.clientY, true);
     };
-    const handlePointerCancel = () => {
-      if (!pointerDragRef.current) return;
+    const handlePointerCancel = (event: PointerEvent | FocusEvent) => {
+      const session = pointerDragRef.current;
+      if (!session || ("pointerId" in event && event.pointerId !== session.pointerId)) return;
       stopAutoScroll();
       endPointerRowDrag(0, 0, false);
     };
@@ -3904,6 +3780,7 @@ export function AdvancedDataTable<T>({
     window.addEventListener("pointermove", handlePointerMove, { passive: true });
     window.addEventListener("pointerup", handlePointerUp);
     window.addEventListener("pointercancel", handlePointerCancel);
+    window.addEventListener("blur", handlePointerCancel);
     window.addEventListener("touchmove", blockTouchScroll, { passive: false });
     window.addEventListener("contextmenu", blockBrowserGesture, true);
     window.addEventListener("selectstart", blockBrowserGesture, true);
@@ -3913,6 +3790,7 @@ export function AdvancedDataTable<T>({
       window.removeEventListener("pointermove", handlePointerMove);
       window.removeEventListener("pointerup", handlePointerUp);
       window.removeEventListener("pointercancel", handlePointerCancel);
+      window.removeEventListener("blur", handlePointerCancel);
       window.removeEventListener("touchmove", blockTouchScroll);
       window.removeEventListener("contextmenu", blockBrowserGesture, true);
       window.removeEventListener("selectstart", blockBrowserGesture, true);
@@ -4741,8 +4619,6 @@ export function AdvancedDataTable<T>({
                   onPointerDown={draggableRows
                     ? (event) => handleRowPointerDown(event, key, dragDisabled)
                     : undefined}
-                  onDragOver={(event) => handleRowDragOver(event, row, index, key, dragDisabled)}
-                  onDrop={(event) => handleRowDrop(event, row, index, key, dragDisabled)}
                   className={[
                     rowBackgroundClass,
                     baseRowClassName,
@@ -4750,10 +4626,7 @@ export function AdvancedDataTable<T>({
                     isBlockedDropTarget ? "cursor-not-allowed" : "",
                     isLongPressPending ? "select-none bg-slate-100/80" : "",
                     isDraggedRow
-                      ? (pointerDragActive
-                        // 整行已被「拿起」悬浮在指针下面，原位留一个空的蓝色虚线槽位，明确标出「松手插这里」。
-                        ? "relative z-10 select-none bg-blue-50/70 outline outline-2 outline-dashed outline-blue-500 outline-offset-[-2px] [&>td>*]:invisible"
-                        : "relative z-10 bg-blue-50/80 outline outline-2 outline-blue-500 outline-offset-[-2px] shadow-[inset_0_0_0_1px_#2563eb]")
+                      ? "relative z-10 select-none bg-blue-50/70 outline outline-2 outline-dashed outline-blue-500 outline-offset-[-2px] [&>td>*]:invisible"
                       : "",
                     isKeyboardActive
                       ? "relative z-[2] outline outline-2 outline-blue-600 outline-offset-[-2px]"
@@ -4766,7 +4639,7 @@ export function AdvancedDataTable<T>({
                     height: rowHeight,
                     ...(selectionShadow ? { boxShadow: selectionShadow } : {}),
                     // iOS 的「长按呼出菜单」不受 user-select 控制，只能靠 touch-callout 关掉。
-                    ...(isLongPressPending || (isDraggedRow && pointerDragActive) ? { WebkitTouchCallout: "none" as const } : {}),
+                    ...(isLongPressPending || isDraggedRow ? { WebkitTouchCallout: "none" as const } : {}),
                   }}
                 >
                   {(selectable || draggableRows) ? (
@@ -4780,11 +4653,9 @@ export function AdvancedDataTable<T>({
                           rowDragHandleContent?.(row, index, dragDisabled) ?? (
                             <button
                               type="button"
-                              draggable={!dragDisabled}
+                              draggable={false}
                               data-row-drag-handle
                               onClick={(event) => event.stopPropagation()}
-                              onDragStart={(event) => handleRowDragStart(event, key, dragDisabled)}
-                              onDragEnd={handleRowDragEnd}
                               onPointerEnter={(event) => {
                                 if (event.pointerType === "touch" || dragDisabled) return;
                                 cellHint.enter(event.currentTarget, {
