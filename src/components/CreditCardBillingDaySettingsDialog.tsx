@@ -95,7 +95,7 @@ export function CreditCardBillingDaySettingsDialog({
     <>
       {open ? (
         <ModalLayer className="app-modal-backdrop">
-          <div className="app-modal-panel max-w-lg">
+          <div className="app-modal-panel max-w-xl">
             <div className="modal-header shrink-0 gap-3">
               <div className="min-w-0">
                 <div className="text-sm font-semibold text-slate-800">{t("creditBill.billingDaySettingsTitle")}</div>

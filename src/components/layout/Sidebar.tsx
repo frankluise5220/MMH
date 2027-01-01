@@ -92,6 +92,10 @@ async function getSidebarData() {
       institution: display.institutionName || undefined,
       // 筛选用的机构全称：标签里只有简称（招行·2758），但用户会按全称打拼音（zsyh）。
       institutionFullName: display.institutionFullName || undefined,
+      institutionShortName: account.Institution?.shortName?.trim() || display.institutionName || undefined,
+      counterpartyName: account.Counterparty?.shortName?.trim() || account.Counterparty?.name?.trim() || undefined,
+      numberMasked: account.numberMasked ?? undefined,
+      note: account.note ?? undefined,
       institutionId: account.institutionId ?? null,
       institutionType: account.Institution?.type ?? null,
       counterpartyId: account.counterpartyId ?? null,

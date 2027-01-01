@@ -97,6 +97,11 @@ type AccountItem = {
   institution?: string;
   /** 机构全称（标签里是简称「招行」，用户会按全称打拼音 zsyh）——只给筛选匹配用。 */
   institutionFullName?: string;
+  /** 机构简称、往来对象名、卡号尾号、备注、自定义分组：同样只给筛选匹配用。 */
+  institutionShortName?: string;
+  counterpartyName?: string;
+  numberMasked?: string;
+  note?: string;
   institutionId?: string | null;
   institutionType?: string | null;
   counterpartyId?: string | null;
@@ -251,22 +256,27 @@ function fixedAssetTypeLabel(type: string, t: (key: string, params?: Record<stri
 
 /** 账户筛选参与匹配的文本字段（逐字段匹配，避免查询跨字段拼出假命中）。 */
 function accountItemFilterTexts(item: AccountItem) {
-  return [item.label, item.shortLabel, item.name, item.hoverTitle, item.groupName, item.institution, item.institutionFullName]
-    .filter((value): value is string => !!value);
+  return [
+    item.label,
+    item.shortLabel,
+    item.name,
+    item.hoverTitle,
+    item.groupName,
+    item.accountGroup,
+    item.institution,
+    item.institutionFullName,
+    item.institutionShortName,
+    item.counterpartyName,
+    item.numberMasked,
+    item.note,
+  ].filter((value): value is string => !!value);
 }
 
-function accountItemFilterHaystack(item: AccountItem) {
-  return accountItemFilterTexts(item).join(" ").toLowerCase();
-}
-
-/**
- * 左侧栏账户筛选：文字包含匹配之外，再按**拼音首字母**匹配（zsyh → 招商银行）。
- * 与分类下拉共用 `matchesPinyinInitials`：多音字取全部读音，数字/字母按原样参与。
- */
 function accountItemMatchesFilter(item: AccountItem, query: string) {
   if (!query) return true;
-  if (accountItemFilterHaystack(item).includes(query)) return true;
-  return accountItemFilterTexts(item).some((text) => matchesPinyinInitials(text, query));
+  const lowered = query.toLowerCase();
+  const texts = accountItemFilterTexts(item);
+  return texts.some((text) => text.toLowerCase().includes(lowered) || matchesPinyinInitials(text, query));
 }
 
 /**
@@ -499,9 +509,14 @@ function toSidebarAccountItem(a: any, t: (key: string, params?: Record<string, s
     fxRateMissing: !!a.fxRateMissing,
     kind: a.kind,
     groupName: display.groupName || t("batchImport.ownerUnset"),
+    accountGroup: display.accountGroupName || a.accountGroup || undefined,
     institution: a.Institution?.name?.trim() || display.institutionName || undefined,
-    // 机构全称只用于筛选：标签里是简称「招行」，用户却会按全称打拼音（zsyh）。
+    // 机构全称/简称只用于筛选：标签里可能只显示一端，用户会按另一端或拼音打。
     institutionFullName: display.institutionFullName || a.Institution?.name?.trim() || undefined,
+    institutionShortName: a.Institution?.shortName?.trim() || display.institutionName || undefined,
+    counterpartyName: a.Counterparty?.shortName?.trim() || a.Counterparty?.name?.trim() || undefined,
+    numberMasked: a.numberMasked ?? undefined,
+    note: a.note ?? undefined,
     institutionId: a.institutionId ?? null,
     institutionType: a.Institution?.type ?? a.institutionType ?? null,
     counterpartyId: a.counterpartyId ?? null,
@@ -1197,10 +1212,13 @@ export function SidebarClient({
 
   // Restore and Refine Grouping logic
   const visibleItems = useMemo(() => {
+    // 显式筛选账户时不受零余额隐藏影响（含「隐藏零余额」和已结清银行贷款的兜底隐藏）：
+    // 否则搜「中信」只能看到仍有余额的中信·5856 等少数几张卡，其余账户全被藏掉。
+    const hideZeroBalances = hideZero && !accountFilterQuery;
     const passesCommonVisibility = (item: AccountItem) => {
       const visibleBalance = displayBalanceValue(item);
-      if (visibleBalance != null && item.kind === "loan" && item.institutionType === "bank" && isDisplayZeroMoney(visibleBalance)) return false;
-      if (visibleBalance != null && hideZero && isDisplayZeroMoney(visibleBalance)) return false;
+      if (!accountFilterQuery && visibleBalance != null && item.kind === "loan" && item.institutionType === "bank" && isDisplayZeroMoney(visibleBalance)) return false;
+      if (visibleBalance != null && hideZeroBalances && isDisplayZeroMoney(visibleBalance)) return false;
       if (selectedOwnerFilter && isOwnerScopedSidebarItem(item) && (item.groupName || t("batchImport.ownerUnset")) !== selectedOwnerFilter) return false;
       return true;
     };

@@ -1008,12 +1008,33 @@ function resolveAccountGroupBucket(
 }
 
 /**
- * 账户下拉的隐藏检索文本：机构全称（标签里只有简称「招行·2758」，但用户会按全称
- * 打拼音首字母 zsyh = 招商银行）。只参与搜索，不显示。
+ * 账户检索的隐藏别名：机构全称/简称、所有人、自定义分组、往来对象、尾号、备注。
+ * 账户标签里通常只有机构简称或尾号，用户却会按机构全称（zsyh = 招商银行）、
+ * 所有人或分组去搜索；这些字段只参与搜索，不显示，且逐条独立成项，
+ * 避免跨字段拼出假命中。
  */
-function accountOptionSearchAliases(account: { institutionFullName?: string | null; institutionName?: string | null }) {
-  const aliases = [account.institutionFullName?.trim(), account.institutionName?.trim()]
-    .filter((value): value is string => !!value);
+export type AccountSearchAliasSource = {
+  institutionFullName?: string | null;
+  institutionName?: string | null;
+  institutionShortName?: string | null;
+  groupName?: string | null;
+  accountGroupName?: string | null;
+  counterpartyName?: string | null;
+  numberMasked?: string | null;
+  note?: string | null;
+};
+
+export function accountSearchAliases(account: AccountSearchAliasSource): string[] | undefined {
+  const aliases = [
+    account.institutionFullName?.trim(),
+    account.institutionName?.trim(),
+    account.institutionShortName?.trim(),
+    account.groupName?.trim(),
+    account.accountGroupName?.trim(),
+    account.counterpartyName?.trim(),
+    account.numberMasked?.trim(),
+    account.note?.trim(),
+  ].filter((value): value is string => !!value);
   return aliases.length > 0 ? Array.from(new Set(aliases)) : undefined;
 }
 
@@ -1051,7 +1072,7 @@ export function buildGroupedAccountOptions(
       // 而 hoverTitle 已经按「行内可见文本才剔除」生成，直接使用即可。
       title: account.hoverTitle,
       parentId: headerId,
-      searchAliases: accountOptionSearchAliases(account),
+      searchAliases: accountSearchAliases(account),
     }));
 
   const ungroupedItems = ungrouped
@@ -1061,7 +1082,7 @@ export function buildGroupedAccountOptions(
       label: account.selectorLabel,
       subLabel: buildOptionSubLabel(account.selectorLabel, [account.subLabel]),
       title: account.hoverTitle,
-      searchAliases: accountOptionSearchAliases(account),
+      searchAliases: accountSearchAliases(account),
     }));
 
   return [...headers, ...groupedItems, ...ungroupedItems];
@@ -1101,6 +1122,6 @@ export function buildFlatAccountOptions(
     liabilityDirection: account.liabilityDirection ?? null,
     institutionId: account.institutionId ?? null,
     currency: account.currency ?? null,
-    searchAliases: accountOptionSearchAliases(account),
+    searchAliases: accountSearchAliases(account),
   }));
 }

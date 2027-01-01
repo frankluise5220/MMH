@@ -110,6 +110,7 @@ import { detailFilterScopeKey, loadDetailFilterState } from "@/lib/server/detail
 import { rowWithLinkedInvestmentDisplayDate } from "@/lib/entry-reorder";
 import { loadEntryLinkedInvestmentDisplay } from "@/lib/server/entry-business-display";
 import { SIDEBAR_CREDIT_CARD_LABEL_TEMPLATE,
+  accountSearchAliases,
   buildAccountDisplayOption,
   buildFlatAccountOptions,
   normalizeCreditCardLabelTemplate,
@@ -1333,9 +1334,6 @@ export default async function Home({
   // Build hierarchical SmartSelect options: grouped by AccountGroup (isHeader),
   // ungrouped accounts shown flat with institution as subLabel
   type SSOpt = { id: string; label: string; subLabel?: string; title?: string; isHeader?: boolean; isGroup?: boolean; parentId?: string; accountParentId?: string | null; kind?: string | null; investProductType?: string | null; liabilityDirection?: string | null; institutionId?: string | null; institutionName?: string | null; institutionType?: string | null; counterpartyId?: string | null; counterpartyName?: string | null; isSettlementAccount?: boolean | null; isConsumerLoan?: boolean | null; billingDay?: number | null; currency?: string | null; isAggregate?: boolean | null; linkedFundCode?: string | null; allowForeignCurrency?: boolean | null; searchAliases?: string[] };
-  /** 只进搜索、不显示的别名：机构全称（标签里只有简称，见 SmartSelectOption.searchAliases）。 */
-  const accountSSSearchAliases = (a: { institutionFullName?: string | null; institutionName?: string | null }) =>
-    Array.from(new Set([a.institutionFullName?.trim(), a.institutionName?.trim()].filter((value): value is string => !!value)));
   const joinSSSubLabel = (parts: Array<string | null | undefined>) => {
     const result: string[] = [];
     const seen = new Set<string>();
@@ -1387,7 +1385,7 @@ export default async function Home({
           accountParentId: a.accountParentId ?? null,
           linkedFundCode: a.linkedFundCode ?? null,
           allowForeignCurrency: a.allowForeignCurrency !== false,
-          searchAliases: accountSSSearchAliases(a),
+          searchAliases: accountSearchAliases(a),
         }));
       return [
         ...headerLabels.map(label => ({ id: `${headerPrefix}${label}`, label, isHeader: true })),
@@ -1436,7 +1434,7 @@ export default async function Home({
         accountParentId: a.accountParentId ?? null,
         linkedFundCode: a.linkedFundCode ?? null,
         allowForeignCurrency: a.allowForeignCurrency !== false,
-        searchAliases: accountSSSearchAliases(a),
+        searchAliases: accountSearchAliases(a),
       }));
 
     // Build ungrouped account entries (no parentId)
@@ -1463,7 +1461,7 @@ export default async function Home({
       accountParentId: a.accountParentId ?? null,
       linkedFundCode: a.linkedFundCode ?? null,
       allowForeignCurrency: a.allowForeignCurrency !== false,
-      searchAliases: accountSSSearchAliases(a),
+      searchAliases: accountSearchAliases(a),
     }));
 
     return [...groupHeaders, ...groupedItems, ...ungroupedItems];

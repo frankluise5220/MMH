@@ -687,6 +687,15 @@ function plainTextOf(node: ReactNode): string {
   return "";
 }
 
+/** 单元格（或其内层 .truncate 元素）是否真的被 CSS 截断了文字。 */
+function isCellTextClipped(el: HTMLElement): boolean {
+  if (el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1) return true;
+  for (const node of el.querySelectorAll<HTMLElement>(".truncate")) {
+    if (node.clientWidth > 0 && node.scrollWidth > node.clientWidth + 1) return true;
+  }
+  return false;
+}
+
 type ResizeFrameColumn = { key: string; resizeMinWidth: number };
 
 /**
@@ -4813,26 +4822,32 @@ export function AdvancedDataTable<T>({
                   {visibleColumns.map((column) => {
                     const cellContent = column.render(row, displayIndex);
                     const rawTitle = column.cellTitle?.(row) ?? column.filterText?.(row) ?? null;
+                    const contentText = plainTextOf(cellContent).trim();
                     // 写死规则：hover 只有比可见文字多出信息时才挂 title，
                     // 否则（例如 filterText 顺手兜底成 title）悬浮只是把同一句话再说一遍。
-                    const titleText = rawTitle && rawTitle.trim() !== plainTextOf(cellContent).trim()
+                    const titleText = rawTitle && rawTitle.trim() !== contentText
                       ? rawTitle
                       : null;
                     const cellHintKey = `advanced-table-cell:${key}:${column.key}`;
-                    // 截断的单元格用统一提示补全文（与表头提示同一套触发/视觉），
-                    // 只有当 title 比可见文字多出信息时才挂，避免把同一句话再说一遍。
+                    // 截断的单元格用统一提示补全文（与表头提示同一套触发/视觉）：
+                    // title 比 DOM 文字多出信息时照常提示；此外若文字被 CSS 截断（如长备注），
+                    // 即使 title 与 DOM 全文相同，也要在悬浮时显示完整内容。
+                    const clippedHintText = column.truncate
+                      ? (titleText || rawTitle?.trim() || contentText)
+                      : null;
                     const wrappedContent = column.truncate ? (
                       <div
                         className="min-w-0 truncate"
-                        onPointerEnter={titleText ? (event) => {
+                        onPointerEnter={clippedHintText ? (event) => {
                           if (event.pointerType === "touch") return;
+                          if (!titleText && !isCellTextClipped(event.currentTarget)) return;
                           cellHint.enter(event.currentTarget, {
                             key: cellHintKey,
-                            items: [{ id: "cell-text", label: titleText, wrap: true }],
+                            items: [{ id: "cell-text", label: clippedHintText, wrap: true }],
                           });
                         } : undefined}
-                        onPointerLeave={titleText ? () => cellHint.leave(cellHintKey) : undefined}
-                        onPointerDown={titleText ? () => cellHint.press() : undefined}
+                        onPointerLeave={clippedHintText ? () => cellHint.leave(cellHintKey) : undefined}
+                        onPointerDown={clippedHintText ? () => cellHint.press() : undefined}
                       >
                         {cellContent}
                       </div>

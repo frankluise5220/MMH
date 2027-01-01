@@ -311,7 +311,7 @@ export function CreditCardBillingDayRulesTable({
                             repaymentMode: event.target.value === "offset" ? "offset" : "fixed",
                             repayment: "",
                           }))}
-                          className="form-input w-0 min-w-0 flex-1 text-xs"
+                          className="form-input min-w-[8.5rem] flex-1 text-xs"
                           aria-label={t("creditBill.billingDayRuleRepaymentDay")}
                         >
                           <option value="fixed">{t("entityForm.repaymentDayMode.fixed")}</option>
@@ -325,7 +325,7 @@ export function CreditCardBillingDayRulesTable({
                             ? t("creditBill.repaymentOffsetDaysPlaceholder")
                             : t("creditBill.repaymentDayPlaceholder")}
                           title={t("creditBill.billingDayRuleRepaymentHint")}
-                          className="form-input w-12 shrink-0 text-right text-xs"
+                          className="form-input basis-12 shrink-0 text-right text-xs"
                         />
                       </div>
                     </td>
@@ -427,7 +427,7 @@ export function CreditCardBillingDayRulesTable({
                           repaymentMode: event.target.value === "offset" ? "offset" : "fixed",
                           repayment: "",
                         }))}
-                        className="form-input w-0 min-w-0 flex-1 text-xs"
+                        className="form-input min-w-[8.5rem] flex-1 text-xs"
                         aria-label={t("creditBill.billingDayRuleRepaymentDay")}
                       >
                         <option value="fixed">{t("entityForm.repaymentDayMode.fixed")}</option>
@@ -441,7 +441,7 @@ export function CreditCardBillingDayRulesTable({
                           ? t("creditBill.repaymentOffsetDaysPlaceholder")
                           : t("creditBill.repaymentDayPlaceholder")}
                         title={t("creditBill.billingDayRuleRepaymentHint")}
-                        className="form-input w-12 shrink-0 text-right text-xs"
+                        className="form-input basis-12 shrink-0 text-right text-xs"
                       />
                     </div>
                   </td>
