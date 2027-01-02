@@ -349,15 +349,17 @@ export function OverviewDashboard({
                   {formatMoneyYuan(netWorth)}
                 </div>
               </div>
-              {missingFxCurrencies.length > 0 ? (
-                <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-700">
-                  {t("overview.missingFxRateDetail", { currencies: missingFxCurrencies.join("、") })}
-                </div>
-              ) : hasForeignCurrency ? (
-                <div className="text-[11px] text-slate-400">
-                  {t("overview.convertedToBase", { currency: baseCurrency })}
-                </div>
-              ) : null}
+              <div className="flex flex-col items-end gap-2">
+                {missingFxCurrencies.length > 0 ? (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-700">
+                    {t("overview.missingFxRateDetail", { currencies: missingFxCurrencies.join("、") })}
+                  </div>
+                ) : hasForeignCurrency ? (
+                  <div className="text-[11px] text-slate-400">
+                    {t("overview.convertedToBase", { currency: baseCurrency })}
+                  </div>
+                ) : null}
+              </div>
             </div>
             {/* 五个指标卡独占整宽一行：挤在净值右侧时每张只有 ~110px，金额一律省略号。 */}
             <div className="mt-4 grid grid-cols-2 gap-3 md:grid-cols-5">
