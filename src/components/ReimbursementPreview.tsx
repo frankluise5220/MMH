@@ -446,7 +446,7 @@ export function ReimbursementPreview({
 
   return createPortal(
     <div data-print-portal className="app-modal-backdrop z-[90] print:static print:block print:bg-white">
-      <div className="app-modal-panel max-h-[95vh] w-[95vw] max-w-6xl print:block print:max-h-none print:w-full print:max-w-none print:resize-none print:border-0 print:shadow-none">
+      <div className="app-modal-panel max-h-[95vh] modal-width-wide print:block print:max-h-none print:w-full print:max-w-none print:resize-none print:border-0 print:shadow-none">
         <div className="modal-header shrink-0 border-b border-slate-200 print:hidden">
           <span className="text-sm font-semibold text-slate-800">{t("reimburse.preview")}</span>
           <div className="flex items-center gap-2">

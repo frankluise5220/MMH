@@ -67,7 +67,7 @@ import { loadDetailCashBalanceUpdate, readCashEditBalances } from "@/lib/server/
 import { createPlainLedgerEntry } from "@/lib/server/ledger-entry-create";
 import { fundArrivalDate as computeFundArrivalDate, resolveFundDates } from "@/lib/fund/confirmDays";
 import { getFundFeeRateByDate } from "@/lib/fund/feeRate";
-import { toNumber, startOfDayUtc, formatDateUtc, parseDateTimeInputToUtc, preserveTimeOfDayUtc, resolvePostedAtUtc } from "@/lib/date-utils";
+import { toNumber, startOfDayUtc, formatDateUtc, formatDateTimeUtc, parseDateTimeInputToUtc, preserveTimeOfDayUtc, resolvePostedAtUtc } from "@/lib/date-utils";
 import { logger } from "@/lib/logger";
 import { isCashLedgerAccount, isAdvanceFundingAccount, isDepositAccount, isIncomeExpensePostingAllowed, isInsuranceAccount, isPureInvestmentAccount, supportsMultiCurrencyHierarchy } from "@/lib/account-kind-utils";
 import { ALL_CASH_DETAIL_SCOPE_ID, cashLedgerAccountIdsOf, isAllCashDetailScope } from "@/lib/all-cash-entries";
@@ -2159,7 +2159,11 @@ export async function GET(req: Request) {
       const entry = {
         id: record.id,
         date: formatDateUtc(record.date),
+        // 完整墙上时间（只有带时刻的行才有值），供记账弹窗回填可选时间输入；
+        // `date` / `postedAt` 仍保持日历日契约，列表、分组与筛选不受影响。
+        dateTime: formatDateTimeUtc(record.date),
         postedAt: toDateOnlyLocal(record.postedAt),
+        postedAtDateTime: formatDateTimeUtc(record.postedAt),
         createdAt: record.createdAt?.toISOString?.() ?? null,
         updatedAt: record.updatedAt?.toISOString?.() ?? null,
         entryOrigin: record.entryOrigin ?? null,
@@ -2907,8 +2911,8 @@ export async function GET(req: Request) {
  *
  * Body (JSON):
  *   type: "expense" | "income" | "advance" | "transfer" | "investment"
- *   date: string (YYYY-MM-DD)
- *   postedAt?: string (YYYY-MM-DD; expense/income only, defaults to date)
+ *   date: string (YYYY-MM-DD or YYYY-MM-DD HH:mm[:ss])
+ *   postedAt?: string (YYYY-MM-DD or YYYY-MM-DD HH:mm[:ss]; expense/income only, defaults to date)
  *   amount: number (advance: positive means paid on behalf of counterparty; negative means counterparty returned money)
  *   accountId: string
  *   categoryId?: string

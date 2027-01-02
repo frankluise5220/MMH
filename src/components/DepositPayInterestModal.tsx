@@ -99,7 +99,7 @@ export function DepositPayInterestModal({
 
   return (
       <ModalLayer className="app-modal-backdrop">
-          <div className="app-modal-panel max-w-[min(26rem,calc(100vw-1rem))]">
+          <div className="app-modal-panel modal-width-compact">
             <div className="modal-header">
               <div className="text-sm font-semibold text-slate-800">
                 {t("deposit.payInterest.title")}

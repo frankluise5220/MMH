@@ -86,7 +86,7 @@ export function InsuranceProductEditModal({
 
   return (
     <ModalLayer className="app-modal-backdrop">
-      <div className="app-modal-panel max-w-2xl">
+      <div className="app-modal-panel modal-width-form">
         <div className="modal-header">
           <div className="text-sm font-semibold text-slate-800">{t("insuranceProductEdit.editTitle")}</div>
           <button type="button" onClick={onClose} className="secondary-button h-8 px-2">

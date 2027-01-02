@@ -301,7 +301,6 @@ export function OpeningSetupModal({ stock, investment, wealth, deposit, insuranc
     <EntryModalShell
       open={open}
       heightKey="opening-setup"
-      width="lg"
       title={t("openingSetup.button")}
       onClose={() => setOpen(false)}
       onSubmit={(event) => event.preventDefault()}

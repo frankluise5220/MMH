@@ -727,7 +727,7 @@ function Modal({
   const { t } = useI18n();
   return (
     <ModalLayer className="fixed inset-0 flex items-center justify-center bg-slate-950/40 p-4">
-      <div className="w-full max-w-lg overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xl">
+      <div className="modal-width-compact overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xl">
         <div className={`flex items-center justify-between border-b px-5 py-4 ${tone === "danger" ? "border-red-100 bg-red-50" : "border-slate-200 bg-slate-50"}`}>
           <div className={`text-sm font-semibold ${tone === "danger" ? "text-red-800" : "text-slate-800"}`}>{title}</div>
           <button type="button" onClick={onClose} className="inline-flex h-8 w-8 items-center justify-center rounded-md text-slate-500 hover:bg-white" title={t("settings.ledgers.close")}>

@@ -1514,7 +1514,7 @@ export function LoginPageClient({ householdName, fnosGatewayUser }: { householdN
   if (checking) {
     return (
       <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 backdrop-blur-sm">
-        <div className="w-full max-w-sm overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl">
+        <div className="modal-width-compact overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl">
           <div className="p-6 text-center text-sm text-slate-500">{t("common.loading")}</div>
         </div>
       </div>
@@ -1522,7 +1522,7 @@ export function LoginPageClient({ householdName, fnosGatewayUser }: { householdN
   }
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/58 p-4 backdrop-blur-sm">
-      <div className="grid h-[min(46rem,calc(100vh-2rem))] w-full max-w-5xl overflow-hidden rounded-2xl border border-white/16 bg-white/92 shadow-[0_24px_80px_rgba(15,23,42,0.34)] backdrop-blur-xl lg:grid-cols-[minmax(0,1fr)_390px]">
+      <div className="grid h-[min(46rem,calc(100vh-2rem))] modal-width-wide overflow-hidden rounded-2xl border border-white/16 bg-white/92 shadow-[0_24px_80px_rgba(15,23,42,0.34)] backdrop-blur-xl lg:grid-cols-[minmax(0,1fr)_390px]">
         <section className="relative hidden overflow-hidden bg-slate-950 px-8 py-8 text-white lg:block">
           <div className="absolute -right-16 -top-16 h-48 w-48 rounded-full bg-blue-400/20 blur-3xl" />
           <div className="absolute -bottom-16 left-8 h-56 w-56 rounded-full bg-emerald-300/15 blur-3xl" />

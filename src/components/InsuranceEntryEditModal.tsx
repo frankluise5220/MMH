@@ -254,7 +254,7 @@ export function InsuranceEntryEditModal({
 
   return createPortal(
     <ModalLayer className="app-modal-backdrop">
-      <div className="app-modal-panel max-w-xl">
+      <div className="app-modal-panel modal-width-form">
         <div className="modal-header">
           <div className="text-sm font-semibold text-slate-800">{title}</div>
           <button title={t("table.close")} aria-label={t("table.close")} type="button" onClick={onClose} className="secondary-button inline-flex h-8 w-8 shrink-0 items-center justify-center px-0">

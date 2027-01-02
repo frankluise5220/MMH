@@ -426,6 +426,9 @@ async function assertWealthUnitsWhenRequiredInTx(
 function parseOptionalDateTimeInput(value: FormDataEntryValue | null) {
   const raw = typeof value === "string" ? value.trim() : "";
   if (!raw) return null;
+  // 墙上时间（YYYY-MM-DD HH:mm[:ss]）必须按 UTC 原样存，不能被 new Date 按进程时区偏移。
+  const wallClock = parseDateTimeInputToUtc(raw);
+  if (wallClock) return wallClock;
   const d = new Date(raw);
   return Number.isNaN(d.getTime()) ? null : d;
 }

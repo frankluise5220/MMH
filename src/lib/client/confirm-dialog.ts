@@ -56,7 +56,7 @@ function openMessageDialog({
     panel.setAttribute("role", "dialog");
     panel.setAttribute("aria-modal", "true");
     panel.className =
-      "w-full max-w-md overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl shadow-slate-900/20";
+      "modal-width-compact overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl shadow-slate-900/20";
 
     const body = document.createElement("div");
     body.className = "space-y-3 p-5";
@@ -209,7 +209,7 @@ export function showChoiceDialog<T extends string>({
     panel.setAttribute("role", "dialog");
     panel.setAttribute("aria-modal", "true");
     panel.className =
-      "w-full max-w-lg overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl shadow-slate-900/20";
+      "modal-width-compact overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl shadow-slate-900/20";
 
     const body = document.createElement("div");
     body.className = "space-y-3 p-5";

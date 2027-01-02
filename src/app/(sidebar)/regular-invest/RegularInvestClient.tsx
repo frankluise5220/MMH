@@ -2687,7 +2687,7 @@ export function RegularInvestClient({
 
       {deleteConfirm && (
         <ModalLayer className="fixed inset-0 flex items-center justify-center bg-black/35 p-4">
-          <div className="w-full max-w-sm overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg">
+          <div className="modal-width-compact overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg">
             <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-3">
               <div className="text-sm font-semibold text-slate-800">{t("regularInvest.client.deleteDialog.title")}</div>
               <button
@@ -2719,7 +2719,7 @@ export function RegularInvestClient({
 
       {editingRecord && (
         <ModalLayer className="fixed inset-0 flex items-center justify-center bg-black/35 p-4">
-          <div className="w-full max-w-sm overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg">
+          <div className="modal-width-compact overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg">
             <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-3">
               <div className="text-sm font-semibold text-slate-800">{t("regularInvest.client.editDateDialog.title")}</div>
               <button

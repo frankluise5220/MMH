@@ -3762,7 +3762,6 @@ export function InvestmentFormModal({
           embedded={embedded}
           heightKey="investment-form"
           heightMode="natural"
-          width="sm"
           title={title}
           subtitle={t(`investment.product.${productType}`)}
           onClose={() => { setOpen(false); if (mode === "create") resetForCreate(); }}
@@ -4695,7 +4694,7 @@ function MetalDictionaryCreateModal({
     <ModalLayer className="fixed inset-0 flex items-center justify-center bg-black/30 p-4" onClick={(e) => {
       if (e.target === e.currentTarget) onClose();
     }}>
-      <div className="w-full max-w-md rounded-lg border border-slate-200 bg-white p-4 shadow-xl">
+      <div className="modal-width-compact rounded-lg border border-slate-200 bg-white p-4 shadow-xl">
         <div className="mb-3 flex items-start justify-between">
           <div className="text-sm font-medium text-slate-800">
             {t(kind === "type" ? "investForm.metal.createTypeTitle" : "investForm.metal.createUnitTitle")}

@@ -16,7 +16,6 @@ import {
   HEADER_DATE,
   HEADER_EDIT,
   HEADER_FIELD,
-  REIMBURSE_PANEL_STYLE,
 } from "./reimbursement-table-styles";
 import { reimbursementErrorMessage } from "@/lib/reimbursement-error";
 import { filterReimbursementCandidates } from "@/lib/reimbursement-candidates";
@@ -497,9 +496,8 @@ export function ReimbursementEditor({
     <EntryModalShell
       open
       heightKey="reimburse-document"
-      width="3xl"
+      wide
       heightMode="natural"
-      panelStyle={REIMBURSE_PANEL_STYLE}
       title={
         <>
           {t(isAuditMode ? "reimburse.document.audit" : "reimburse.editor.title")}
@@ -684,7 +682,7 @@ export function ReimbursementEditor({
           </div>
       {showLinkDialog ? (
         <ModalLayer className="app-modal-backdrop">
-          <div className="app-modal-panel max-w-xl">
+          <div className="app-modal-panel modal-width-form">
             <div className="modal-header shrink-0">
               <div className="text-sm font-semibold text-slate-800">{t("reimburse.source.add")}</div>
               <button title={t("table.close")} aria-label={t("table.close")} type="button" onClick={() => setShowLinkDialog(false)} className="secondary-button inline-flex h-8 w-8 shrink-0 items-center justify-center px-0" disabled={linkingTransaction}>
@@ -772,7 +770,7 @@ export function ReimbursementEditor({
 
     {notice ? (
       <ModalLayer className="app-modal-backdrop">
-        <div className="app-modal-panel max-w-md">
+        <div className="app-modal-panel modal-width-compact">
           <div className="modal-header">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-800">
               <AlertTriangle className="h-4 w-4 text-amber-500" />

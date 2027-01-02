@@ -180,7 +180,7 @@ export function AccessKeySettingsPanel({ showHeader = true }: { showHeader?: boo
 
       {showModal && (
         <ModalLayer className="app-modal-backdrop">
-          <div className="app-modal-panel max-w-md">
+          <div className="app-modal-panel modal-width-compact">
             <div className="modal-header shrink-0">
               <div className="text-sm font-semibold text-slate-800">{t("settings.externalApiKeys.addTitle")}</div>
               <button type="button" onClick={() => setShowModal(false)} className="secondary-button h-8 px-2">

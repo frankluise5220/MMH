@@ -2290,7 +2290,7 @@ export function LiabilityShell({
 
         {rateCardOpen ? (
           <ModalLayer className="app-modal-backdrop">
-            <div className="app-modal-panel max-w-2xl">
+            <div className="app-modal-panel modal-width-form">
               <div className="modal-header shrink-0">
                 <div>
                   <div className="text-sm font-semibold text-slate-800">{t("liabilityShell.rateAdjustment")}</div>
@@ -2353,7 +2353,7 @@ export function LiabilityShell({
 
         {rebuildDialog ? (
           <ModalLayer className="app-modal-backdrop">
-            <div className="app-modal-panel max-w-md">
+            <div className="app-modal-panel modal-width-compact">
               <div className="modal-header shrink-0">
                 <div>
                   <div className="text-sm font-semibold text-slate-800">{t("liabilityShell.rebuild.title")}</div>

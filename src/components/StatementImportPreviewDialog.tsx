@@ -2217,7 +2217,7 @@ export function StatementImportPreviewDialog({
       className="fixed inset-0 flex items-center justify-center bg-slate-900/40 px-4 py-6"
       style={hidden ? { display: "none" } : undefined}
     >
-      <div data-batch-popover-boundary data-smart-select-boundary className="flex h-[82vh] min-h-[420px] w-[80rem] min-w-[720px] max-w-[calc(100vw-2rem)] resize flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl">
+      <div data-batch-popover-boundary data-smart-select-boundary className="flex h-[82vh] min-h-[420px] modal-width-wide resize flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl">
         {/* 窗口标题栏在卡片**外面**：外框只有这一个，切换页签时窗口尺寸不变。
             标题栏与基金预览共用 `ImportPreviewHeader`：字号 / 行高 / 高度完全一致，
             两个窗口互相切换时页签条不会上下跳。账单信息（账单金额 + 账期 + 还款日 +

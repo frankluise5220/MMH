@@ -92,7 +92,7 @@ export function InstitutionEditButton({
 
       {open && (
         <ModalLayer className="fixed inset-0 flex items-center justify-center bg-black/35 p-4">
-          <div className="flex max-h-[calc(100dvh-2rem)] w-full max-w-sm flex-col rounded-xl border border-slate-200 bg-white shadow-lg overflow-hidden">
+          <div className="flex max-h-[calc(100dvh-2rem)] modal-width-compact flex-col rounded-xl border border-slate-200 bg-white shadow-lg overflow-hidden">
             <div className="flex shrink-0 items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-3">
               <div className="text-sm font-semibold text-slate-800">{title ?? t("settings.counterparties.editTitle")}</div>
               <button type="button" onClick={() => setOpen(false)}

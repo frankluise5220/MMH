@@ -810,7 +810,6 @@ export function PropertyFormModal({
       open={open}
       embedded={embedded}
       heightKey="property"
-      width="sm"
       title={mode === "valuation"
         ? t("propertyForm.title.updateValuation")
         : isSaleTab

@@ -726,7 +726,6 @@ export function WealthFormModal({
         open={open}
         embedded={embedded}
         heightKey="wealth"
-        width="lg"
         title={mode === "edit"
           ? t(family === "advisor" ? "advisorForm.title.edit" : "wealthForm.title.edit")
           : t(family === "advisor" ? "advisorForm.title.create" : "wealthForm.title.create")}

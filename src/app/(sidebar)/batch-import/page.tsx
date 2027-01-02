@@ -3365,7 +3365,7 @@ export default function BatchImportPage() {
 
       {showUploadProcessingOverlay && (
         <ModalLayer className="fixed inset-0 flex items-center justify-center bg-slate-900/45 px-4 py-6">
-          <div role="status" aria-live="polite" className="w-full max-w-md rounded-xl border border-blue-200 bg-white p-5 text-sm shadow-2xl">
+          <div role="status" aria-live="polite" className="modal-width-compact rounded-xl border border-blue-200 bg-white p-5 text-sm shadow-2xl">
             <div className="flex items-start gap-3">
               <div className="mt-0.5 h-5 w-5 shrink-0 animate-spin rounded-full border-2 border-blue-200 border-t-blue-600" />
               <div className="min-w-0">
@@ -3380,7 +3380,7 @@ export default function BatchImportPage() {
 
       {importCompletion && (
         <ModalLayer className="fixed inset-0 flex items-center justify-center bg-slate-900/25 px-4 py-6">
-          <div className="w-full max-w-md rounded-xl border border-green-200 bg-green-50 p-4 text-sm text-green-700 shadow-2xl">
+          <div className="modal-width-compact rounded-xl border border-green-200 bg-green-50 p-4 text-sm text-green-700 shadow-2xl">
             <div className="font-medium">{formatText("batchImport.importSuccessRedirect", { count: importCompletion.count })}</div>
             <div className="mt-1 text-xs text-green-600">{t("batchImport.importCompleteConfirmHint")}</div>
             <div className="mt-4 flex justify-end">
@@ -3474,7 +3474,7 @@ export default function BatchImportPage() {
           //（重建会让表格重挂、滚动位置与勾选丢失，还会因 modal 首帧空白整页闪一下）。
           style={activeImportKind === "normal" ? undefined : { display: "none" }}
         >
-          <div data-smart-select-boundary className="h-[82vh] min-h-[420px] w-[80rem] min-w-[720px] max-w-[calc(100vw-2rem)] resize overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl flex flex-col">
+          <div data-smart-select-boundary className="h-[82vh] min-h-[420px] modal-width-wide resize overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl flex flex-col">
             {/* 标题栏在卡片**外面**（与两个导入预览弹窗一致）：卡片内第一行若是一条带
                 `border-b` 的标题栏，那条横线正好横在活动页签底下，看起来就是
                 「页签与卡片被一条线隔开」。页签条必须紧接 FT 卡片（几何见 FolderTabs 文件头）。 */}

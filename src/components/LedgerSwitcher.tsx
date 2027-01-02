@@ -433,7 +433,7 @@ export function LedgerSwitcher({
           const displayName = getHouseholdDisplayName(h);
           return (
             <ModalLayer className="fixed inset-0 flex items-center justify-center bg-black/50 backdrop-blur-sm">
-              <div className="w-full max-w-sm bg-white rounded-xl border border-slate-200 shadow-xl overflow-hidden">
+              <div className="modal-width-compact bg-white rounded-xl border border-slate-200 shadow-xl overflow-hidden">
                 <div className="flex items-start justify-between gap-2 px-6 py-5 border-b border-slate-200 bg-slate-50">
                   <div className="min-w-0">
                     <div className="text-base font-semibold text-slate-800">{t("ledgerSwitch.switchToTitle", { name: displayName })}</div>
@@ -522,7 +522,7 @@ export function LedgerSwitcher({
         {/* Create ledger dialog */}
         {showCreateDialog && (
           <ModalLayer className="fixed inset-0 flex items-center justify-center bg-black/50 backdrop-blur-sm">
-            <div ref={dialogRef} className="w-full max-w-sm bg-white rounded-xl border border-slate-200 shadow-xl overflow-hidden">
+            <div ref={dialogRef} className="modal-width-compact bg-white rounded-xl border border-slate-200 shadow-xl overflow-hidden">
               <div className="flex items-start justify-between gap-2 px-6 py-5 border-b border-slate-200 bg-slate-50">
                 <div className="min-w-0">
                   <div className="text-base font-semibold text-slate-800">{t("ledgerSwitch.newLedger")}</div>
@@ -617,7 +617,7 @@ export function LedgerSwitcher({
           const displayName = getHouseholdDisplayName(h);
           return (
             <ModalLayer className="fixed inset-0 flex items-center justify-center bg-black/50 backdrop-blur-sm">
-              <div className="w-full max-w-sm bg-white rounded-xl border border-slate-200 shadow-xl overflow-hidden">
+              <div className="modal-width-compact bg-white rounded-xl border border-slate-200 shadow-xl overflow-hidden">
                 <div className="flex items-start justify-between gap-2 px-6 py-5 border-b border-red-100 bg-red-50">
                   <div className="min-w-0">
                     <div className="text-base font-semibold text-red-800">{t("ledgerSwitch.deleteLedger")}</div>

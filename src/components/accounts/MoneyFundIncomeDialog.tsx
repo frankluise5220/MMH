@@ -735,7 +735,7 @@ export function MoneyFundIncomeDialog({ open, account, onClose, onChanged }: Pro
       onMouseDown={busy ? undefined : onClose}
     >
       <div
-        className="w-[640px] max-w-[calc(100vw-2rem)] rounded-xl border border-slate-200 bg-white shadow-xl"
+        className="modal-width-form rounded-xl border border-slate-200 bg-white shadow-xl"
         onMouseDown={(event) => event.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">

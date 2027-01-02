@@ -2528,7 +2528,7 @@ export function EmailSettingsPanel({
 
       {importComplete && !importPreview && (
         <ModalLayer className="fixed inset-0 flex items-center justify-center bg-slate-900/40 px-4 py-6">
-          <div className="w-full max-w-2xl rounded-xl border border-slate-200 bg-white shadow-xl">
+          <div className="modal-width-form rounded-xl border border-slate-200 bg-white shadow-xl">
             <div className="border-b border-slate-200 bg-slate-50 px-4 py-3">
               <div className="text-sm font-semibold text-slate-800">{t("batchImport.importPhase.done")}</div>
               <div className="mt-0.5 text-xs text-slate-500">{t("settings.email.createdSkipped", { created: importComplete.created, skipped: importComplete.skipped })}</div>
@@ -2559,7 +2559,7 @@ export function EmailSettingsPanel({
 
       {renderLegacyImportPreview && importPreview && (
         <ModalLayer className="fixed inset-0 flex items-center justify-center bg-slate-900/40 px-4 py-6">
-          <div data-smart-select-boundary className="flex h-[82vh] min-h-[420px] w-full min-w-0 max-w-6xl resize flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl">
+          <div data-smart-select-boundary className="flex h-[82vh] min-h-[420px] modal-width-wide resize flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl">
             <div className="flex items-start justify-between gap-3 border-b border-slate-200 bg-slate-50 px-4 py-3">
               <div>
                 <div className="text-sm font-semibold text-slate-800">{t("viewImport.previewTitle")}</div>
@@ -2670,7 +2670,7 @@ export function EmailSettingsPanel({
 
       {accountDraft && (
         <ModalLayer className="fixed inset-0 flex items-center justify-center bg-slate-900/40 px-4 py-6">
-          <div className="w-full max-w-2xl rounded-xl border border-slate-200 bg-white p-4 shadow-xl">
+          <div className="modal-width-form rounded-xl border border-slate-200 bg-white p-4 shadow-xl">
             <div className="mb-3 flex items-start justify-between gap-3">
               <div>
                 <div className="text-sm font-semibold text-slate-800">{t("settings.email.createAccountFromBill")}</div>
@@ -2758,7 +2758,7 @@ export function EmailSettingsPanel({
 
       {showAccountModal && (
         <ModalLayer className="fixed inset-0 flex items-center justify-center bg-slate-900/40 px-4 py-6">
-          <div className="max-h-[90vh] w-full max-w-3xl overflow-auto rounded-xl border border-slate-200 bg-white p-4 shadow-xl">
+          <div className="max-h-[90vh] modal-width-form overflow-auto rounded-xl border border-slate-200 bg-white p-4 shadow-xl">
             <div className="mb-3 flex items-start justify-between gap-3">
               <div>
                 <div className="text-sm font-medium text-slate-800">{editingId ? t("settings.email.editAccountTitle") : t("settings.email.addAccountTitle")}</div>

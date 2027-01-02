@@ -1491,7 +1491,7 @@ export function CreditBillSummaryTable({
       {fxDialog}
       {installmentOpen ? (
         <ModalLayer className="fixed inset-0 flex items-center justify-center bg-slate-900/25 px-4">
-          <div className="w-full max-w-lg overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xl">
+          <div className="modal-width-compact overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xl">
             <div className="flex items-start justify-between border-b border-slate-100 px-4 py-3">
               <div>
                 <div className="text-sm font-semibold text-slate-800">{t("creditBillSummary.installment")}</div>

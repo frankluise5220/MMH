@@ -279,7 +279,6 @@ export function FixedAssetEditModal({
     <EntryModalShell
       open={open}
       heightKey="fixed-asset-edit"
-      width="md"
       title={t("fixedAssetEdit.editTitle")}
       onClose={onClose}
       portal={false}

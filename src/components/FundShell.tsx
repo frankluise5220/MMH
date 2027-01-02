@@ -4236,7 +4236,7 @@ export function FundShell(props: Props) {
       {showSelectedFundChart ? (
         <ModalLayer className="fixed inset-0 flex items-center justify-center bg-slate-900/10 p-4" onClick={() => setFundChartOpen(false)}>
           <div
-            className="w-[min(720px,calc(100vw-2rem))] overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xl"
+            className="modal-width-form overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xl"
             onClick={(event) => event.stopPropagation()}
             onDoubleClick={(event) => event.stopPropagation()}
           >

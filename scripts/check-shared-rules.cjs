@@ -36,6 +36,13 @@ function duplicates(file, text) {
   function report(match, owner) {
     if (owner && owner !== file) issues.push(`${file}:${text.slice(0, match.index).split('\n').length} reuse src/${owner}`);
   }
+  // Keep each dialog on a shared width. Print-only overrides belong to the paper layout.
+  for (const match of text.matchAll(/className=(?:"|\{\x60)([^"\x60\n]*\b(?:app-modal-panel|modal-width-(?:form|compact|wide))\b[^\x60\n]*)/g)) {
+    const classes = match[1].split(/\s+/);
+    if (!match[1].includes('modal-width-') || classes.some(token => !token.startsWith('print:') && /(?:^|:)!?(?:min-|max-)?w-/.test(token))) {
+      report(match, 'app/globals.css');
+    }
+  }
   for (const match of text.matchAll(declaration)) report(match, contracts.get(match[1]));
   for (const match of text.matchAll(cashActions)) {
     if (new Set(match.slice(2)).size === 3) report(match, 'lib/invest/cash-direction.ts');
@@ -47,6 +54,8 @@ function duplicates(file, text) {
   return issues;
 }
 for (const sample of [
+  '<div className="app-modal-panel max-w-md">',
+  '<div className="modal-width-wide min-w-[720px]">',
   'function deleteRefreshScope() {}',
   'x === "dividend_cash" || x === "redeem" || x === "switch_out"',
   'a.includes(id) ? a.filter(x => x !== id) : [...a, id]',

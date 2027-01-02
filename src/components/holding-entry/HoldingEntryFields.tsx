@@ -188,7 +188,7 @@ export function HoldingProductModal({
   const { t } = useI18n();
   return (
     <ModalLayer>
-      <div className="app-modal-panel max-w-[min(30rem,calc(100vw-1rem))]">
+      <div className="app-modal-panel modal-width-compact">
         <div className="modal-header shrink-0">
           <div>
             <div className="text-sm font-semibold text-slate-800">{title}</div>

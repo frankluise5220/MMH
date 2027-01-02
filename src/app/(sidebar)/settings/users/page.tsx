@@ -508,7 +508,7 @@ function UserModal({
 
   return (
     <ModalLayer className="app-modal-backdrop">
-      <div className="app-modal-panel max-w-md">
+      <div className="app-modal-panel modal-width-compact">
         <div className="modal-header shrink-0">
           <div className="text-sm font-semibold text-slate-800">{isEditing ? t("settings.users.modalTitleEdit") : t("settings.users.modalTitleAdd")}</div>
           <button type="button" onClick={onCancel} className="secondary-button inline-flex h-8 w-8 shrink-0 items-center justify-center px-0" title={t("table.close")} aria-label={t("table.close")}>
@@ -607,7 +607,7 @@ function FnosBindModal({
 
   return (
     <ModalLayer className="app-modal-backdrop">
-      <div className="app-modal-panel max-w-md">
+      <div className="app-modal-panel modal-width-compact">
         <div className="modal-header shrink-0">
           <div className="text-sm font-semibold text-slate-800">{t("settings.users.register.bindFnid")}</div>
           <button type="button" onClick={onClose} className="secondary-button inline-flex h-8 w-8 shrink-0 items-center justify-center px-0" title={t("table.close")} aria-label={t("table.close")}><X className="h-4 w-4" /></button>
@@ -721,7 +721,7 @@ function PasswordSetModal({
 
   return (
     <ModalLayer className="app-modal-backdrop">
-      <div className="app-modal-panel max-w-md">
+      <div className="app-modal-panel modal-width-compact">
         <div className="modal-header shrink-0">
           <div className="text-sm font-semibold text-slate-800">{t("settings.users.bindLocal")}</div>
           <button type="button" onClick={onClose} className="secondary-button inline-flex h-8 w-8 shrink-0 items-center justify-center px-0" title={t("table.close")} aria-label={t("table.close")}><X className="h-4 w-4" /></button>
@@ -1044,7 +1044,7 @@ function RegisterModal({
 
   return (
     <ModalLayer className="app-modal-backdrop">
-      <div className="app-modal-panel max-w-md">
+      <div className="app-modal-panel modal-width-compact">
         <div className="modal-header shrink-0">
           <div className="text-sm font-semibold text-slate-800">{t("settings.users.register.title")}</div>
           <button type="button" onClick={onClose} className="secondary-button inline-flex h-8 w-8 shrink-0 items-center justify-center px-0" title={t("table.close")} aria-label={t("table.close")}>
@@ -1796,7 +1796,7 @@ export default function UsersPage() {
 
       {deleteTarget && (
         <ModalLayer className="app-modal-backdrop">
-          <div className="app-modal-panel max-w-md">
+          <div className="app-modal-panel modal-width-compact">
             <div className="modal-header shrink-0">
               <div className="text-sm font-semibold text-slate-800">{t("settings.users.delete")}</div>
               <button
@@ -1846,7 +1846,7 @@ export default function UsersPage() {
 
       {unbindTarget && (
         <ModalLayer className="app-modal-backdrop">
-          <div className="app-modal-panel max-w-md">
+          <div className="app-modal-panel modal-width-compact">
             <div className="modal-header shrink-0">
               <div className="text-sm font-semibold text-slate-800">{t("settings.users.unbind")}</div>
               <button

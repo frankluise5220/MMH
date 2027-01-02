@@ -1051,7 +1051,7 @@ export function GuideDailyTableDemo({ active = true, onInteracted }: { active?: 
 
       {editingRow ? (
         <ModalLayer className="fixed inset-0 flex items-center justify-center bg-black/35 p-4">
-          <div className="w-full max-w-sm rounded-xl border border-slate-200 bg-white shadow-lg" data-guide-demo-edit-dialog>
+          <div className="modal-width-compact rounded-xl border border-slate-200 bg-white shadow-lg" data-guide-demo-edit-dialog>
             <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-3">
               <div className="text-sm font-semibold text-slate-800">{t("firstUseGuide.page.dailyEditTitle")}</div>
               <button

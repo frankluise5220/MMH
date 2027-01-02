@@ -162,7 +162,7 @@ export function AddNavButton({
     <>
       {triggerButton}
       <ModalLayer className="fixed inset-0 flex items-center justify-center bg-black/35 p-4 text-left">
-          <div className="w-full max-w-sm rounded-xl bg-white border border-slate-200 shadow-lg overflow-hidden">
+          <div className="modal-width-compact rounded-xl bg-white border border-slate-200 shadow-lg overflow-hidden">
             <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
               <div className="text-sm font-semibold text-slate-800">{t("addNav.addNavShortTitle")}</div>
               <button onClick={() => setOpen(false)} className="secondary-button inline-flex h-8 w-8 shrink-0 items-center justify-center px-0" title={t("table.close")} aria-label={t("table.close")}>

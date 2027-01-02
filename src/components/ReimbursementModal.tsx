@@ -1249,7 +1249,7 @@ export function ReimbursementWorkspace({
 
       {showCreateBatch || editingBatchId ? (
         <ModalLayer className="app-modal-backdrop">
-          <div className="app-modal-panel max-w-lg">
+          <div className="app-modal-panel modal-width-compact">
             <div className="modal-header shrink-0">
               <div className="text-sm font-semibold text-slate-800">{t(editingBatchId ? "reimburse.batch.edit" : "reimburse.batchCreate")}</div>
               <button
@@ -1299,7 +1299,7 @@ export function ReimbursementWorkspace({
 
       {paymentBatch ? (
         <ModalLayer className="app-modal-backdrop">
-          <div className="app-modal-panel max-w-md">
+          <div className="app-modal-panel modal-width-compact">
             <div className="modal-header shrink-0">
               <div>
                 <div className="text-sm font-semibold text-slate-800">{t("reimburse.batch.reimburse")}</div>
@@ -1417,7 +1417,7 @@ export function ReimbursementWorkspace({
 
       {linkingReimbursement ? (
         <ModalLayer className="app-modal-backdrop">
-          <div className="app-modal-panel max-w-3xl">
+          <div className="app-modal-panel modal-width-form">
             <div className="modal-header shrink-0">
               <div>
                 <div className="text-sm font-semibold text-slate-800">{t("reimburse.source.add")}</div>
@@ -1545,7 +1545,7 @@ export function ReimbursementWorkspace({
 
       {batchApproveOpen ? (
         <ModalLayer className="app-modal-backdrop">
-          <div className="app-modal-panel max-w-xl">
+          <div className="app-modal-panel modal-width-form">
             <div className="modal-header shrink-0">
               <div>
                 <div className="text-sm font-semibold text-slate-800">{t("reimburse.document.batchApprove")}</div>

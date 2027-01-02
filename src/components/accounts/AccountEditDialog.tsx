@@ -800,7 +800,7 @@ export function AccountEditDialog({
     <>
           <ModalLayer className="fixed inset-0 flex items-start justify-center overflow-y-auto bg-black/30 p-0 backdrop-blur-[1px] md:p-4" onMouseDown={closeEditModal}>
             <div
-              className="app-modal-panel relative mt-0 w-full max-w-[calc(100vw-2rem)] md:mt-20 md:!w-[720px] md:max-h-[calc(100dvh-7rem)]"
+              className="app-modal-panel relative mt-0 modal-width-form md:mt-20 md:max-h-[calc(100dvh-7rem)]"
               role="dialog"
               aria-modal="true"
               onMouseDown={e => e.stopPropagation()}

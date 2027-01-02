@@ -262,7 +262,11 @@ export type DetailEntry = {
     note?: string | null;
   } | null;
   date: string;
+  /** 带时刻的完整墙上时间（单条详情才有值）；`date` 仍是日历日。 */
+  dateTime?: string | null;
   postedAt?: string | null;
+  /** 带时刻的入账时间（单条详情才有值）；`postedAt` 仍是日历日。 */
+  postedAtDateTime?: string | null;
   createdAt?: string | null;
   updatedAt?: string | null;
   /** 创建来源：manual / ai_import / excel_import / scheduled_task / email_import */
@@ -546,8 +550,8 @@ function buildBasicEntryEditPayload(entry: DetailEntry, currentAccountId?: strin
   return {
     id: entry.id,
     transactionId: entry.id,
-    date: (entry.date ?? "").slice(0, 10),
-    postedAt: entry.postedAt ?? null,
+    date: entry.dateTime ?? (entry.date ?? "").slice(0, 10),
+    postedAt: entry.postedAtDateTime ?? entry.postedAt ?? null,
     type: (entry.source === "advance" ? "advance" : entry.source === "fx_conversion" ? "fx" : entry.type) as EditPayload["type"],
     amount: dialogAmount,
     note: displayDetailRemark(entry, currentAccountId),

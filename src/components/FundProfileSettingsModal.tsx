@@ -263,7 +263,7 @@ export function FundProfileSettingsModal({ open, account, fundCode, fallbackFund
         if (event.target === event.currentTarget) handleClose();
       }}>
       <div
-        className="app-modal-panel relative mt-2 w-full max-w-xl sm:mt-0"
+        className="app-modal-panel relative mt-2 modal-width-form sm:mt-0"
         role="dialog"
         aria-modal="true"
         aria-labelledby="fund-profile-settings-title"

@@ -137,7 +137,7 @@ export function EntryAttachmentWindow({
   return createPortal(
     <ModalLayer className="app-modal-backdrop" onClick={onClose}>
       <div
-        className="app-modal-panel max-w-md"
+        className="app-modal-panel modal-width-compact"
         onClick={(event) => event.stopPropagation()}
       >
         <div className="modal-header shrink-0">

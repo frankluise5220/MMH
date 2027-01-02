@@ -1,17 +1,45 @@
 "use client";
 
-import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { todayDateLocalYmd as todayDateInputValue } from "@/lib/date-utils";
 import { useI18n } from "@/lib/i18n";
 
 function splitDateInputValue(value: string) {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  const match = /^(\d{4})-(\d{2})-(\d{2})(?=$|[T\s])/.exec(value.trim());
   if (!match) return null;
-  return { year: match[1]!, month: match[2]!, day: match[3]! };
+  return {
+    year: match[1]!,
+    month: match[2]!,
+    day: match[3]!,
+    date: `${match[1]}-${match[2]}-${match[3]}`,
+  };
+}
+
+function splitTimeInputValue(value: string) {
+  const match = /^\d{4}-\d{2}-\d{2}[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?/.exec(value.trim());
+  if (!match) return "";
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  const second = Number(match[3] ?? 0);
+  if (hour > 23 || minute > 59 || second > 59) return "";
+  return `${String(hour).padStart(2, "0")}:${match[2]}:${String(second).padStart(2, "0")}`;
+}
+
+function normalizeTimeInputValue(value: string) {
+  const match = /^(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(value.trim());
+  if (!match) return "";
+  return `${match[1]}:${match[2]}:${match[3] ?? "00"}`;
+}
+
+/** `withTime` 模式下 value 是 `YYYY-MM-DD` 或 `YYYY-MM-DD HH:mm:ss`；没填时间保持日期形态。 */
+function combineDateAndTime(date: string, time: string) {
+  if (!date) return "";
+  return time ? `${date} ${time}` : date;
 }
 
 function addDays(value: string, delta: number) {
-  const base = splitDateInputValue(value) ? value : todayDateInputValue();
+  const base = splitDateInputValue(value)?.date ?? todayDateInputValue();
   const [year, month, day] = base.split("-").map(Number);
   const date = new Date(year, month - 1, day);
   date.setDate(date.getDate() + delta);
@@ -21,7 +49,7 @@ function addDays(value: string, delta: number) {
   return `${nextYear}-${nextMonth}-${nextDay}`;
 }
 
-export function DateStepper({ value, onChange, onBlur, onKeyDown, onPickerDismiss, min = "1900-01-01", max = "2999-12-31", className, disabled, name, autoFocus, compact = false }: {
+export function DateStepper({ value, onChange, onBlur, onKeyDown, onPickerDismiss, min = "1900-01-01", max = "2999-12-31", className, disabled, name, autoFocus, compact = false, withTime = false }: {
   value: string;
   onChange: (v: string) => void;
   onBlur?: () => void;
@@ -34,6 +62,8 @@ export function DateStepper({ value, onChange, onBlur, onKeyDown, onPickerDismis
   name?: string;
   autoFocus?: boolean;
   compact?: boolean;
+  /** 开启后显示时间输入（HH:mm:ss），onChange 传 `YYYY-MM-DD HH:mm:ss`；未填时间仍是 `YYYY-MM-DD`。 */
+  withTime?: boolean;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -53,8 +83,53 @@ export function DateStepper({ value, onChange, onBlur, onKeyDown, onPickerDismis
   onPickerDismissRef.current = onPickerDismiss;
   const valueRef = useRef(value);
   valueRef.current = value;
-  const { t } = useI18n();
-  const displayedValue = draft ?? value;
+  const withTimeRef = useRef(withTime);
+  withTimeRef.current = withTime;
+  const [calendarOpen, setCalendarOpen] = useState<false | "date" | "time">(false);
+  const [calendarPos, setCalendarPos] = useState<{ top: number; left: number; width: number } | null>(null);
+  const [viewMonth, setViewMonth] = useState(() => {
+    const date = splitDateInputValue(value)?.date ?? todayDateInputValue();
+    const [year, month] = date.split("-").map(Number);
+    return { year: year ?? 1970, month: (month ?? 1) - 1 };
+  });
+  const calendarPopupRef = useRef<HTMLDivElement>(null);
+  const { t, language } = useI18n();
+  const selectedDate = withTime ? (splitDateInputValue(value)?.date ?? "") : value;
+  const weekdays = useMemo(() => {
+    const formatter = new Intl.DateTimeFormat(language, { weekday: "narrow" });
+    // 2024-01-01 是周一；从周一开始排。
+    return Array.from({ length: 7 }, (_, index) => formatter.format(new Date(2024, 0, 1 + index)));
+  }, [language]);
+  const monthLabel = useMemo(() => {
+    const formatter = new Intl.DateTimeFormat(language, { year: "numeric", month: "long" });
+    return formatter.format(new Date(viewMonth.year, viewMonth.month, 1));
+  }, [language, viewMonth.year, viewMonth.month]);
+  const calendarDays = useMemo(() => {
+    if (!calendarOpen) return [];
+    const firstWeekday = (new Date(viewMonth.year, viewMonth.month, 1).getDay() + 6) % 7;
+    const daysInMonth = new Date(viewMonth.year, viewMonth.month + 1, 0).getDate();
+    const cells: Array<{ key: string; date: string | null; day: number | null; disabled: boolean }> = [];
+    for (let index = 0; index < firstWeekday; index += 1) {
+      cells.push({ key: `blank-${index}`, date: null, day: null, disabled: true });
+    }
+    for (let day = 1; day <= daysInMonth; day += 1) {
+      const date = `${viewMonth.year}-${String(viewMonth.month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+      cells.push({ key: date, date, day, disabled: Boolean((min && date < min) || (max && date > max)) });
+    }
+    return cells;
+  }, [calendarOpen, viewMonth.year, viewMonth.month, min, max]);
+  const parentDateValue = () => (
+    withTimeRef.current ? (splitDateInputValue(valueRef.current)?.date ?? "") : valueRef.current
+  );
+  const displayedValue = draft ?? (withTime ? (splitDateInputValue(value)?.date ?? "") : value);
+  const timeValue = withTime ? splitTimeInputValue(value) : "";
+  const emitDate = (nextDate: string) => {
+    onChangeRef.current(
+      withTimeRef.current
+        ? combineDateAndTime(nextDate, splitTimeInputValue(valueRef.current))
+        : nextDate,
+    );
+  };
 
   const stopSuppressingPickerSideEffect = () => {
     suppressPickerSideEffectRef.current = false;
@@ -65,7 +140,7 @@ export function DateStepper({ value, onChange, onBlur, onKeyDown, onPickerDismis
   };
 
   const revertInputToParentValue = (input: HTMLInputElement) => {
-    const current = valueRef.current;
+    const current = parentDateValue();
     input.value = current;
     const tracker = (input as HTMLInputElement & { _valueTracker?: { setValue: (next: string) => void } })._valueTracker;
     tracker?.setValue(current);
@@ -112,7 +187,7 @@ export function DateStepper({ value, onChange, onBlur, onKeyDown, onPickerDismis
       pickerOpenRef.current = false;
       setPickerOpen(false);
       setDraft(null);
-      onChangeRef.current(next);
+      emitDate(next);
     };
     input.addEventListener("cancel", onCancel);
     input.addEventListener("change", onNativeChange);
@@ -131,16 +206,83 @@ export function DateStepper({ value, onChange, onBlur, onKeyDown, onPickerDismis
     }
   }, []);
 
+  const updateCalendarPosition = () => {
+    const input = inputRef.current;
+    if (!input) return;
+    const rect = input.getBoundingClientRect();
+    const width = Math.round(rect.width);
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+    const estimatedHeight = 352;
+    const below = rect.bottom + 6;
+    const top = below + estimatedHeight > window.innerHeight && rect.top - estimatedHeight - 6 >= 8
+      ? rect.top - estimatedHeight - 6
+      : below;
+    setCalendarPos({ top, left, width });
+  };
+
+  const openCalendar = (target: "date" | "time") => {
+    if (disabled) return;
+    const date = splitDateInputValue(valueRef.current)?.date ?? todayDateInputValue();
+    const [year, month] = date.split("-").map(Number);
+    setViewMonth({ year: year ?? 1970, month: (month ?? 1) - 1 });
+    updateCalendarPosition();
+    setCalendarOpen(target);
+  };
+
+  useEffect(() => {
+    if (!calendarOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (calendarPopupRef.current?.contains(target)) return;
+      if (inputRef.current?.contains(target)) return;
+      setCalendarOpen(false);
+    };
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") setCalendarOpen(false);
+    };
+    const onViewportChange = () => updateCalendarPosition();
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("scroll", onViewportChange, true);
+    window.addEventListener("resize", onViewportChange);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("scroll", onViewportChange, true);
+      window.removeEventListener("resize", onViewportChange);
+    };
+  }, [calendarOpen]);
+
+  useEffect(() => {
+    if (disabled) setCalendarOpen(false);
+  }, [disabled]);
+
   const changeByDays = (delta: number) => {
     if (disabled) return;
     const next = addDays(value, delta);
     if (min && next < min) return;
     if (max && next > max) return;
-    onChange(next);
+    emitDate(next);
+  };
+
+  const shiftMonth = (delta: number) => {
+    setViewMonth((prev) => {
+      const next = new Date(prev.year, prev.month + delta, 1);
+      return { year: next.getFullYear(), month: next.getMonth() };
+    });
   };
 
   const togglePicker = () => {
     if (disabled) return;
+    if (withTimeRef.current) {
+      if (calendarOpen) {
+        setCalendarOpen(false);
+      } else {
+        openCalendar("date");
+      }
+      return;
+    }
     const input = inputRef.current;
     if (!input) return;
     if (pickerOpen || pickerOpenRef.current) {
@@ -156,7 +298,7 @@ export function DateStepper({ value, onChange, onBlur, onKeyDown, onPickerDismis
     setPickerOpen(true);
     setDraft(null);
     input.showPicker?.();
-    if (input.value !== valueRef.current) {
+    if (input.value !== parentDateValue()) {
       revertInputToParentValue(input);
     }
     // 覆盖同步 + 下一个宏任务的自动填值。用户点选日历发生在弹层出现之后，远大于 100ms。
@@ -167,7 +309,7 @@ export function DateStepper({ value, onChange, onBlur, onKeyDown, onPickerDismis
   };
 
   return (
-    <div className="relative min-w-0">
+    <div className={`relative min-w-0${timeValue ? " @container" : ""}`}>
       <input
         ref={inputRef}
         name={name}
@@ -187,7 +329,7 @@ export function DateStepper({ value, onChange, onBlur, onKeyDown, onPickerDismis
             setDraft(event.target.value);
             return;
           }
-          onChange(event.target.value);
+          emitDate(event.target.value);
         }}
         onKeyDown={onKeyDown}
         onBlur={() => {
@@ -201,6 +343,20 @@ export function DateStepper({ value, onChange, onBlur, onKeyDown, onPickerDismis
         }}
         className={`form-input date-stepper-input min-w-0 ${compact ? "pr-1" : "pr-12"} disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-500 invalid:border-rose-400 invalid:text-rose-700 invalid:focus:border-rose-400 ${className ?? ""}`}
       />
+      {timeValue && (
+        <button
+          type="button"
+          tabIndex={-1}
+          disabled={disabled}
+          title={t("dateStepper.pickTime")}
+          aria-label={`${t("dateStepper.pickTime")} ${timeValue}`}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => openCalendar("time")}
+          className={`absolute inset-y-1 left-[6.5rem] cursor-pointer rounded pt-0.5 text-xs whitespace-nowrap tabular-nums text-slate-500 hover:bg-slate-100 hover:text-blue-600 disabled:cursor-not-allowed ${compact ? "@max-[12rem]:hidden" : "@max-[13.5rem]:hidden"}`}
+        >
+          {timeValue}
+        </button>
+      )}
       <button
         type="button"
         onMouseDown={(event) => event.preventDefault()}
@@ -237,6 +393,97 @@ export function DateStepper({ value, onChange, onBlur, onKeyDown, onPickerDismis
           <span className="rotate-90 text-[13px] leading-none">›</span>
         </button>
       </div>
+      )}
+      {withTime && calendarOpen && calendarPos && typeof document !== "undefined" && createPortal(
+        <div
+          ref={calendarPopupRef}
+          role="dialog"
+          aria-label={t("dateStepper.pickDate")}
+          style={{ position: "fixed", top: calendarPos.top, left: calendarPos.left, width: calendarPos.width, zIndex: 1000000 }}
+          className="rounded-lg border border-slate-200 bg-white p-2.5 shadow-xl"
+        >
+          <div className="mb-2 flex items-center justify-between">
+            <button
+              type="button"
+              onClick={() => shiftMonth(-1)}
+              className="flex h-7 w-7 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100"
+              title={t("dateStepper.prevMonth")}
+              aria-label={t("dateStepper.prevMonth")}
+            >
+              <span className="text-[15px] leading-none">‹</span>
+            </button>
+            <div className="text-sm font-medium text-slate-700">{monthLabel}</div>
+            <button
+              type="button"
+              onClick={() => shiftMonth(1)}
+              className="flex h-7 w-7 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100"
+              title={t("dateStepper.nextMonth")}
+              aria-label={t("dateStepper.nextMonth")}
+            >
+              <span className="text-[15px] leading-none">›</span>
+            </button>
+          </div>
+          <div className="mb-1 grid grid-cols-7 text-center text-[11px] text-slate-400">
+            {weekdays.map((label, index) => (
+              <div key={`${label}-${index}`} className="py-1">{label}</div>
+            ))}
+          </div>
+          <div className="grid grid-cols-7 gap-y-0.5 text-center text-xs">
+            {calendarDays.map((cell) => {
+              if (!cell.date) return <div key={cell.key} />;
+              const isSelected = cell.date === selectedDate;
+              const isToday = cell.date === todayDateInputValue();
+              return (
+                <button
+                  key={cell.key}
+                  type="button"
+                  disabled={cell.disabled}
+                  onClick={() => emitDate(cell.date!)}
+                  aria-pressed={isSelected}
+                  className={`mx-auto flex h-7 w-full items-center justify-center rounded-md ${isSelected ? "bg-blue-600 text-white hover:bg-blue-600" : isToday ? "bg-blue-50 text-blue-600 hover:bg-blue-100" : "text-slate-700 hover:bg-slate-100"} disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent`}
+                >
+                  {cell.day}
+                </button>
+              );
+            })}
+          </div>
+          <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2">
+            <input
+              type="time"
+              autoFocus={calendarOpen === "time"}
+              step={1}
+              value={timeValue}
+              disabled={disabled}
+              aria-label={t("dateStepper.pickTime")}
+              onChange={(event) => {
+                if (disabled) return;
+                const nextTime = normalizeTimeInputValue(event.target.value);
+                const nextDate = splitDateInputValue(valueRef.current)?.date ?? todayDateInputValue();
+                onChangeRef.current(combineDateAndTime(nextDate, nextTime));
+              }}
+              className="form-input !w-[7.5rem] max-w-full shrink-0 px-2 text-center disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-500"
+            />
+            <button
+              type="button"
+              disabled={disabled || !timeValue}
+              onClick={() => {
+                const nextDate = splitDateInputValue(valueRef.current)?.date ?? todayDateInputValue();
+                onChangeRef.current(nextDate);
+              }}
+              className="h-[var(--field-h)] shrink-0 rounded-md px-2 text-xs text-slate-600 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {t("dateStepper.clearTime")}
+            </button>
+            <button
+              type="button"
+              onClick={() => setCalendarOpen(false)}
+              className="h-[var(--field-h)] shrink-0 rounded-md bg-blue-600 px-2.5 text-xs text-white hover:bg-blue-700"
+            >
+              {t("common.confirm")}
+            </button>
+          </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

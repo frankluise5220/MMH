@@ -1843,7 +1843,7 @@ export function FundImportPreviewDialog({ open, file, context, tabs = null, sour
       className="fixed inset-0 flex items-center justify-center bg-slate-900/40 p-4"
       style={hidden ? { display: "none" } : undefined}
     >
-      <div data-smart-select-boundary data-batch-popover-boundary className="flex h-[82vh] min-h-[420px] w-[80rem] min-w-[720px] max-w-[calc(100vw-2rem)] resize flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl">
+      <div data-smart-select-boundary data-batch-popover-boundary className="flex h-[82vh] min-h-[420px] modal-width-wide resize flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl">
         {/* 窗口标题栏在卡片**外面**：外框只有这一个，页签 / 卡片都在它里面。
             与账单预览共用 `ImportPreviewHeader`（原先这里的标题是 text-base、说明是 mt-1
             且不截断，切到账单页签时字号和高度都变，看起来像闪一下）。 */}

@@ -52,7 +52,7 @@ import {
 import { useCloseOnNavigation } from "@/lib/client/useCloseOnNavigation";
 import { fetchScopedAccountBalances } from "@/lib/client/account-balances-fetch";
 import { showConfirmDialog, showToast } from "@/lib/client/confirm-dialog";
-import { parseDateInputToUtc as dateInputToUtcDate, todayDateBusinessYmd, todayDateLocalYmd } from "@/lib/date-utils";
+import { parseDateTimeInputToUtc as dateInputToUtcDate, todayDateBusinessYmd, todayDateLocalYmd } from "@/lib/date-utils";
 import {
   FIXED_ASSET_EXPENSE_CATEGORY_NAME,
   isFixedAssetAccountLike,
@@ -180,8 +180,15 @@ function normalizeYmd(value: string | undefined) {
 function toDateInputValue(value: string | null | undefined) {
   const raw = (value ?? "").trim();
   if (!raw) return "";
-  const compact = raw.match(/^(\d{4})(\d{2})(\d{2})(?:[\sT]+\d{1,2}[:：]\d{2})?/);
-  if (compact) return `${compact[1]}-${compact[2]}-${compact[3]}`;
+  const pad2 = (part: string) => String(Number(part)).padStart(2, "0");
+  const withTime = (date: string, hour: string, minute: string, second?: string) => (
+    `${date} ${pad2(hour)}:${minute}:${second ?? "00"}`
+  );
+  const compact = raw.match(/^(\d{4})(\d{2})(\d{2})(?:[\sT]+(\d{1,2})[:：](\d{2})(?:[:：](\d{2}))?)?/);
+  if (compact) {
+    const date = `${compact[1]}-${compact[2]}-${compact[3]}`;
+    return compact[4] != null ? withTime(date, compact[4], compact[5]!, compact[6]) : date;
+  }
   const normalized = raw
     .replace(/[/.]/g, "-")
     .replace("年", "-")
@@ -190,7 +197,9 @@ function toDateInputValue(value: string | null | undefined) {
     .replace(" ", "T");
   const ymd = normalized.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
   if (ymd) {
-    return `${ymd[1]}-${String(Number(ymd[2])).padStart(2, "0")}-${String(Number(ymd[3])).padStart(2, "0")}`;
+    const date = `${ymd[1]}-${pad2(ymd[2]!)}-${pad2(ymd[3]!)}`;
+    const clock = normalized.match(/[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+    return clock ? withTime(date, clock[1]!, clock[2]!, clock[3]) : date;
   }
   const d = new Date(raw);
   if (Number.isNaN(d.getTime())) return "";
@@ -2540,7 +2549,9 @@ export function TransactionFormModal({
         entryId: string;
         type: TxType;
         date: string;
+        dateTime?: string | null;
         postedAt?: string | null;
+        postedAtDateTime?: string | null;
         amount: number;
         note: string;
         toNote?: string;
@@ -2632,7 +2643,7 @@ export function TransactionFormModal({
       editOriginalRef.current = {
         type: detail.type,
         amountStored: Number(detail.amount),
-        date: detail.date || today,
+        date: toDateInputValue(detail.dateTime ?? detail.date) || today,
         postedAt: detail.postedAt ?? null,
         currency: detail.currency ?? null,
         originalCurrency: detail.originalCurrency ?? null,
@@ -2688,8 +2699,8 @@ export function TransactionFormModal({
       setLocationId(detail.locationId?.trim() ?? "");
       setOpen(true);
       setTxType(detail.type);
-      setDate(detail.date || today);
-      setPostedAt(toDateInputValue(detail.postedAt || detail.date || today));
+      setDate(toDateInputValue(detail.dateTime ?? detail.date) || today);
+      setPostedAt(toDateInputValue(detail.postedAtDateTime ?? detail.postedAt ?? detail.dateTime ?? detail.date ?? today));
       setPostedAtEdited(Boolean(detail.postedAt));
       const numericAmount = Number(detail.amount);
       const originalNumeric = Number(detail.originalAmount);
@@ -2935,7 +2946,7 @@ export function TransactionFormModal({
     const beforeImpact = original
       ? {
           date: dateInputToUtcDate(original.date),
-          postedAt: original.postedAt ? new Date(original.postedAt) : dateInputToUtcDate(original.date),
+          postedAt: original.postedAt ? dateInputToUtcDate(original.postedAt) : dateInputToUtcDate(original.date),
           type: original.type,
           amount: original.amountStored,
           accountId: original.type === "transfer" || original.type === "fx"
@@ -3157,7 +3168,7 @@ export function TransactionFormModal({
     if (amountChanged) changedFields.push("amount");
     if (dateChanged) changedFields.push("date");
     else if (original.postedAt && postedAt
-      && new Date(original.postedAt).getTime() !== new Date(postedAt).getTime()) {
+      && (dateInputToUtcDate(original.postedAt)?.getTime() ?? null) !== (dateInputToUtcDate(postedAt)?.getTime() ?? null)) {
       changedFields.push("postedAt");
     }
     if (transferCounterpartyChanged) changedFields.push("transferCounterparty");
@@ -3859,7 +3870,6 @@ export function TransactionFormModal({
         <EntryModalShell
           open={open}
           heightKey="transaction-form"
-          width="md"
           panelClassName="mobile-transaction-modal"
           title={txType === "fx"
             ? (fxDirection === "sell" ? t("txForm.fxSellTitle") : t("txForm.fxBuyTitle"))
@@ -3967,7 +3977,7 @@ export function TransactionFormModal({
                       <div className="grid grid-cols-2 gap-3">
                         <div className="space-y-1">
                           <div className="form-label">{t("detail.column.date")}</div>
-                          <DateStepper name="date" value={date} onChange={setDate} />
+                          <DateStepper name="date" value={date} onChange={setDate} withTime />
                         </div>
                         <div className="space-y-1">
                           <div className="form-label">{t("txForm.cashAccount")}</div>
@@ -4018,7 +4028,7 @@ export function TransactionFormModal({
                       <div className="grid grid-cols-2 gap-3">
                         <div className="space-y-1">
                           <div className="form-label">{t("detail.column.date")}</div>
-                          <DateStepper name="date" value={date} onChange={setDate} />
+                          <DateStepper name="date" value={date} onChange={setDate} withTime />
                         </div>
                         <div className="space-y-1">
                           <div className="form-label">
@@ -4050,6 +4060,7 @@ export function TransactionFormModal({
                               setPostedAtEdited(true);
                             }}
                             className="form-input"
+                            withTime
                           />
                         </div>
                         <div className="space-y-1">
@@ -4536,7 +4547,7 @@ export function TransactionFormModal({
                 <div className="space-y-3">
                   <div className="space-y-1">
                     <div className="form-label">{t("detail.column.date")}</div>
-                    <DateStepper name="date" value={date} onChange={setDate} />
+                    <DateStepper name="date" value={date} onChange={setDate} withTime />
                   </div>
 
                   <div className="grid grid-cols-2 gap-3">
@@ -4675,7 +4686,7 @@ export function TransactionFormModal({
                   <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] gap-3">
                     <div className="space-y-1">
                       <div className="form-label">{t("detail.column.date")}</div>
-                      <DateStepper name="date" value={date} onChange={setDate} />
+                      <DateStepper name="date" value={date} onChange={setDate} withTime />
                     </div>
                     <div className="col-span-2 space-y-1">
                       <div className="flex items-baseline justify-between">
@@ -4864,7 +4875,7 @@ export function TransactionFormModal({
                   <div className="grid grid-cols-2 gap-3">
                     <div className="space-y-1">
                       <div className="form-label">{t("detail.column.date")}</div>
-                      <DateStepper name="date" value={date} onChange={setDate} />
+                      <DateStepper name="date" value={date} onChange={setDate} withTime />
                     </div>
                     <div className="space-y-1">
                       <div className="form-label">{t("detail.column.counterparty")}</div>
@@ -4997,6 +5008,7 @@ export function TransactionFormModal({
                           setPostedAtEdited(true);
                         }}
                         className="form-input"
+                        withTime
                       />
                     </div>
                     <div className="space-y-1">

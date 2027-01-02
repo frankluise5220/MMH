@@ -1858,7 +1858,7 @@ export function ViewExcelImportMenuButton(props: ViewExcelImportMenuButtonProps)
     <div ref={menuRef} className={["relative inline-flex items-center", props.className ?? ""].filter(Boolean).join(" ")}>
       {processingFile ? (
         <ModalLayer className="fixed inset-0 flex items-center justify-center bg-slate-900/45 px-4 py-6">
-          <div role="status" aria-live="polite" className="w-full max-w-md rounded-xl border border-blue-200 bg-white p-5 text-sm shadow-2xl">
+          <div role="status" aria-live="polite" className="modal-width-compact rounded-xl border border-blue-200 bg-white p-5 text-sm shadow-2xl">
             <div className="flex items-start gap-3">
               <div className="mt-0.5 h-5 w-5 shrink-0 animate-spin rounded-full border-2 border-blue-200 border-t-blue-600" />
               <div className="min-w-0">
@@ -1873,7 +1873,7 @@ export function ViewExcelImportMenuButton(props: ViewExcelImportMenuButtonProps)
       {pdfPasswordPrompt ? (
         <ModalLayer className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/45 px-4 py-6">
           <form
-            className="w-full max-w-sm rounded-xl border border-slate-200 bg-white p-5 shadow-2xl"
+            className="modal-width-compact rounded-xl border border-slate-200 bg-white p-5 shadow-2xl"
             onSubmit={(event) => {
               event.preventDefault();
               const password = pdfPasswordPrompt.password.trim();

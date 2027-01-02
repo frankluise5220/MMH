@@ -441,7 +441,7 @@ export function AccountTypeQuickEdit({ account, accountLabel, accountTitle, open
       ) : null}
       {open && typeof document !== "undefined" ? createPortal(
         <ModalLayer className="fixed inset-0 flex items-center justify-center overflow-y-auto bg-slate-950/30 p-4" onMouseDown={() => !saving && setOpen(false)}>
-          <div className="max-h-[calc(100dvh-2rem)] w-[720px] max-w-[calc(100vw-2rem)] overflow-y-auto rounded-xl border border-slate-200 bg-white p-4 shadow-xl" role="dialog" aria-modal="true" onMouseDown={(event) => event.stopPropagation()}>
+          <div className="max-h-[calc(100dvh-2rem)] modal-width-form overflow-y-auto rounded-xl border border-slate-200 bg-white p-4 shadow-xl" role="dialog" aria-modal="true" onMouseDown={(event) => event.stopPropagation()}>
             <div className="mb-3 flex items-center justify-between"><h2 className="text-sm font-semibold text-slate-800">{t("settings.accounts.editTitle", { name: account.name })}</h2><button type="button" className="secondary-button inline-flex h-8 w-8 items-center justify-center px-0 text-slate-600" onClick={() => setOpen(false)} title={t("common.close")} aria-label={t("common.close")}><X className="h-4 w-4" /></button></div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3">
               <Field label={t("settings.accounts.name")}><input value={form.name ?? ""} onChange={(event) => setField("name", event.target.value)} className={inputClass} /></Field>

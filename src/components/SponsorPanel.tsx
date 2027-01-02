@@ -207,7 +207,7 @@ export function SponsorPanel() {
       {zoomedTier && !qrFailedById[zoomedTier.id] ? (
         <ModalLayer className="fixed inset-0 flex items-center justify-center bg-slate-950/70 p-6 backdrop-blur-sm" onClick={() => setZoomedTierId(null)}>
           <div
-            className="relative flex max-h-full w-full max-w-xs flex-col items-center rounded-2xl bg-white p-4 shadow-xl"
+            className="relative flex max-h-full modal-width-compact flex-col items-center rounded-2xl bg-white p-4 shadow-xl"
             onClick={(event) => event.stopPropagation()}
           >
             <button

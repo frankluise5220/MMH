@@ -40,7 +40,7 @@ export function InsurancePolicyDeleteModal({
 
   return (
     <ModalLayer className="app-modal-backdrop">
-      <div className="app-modal-panel max-w-lg">
+      <div className="app-modal-panel modal-width-compact">
         <div className="modal-header">
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-800">
             <AlertTriangle className="h-4 w-4 text-rose-500" />

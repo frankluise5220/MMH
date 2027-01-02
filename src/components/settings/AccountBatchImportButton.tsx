@@ -3075,7 +3075,7 @@ export function AccountBatchImportButton({
     <ModalLayer className="fixed inset-0 flex items-center justify-center bg-slate-900/40 p-4" onMouseDown={close}>
       <div
         data-batch-popover-boundary
-        className="flex h-[86vh] w-[1120px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl"
+        className="flex h-[86vh] modal-width-wide flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl"
         onMouseDown={(event) => event.stopPropagation()}
       >
         <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-4 py-3">

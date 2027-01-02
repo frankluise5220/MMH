@@ -385,7 +385,6 @@ function FixedAssetCreateDialog({
       <EntryModalShell
         open={open}
         heightKey="liability-fixed-asset"
-        width="sm"
         title={t("txForm.createFixedAsset")}
         onClose={onClose}
         onSubmit={(event) => {
@@ -3137,8 +3136,6 @@ export function LiabilityTransactionModal({
           embedded={embedded}
           heightKey="liability-tx"
           heightMode="natural"
-          /* 贷款窗顶部有 6 个页签（4 个贷款类别 + 正常还款/提前还款），md 档会把「消费贷款」压成省略号。 */
-          width={isLoanDialog ? "xl" : "md"}
           title={editingEntryId
             ? (isLoanDialog ? t("liabilityTx.editLoan") : t("liabilityTx.editRepayment"))
             : isLoanDialog ? t("liabilityTx.loanTitle") : t("liabilityTx.title")}
@@ -3167,6 +3164,7 @@ export function LiabilityTransactionModal({
             />
           )}
           onSubmit={onSubmit}
+          compactTabs={isLoanDialog}
           tabs={liabilityTabs}
           activeTabId={liabilityActiveTabId}
           onTabChange={handleLiabilityTabChange}
@@ -3824,7 +3822,6 @@ export function LiabilityTransactionModal({
         open={open && historyConfirmOpen}
         heightKey="liability-history-confirm"
         heightMode="natural"
-        width="sm"
         title={t("liabilityTx.historyConfirmTitle")}
         onClose={() => setHistoryConfirmOpen(false)}
         onSubmit={(event) => {
@@ -3935,7 +3932,6 @@ export function LiabilityTransactionModal({
         open={open && historicalRatesOpen}
         heightKey="liability-rate-adjust"
         heightMode="natural"
-        width="md"
         title={t("liabilityShell.rateAdjustment")}
         onClose={() => setHistoricalRatesOpen(false)}
         onSubmit={(event) => {

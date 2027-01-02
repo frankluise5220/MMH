@@ -59,19 +59,3 @@ export const GENERAL_COLUMN_COUNT = 6;
  */
 export const TRAVEL_TOTALS_SPLIT = 7;
 export const GENERAL_TOTALS_SPLIT = 3;
-
-/**
- * 报销单整窗尺寸：新建弹窗、单据编辑页、审核页共用一套（三处不再各写一套）。
- *
- * - 宽度：80rem，窄屏退到 92vw（与 `EntryModalShell` 的 3xl 档一致）
- * - 高度：**跟内容走**——窗口底边贴着卡片（新建窗的按钮行）收尾，内容少时不撑高、
- *   不留空白；封顶为视口 − 上下留白，超出在窗口内部滚动
- * - 上沿固定：由 `EntryModalShell` 统一锚定（顶边首次打开时定下，之后只动下沿），
- *   这里**不要**再传 `backdropClassName` 自己改遮罩对齐，否则会把窗口再顶一次
- * - 不写 `minHeight`：短页签（一般报销）不需要为了「看着大」而撑出空白
- */
-export const REIMBURSE_PANEL_STYLE = {
-  width: "min(80rem, 92vw)",
-  minWidth: "min(720px, calc(100vw - 2rem))",
-  maxWidth: "calc(100vw - 2rem)",
-};

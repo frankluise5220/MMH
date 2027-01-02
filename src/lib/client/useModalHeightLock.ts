@@ -37,7 +37,7 @@ function measureNaturalHeight(panel: HTMLElement): number {
  *
  * 用法（四步）：
  *   const { panelRef, scrollRef, anchorProps, fixedHeightProps } = useModalHeightLock("deposit", open);
- *   <div className={`app-modal-panel max-w-xl ${anchorProps.className ?? ""} ${fixedHeightProps.className ?? ""}`}
+ *   <div className={`app-modal-panel modal-width-form ${anchorProps.className ?? ""} ${fixedHeightProps.className ?? ""}`}}
  *        style={{ ...anchorProps.style, ...fixedHeightProps.style }} ref={panelRef}>
  *     <form className="flex min-h-0 flex-1 flex-col">
  *       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto ...">…字段…</div>

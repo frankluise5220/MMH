@@ -1753,7 +1753,8 @@ export function RegularInvestForm({
         // 宽度必须容得下全部页签：FT 页签组按「N × 最长标签」等宽排布（这里 7 个：
         // 基金定投/贵金属积存/转账/还贷款/保费缴费/收入/支出，约 830px），
         // 档位窄了页签条会顶出卡片右边（md 608 时溢出 33px、最后一个页签露出卡片外）。
-        width="2xl"
+        wide
+        compactTabs
         title={title}
         onClose={() => setActualOpen(false)}
         onSubmit={onSubmit}

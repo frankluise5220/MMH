@@ -2075,7 +2075,6 @@ export function StockTransactionFormModal({
         open={open}
         embedded={embedded}
         heightKey="stock-tx"
-        width="md"
         title={repoEditing ? t("repoForm.editTitle") : editingId ? t("stockTx.editTitle") : t("stockTx.title")}
         onClose={close}
         headerExtra={(

@@ -187,7 +187,7 @@ export function StockFeeRuleSettingsButton({
       </button>
       {open && typeof document !== "undefined" ? createPortal(
         <ModalLayer className="app-modal-backdrop">
-          <div className="app-modal-panel max-w-[min(42rem,calc(100vw-1rem))]">
+          <div className="app-modal-panel modal-width-form">
             <div className="modal-header">
               <div>
                 <div className="text-sm font-semibold text-slate-800">{t("stockFee.title")}</div>

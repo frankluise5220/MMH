@@ -479,7 +479,7 @@ export function InitModal({
       .init-modal-number::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
       .init-modal-number { appearance: textfield; -moz-appearance: textfield; }`}</style>
     <ModalLayer className="fixed inset-0 flex items-center justify-center bg-black/35 p-4 overflow-auto">
-      <div className="w-full max-w-6xl rounded-xl bg-white border border-slate-200 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+      <div className="modal-width-wide rounded-xl bg-white border border-slate-200 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
         <div className="shrink-0 px-5 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
           <div className="text-base font-bold text-slate-800">📦 {t("nav.initialData")}</div>
           <button onClick={handleClose} disabled={busy} title={t("table.close")} aria-label={t("table.close")} className="secondary-button inline-flex h-8 w-8 shrink-0 items-center justify-center px-0 disabled:opacity-40"><X className="h-4 w-4" /></button>

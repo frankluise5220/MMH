@@ -1086,7 +1086,7 @@ export function ProductLibraryModal({
     <ModalLayer className="app-modal-backdrop">
       {/* 高度用 inline style：`h-[min(...)]` 依赖 Tailwind 扫描新类，dev 下常不重新生成。 */}
       <div
-        className="app-modal-panel max-w-4xl min-h-0"
+        className="app-modal-panel modal-width-wide min-h-0"
         style={{ height: "min(640px, 74vh)" }}
       >
         <div className="modal-header">

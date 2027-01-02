@@ -1168,7 +1168,6 @@ export function InsuranceFormModal({
         open={open}
         embedded={embedded}
         heightKey="insurance"
-        width="lg"
         title={isEditingRecord ? t("insuranceFormModal.editPolicy") : t("insuranceFormModal.newPolicy")}
         subtitle={t("insuranceFormModal.insurance")}
         onClose={() => {
@@ -1332,7 +1331,7 @@ export function InsuranceFormModal({
                 层级不用写：`ModalLayer` 自动取「当前窗口层 + 步长」。 */}
             {showNewProductModal ? (
               <ModalLayer className="fixed inset-0 flex items-center justify-center bg-black/35 p-4">
-                <div className="w-full max-w-sm overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg">
+                <div className="modal-width-compact overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg">
                   <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-3">
                     <div className="text-sm font-semibold text-slate-800">{t("insuranceFormModal.newProductTitle")}</div>
                     <button title={t("table.close")} aria-label={t("table.close")}
@@ -1448,7 +1447,7 @@ export function InsuranceFormModal({
             {/* Confirm dialog: premium plan is always generated; user only confirms whether to backfill past records */}
             {showConfirmDialog && pendingPlanData ? (
               <ModalLayer className="fixed inset-0 flex items-center justify-center bg-black/35 p-4">
-                <div className="w-full max-w-sm overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg">
+                <div className="modal-width-compact overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg">
                   <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-3">
                     <div className="text-sm font-semibold text-slate-800">{t("insuranceFormModal.planConfirmTitle")}</div>
                   </div>

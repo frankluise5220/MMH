@@ -16,20 +16,11 @@ import { useI18n } from "@/lib/i18n";
  * 需要页签、FT 卡片、高度锁定的记账窗请用 `EntryModalShell`；
  * 需要整表预览（列很多）的窗请各自实现，这里只收「小表单」。
  */
-const WIDTH_CLASS = {
-  sm: "max-w-sm",
-  md: "max-w-md",
-  lg: "max-w-lg",
-  xl: "max-w-xl",
-  "2xl": "max-w-2xl",
-} as const;
-
 export function SimpleModal({
   open,
   title,
   description,
   icon,
-  width = "md",
   onClose,
   closeDisabled = false,
   children,
@@ -43,7 +34,6 @@ export function SimpleModal({
   description?: ReactNode;
   /** 标题左侧的小图标 */
   icon?: ReactNode;
-  width?: keyof typeof WIDTH_CLASS;
   onClose: () => void;
   /** 提交中禁用关闭（避免请求回来时窗口已经没了） */
   closeDisabled?: boolean;
@@ -58,7 +48,7 @@ export function SimpleModal({
 
   return (
     <ModalLayer className="app-modal-backdrop">
-      <div className={`app-modal-panel ${WIDTH_CLASS[width]} ${panelClassName ?? ""}`.trim()}>
+      <div className={`app-modal-panel modal-width-compact ${panelClassName ?? ""}`.trim()}>
         <div className="modal-header">
           <div className="min-w-0">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-800">

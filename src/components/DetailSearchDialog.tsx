@@ -80,7 +80,6 @@ export function DetailSearchDialog({
       title={t("basicDetail.search.title")}
       description={t("basicDetail.search.hint")}
       icon={<Search className="h-4 w-4 text-blue-600" />}
-      width="lg"
       onClose={onClose}
       footer={
         <>

@@ -434,7 +434,7 @@ function CurrencyRequestModal({
     <ModalLayer className="fixed inset-0 flex items-center justify-center bg-black/30 p-4" onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}>
-      <div className="w-full max-w-md rounded-lg border border-slate-200 bg-white p-4 shadow-xl">
+      <div className="modal-width-compact rounded-lg border border-slate-200 bg-white p-4 shadow-xl">
         <div className="mb-3 flex items-start justify-between">
           <div>
             <div className="text-sm font-medium text-slate-800">{t("settings.currency.formTitle")}</div>

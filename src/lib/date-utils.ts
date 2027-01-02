@@ -311,6 +311,19 @@ export function hasTimeOfDayUtc(date: Date | null | undefined): boolean {
 }
 
 /**
+ * Format a stored wall-clock business date as `YYYY-MM-DD HH:mm:ss` when it
+ * carries a time-of-day, otherwise null (callers fall back to the date-only
+ * `formatDateUtc` contract).
+ */
+export function formatDateTimeUtc(value: Date | null | undefined): string | null {
+  if (!value || !Number.isFinite(value.getTime()) || !hasTimeOfDayUtc(value)) return null;
+  const hour = String(value.getUTCHours()).padStart(2, "0");
+  const minute = String(value.getUTCMinutes()).padStart(2, "0");
+  const second = String(value.getUTCSeconds()).padStart(2, "0");
+  return `${formatDateUtc(value)} ${hour}:${minute}:${second}`;
+}
+
+/**
  * Effective posting timestamp for an expense/income row (the row's 生效日):
  * - postedAt missing → the trade date, keeping its clock;
  * - postedAt carries its own clock → postedAt;

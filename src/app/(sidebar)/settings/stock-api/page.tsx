@@ -365,7 +365,7 @@ export default function StockApiSettingsPage() {
 
       {editingId ? (
         <ModalLayer className="app-modal-backdrop">
-          <div className="app-modal-panel max-w-2xl">
+          <div className="app-modal-panel modal-width-form">
             <div className="modal-header shrink-0">
               <div className="text-sm font-semibold text-slate-800">{form.name || t("settings.stockApi.add")}</div>
               <button type="button" onClick={closeModal} className="secondary-button inline-flex h-8 w-8 items-center justify-center px-0">

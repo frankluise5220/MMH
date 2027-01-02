@@ -1,6 +1,6 @@
 "use client";
 
-import type { CSSProperties, ReactNode, Ref } from "react";
+import type { ReactNode, Ref } from "react";
 import { useEffect } from "react";
 import { createPortal } from "react-dom";
 import { Lock, X } from "lucide-react";
@@ -40,7 +40,7 @@ import { useI18n } from "@/lib/i18n";
  *
  * 用法：
  *   <EntryModalShell
- *     open={open} heightKey="bond" width="lg" title={t("bondForm.title.create")} onClose={close}
+ *     open={open} heightKey="bond" title={t("bondForm.title.create")} onClose={close}
  *     onSubmit={onSubmit}
  *     tabs={[{ id: "buy", label: t("fund.subtype.buy") }, ...]}
  *     activeTabId={subtype} onTabChange={(id) => setSubtype(id as WealthSubtype)}
@@ -50,27 +50,13 @@ import { useI18n } from "@/lib/i18n";
  *     ...字段...
  *   </EntryModalShell>
  */
-type EntryModalWidth = "sm" | "md" | "lg" | "xl" | "2xl" | "3xl";
-
-/** 窗体宽度档位（统一在这里，避免各弹窗各写一个 max-w）：sm 34rem / md 38rem / lg 42rem / xl 48rem / 2xl 56rem / 3xl 80rem。
- *  `2xl` 给「明细表列多」的弹窗（报销单：明细 7 列）用，等于原来的 `max-w-4xl`；
- *  `3xl` 给需要在同一张表里容纳抬头 + 7 列明细的纸表单（报销单新建窗，与编辑/审核窗同宽）。 */
-const WIDTH_CLASS: Record<EntryModalWidth, string> = {
-  sm: "max-w-[min(34rem,calc(100vw-1rem))]",
-  md: "max-w-[min(38rem,calc(100vw-1rem))]",
-  lg: "max-w-[min(42rem,calc(100vw-1rem))]",
-  xl: "max-w-[min(48rem,calc(100vw-1rem))]",
-  "2xl": "max-w-[min(56rem,calc(100vw-1rem))]",
-  "3xl": "max-w-[min(80rem,calc(100vw-2rem))]",
-};
 
 export function EntryModalShell({
   open,
   heightKey,
-  width = "md",
+  wide = false,
   heightMode = "content",
   panelClassName,
-  panelStyle,
   panelRef,
   title,
   subtitle,
@@ -105,22 +91,18 @@ export function EntryModalShell({
   formless?: boolean;
   /** 高度锁定 + 会话缓存用的标识（同一弹窗多次打开共用），如 "bond" */
   heightKey: string;
-  width?: EntryModalWidth;
+  wide?: boolean;
   /**
    * 高度策略：
    *  - `content`（默认）= 按当前内容量高并锁定；**顶边固定**，切换页签只让底边下移/上收；
    *  - `natural` = 不测量、不锁定：窗口高度 = 当前页签内容的自然高度，底边跟着卡片走
-   *    （同样顶边固定；宽度/上限可直接用 `panelStyle` 给）。
    *
    * 两种模式的「上方位置」都由 `useModalHeightLock` 锚定（见文件头「上方位置规则」）。
    */
   heightMode?: "content" | "natural";
   /** 外部读取面板节点（锚点浮层要拿面板矩形定位时用）；与内部高度测量共用同一个 DOM 节点。 */
   panelRef?: Ref<HTMLDivElement>;
-  /** 面板附加类名（替代宽度档位时用）。 */
   panelClassName?: string;
-  /** 面板内联尺寸；与高度锁定的 style 合并，宽度/上限都能在这里给。 */
-  panelStyle?: CSSProperties;
   title: ReactNode;
   /** 标题右侧的次要说明（如产品类型） */
   subtitle?: ReactNode;
@@ -238,10 +220,10 @@ export function EntryModalShell({
       <div className={`app-modal-backdrop ${backdropClassName}`.trim()} style={{ zIndex: layerZIndex }}>
         <div
           ref={setPanelNode}
-          className={`app-modal-panel ${WIDTH_CLASS[width]} ${anchorProps.className ?? ""} ${
+          className={`app-modal-panel ${wide ? "modal-width-wide" : "modal-width-form"} ${anchorProps.className ?? ""} ${
             heightMode === "content" ? (fixedHeightProps.className ?? "") : ""
           } ${panelClassName ?? ""}`.trim()}
-          style={{ ...(anchorProps.style ?? null), ...(heightMode === "content" ? fixedHeightProps.style : null), ...panelStyle }}
+          style={{ ...(anchorProps.style ?? null), ...(heightMode === "content" ? fixedHeightProps.style : null) }}
         >
           <div className="modal-header shrink-0">
             <div className="text-sm font-semibold text-slate-800">

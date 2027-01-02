@@ -866,7 +866,6 @@ export function BondFormModal({
       <EntryModalShell
         open={open}
         heightKey="bond"
-        width="lg"
         title={mode === "edit" ? t("bondForm.title.edit") : t("bondForm.title.create")}
         onClose={closeBondModal}
         headerExtra={(

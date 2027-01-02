@@ -2076,7 +2076,7 @@ export default function DatabaseSettingsPage() {
 
       {backupOptionsDialogOpen ? (
         <ModalLayer className="fixed inset-0 flex items-center justify-center bg-slate-900/35 px-4">
-          <div className="w-full max-w-sm rounded-lg border border-slate-200 bg-white p-4 shadow-xl">
+          <div className="modal-width-compact rounded-lg border border-slate-200 bg-white p-4 shadow-xl">
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
                 <div className="text-sm font-semibold text-slate-800">{t("settings.database.backupOptionsTitle")}</div>
@@ -2209,7 +2209,7 @@ export default function DatabaseSettingsPage() {
 
       {restoreOptionsDialogOpen ? (
         <ModalLayer className="fixed inset-0 flex items-center justify-center bg-slate-900/35 px-4">
-          <div className="w-full max-w-sm rounded-lg border border-slate-200 bg-white p-4 shadow-xl">
+          <div className="modal-width-compact rounded-lg border border-slate-200 bg-white p-4 shadow-xl">
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
                 <div className="text-sm font-semibold text-slate-800">{t("settings.database.restoreTitle")}</div>
@@ -2341,7 +2341,7 @@ export default function DatabaseSettingsPage() {
 
       {resetPasswordDialogOpen ? (
         <ModalLayer className="fixed inset-0 flex items-center justify-center bg-slate-900/35 px-4">
-          <div className="w-full max-w-sm rounded-lg border border-red-100 bg-white p-4 shadow-xl">
+          <div className="modal-width-compact rounded-lg border border-red-100 bg-white p-4 shadow-xl">
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
                 <div className="flex items-center gap-2 text-sm font-semibold text-red-800">

@@ -266,7 +266,7 @@ function ModelModal({
 
   return (
     <ModalLayer className="fixed inset-0 flex items-center justify-center bg-black/40 p-4">
-      <div className="w-full max-w-lg bg-white rounded-xl shadow-xl overflow-hidden">
+      <div className="modal-width-compact bg-white rounded-xl shadow-xl overflow-hidden">
         <div className="flex items-start justify-between gap-2 px-5 py-4 border-b border-slate-200 bg-slate-50">
           <div className="min-w-0 text-sm font-semibold text-slate-800">
             {modalTitle}
@@ -731,7 +731,7 @@ export default function AISettingsClient({
       {/* Quick add modal */}
       {quickAdd && (
         <ModalLayer className="fixed inset-0 flex items-center justify-center bg-black/40 p-4">
-          <div className="w-full max-w-md bg-white rounded-xl shadow-xl overflow-hidden">
+          <div className="modal-width-compact bg-white rounded-xl shadow-xl overflow-hidden">
             <div className="flex items-start justify-between gap-2 px-5 py-4 border-b border-slate-200 bg-slate-50">
               <div className="min-w-0 text-sm font-semibold text-slate-800">{t("settings.ai.client.switchTitle", { name: quickAdd.channelName || quickAdd.channelId })}</div>
               <button type="button" onClick={() => setQuickAdd(null)}

@@ -1721,7 +1721,7 @@ export default function GuidePage() {
           onClick={closeDeleteUserDialog}
         >
           <div
-            className="w-full max-w-sm rounded-lg border border-slate-200 bg-white p-4 shadow-xl"
+            className="modal-width-compact rounded-lg border border-slate-200 bg-white p-4 shadow-xl"
             onClick={(event) => event.stopPropagation()}
           >
             <div className="text-sm font-semibold text-slate-900">

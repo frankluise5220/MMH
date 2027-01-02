@@ -1347,7 +1347,7 @@ export function EntityCreateForm(props: EntityCreateFormProps) {
 
     return renderEntityCreatePortal(
         <ModalLayer className="app-modal-backdrop">
-          <div className="app-modal-panel max-w-sm">
+          <div className="app-modal-panel modal-width-compact">
             <div className="modal-header shrink-0">
               <div className="text-sm font-semibold text-slate-800">{displayTitle}</div>
               <button title={t("entityForm.close")} aria-label={t("entityForm.close")} type="button" onClick={onClose}
@@ -1681,7 +1681,7 @@ export function EntityCreateForm(props: EntityCreateFormProps) {
 
     return renderEntityCreatePortal(
         <ModalLayer className="app-modal-backdrop">
-          <div className="app-modal-panel max-w-3xl">
+          <div className="app-modal-panel modal-width-form">
             <div className="modal-header shrink-0">
               <div className="text-sm font-semibold text-slate-800">{displayTitle}</div>
               <button title={t("entityForm.close")} aria-label={t("entityForm.close")}

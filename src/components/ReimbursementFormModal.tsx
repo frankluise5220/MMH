@@ -9,7 +9,6 @@ import { formatAmountDraft, formatMoneyYuan } from "@/lib/format";
 import { todayDateLocalYmd } from "@/lib/date-utils";
 import { reimbursementErrorMessage } from "@/lib/reimbursement-error";
 import { filterReimbursementCandidates } from "@/lib/reimbursement-candidates";
-import { REIMBURSE_PANEL_STYLE } from "./reimbursement-table-styles";
 import {
   MAX_EXPENSE_ROWS,
   ReimbursementDocumentForm,
@@ -389,9 +388,8 @@ export function ReimbursementFormModal({
     <EntryModalShell
       open
       heightKey="reimburse-form"
-      width="3xl"
+      wide
       heightMode="natural"
-      panelStyle={REIMBURSE_PANEL_STYLE}
       title={t("reimburse.create")}
       onClose={onClose}
       onSubmit={(event) => {

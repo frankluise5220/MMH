@@ -215,7 +215,7 @@ export function StockHoldingRowActions({
 
       {priceOpen ? createPortal(
         <ModalLayer className="fixed inset-0 flex items-center justify-center bg-black/35 p-4 text-left">
-          <div className="w-full max-w-sm rounded-xl bg-white border border-slate-200 shadow-lg overflow-hidden">
+          <div className="modal-width-compact rounded-xl bg-white border border-slate-200 shadow-lg overflow-hidden">
             <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
               <div className="text-sm font-semibold text-slate-800">{t("stockPanel.manualPriceTitle")}</div>
               <button
@@ -269,7 +269,7 @@ export function StockHoldingRowActions({
 
       {settingsOpen ? createPortal(
         <ModalLayer className="fixed inset-0 flex items-center justify-center bg-black/35 p-4 text-left">
-          <div className="w-full max-w-sm rounded-xl bg-white border border-slate-200 shadow-lg overflow-hidden">
+          <div className="modal-width-compact rounded-xl bg-white border border-slate-200 shadow-lg overflow-hidden">
             <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
               <div className="text-sm font-semibold text-slate-800">{t("stockSecurity.title")}</div>
               <button

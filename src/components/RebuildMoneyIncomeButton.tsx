@@ -338,7 +338,7 @@ export function RebuildMoneyIncomeButton({
             role="dialog"
             aria-modal="true"
             aria-label={t("moneyIncomeRebuild.rangeTitle")}
-            className="w-[440px] max-w-[calc(100vw-2rem)] rounded-xl border border-slate-200 bg-white shadow-xl"
+            className="modal-width-compact rounded-xl border border-slate-200 bg-white shadow-xl"
             onMouseDown={(event) => event.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">

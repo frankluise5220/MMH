@@ -431,7 +431,6 @@ export function ExchangeFundTransactionFormModal({
     <EntryModalShell
       open={open}
       heightKey="exchange-fund"
-      width="lg"
       title={isEdit ? t("exchangeFund.title.edit") : t("exchangeFund.title.create")}
       subtitle={t("investment.product.exchange_fund")}
       onClose={onClose}
