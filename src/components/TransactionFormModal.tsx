@@ -3874,6 +3874,7 @@ export function TransactionFormModal({
           open={open}
           heightKey="transaction-form"
           panelClassName="mobile-transaction-modal"
+          wheelScrollBehind
           title={txType === "fx"
             ? (fxDirection === "sell" ? t("txForm.fxSellTitle") : t("txForm.fxBuyTitle"))
             : editEntryId ? t("txForm.editEntry") : t("txForm.addEntry")}

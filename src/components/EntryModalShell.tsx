@@ -1,7 +1,7 @@
 "use client";
 
 import type { ReactNode, Ref } from "react";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { Lock, X } from "lucide-react";
 import { FolderTabsCard, type FolderTabsCardItem } from "@/components/FolderTabsCard";
@@ -50,6 +50,20 @@ import { useI18n } from "@/lib/i18n";
  *     ...字段...
  *   </EntryModalShell>
  */
+/**
+ * 指针底下那张明细表（`[data-advanced-table-root]`）的滚动区。
+ *
+ * 只看**栈里第一个页面元素**：指针压在侧栏、AI 面板或其它浮层上时不算落在表内，返回 null。
+ * 遮罩和窗口自身在栈里排在前面，先跳过（它们不是页面内容）。
+ */
+function findTableScrollerBehind(backdrop: HTMLElement, x: number, y: number): HTMLElement | null {
+  for (const el of document.elementsFromPoint(x, y)) {
+    if (el === backdrop || backdrop.contains(el)) continue;
+    const root = el.closest("[data-advanced-table-root]");
+    return root?.querySelector<HTMLElement>(".advanced-table-viewport") ?? null;
+  }
+  return null;
+}
 
 export function EntryModalShell({
   open,
@@ -79,6 +93,7 @@ export function EntryModalShell({
   overlays,
   embedded = false,
   formless = false,
+  wheelScrollBehind = false,
   children,
 }: {
   open: boolean;
@@ -130,6 +145,13 @@ export function EntryModalShell({
   /** 是否挂到 `document.body`（默认是）；若该弹窗原本就地渲染（靠 `z-[…]` 压层），传 `false` 保持挂载点不变 */
   portal?: boolean;
   /**
+   * 滚轮透传（默认关闭）：窗口打开时，指针落在**窗口面板之外**、且底下正好是一张明细表
+   * （`[data-advanced-table-root]`）时，把滚轮交给那张表的滚动区。
+   * 指针在窗口面板（含窗口内的浮层、下拉、嵌套窗）上时一律不拦截，面板自己的滚动区照旧，
+   * 绝不透传。只有明确需要「开着窗也能滚下面那张表」的窗口才开（目前是记一笔 / 编辑窗）。
+   */
+  wheelScrollBehind?: boolean;
+  /**
    * 由本窗口带出的**兄弟浮层**（`<ModalLayer>` 写的那些）。
    * 必须经这里渲染：它在本窗口的层级声明之内，才能自动比本窗口高一步；
    * 写在组件树的别处（本外壳之外）会拿不到层级，退回基准层。
@@ -161,6 +183,28 @@ export function EntryModalShell({
   // 层级只在外层变化时重新推导：重渲染不能把自己刚登记的那层算进去（否则越渲染越高）。
   const layerZIndex = useDerivedLayerZIndex(zIndex);
   useEffect(() => ((open && !embedded) ? registerOpenLayerZIndex(layerZIndex) : undefined), [open, embedded, layerZIndex]);
+
+  const backdropRef = useRef<HTMLDivElement | null>(null);
+  // 滚轮透传：用原生监听而不是 React 的 onWheel —— React 给 `wheel` 挂的是 passive 监听，
+  // `preventDefault` 不生效，会同时把文档也滚一下。
+  useEffect(() => {
+    if (!open || embedded || !wheelScrollBehind) return;
+    const backdrop = backdropRef.current;
+    if (!backdrop) return;
+    const handleWheel = (event: WheelEvent) => {
+      // 指针在面板（含面板里的浮层）上：一律不拦截，交给面板自己的滚动区，不透传。
+      if (event.target !== backdrop) return;
+      const viewport = findTableScrollerBehind(backdrop, event.clientX, event.clientY);
+      if (!viewport) return;
+      event.preventDefault();
+      // deltaMode：0=像素、1=行、2=页（Firefox 会给行/页）。
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.clientHeight : 1;
+      viewport.scrollTop += event.deltaY * unit;
+      viewport.scrollLeft += event.deltaX * unit;
+    };
+    backdrop.addEventListener("wheel", handleWheel, { passive: false });
+    return () => backdrop.removeEventListener("wheel", handleWheel);
+  }, [open, embedded, wheelScrollBehind]);
 
   if (!open && !embedded) return null;
   if (!embedded && typeof document === "undefined") return null;
@@ -217,7 +261,7 @@ export function EntryModalShell({
 
   const layer = (
     <ModalLayerProvider value={layerZIndex}>
-      <div className={`app-modal-backdrop ${backdropClassName}`.trim()} style={{ zIndex: layerZIndex }}>
+      <div className={`app-modal-backdrop ${backdropClassName}`.trim()} style={{ zIndex: layerZIndex }} ref={backdropRef}>
         <div
           ref={setPanelNode}
           className={`app-modal-panel ${wide ? "modal-width-wide" : "modal-width-form"} ${anchorProps.className ?? ""} ${
