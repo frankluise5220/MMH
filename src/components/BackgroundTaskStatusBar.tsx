@@ -80,25 +80,25 @@ export function BackgroundTaskStatusBar() {
 
   const taskList = useMemo(() => Object.values(tasks), [tasks]);
   const visibleTask = pickVisibleTask(taskList);
-  if (!visibleTask) return null;
 
-  const percent = progressPercent(visibleTask);
+  const percent = visibleTask ? progressPercent(visibleTask) : 0;
   const runningCount = taskList.filter((task) => task.status === "running").length;
-  const statusClass = visibleTask.status === "error"
+  const statusClass = visibleTask?.status === "error"
     ? "border-amber-200 bg-amber-50 text-amber-800"
-    : visibleTask.status === "done"
+    : visibleTask?.status === "done"
       ? "border-emerald-200 bg-emerald-50 text-emerald-800"
       : "border-blue-200 bg-white text-slate-800";
-  const barClass = visibleTask.status === "error"
+  const barClass = visibleTask?.status === "error"
     ? "bg-amber-500"
-    : visibleTask.status === "done"
+    : visibleTask?.status === "done"
       ? "bg-emerald-500"
       : "bg-blue-600";
-  const latestMessage = visibleTask.messages?.[visibleTask.messages.length - 1] ?? "";
+  const latestMessage = visibleTask?.messages?.[visibleTask.messages.length - 1] ?? "";
 
   return (
-    <div className="pointer-events-none fixed left-1/2 top-3 z-[70] w-[min(560px,calc(100vw-2rem))] -translate-x-1/2">
-      <div className={`pointer-events-auto overflow-hidden rounded-xl border shadow-lg shadow-slate-900/10 backdrop-blur ${statusClass}`}>
+    <div className="pointer-events-none fixed left-1/2 top-3 z-[70] flex w-[min(560px,calc(100vw-2rem))] -translate-x-1/2 flex-col items-center gap-2">
+      {visibleTask ? (
+      <div className={`pointer-events-auto w-full overflow-hidden rounded-xl border shadow-lg shadow-slate-900/10 backdrop-blur ${statusClass}`}>
         <div className="flex items-start gap-3 px-3 py-2.5">
           <div className="mt-0.5 shrink-0">
             {visibleTask.status === "running" ? (
@@ -150,6 +150,9 @@ export function BackgroundTaskStatusBar() {
           <div className={`h-full transition-all duration-300 ${barClass}`} style={{ width: `${percent}%` }} />
         </div>
       </div>
+      ) : null}
+      {/* 明细等常驻状态挂在这个顶部中央槽位里，与任务条上下排布、互不遮挡。 */}
+      <div id="mmh-top-status-slot" className="flex w-full flex-col items-center gap-2" />
     </div>
   );
 }

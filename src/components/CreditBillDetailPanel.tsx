@@ -3,11 +3,13 @@
 import { canRefreshCurrentRoute, replaceCurrentRouteUrl } from "@/lib/client/route-url-sync";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 
 import { BasicDetailBatchDeleteMessage, BasicDetailSelectionProvider, type BasicDetailBatchCategoryOption } from "@/components/BasicDetailSelection";
 import { DetailTablePaginationControls } from "@/components/DetailTablePaginationControls";
 import { DetailViewClient, type DetailEntry } from "@/components/DetailViewClient";
+import { TopStatusCard, useTopStatusVisibility } from "@/components/TopStatusCard";
 import type { BatchReplaceField } from "@/lib/client/batchReplaceEntries";
 import { withoutBasePath } from "@/lib/base-path";
 import { CREDIT_BILL_DETAIL_SELECTION_EVENT, type CreditBillDetailSelectionDetail } from "@/lib/client/creditBillDetailSelection";
@@ -333,11 +335,25 @@ export function CreditBillDetailPanel({
   };
 
   const tableResetKey = scopeKey;
+  /** 顶部中央状态槽（与后台任务提示同一个位置）：条数 / 加载状态挂在那里，不进表头。 */
+  const [topStatusHost, setTopStatusHost] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    setTopStatusHost(document.getElementById("mmh-top-status-slot"));
+  }, []);
+  const topStatusVisible = useTopStatusVisibility(isSwitchLoading, String(localEntries.length));
 
   return (
     <BasicDetailSelectionProvider resetKey={scopeKey}>
       <div className="panel-surface flex h-full min-h-0 flex-col overflow-hidden">
         <BasicDetailBatchDeleteMessage />
+        {topStatusHost && topStatusVisible ? createPortal((
+          <TopStatusCard
+            title={clientTitle}
+            message={`${t("creditBillDetail.recordCount", { count: localEntries.length })}${isSwitchLoading ? t("basicDetail.loadingSuffix") : ""}`}
+            status={isSwitchLoading ? "running" : "done"}
+            percent={isSwitchLoading ? 0 : 100}
+          />
+        ), topStatusHost) : null}
         <DetailViewClient
           accountId={accountId}
           isInvestAccount={false}
@@ -380,10 +396,6 @@ export function CreditBillDetailPanel({
               >
                 {t("creditBill.showAllDetails")}
               </button>
-              <span className="whitespace-nowrap text-slate-600">
-                {t("creditBillDetail.recordCount", { count: localEntries.length })}
-                {isSwitchLoading ? t("basicDetail.loadingSuffix") : ""}
-              </span>
               <DetailTablePaginationControls pager={billPager} pageSizeOptions={DETAIL_PAGE_SIZE_OPTIONS} />
             </div>
           }

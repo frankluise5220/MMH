@@ -17,6 +17,7 @@ import type { BasicDetailBatchCategoryOption } from "@/components/BasicDetailSel
 import { DebitBalanceReconcileButton } from "@/components/DebitBalanceReconcileButton";
 import { DetailTablePaginationControls } from "@/components/DetailTablePaginationControls";
 import { DetailViewClient, type DetailEntry } from "@/components/DetailViewClient";
+import { TopStatusCard, useTopStatusVisibility } from "@/components/TopStatusCard";
 import {
   applyDetailRowEdit,
   rejectDetailRowEdit,
@@ -514,6 +515,11 @@ export function BasicDetailPanel({
   const [guideOverlayOpen, setGuideOverlayOpen] = useState(showGuideOverlay);
   const [guideMetrics, setGuideMetrics] = useState<GuideMetrics | null>(null);
   const [guidePortalHost, setGuidePortalHost] = useState<HTMLElement | null>(null);
+  /** 顶部中央状态槽（与后台任务提示同一个位置）：条数 / 加载进度挂在那里，不进表头。 */
+  const [topStatusHost, setTopStatusHost] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    setTopStatusHost(document.getElementById("mmh-top-status-slot"));
+  }, []);
   const panelRef = useRef<HTMLDivElement>(null);
   const optimisticRowSnapshotsRef = useRef(new Map<string, DetailRowEdit<DetailEntry>>());
 
@@ -2375,23 +2381,48 @@ export function BasicDetailPanel({
   const guideWidth = guideMetrics?.width ?? 1024;
   const guideHeight = guideMetrics?.height ?? 560;
   const headerTargetRect = guideMetrics?.headerCell ?? guideMetrics?.header ?? null;
+  const detailStatusFailed = detailAll && failedAllKey === detailAllViewKey;
+  const detailStatusVisible = useTopStatusVisibility(
+    isPageLoading,
+    `${localOriginalCount}|${detailAll ? allLoadedCount : 0}|${detailStatusFailed ? "fail" : ""}`,
+    detailStatusFailed ? 8000 : 4000,
+  );
 
   return (
     <BasicDetailSelectionProvider resetKey={selectionResetKey}>
       <BasicDetailBatchDeleteMessage />
       <div ref={panelRef} className="relative flex-1 min-h-0 overflow-hidden">
-        <div className="flex min-h-12 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 desktop:hidden">
-          <span className="text-xs text-slate-500">{t("creditBillDetail.recordCount", { count: localOriginalCount })}</span>
-          {showPagination ? (
-            <DetailTablePaginationControls
-              key={accountScopeKey}
-              pager={detailPager}
-              pageSizeOptions={DETAIL_PAGE_SIZE_OPTIONS}
-              onLocateDate={clientPaginationEnabled ? handleLocateDate : undefined}
-              locateDateBusy={isLocatingDate}
-            />
-          ) : null}
-        </div>
+        {topStatusHost && detailStatusVisible ? createPortal((
+          <TopStatusCard
+            title={t("basicDetail.entriesTitle")}
+            message={detailAll && failedAllKey === detailAllViewKey
+              ? t("basicDetail.loadFailed")
+              : isPageLoading
+                ? (localOriginalCount
+                  ? `${t("creditBillDetail.recordCount", { count: localOriginalCount })}${detailAll
+                    ? allLoadedCount > 0
+                      ? t("basicDetail.loadingAllSuffix", { count: allLoadTotalCount, loaded: allLoadedCount })
+                      : t("basicDetail.loadingAllPending", { count: allLoadTotalCount })
+                    : t("basicDetail.loadingSuffix")}`
+                  : t("common.loading"))
+                : t("creditBillDetail.recordCount", { count: localOriginalCount })}
+            status={detailAll && failedAllKey === detailAllViewKey ? "error" : isPageLoading ? "running" : "done"}
+            percent={detailAll && failedAllKey === detailAllViewKey
+              ? 0
+              : isPageLoading
+                ? (detailAll && allLoadTotalCount > 0
+                  ? Math.max(0, Math.min(100, Math.round((allLoadedCount / allLoadTotalCount) * 100)))
+                  : 0)
+                : 100}
+            action={detailAll && failedAllKey === detailAllViewKey ? (
+              <button type="button" className="shrink-0 text-xs underline" onClick={() => {
+                setFailedAllKey("");
+                setIsPageLoading(true);
+                reloadDetailPage();
+              }}>{t("errorPage.retry")}</button>
+            ) : undefined}
+          />
+        ), topStatusHost) : null}
         <DetailViewClient
           accountId={accountId}
           isInvestAccount={isInvestAccount}
@@ -2460,21 +2491,6 @@ export function BasicDetailPanel({
           onRowsFitChange={rowsFitEnabled ? handleRowsFitChange : undefined}
           toolbarRightContent={
             <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2 text-xs">
-              {/* 「共 N 条」恒为第二层（窗口）的未筛总数，与「全部 / 每页 40 / 80」无关；
-                  第三层筛选的命中数只在徽标 `n/m` 里报（用户 2026-11-28 裁定）。 */}
-              {detailAll && failedAllKey === detailAllViewKey ? (
-                <button type="button" className="text-xs text-red-600 underline" onClick={() => {
-                  setFailedAllKey("");
-                  setIsPageLoading(true);
-                  reloadDetailPage();
-                }}>{t("basicDetail.loadFailed")} · {t("errorPage.retry")}</button>
-              ) : isPageLoading && !localOriginalCount ? (
-                <span role="status" className="text-xs text-slate-600">{t("common.loading")}</span>
-              ) : <span className="min-w-0 text-xs text-slate-600">{t("creditBillDetail.recordCount", { count: localOriginalCount })}{isPageLoading ? (detailAll
-            ? allLoadedCount > 0
-              ? t("basicDetail.loadingAllSuffix", { count: allLoadTotalCount, loaded: allLoadedCount })
-              : t("basicDetail.loadingAllPending", { count: allLoadTotalCount })
-            : t("basicDetail.loadingSuffix")) : ""}</span>}
               {showImportExport ? (
                 <>
                   <span className={`${HANDSET_HIDDEN_CLASS} text-slate-400`}>|</span>
