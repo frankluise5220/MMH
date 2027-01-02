@@ -59,8 +59,10 @@ function cached(key = scope.accountId) {
 async function verifyWindowEdits() {
   const rows = ledger(9);
   rows[0].date = "2026-12-31";
+  // 历史 reconciledBalance 已不再充当余额锚点；锚点只用余额校准行表达。
   rows[0].reconciledBalance = 1000;
-  rows[3].reconciledBalance = 0;
+  rows[3].source = "balance_reconcile";
+  rows[3].toNote = "balance_reconcile_target:0";
   rows[6].source = "balance_reconcile";
   rows[6].toNote = "balance_reconcile_target:135";
   rows[7].date = rows[8].date;
@@ -502,7 +504,7 @@ async function main() {
 
   const reconcilePlan = planEntryEditRefresh(["reconcile"]);
   assert.equal(reconcilePlan.refetch, "none");
-  assert.equal(reconcilePlan.recalcRunningBalance, false, "对账锁定只写两列，不动余额链");
+  assert.equal(reconcilePlan.recalcRunningBalance, false, "对账锁定只写 reconciledAt，不动余额链");
   assert.equal(reconcilePlan.invalidateOpeningBalance, false);
 
   const emptyPlan = planEntryEditRefresh([]);

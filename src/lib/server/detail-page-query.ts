@@ -119,9 +119,7 @@ function buildDisplayedCte(name: string, source: string, effectiveAmountCase: Pr
       SELECT
         c.*,
         CASE
-          -- 已「对账」锁定行的目标余额直接读列；余额校准 / 期初余额行仍从备注前缀取。
-          WHEN c."reconciledBalance" IS NOT NULL
-            THEN CAST(c."reconciledBalance" AS DECIMAL)
+          -- 锚点只有余额校准 / 期初余额行（从备注前缀取目标值）；对账锁定不再钉余额。
           WHEN c."isAnchor" = 1
             THEN CAST(
               SUBSTR(
@@ -131,11 +129,8 @@ function buildDisplayedCte(name: string, source: string, effectiveAmountCase: Pr
             )
           ELSE NULL
         END AS "anchorTarget",
-        -- 锚点排序档位：1 = 余额校准 / 期初余额行，0 = 其余（含对账锁定行）。
-        -- 只有校准余额代表「当天结束时的余额」，必须排在该天最末（DESC 首位）；
-        -- 对账锁定行钉的是「这一条记录的事后余额」，位置留在它原本所在的行。
-        -- 注意先判 source 再判 reconciledBalance：校准行本身也可能被「对账」锁定，
-        -- 那时它依然是日终余额行，不能因为多了 reconciledBalance 就掉回普通行位置。
+        -- 锚点排序档位：1 = 余额校准 / 期初余额行，0 = 其余。
+        -- 只有校准余额代表「当天结束时的余额」，必须排在该天最末（DESC 首位）。
         CASE
           WHEN c."source" IN (${BALANCE_RECONCILE_SOURCE}, ${BALANCE_INITIALIZATION_SOURCE})
             AND TRIM(COALESCE(c."toNote", '')) LIKE ${`${BALANCE_RECONCILE_TARGET_PREFIX}%`}
@@ -581,10 +576,7 @@ function buildOrderingCtesSql(args: {
           ELSE s."date"
         END AS "displayAt",
         CASE
-          -- 锚点两类：① 已「对账」锁定的行（reconciledBalance 非空）；
-          -- ② 余额校准 / 期初余额行（备注前缀带目标值）。两者语义相同。
-          WHEN s."reconciledBalance" IS NOT NULL
-            THEN 1
+          -- 锚点只认余额校准 / 期初余额行（备注前缀带目标值）；对账锁定不再产生余额锚点。
           WHEN s."source" IN (${BALANCE_RECONCILE_SOURCE}, ${BALANCE_INITIALIZATION_SOURCE})
             AND TRIM(COALESCE(s."toNote", '')) LIKE ${`${BALANCE_RECONCILE_TARGET_PREFIX}%`}
             THEN 1
@@ -931,8 +923,7 @@ export async function queryDetailPage(args: DetailPageQueryArgs): Promise<Detail
  * 计算指定流水在某个账户明细口径下的「本行事后余额」（runningBalance）。
  *
  * 与 `queryDetailPage` 的逐笔余额路径共用同一套 CTE / 折叠口径（含锚点分组），
- * 只是不按分页切片——「对账」锁定记录时用它把余额钉进 `reconciledBalance`，
- * 保证写进库的值与列表上显示的值逐分一致（否则会出现「对账后余额跳一下」）。
+ * 只是不按分页切片。
  *
  * 口径必须按**单账户**调用（`accountIds=[该账户]` + `sortAccountId=该账户`）：
  * 多账户视图（全部现金 / 合并信用卡账单）没有唯一的「本行余额」。

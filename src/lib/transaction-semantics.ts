@@ -91,7 +91,7 @@ export function isFundBuyRefundCashLeg(entry: { source?: string | null; fundSubt
 }
 
 // Opening principal and synthetic balance targets are not period flows. A real
-// transaction with a reconciledBalance lock still counts. Fund units have their own P&L rules.
+// reconciled transaction still counts. Fund units have their own P&L rules.
 export function isOpeningOrBalanceAdjustment(entry: { source?: string | null }) {
   return entry.source === "opening" || entry.source === BALANCE_INITIALIZATION_SOURCE || entry.source === BALANCE_RECONCILE_SOURCE;
 }

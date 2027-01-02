@@ -54,8 +54,8 @@ export function entryReorderDayKey(entry: ReorderDisplayEntry, accountId?: strin
 }
 
 export function isReorderBalanceAnchor(entry: { source?: string | null; toNote?: string | null; reconciledBalance?: unknown; reconciledAt?: unknown }) {
-  // 锚点（余额校准 / 期初余额 / 已对账锁定）都不能被拖动重排：它们钉住余额，
-  // 挪位会让锚点前后段的分段口径整体漂移。
+  // 余额锚点（余额校准 / 期初余额）不能拖动重排：挪位会让锚点前后段的分段口径整体漂移。
+  // 已对账锁定的行（reconciledAt）同样不允许拖动，但它本身不再是余额锚点。
   return getBalanceAnchorTarget(entry) != null || isReconciledEntry(entry);
 }
 

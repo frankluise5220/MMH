@@ -44,7 +44,7 @@ export type RunningBalanceEntry = {
   fundArrivalAmount?: number | null;
   /** 存单取回行已付利息：只扣本金，利息不算本金减少。 */
   depositInterest?: number | null;
-  /** 对账锁定钉住的本行事后余额；非空即该行是锚点（等价「余额校准」）。 */
+  /** 历史字段，已不参与余额锚点判定（对账锁定只写 reconciledAt）。 */
   reconciledBalance?: number | null;
 };
 

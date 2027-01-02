@@ -2275,7 +2275,7 @@ export default async function Home({
     // income on a foreign-currency account is not rendered as CNY (user report 2026-10-18).
     currency: e.currency ?? e.account?.currency ?? e.toAccount?.currency ?? "CNY",
     runningBalance: balanceByEntryId.get(e.id) ?? null,
-    // 对账锁定：reconciledAt 非空 = 不可删除/修改；reconciledBalance 是余额锚点。
+    // 对账锁定：reconciledAt 非空 = 不可删除/修改（reconciledBalance 为历史字段，不再当余额锚点）。
     reconciledAt: toIsoOrNull(e.reconciledAt),
     reconciledBalance: e.reconciledBalance == null ? null : toNumber(e.reconciledBalance),
     type: e.type,

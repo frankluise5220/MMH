@@ -4815,7 +4815,7 @@ async function restoreSingleHouseholdBackup(
                 item.reimbursementDifferenceCategoryName == null
                   ? null
                   : String(item.reimbursementDifferenceCategoryName),
-              // 对账锁定：reconciledAt 非空表示已对账（不可删改），reconciledBalance 是余额折叠的锚点。
+              // 对账锁定：reconciledAt 非空表示已对账（不可删改）；reconciledBalance 为历史字段。
               reconciledAt: item.reconciledAt == null ? null : new Date(String(item.reconciledAt)),
               reconciledBalance:
                 item.reconciledBalance == null ? null : String(item.reconciledBalance),

@@ -2819,10 +2819,10 @@ const MIGRATIONS = [
   },
   {
     // 流水「对账」锁定：reconciledAt 非空 = 已对账（不可删除/修改，编辑窗只读）；
-    // reconciledBalance = 对账当时钉住的本行事後余额，余额折叠把它当锚点（等价「余额校准」）。
+    // reconciledBalance 为历史字段（曾钉住本行事後余额当锚点，现已不再作为余额锚点）。
     // 两列都可空，存量流水全部是「未对账」，无需回填。
     version: "20261013_add_entry_reconcile",
-    description: "Add TxRecord.reconciledAt/reconciledBalance: reconcile lock + balance anchor",
+    description: "Add TxRecord.reconciledAt/reconciledBalance: reconcile lock + legacy balance anchor",
     apply(db) {
       if (tableExists(db, "transactions")) {
         addColumnIfMissing(db, "transactions", "reconciledAt", "DATETIME");

@@ -287,7 +287,7 @@ export type DetailEntry = {
   runningBalance?: number | null;
   /** 对账锁定：非空 = 该记录已对账，不可删除 / 修改（编辑窗只读）。 */
   reconciledAt?: string | null;
-  /** 对账时钉住的本行事后余额；非空即在余额折叠里充当锚点（等价「余额校准」）。 */
+  /** 历史字段，已不参与余额锚点判定（对账锁定只写 reconciledAt）。 */
   reconciledBalance?: number | null;
   type: string;
   categoryId: string | null;
@@ -721,10 +721,10 @@ function detailEntryDayKey(entry: DetailEntry, accountId: string) {
 /**
  * 可拖判定必须与服务端 reorder 的 `isReorderBalanceAnchor` 同一口径。
  *
- * 之前这里只看 `getBalanceReconcileTarget`（余额校准 / 期初），漏了**对账锁定行**
- * （`reconciledBalance` 非空）：这类行前端照样给出拖拽手柄、本地也先挪了，
- * 但 POST /transactions/reorder 会回 400 BALANCE_ANCHOR_NOT_MOVABLE，于是
- * 乐观更新被回滚 —— 用户看到的就是「拖过去又弹回去，刷新还是原样」。
+ * 对账锁定行（`reconciledAt` 非空）不可拖动：以前这里漏了它，前端照样给出拖拽
+ * 手柄、本地也先挪了，但 POST /transactions/reorder 会回 400
+ * BALANCE_ANCHOR_NOT_MOVABLE，于是乐观更新被回滚 —— 用户看到的就是
+ * 「拖过去又弹回去，刷新还是原样」。
  */
 function canManuallyReorderDetailEntry(entry: DetailEntry) {
   return !isReorderBalanceAnchor(entry);
@@ -2016,6 +2016,11 @@ export function DetailViewClient({
   const outflowCls = pnlColor(-1, colorScheme);
   // 「对账」锁定余额时用的明细视图账户：单账户明细视图就是 accountId。
   const reconcileAccountId = reconcileContextAccountId === undefined ? accountId : reconcileContextAccountId;
+  // 复选中的记录全部已对账锁定时，工具栏的对账标识切换为批量解锁。
+  const allSelectedReconciled = useMemo(
+    () => selectedIds.size > 0 && Array.from(selectedIds).every((id) => Boolean(entriesById.get(id)?.reconciledAt)),
+    [entriesById, selectedIds],
+  );
   const selectedFlowSummary = useMemo(() => {
     const inflowByCurrency = new Map<string, number>();
     const outflowByCurrency = new Map<string, number>();
@@ -2191,7 +2196,7 @@ export function DetailViewClient({
         && !eventAccountIds.includes(accountId)
         && !eventAccountIds.some((id) => accountColumnScopeIds.has(id))
       ) return;
-      // 对账锁：只改 reconciledAt / reconciledBalance 两列，事件里带着落库值，
+      // 对账锁：只改 reconciledAt（及清遗留 reconciledBalance），事件里带着落库值，
       // 就地补到本页行上即可，不必为一个锁标记重取整页（甚至整份）。
       const reconciledRecords = detail.reconciledRecords ?? [];
       if (detail.reason === "entry-reconcile" && reconciledRecords.length > 0) {
@@ -2710,7 +2715,7 @@ export function DetailViewClient({
     <div className="flex min-w-0 items-center gap-2">
       {selectedCount > 0 ? <BasicDetailBatchReplaceButton fields={batchReplaceFields} accountOptions={resolvedBatchReplaceAccountOptions} categoryOptions={categoryOptions} tagOptions={tagOptions} categoryTypes={selectedCategoryTypes} contextAccountId={accountId} contextAccountIds={accountColumnScopeIdList} viewAccountSides={batchViewAccountSides} viewAmounts={batchViewAmounts} referenceColumns={columns} referenceRows={entries} getRowId={(entry) => entry.id} /> : null}
       {selectedCount > 0 ? <BasicDetailBatchDeleteButton /> : null}
-      {selectedCount > 0 && reconcileEnabled ? <BasicDetailBatchReconcileButton contextAccountId={reconcileAccountId} /> : null}
+      {selectedCount > 0 && reconcileEnabled ? <BasicDetailBatchReconcileButton contextAccountId={reconcileAccountId} allSelectedReconciled={allSelectedReconciled} /> : null}
       {/* The reimbursement entry works both ways: with rows picked it pre-seeds the
           create form; without, it opens the account's reimbursement status hub. */}
       {batchExtraActions?.(entries)}
@@ -3149,7 +3154,7 @@ export function DetailViewClient({
         <>
           <BasicDetailBatchReplaceButton fields={batchReplaceFields} accountOptions={resolvedBatchReplaceAccountOptions} categoryOptions={categoryOptions} tagOptions={tagOptions} categoryTypes={selectedCategoryTypes} contextAccountId={accountId} contextAccountIds={accountColumnScopeIdList} viewAccountSides={batchViewAccountSides} viewAmounts={batchViewAmounts} referenceColumns={columns} referenceRows={entries} getRowId={(entry) => entry.id} />
           <BasicDetailBatchDeleteButton />
-          {reconcileEnabled ? <BasicDetailBatchReconcileButton contextAccountId={reconcileAccountId} /> : null}
+          {reconcileEnabled ? <BasicDetailBatchReconcileButton contextAccountId={reconcileAccountId} allSelectedReconciled={allSelectedReconciled} /> : null}
           {batchExtraActions?.(entries)}
         </>
       ) : undefined}

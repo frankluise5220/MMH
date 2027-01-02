@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronDown, Lock, ReceiptText, ShieldCheck, Trash2 } from "lucide-react";
+import { ChevronDown, Lock, ReceiptText, ShieldCheck, Trash2, Unlock } from "lucide-react";
 import { useRouter } from "next/navigation";
 import {
   createContext,
@@ -496,27 +496,43 @@ export function BasicDetailBatchDeleteButton({ recordLabel }: { recordLabel?: st
 
 
 /**
- * 批量「对账」：把选中的流水锁定。
+ * 批量「对账」：把选中的流水锁定；若选中的记录全部已锁定，则改为批量解锁。
  *
- * 锁定后该记录不可删除 / 修改（编辑窗只读），并把「本行事后余额」钉进
- * `reconciledBalance` 当余额锚点（等价「余额校准」）。解除对账走行内的锁标记。
+ * 锁定后该记录不可删除 / 修改（编辑窗只读），只写 `reconciledAt`，不钉住余额。
+ * 全选中的记录都已锁定时显示解锁图标，一次清掉这些记录的锁。
  */
-export function BasicDetailBatchReconcileButton({ contextAccountId }: { contextAccountId?: string | null }) {
+export function BasicDetailBatchReconcileButton({
+  contextAccountId,
+  allSelectedReconciled = false,
+}: {
+  contextAccountId?: string | null;
+  /** 复选中的记录是否全部处于对账锁定状态；是则提供批量解锁。 */
+  allSelectedReconciled?: boolean;
+}) {
   const { t } = useI18n();
   const { selectedIds, clear, setDeleteMessage } = useBasicDetailSelection();
   const [submitting, setSubmitting] = useState(false);
   const selectedCount = selectedIds.size;
   const disabled = selectedCount === 0 || submitting;
-  const reconcileHintLabel = selectedCount === 0 ? t("reconcile.selectRowsFirst") : t("reconcile.buttonTitle");
-  const reconcileHint = useHint("detail-selection:batch-reconcile", [{ id: "batch-reconcile", label: reconcileHintLabel }], { maxShows: TABLE_HINT_MAX_SHOWS });
+  const action: "lock" | "unlock" = allSelectedReconciled ? "unlock" : "lock";
+  const hintLabel = selectedCount === 0
+    ? t("reconcile.selectRowsFirst")
+    : action === "unlock" ? t("reconcile.batchUnlockTitle") : t("reconcile.buttonTitle");
+  const reconcileHint = useHint(
+    action === "unlock" ? "detail-selection:batch-unlock" : "detail-selection:batch-reconcile",
+    [{ id: action === "unlock" ? "batch-unlock" : "batch-reconcile", label: hintLabel }],
+    { maxShows: 1, storage: "session" },
+  );
 
   async function applyReconcile() {
     if (disabled) return;
     const entryIds = Array.from(selectedIds);
     const confirmed = await showConfirmDialog({
-      title: t("reconcile.lockConfirmTitle"),
-      message: t("reconcile.lockConfirm", { count: entryIds.length }),
-      confirmLabel: t("reconcile.button"),
+      title: t(action === "unlock" ? "reconcile.unlockConfirmTitle" : "reconcile.lockConfirmTitle"),
+      message: action === "unlock"
+        ? t("reconcile.batchUnlockConfirm", { count: entryIds.length })
+        : t("reconcile.lockConfirm", { count: entryIds.length }),
+      confirmLabel: t(action === "unlock" ? "reconcile.unlock" : "reconcile.button"),
       cancelLabel: t("common.cancel"),
     });
     if (!confirmed) return;
@@ -526,14 +542,14 @@ export function BasicDetailBatchReconcileButton({ contextAccountId }: { contextA
     try {
       const data = await callReconcileEntries({
         entryIds,
-        action: "lock",
+        action,
         contextAccountId: contextAccountId ?? undefined,
       });
       if (!data.ok) {
         setDeleteMessage(data.error || t("reconcile.failed"));
         return;
       }
-      setDeleteMessage(t("reconcile.lockedCount", { count: data.count }));
+      setDeleteMessage(t(action === "unlock" ? "reconcile.unlockedCount" : "reconcile.lockedCount", { count: data.count }));
       clear();
       dispatchFinanceDataChanged({
         reason: "entry-reconcile",
@@ -554,10 +570,12 @@ export function BasicDetailBatchReconcileButton({ contextAccountId }: { contextA
         type="button"
         onClick={applyReconcile}
         disabled={disabled}
-        className={`flex h-6 w-6 items-center justify-center rounded border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50 ${disabled ? "pointer-events-none" : ""}`}
-        aria-label={t("reconcile.button")}
+        className={`flex h-6 w-6 items-center justify-center rounded border disabled:cursor-not-allowed disabled:opacity-50 ${disabled ? "pointer-events-none" : ""} ${action === "unlock"
+          ? "border-amber-300 bg-amber-50 text-amber-700 hover:bg-amber-100"
+          : "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"}`}
+        aria-label={t(action === "unlock" ? "reconcile.unlock" : "reconcile.button")}
       >
-        <ShieldCheck className="h-3.5 w-3.5" />
+        {action === "unlock" ? <Unlock className="h-3.5 w-3.5" /> : <ShieldCheck className="h-3.5 w-3.5" />}
       </button>
     </span>
   );
@@ -595,9 +613,9 @@ export function BasicDetailReconcileLockButton({
 }) {
   const { t } = useI18n();
   const [busy, setBusy] = useState(false);
-  // 行内锁标记是纯操作提示：统一走 HintLayer，累计展示两次后不再打扰。
+  // 行内锁标记是纯操作提示：统一走 HintLayer，每次打开系统只展示一次。
   const lockTitle = t("reconcile.unlockTitle");
-  const lockHint = useHint("detail-selection:reconcile-unlock", [{ id: "reconcile-unlock", label: lockTitle }], { maxShows: TABLE_HINT_MAX_SHOWS });
+  const lockHint = useHint("detail-selection:reconcile-unlock", [{ id: "reconcile-unlock", label: lockTitle }], { maxShows: 1, storage: "session" });
   if (!reconciled) return null;
 
   async function unlock() {

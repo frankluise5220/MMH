@@ -105,7 +105,7 @@ function roundMoney(value: number) {
   return Number(value.toFixed(2));
 }
 
-function isBalanceAnchorEntry(entry: Pick<BalanceEntryRow, "source" | "toNote" | "reconciledBalance">) {
+function isBalanceAnchorEntry(entry: Pick<BalanceEntryRow, "source" | "toNote">) {
   return getBalanceAnchorTarget(entry) != null;
 }
 
@@ -614,16 +614,11 @@ function buildBalanceWindowWhere(
 }
 
 function balanceAnchorMatchWhere() {
-  // 两类锚点：①「余额校准 / 期初余额」行（备注前缀带目标值）；
-  // ② 已「对账」锁定的行（reconciledBalance 非空）。两者在余额折叠里语义相同。
+  // 余额锚点只认「余额校准 / 期初余额」行（备注前缀带目标值）；
+  // 对账锁定（reconciledAt）不再钉余额，历史 reconciledBalance 也不再当锚点。
   return {
-    OR: [
-      {
-        source: { in: [BALANCE_RECONCILE_SOURCE, BALANCE_INITIALIZATION_SOURCE] },
-        toNote: { startsWith: BALANCE_RECONCILE_TARGET_PREFIX },
-      },
-      { reconciledBalance: { not: null } },
-    ],
+    source: { in: [BALANCE_RECONCILE_SOURCE, BALANCE_INITIALIZATION_SOURCE] },
+    toNote: { startsWith: BALANCE_RECONCILE_TARGET_PREFIX },
   } satisfies Prisma.TxRecordWhereInput;
 }
 

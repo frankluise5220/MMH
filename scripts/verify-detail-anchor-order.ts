@@ -71,5 +71,17 @@ void (async () => {
   const dirty = row({ id: "dirty", source: BALANCE_RECONCILE_SOURCE, toNote: null });
   assert.deepEqual(order([dirty, plainC, plainA]), ["a", "c", "dirty"]);
 
+  // 场景 6：对账锁定只认 reconciledAt，不再产生余额锚点（历史 reconciledBalance 同样忽略）
+  const { applyBalanceAnchorEntry, getBalanceAnchorTarget, isReconciledEntry } =
+    await import("../src/lib/balance-reconcile");
+  const legacyLocked = { id: "legacy", type: "expense", amount: -100, source: null, toNote: null, reconciledBalance: 9999 };
+  assert.equal(getBalanceAnchorTarget(legacyLocked), null, "reconciledBalance 不再是余额锚点");
+  assert.equal(isReconciledEntry(legacyLocked), false, "没有 reconciledAt 不算已对账");
+  assert.equal(applyBalanceAnchorEntry(1000, legacyLocked, "a"), 900, "历史锁定行按普通流水累加");
+  const lockedOnly = { ...legacyLocked, reconciledAt: "2026-11-20T00:00:00.000Z" };
+  assert.equal(isReconciledEntry(lockedOnly), true);
+  assert.equal(getBalanceAnchorTarget(lockedOnly), null, "对账锁定不钉住余额");
+  assert.equal(applyBalanceAnchorEntry(1000, lockedOnly, "a"), 900, "锁定行仍按普通流水累加");
+
   console.log("verify-detail-anchor-order: all assertions passed");
 })();

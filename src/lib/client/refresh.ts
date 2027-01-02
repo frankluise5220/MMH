@@ -44,7 +44,7 @@ export type FinanceDataChangedDetail = {
    */
   rowEditPatch?: Record<string, unknown>;
   /**
-   * 对账锁定 / 解锁落库后的两列（`reason === "entry-reconcile"` 时带）。
+   * 对账锁定 / 解锁落库后的字段（`reason === "entry-reconcile"` 时带）。
    * 明细页据此按 id 就地改行：锁标记立刻出现 / 消失，余额列与行集合都不动。
    */
   reconciledRecords?: Array<{ id: string; reconciledAt?: string | null; reconciledBalance?: number | null }>;
@@ -221,8 +221,8 @@ export function applyReconcileRecords<
 
 export function classifyFinanceEntryChange(detail: FinanceDataChangedDetail): FinanceEntryImpact {
   if (!financeChangeTouchesEntries(detail)) return "none";
-  // 对账只写 reconciledAt / reconciledBalance 两列：行集合、日期、金额、账户、
-  // 排序都没变，逐笔余额也不变（锚点值就是当时那一行显示的事后余额）。
+  // 对账只写 reconciledAt（及清遗留 reconciledBalance）：行集合、日期、金额、账户、
+  // 排序都没变，逐笔余额也不变。
   // 所以按「文本」档处理，由调用方用事件里的 records 就地改行；绝不能落进
   // 「结构」档 —— 那会让「全部」视图整份重拉（5 万行），用户点了锁要等半天。
   if (detail.reason === "entry-reconcile") return "text";

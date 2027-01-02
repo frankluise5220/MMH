@@ -8,7 +8,10 @@ export const BALANCE_RECONCILE_TARGET_PREFIX = "balance_reconcile_target:";
 type BalanceReconcileEntryLike = {
   source?: string | null;
   toNote?: string | null;
-  /** 对账锁定时钉住的本行「事后余额」；非空即该行是锚点（等价「余额校准」）。 */
+  /**
+   * 历史字段，已不再参与余额锚点判定：对账锁定只写 `reconciledAt`，
+   * 不钉住余额。保留在类型里只为兼容旧数据读取。
+   */
   reconciledBalance?: unknown;
 };
 
@@ -51,54 +54,30 @@ export function getBalanceReconcileTarget(entry: BalanceReconcileEntryLike) {
   return Number.isFinite(value) ? value : null;
 }
 
-/**
- * 「对账」锁定钉住的本行事后余额（`TxRecord.reconciledBalance`）。
- *
- * 非空 = 这一行已对账：在余额折叠里它是锚点，余额被钉成这个值，
- * 它之前流水的变化不再影响它及之后的行（与「余额校准」同一套语义）。
- * 与源标记（`source` + `toNote` 前缀）那套锚点**并存**：两者都算锚点。
- */
-function getReconciledAnchorTarget(entry: { reconciledBalance?: unknown }) {
-  const raw = entry.reconciledBalance;
-  if (raw == null) return null;
-  const value = toNumber(raw);
-  return Number.isFinite(value) ? value : null;
-}
-
-/** 该行是否已对账锁定（不可删除 / 修改，编辑窗只读）。 */
-export function isReconciledEntry(entry: { reconciledBalance?: unknown; reconciledAt?: unknown }) {
-  if (entry.reconciledAt != null) return true;
-  return getReconciledAnchorTarget(entry) != null;
+/** 该行是否已对账锁定（不可删除 / 修改，编辑窗只读）。只认 `reconciledAt`。 */
+export function isReconciledEntry(entry: { reconciledAt?: unknown }) {
+  return entry.reconciledAt != null;
 }
 
 /**
  * 与服务端明细 SQL 的 `isAnchor` 判定保持一致（detail-page-query.ts）：
- * ① 已对账锁定（`reconciledBalance` 非空）→ 锚点，target 就是它；
- * ② 来源必须是「余额校准」或「期初余额」，**并且**备注里带目标值。
+ * 来源必须是「余额校准」或「期初余额」，**并且**备注里带目标值。
  *
+ * 对账锁定不再产生余额锚点（历史 `reconciledBalance` 也不再当作锚点）。
  * 只带备注前缀、来源不对的行，服务端不当锚点，客户端也不能当——否则本页余额
  * 重算会和服务端的窗口函数口径分叉，出现「前端一个数字、刷新后另一个数字」。
  */
 export function getBalanceAnchorTarget(entry: BalanceReconcileEntryLike) {
-  const reconciled = getReconciledAnchorTarget(entry);
-  if (reconciled != null) return reconciled;
   const source = String(entry.source ?? "");
   if (source !== BALANCE_RECONCILE_SOURCE && source !== BALANCE_INITIALIZATION_SOURCE) return null;
   return getBalanceReconcileTarget(entry);
 }
 
 /**
- * 「合成锚点」= 余额校准 / 期初余额行（不是对账锁定行）。
+ * 「合成锚点」= 余额校准 / 期初余额行。
  *
- * 两类锚点的排序位置不同：
- * - 合成锚点代表「当天结束时的账户余额」，只有它才是当天最末一笔；
- * - 对账锁定行钉住的是「这一条记录的事后余额」，留在自己原本的行位置。
- *   以前两者都按 `isAnchor DESC` 提前，锁当天中午那笔就成了当天的「最后一笔」，
- *   当天更晚的行反而落到它前面（用户报告：锁定像是锁了「这一天」而不是这一条）。
- *
- * 判定只看 source + 备注前缀，**不看** `reconciledBalance`：校准行本身也可能被
- * 对账锁定，那时它依然是日终余额行，位置不能因此掉回普通行（与 SQL 的
- * `anchorRank` 同口径）。
+ * 它代表「当天结束时的账户余额」，只有它才是当天最末一笔，排序时按 `isAnchor DESC`
+ * 提前（与 SQL 的 `anchorRank` 同口径）。
  */
 export function isSyntheticBalanceAnchor(entry: BalanceReconcileEntryLike) {
   const source = String(entry.source ?? "");
@@ -132,10 +111,7 @@ export function applyBalanceReconcileEntry(
   entry: AccountFlowEntryLike,
   accountId?: string | null,
 ) {
-  // ① 已对账锁定的行：余额钉成对账当时的事后余额（等价「余额校准」）。
-  // ② 余额校准 / 期初余额锚点行：沿用备注前缀里的目标值。
-  const reconciled = getReconciledAnchorTarget(entry);
-  if (reconciled != null) return reconciled;
+  // 只有余额校准 / 期初余额锚点行沿用备注前缀里的目标值；对账锁定行按普通流水累加。
   const target = getBalanceReconcileTarget(entry);
   if (target != null) return target;
   return currentBalance + effectiveAmountForAccount(entry, accountId);

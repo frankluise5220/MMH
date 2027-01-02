@@ -1831,7 +1831,7 @@ export function FundShell(props: Props) {
       // 手动录入净值后如果跟着明细行一起跳过重取，表格里就还是旧净值，
       // 用户看到的是「保存成功但界面毫无变化」。所以这类事件必须重取。
       const positionValueOnly = NAV_ONLY_REASONS.has(String(detail.reason ?? ""));
-      // 对账锁只改 reconciledAt / reconciledBalance，行内锁标记由
+      // 对账锁只改 reconciledAt（及清遗留 reconciledBalance），行内锁标记由
       // `useEntryReconcileState` 就地更新。
       // balanceChanged === false 只说明余额字段没变，备注 / 分类仍可能改了，不能整表跳过。
       if (!positionValueOnly && !financeChangeNeedsRowRefresh(detail)) return;

@@ -1683,7 +1683,7 @@ async function resolveOwnerGroupFromPersonInTx(input: {
  * 留在白名单里的「非渲染字段」：
  * - `businessTransactionId` / `insuranceProductId` / `insuranceAction`：行内
  *   「业务关联」按钮要靠它们解析业务类型；
- * - `reconciledAt` / `reconciledBalance`：行内锁标记与余额锚点；
+ * - `reconciledAt` / `reconciledBalance`：行内锁标记（reconciledBalance 为历史字段）；
  * - `businessLinkCount` / `businessLinkLabels`：关联状态的悬浮提示。
  */
 const DETAIL_LIST_ENTRY_FIELDS: ReadonlySet<string> = new Set([
@@ -2794,7 +2794,7 @@ export async function GET(req: Request) {
       voucherAmount: e.voucherAmount == null ? null : toNumber(e.voucherAmount),
       locationId: e.locationId ?? null,
       locationName: e.locationName ?? null,
-      // 对账锁定 + 余额锚点：RSC 直出与客户端分页取数必须给同款形状，
+      // 对账锁定：RSC 直出与客户端分页取数必须给同款形状，
       // 否则客户端翻页/刷新后锁标记会凭空消失（行上的锁图标就靠这两个字段判断）。
       reconciledAt: e.reconciledAt?.toISOString?.() ?? null,
       reconciledBalance: e.reconciledBalance == null ? null : toNumber(e.reconciledBalance),

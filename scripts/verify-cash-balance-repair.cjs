@@ -14,7 +14,7 @@ const account = { id: 'a', kind: 'bank_debit', currency: 'CNY', householdId: 'ho
 const base = { accountId: 'a', date, createdAt: date, deletedAt: null, source: 'statement_import' };
 const transfers = [1, 2, 3].map(i => ({ ...base, id: String(i), type: 'transfer', amount: -18000, toAccountId: 'b' }));
 // The period net is -48919.17 and the all-time net is -175949.89.
-// Only the locked balance and subsequent settled entries give 11080.83.
+// Only the calibrated balance and subsequent settled entries give 11080.83.
 const db = new Database(':memory:');
 db.exec(`CREATE TABLE transactions (id TEXT PRIMARY KEY, householdId, deletedAt, date, postedAt, createdAt, updatedAt,
   dayOrder, type, amount, accountId, accountName, toAccountId, categoryName, categoryId, counterpartyInstitutionName,
@@ -25,13 +25,14 @@ db.exec(`CREATE TABLE transactions (id TEXT PRIMARY KEY, householdId, deletedAt,
   CREATE TABLE entry_business_links(id,cashEntryId,businessEntryId,wealthTransactionId,fundTransactionId,deletedAt);
   CREATE TABLE wealth_transactions(id,action,arrivalDate,cashAccountId,deletedAt,householdId);
   CREATE TABLE fund_transactions(id,fundSubtype,arrivalDate,cashAccountId,deletedAt,householdId);`);
-const add = db.prepare('INSERT INTO transactions (id,householdId,accountId,date,type,amount,reconciledBalance,source,toAccountId) VALUES (?,?,?,?,?,?,?,?,?)');
-add.run('locked','home','a','2025-11-30','expense',-127030.72,60000,'manual',null);
-add.run('income','home','a','2025-12-01','income',5080.83,null,null,null);
-for (const row of transfers) add.run(row.id,'home','a','2025-12-02',row.type,row.amount,null,row.source,'b');
-add.run('future','home','a','2099-01-01','income',500,null,'manual',null);
-add.run('future-lock','home','a','2099-01-02','income',100,999999,'manual',null);
-add.run('foreign','other','a','2025-12-03','income',111,null,'manual',null);
+const add = db.prepare('INSERT INTO transactions (id,householdId,accountId,date,type,amount,reconciledBalance,source,toAccountId,toNote) VALUES (?,?,?,?,?,?,?,?,?,?)');
+const target = value => `balance_reconcile_target:${value.toFixed(2)}`;
+add.run('locked','home','a','2025-11-30','expense',-127030.72,null,'balance_reconcile',null,target(60000));
+add.run('income','home','a','2025-12-01','income',5080.83,null,null,null,null);
+for (const row of transfers) add.run(row.id,'home','a','2025-12-02',row.type,row.amount,null,row.source,'b',null);
+add.run('future','home','a','2099-01-01','income',500,null,'manual',null,null);
+add.run('future-lock','home','a','2099-01-02','income',100,null,'balance_reconcile',null,target(999999));
+add.run('foreign','other','a','2025-12-03','income',111,null,'manual',null,null);
 let reads = 0;
 let writes = 0;
 const prisma = {

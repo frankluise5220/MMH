@@ -320,7 +320,7 @@ export type LiabilityMetricEntry = {
   interestAmount?: unknown;
   feeAmount?: unknown;
   voucherAmount?: unknown;
-  /** 对账锁定钉住的本行事后余额；非空即该行是余额锚点。 */
+  /** 历史字段，已不参与余额锚点判定（对账锁定只写 reconciledAt）。 */
   reconciledBalance?: unknown;
   regularInvestPlanId?: string | null;
   installmentNo?: number | null;
@@ -339,9 +339,7 @@ function getLiabilityBalanceReconcileTarget(entry: LiabilityMetricEntry) {
 /**
  * 明细「往来余额」的锚点与 `Account.balance`（`account-balance.ts` 的
  * `foldBalanceEntry`）和明细页滚动余额（`detail-running-balance.ts`）保持同一口径：
- * 除了「余额校准 / 期初余额」，**对账锁定**（`reconciledBalance` 非空）的行也是锚点。
- * 只认前者时，已对账的行仍按本金继续叠加，于是页面顶部（读账户余额）与明细
- * 「往来余额」出现两个数字。
+ * 只认「余额校准 / 期初余额」行；对账锁定不钉余额。
  */
 function getLiabilityBalanceAnchorTarget(entry: LiabilityMetricEntry) {
   return getBalanceAnchorTarget(entry);

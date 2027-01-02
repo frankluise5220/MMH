@@ -4,7 +4,8 @@
  * Body: { entryIds: string[] }
  * Response: { ok: true, data: { states: Record<string, { reconciledAt, reconciledBalance }> } }
  *
- * 只读：批量读取流水的「对账」锁定状态。
+ * 只读：批量读取流水的「对账」锁定状态（只认 `reconciledAt`；`reconciledBalance`
+ * 为历史字段，保留在响应形状里以兼容旧客户端）。
  *
  * 为什么需要它：投资/资产类视图（基金、理财、债券、存款、房产、保险、负债）的明细行
  * 就是它背后的现金流水（`cashEntryId`），服务端把业务行和现金流水做成同一行展示，

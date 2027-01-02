@@ -1846,10 +1846,10 @@ export function BasicDetailPanel({
           ] : []),
         ]));
 
-      // ②.5 对账锁定 / 解锁：只写 `reconciledAt` / `reconciledBalance` 两列，
-      // 行集合、排序、逐笔余额都不变（锚点值就是当时显示的事后余额）。服务端已经把
-      // 落库值带回事件里了，就地合并即可 —— 以前它落在「结构变化」档，「全部」视图
-      // 会整份重拉几万行，用户点一次锁要等好几秒。缓存同样按字段补，不整行替换。
+      // ②.5 对账锁定 / 解锁：只写 `reconciledAt`（及清遗留 `reconciledBalance`），
+      // 行集合、排序、逐笔余额都不变。服务端已经把落库值带回事件里了，就地合并即可
+      // —— 以前它落在「结构变化」档，「全部」视图会整份重拉几万行，用户点一次锁要等
+      // 好几秒。缓存同样按字段补，不整行替换。
       const reconciledRecords = detail.reconciledRecords ?? [];
       if (detail.reason === "entry-reconcile" && reconciledRecords.length > 0) {
         const patchedRows = applyReconcileRecords(localEntries, reconciledRecords);

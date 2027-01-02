@@ -70,13 +70,19 @@ export type HintGroupSpec = {
   maxShows?: number;
   /** 可选：计数用的 key，默认取 spec.key；一类提示共用同一个上限时传它。 */
   countKey?: string;
+  /** 可选：计数存储范围，`local`（默认，跨浏览器会话持久）或 `session`（每次打开系统重置）。 */
+  storage?: HintShownStorage;
 };
+
+export type HintShownStorage = "local" | "session";
 
 export type HintTriggerOptions = {
   delayMs?: number;
   placement?: HintPlacement;
   maxShows?: number;
   countKey?: string;
+  /** 计数存储范围，`local`（默认）跨浏览器会话持久；`session` 每次打开系统重置。 */
+  storage?: HintShownStorage;
 };
 
 /** 表格说明型提示（操作方式、按钮含义）最多出现的次数；内容全文提示不受此限制。 */
@@ -85,27 +91,41 @@ export const TABLE_HINT_MAX_SHOWS = 2;
 const HINT_SHOWN_STORAGE_PREFIX = "mmh-hint-shown:v1:";
 const hintShownCountCache = new Map<string, number>();
 
-function readHintShownCount(key: string): number {
+function hintStorageKey(storage: HintShownStorage, key: string) {
+  return `${storage}:${key}`;
+}
+
+function hintStorageOf(storage: HintShownStorage): Storage | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return storage === "session" ? window.sessionStorage : window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function readHintShownCount(key: string, storage: HintShownStorage = "local"): number {
   if (typeof window === "undefined") return 0;
-  const cached = hintShownCountCache.get(key);
+  const cacheKey = hintStorageKey(storage, key);
+  const cached = hintShownCountCache.get(cacheKey);
   if (cached != null) return cached;
   let count = 0;
   try {
-    const raw = window.localStorage.getItem(HINT_SHOWN_STORAGE_PREFIX + key);
+    const raw = hintStorageOf(storage)?.getItem(HINT_SHOWN_STORAGE_PREFIX + key);
     count = raw ? Number.parseInt(raw, 10) || 0 : 0;
   } catch {
     count = 0;
   }
-  hintShownCountCache.set(key, count);
+  hintShownCountCache.set(cacheKey, count);
   return count;
 }
 
-function markHintShown(key: string): void {
-  const next = readHintShownCount(key) + 1;
-  hintShownCountCache.set(key, next);
+function markHintShown(key: string, storage: HintShownStorage = "local"): void {
+  const next = readHintShownCount(key, storage) + 1;
+  hintShownCountCache.set(hintStorageKey(storage, key), next);
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(HINT_SHOWN_STORAGE_PREFIX + key, String(next));
+    hintStorageOf(storage)?.setItem(HINT_SHOWN_STORAGE_PREFIX + key, String(next));
   } catch {
     // 隐私模式 / 存储被禁用时退化为仅本次页面生命周期内计数。
   }
@@ -183,7 +203,8 @@ export function useHintTrigger(options?: HintTriggerOptions) {
       const configured = optionsRef.current;
       const maxShows = spec.maxShows ?? configured?.maxShows;
       const countKey = spec.countKey ?? configured?.countKey ?? spec.key;
-      const limitReached = () => maxShows != null && maxShows > 0 && readHintShownCount(countKey) >= maxShows;
+      const storage = spec.storage ?? configured?.storage ?? "local";
+      const limitReached = () => maxShows != null && maxShows > 0 && readHintShownCount(countKey, storage) >= maxShows;
       // 已经展示满上限的提示连定时器都不用挂。
       if (limitReached()) return;
       const commit = () => {
@@ -199,7 +220,7 @@ export function useHintTrigger(options?: HintTriggerOptions) {
           placement: configured?.placement ?? "bottom",
           boundary: spec.boundary,
         });
-        if (maxShows != null && maxShows > 0) markHintShown(countKey);
+        if (maxShows != null && maxShows > 0) markHintShown(countKey, storage);
       };
       const delay = configured?.delayMs ?? HINT_DELAY_MS;
       if (delay <= 0) commit();
