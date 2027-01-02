@@ -347,6 +347,16 @@ expect(/target_arch/.test(synologyReleaseWorkflow) && /arm64/.test(synologyRelea
 expect(/org\.opencontainers\.image\.version=\$\{APP_VERSION\}/.test(read("Dockerfile")), "Dockerfile must label images with APP_VERSION.");
 expect(/org\.opencontainers\.image\.version=\$\{APP_VERSION\}/.test(read("Dockerfile.updater")), "Dockerfile.updater must label images with APP_VERSION.");
 
+const readme = read("README.md");
+expect(
+  !/gitee\.com\/frankluise5220\/MMH/i.test(readme),
+  "README.md is the GitHub homepage: repository Releases/Issues links must stay on github.com/frankluise5220/MMH, not Gitee.",
+);
+expect(
+  readme.includes("https://github.com/frankluise5220/MMH/releases") && readme.includes("https://github.com/frankluise5220/MMH/issues"),
+  "README.md must link GitHub Releases and Issues.",
+);
+
 if (failures.length > 0) {
   console.error("Release version check failed:");
   for (const failure of failures) console.error(`- ${failure}`);
