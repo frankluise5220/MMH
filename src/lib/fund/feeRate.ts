@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db/prisma";
 export type FundFeeRateType = "buy" | "redeem";
 
@@ -154,7 +155,7 @@ export async function setFundFeeRateByDate(
  * @param feeType Fee type: buy = purchase fee, redeem = redemption fee
  */
 export async function setFundFeeRateByDateInTx(
-  tx: any,
+  tx: Prisma.TransactionClient,
   accountId: string,
   fundCode: string,
   rate: number,
@@ -245,7 +246,7 @@ export async function replaceFundFeeRates(
 }
 
 async function replaceFundFeeRatesInTx(
-  tx: any,
+  tx: Prisma.TransactionClient,
   accountId: string,
   rows: FundFeeRateReplacementRow[],
   fundCode?: string
@@ -276,7 +277,7 @@ async function replaceFundFeeRatesInTx(
  * @param feeType Fee type: buy = purchase fee, redeem = redemption fee
  */
 export async function setFundFeeRateInTx(
-  tx: any,
+  tx: Prisma.TransactionClient,
   accountId: string,
   fundCode: string,
   rate: number,

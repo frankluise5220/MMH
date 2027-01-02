@@ -175,7 +175,7 @@ function parseTransferEntryKind(value: unknown): TransferEntryKind | null {
 }
 
 async function assertDepositRedemptionDateAllowed(params: {
-  tx: any;
+  tx: Prisma.TransactionClient;
   householdId: string;
   lotId: string;
   depositAccountId: string;
@@ -327,7 +327,7 @@ function ymdFromDate(value: Date | null | undefined): string {
 }
 
 async function upsertFundBuyRefundRecord(
-  tx: any,
+  tx: Prisma.TransactionClient,
   params: {
     householdId: string;
     linkedRefundEntryId?: string | null;
@@ -490,7 +490,7 @@ function assertSameWealthCurrency(
 }
 
 async function assertWealthUnitsWhenRequiredInTx(
-  tx: any,
+  tx: Prisma.TransactionClient,
   params: {
     householdId: string;
     accountId: string;

@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db/prisma";
 import {
   DEFAULT_FUND_REDEEM_COST_DAYS,
@@ -138,7 +139,7 @@ type FundDateRuleWrite = {
  * 返回是否真的写入了。
  */
 async function applyFundDateRuleAuto(
-  client: any,
+  client: Prisma.TransactionClient | typeof prisma,
   accountId: string,
   fundCode: string,
   values: FundDateRuleWrite,
@@ -177,7 +178,7 @@ export async function setFundDateRuleAuto(accountId: string, fundCode: string, v
   return applyFundDateRuleAuto(prisma, accountId, fundCode, values);
 }
 
-export async function setFundDateRuleAutoInTx(tx: any, accountId: string, fundCode: string, values: FundDateRuleWrite): Promise<boolean> {
+export async function setFundDateRuleAutoInTx(tx: Prisma.TransactionClient, accountId: string, fundCode: string, values: FundDateRuleWrite): Promise<boolean> {
   return applyFundDateRuleAuto(tx, accountId, fundCode, values);
 }
 

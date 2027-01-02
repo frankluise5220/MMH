@@ -4,7 +4,7 @@ import { isInvestmentCashIn } from "@/lib/invest/cash-direction";
 import { randomUUID } from "node:crypto";
 
 import { prisma } from "@/lib/db/prisma";
-import { AccountKind, CreditCardInstallmentSourceType, FundCashFlowKind, TransactionType, FundProductType, FundSubtype } from "@prisma/client";
+import { AccountKind, CreditCardInstallmentSourceType, FundCashFlowKind, TransactionType, FundProductType, FundSubtype, Prisma } from "@prisma/client";
 import { recalcFundPositions } from "@/lib/fund/recalcPosition";
 import { calculateConfirmedBuyUnits } from "@/lib/fund/refund-link";
 import { recalcPreciousMetalPositions } from "@/lib/metal/recalcPosition";
@@ -138,7 +138,7 @@ function ymdFromDate(value: Date | null | undefined): string {
   return value ? value.toISOString().slice(0, 10) : "";
 }
 async function upsertFundBuyRefundRecord(
-  tx: any,
+  tx: Prisma.TransactionClient,
   params: {
     householdId: string;
     linkedRefundEntryId?: string | null;
@@ -243,18 +243,26 @@ async function upsertFundBuyRefundRecord(
 
   const existing = directMatch ?? fallbackMatch ?? dateFallbackMatch;
   if (existing) {
-    return tx.txRecord.update({
-      where: { id: existing.id },
-      data: refundRecordData,
-    });
+    return {
+      record: await tx.txRecord.update({
+        where: { id: existing.id },
+        data: refundRecordData,
+      }),
+      created: false,
+      previous: existing,
+    };
   }
-  return tx.txRecord.create({
-    data: {
-      ...refundRecordData,
-      type: TransactionType.investment,
-      householdId: params.householdId,
-    },
-  });
+  return {
+    record: await tx.txRecord.create({
+      data: {
+        ...refundRecordData,
+        type: TransactionType.investment,
+        householdId: params.householdId,
+      },
+    }),
+    created: true,
+    previous: null,
+  };
 }
 function parseMoneyInput(value: FormDataEntryValue | null) {
   const raw = typeof value === "string" ? value.trim() : "";
@@ -302,7 +310,7 @@ function voucherAppliesToLiabilityMode(mode: ReturnType<typeof inferTransferLiab
  * 便于编辑时反查回填；分类用系统分类「红包优惠券」。
  */
 async function createVoucherIncomeEntry(
-  tx: any,
+  tx: Prisma.TransactionClient,
   args: {
     householdId: string;
     sourceEntryId: string;
@@ -329,7 +337,7 @@ async function createVoucherIncomeEntry(
       postedAt: args.postedAt,
       categoryId: category?.id ?? null,
       categoryName: SYSTEM_VOUCHER_CATEGORY,
-      currency: args.currency ?? null,
+      currency: args.currency ?? "CNY",
       statementMonth: args.statementMonth,
       note: args.note ?? null,
       source: "voucher",
@@ -345,7 +353,7 @@ async function createVoucherIncomeEntry(
  * 只有转账 / 代付调用（支出自 2026-11-21 起不再生成券包收入分录）。
  */
 async function reconcileVoucherIncomeEntry(
-  tx: any,
+  tx: Prisma.TransactionClient,
   args: {
     householdId: string;
     sourceEntryId: string;
@@ -373,7 +381,7 @@ async function reconcileVoucherIncomeEntry(
     amount: round2(args.voucherAmount),
     date: args.date,
     postedAt: args.postedAt,
-    currency: args.currency ?? null,
+    currency: args.currency ?? "CNY",
     statementMonth: args.statementMonth,
     note: args.note ?? null,
     voucherAmount: round2(args.voucherAmount),
@@ -392,7 +400,7 @@ async function reconcileVoucherIncomeEntry(
  */
 async function assertWealthUnitsWhenRequiredInTx(
   t: (key: string, params?: Record<string, string | number>) => string,
-  tx: any,
+  tx: Prisma.TransactionClient,
   params: {
     householdId: string;
     accountId: string;
@@ -2104,7 +2112,7 @@ export async function createTransaction(formData: FormData) {
               regularInvestPlanId: created.regularInvestPlanId ?? null,
               note: note || `${t("detailView.buyRefund")} ${entryFundName || entryFundCode}`,
             });
-            if (refundEntry?.id) createdInvestmentEntryIds.push(refundEntry.id);
+            if (refundEntry?.record?.id) createdInvestmentEntryIds.push(refundEntry.record.id);
           }
         }
       });

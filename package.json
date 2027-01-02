@@ -70,6 +70,7 @@
     "check:detail-edit-fast": "tsx scripts/verify-detail-edit-fast-path.ts",
     "check:entry-delete-scope": "tsx scripts/verify-entry-business-delete-scope.ts",
     "check:single-writer": "node scripts/check-single-writer.cjs",
+    "check:prisma-any": "node scripts/check-prisma-any.cjs",
     "check:account-balance": "tsx scripts/verify-account-balance-window.ts",
     "check:running-balance": "tsx scripts/verify-detail-running-balance-recalc.ts",
     "check:detail-balance": "tsx scripts/verify-detail-balance-window-independent.ts",

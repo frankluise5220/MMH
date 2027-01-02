@@ -21,17 +21,14 @@ export async function buildAccountContextText(householdId?: string) {
       take: 300,
     });
 
-    let aliases: Array<{ alias: string; account: { id: string; name: string; Institution: { name: string } | null } }> = [];
+    let aliases: Array<{ alias: string; Account: { id: string; name: string; Institution: { name: string } | null } }> = [];
     try {
-      const aliasModel = (prisma as any).accountAlias;
-      if (aliasModel?.findMany) {
-        aliases = await aliasModel.findMany({
-          where: householdId ? { Account: { householdId } } : undefined,
-          include: { Account: { include: { Institution: true } } },
-          orderBy: [{ alias: "asc" }],
-          take: 1000,
-        });
-      }
+      aliases = await prisma.accountAlias.findMany({
+        where: householdId ? { Account: { householdId } } : undefined,
+        include: { Account: { include: { Institution: true } } },
+        orderBy: [{ alias: "asc" }],
+        take: 1000,
+      });
     } catch {
       aliases = [];
     }
@@ -45,8 +42,8 @@ export async function buildAccountContextText(householdId?: string) {
 
     const aliasLines = aliases
       .map((x) => {
-        const target = x.account.Institution?.name ? renderAccountLabel({ accountName: x.account.name, institution: x.account.Institution }) : x.account.name;
-        return `${x.alias} => ${x.account.id}|${target}`;
+        const target = x.Account.Institution?.name ? renderAccountLabel({ accountName: x.Account.name, institution: x.Account.Institution }) : x.Account.name;
+        return `${x.alias} => ${x.Account.id}|${target}`;
       })
       .slice(0, 300);
 
