@@ -43,7 +43,7 @@ https://raw.githubusercontent.com/frankluise5220/MMH/main/deploy/fnos/repository
 - `type`：应用类型，固定为 `原生`，供 FN 软仓「Docker应用 / 原生应用」筛选使用。
 - `updated_at`：发布日期，使用 `YYYY-MM-DD`，供 FN 软仓首页「新应用」卡片排序使用。
 - `downloads`：下载量统计，当前固定为 `0`。
-- `screenshots`：详情页截图地址数组，指向 VPS 托管的 `previews/mmh/` 目录。
+- `screenshots`：详情页截图地址数组，指向 Gitee 仓库树 `public/screenshots/`（国内 raw 比 GitHub 快且稳）。
 
 `apps.example.json` 是字段草案。正式字段以飞牛应用源规范为准；但原则保持不变：同一个 `id=mmh` 和同一个 `version=0.1.x` 下，源索引必须能给 x86 与 arm64 机器拿到对应架构的 `.fpk`。
 

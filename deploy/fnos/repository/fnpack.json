@@ -142,8 +142,14 @@
         }
       },
       "preview_urls": [
-        "http://fnapp.floatingice.win/previews/mmh/1.PNG",
-        "http://fnapp.floatingice.win/previews/mmh/2.PNG"
+        "https://gitee.com/frankluise5220/MMH/raw/main/public/screenshots/01.png",
+        "https://gitee.com/frankluise5220/MMH/raw/main/public/screenshots/02.png",
+        "https://gitee.com/frankluise5220/MMH/raw/main/public/screenshots/03.png",
+        "https://gitee.com/frankluise5220/MMH/raw/main/public/screenshots/04.png",
+        "https://gitee.com/frankluise5220/MMH/raw/main/public/screenshots/05.png",
+        "https://gitee.com/frankluise5220/MMH/raw/main/public/screenshots/06.png",
+        "https://gitee.com/frankluise5220/MMH/raw/main/public/screenshots/07.png",
+        "https://gitee.com/frankluise5220/MMH/raw/main/public/screenshots/08.png"
       ]
     }
   }

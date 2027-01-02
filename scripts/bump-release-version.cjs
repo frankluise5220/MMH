@@ -7,6 +7,12 @@ const { fnosFpkAssetName, parseVersion } = require("./lib/release-version.cjs");
 
 const root = path.resolve(__dirname, "..");
 
+// MMH 应用截图统一挂在 Gitee 仓库树（国内 raw 比 GitHub 快且稳），编号 01–08。
+// 与 deploy/fnos/repository/api/apps 的 screenshots、fnpack.json 的 preview_urls 保持一致。
+const MMH_SCREENSHOTS = Array.from({ length: 8 }, (_, i) =>
+  `https://gitee.com/frankluise5220/MMH/raw/main/public/screenshots/${String(i + 1).padStart(2, "0")}.png`,
+);
+
 function readJson(file) {
   return JSON.parse(fs.readFileSync(file, "utf8"));
 }
@@ -111,10 +117,7 @@ function updateFnosRepositoryJson(version, file, rootKey, manifestChangelog) {
     app.type = "原生";
     app.updated_at = todayDate();
     if (!Array.isArray(app.screenshots) || app.screenshots.length === 0) {
-      app.screenshots = [
-        "http://fnapp.floatingice.win/previews/mmh/1.PNG",
-        "http://fnapp.floatingice.win/previews/mmh/2.PNG",
-      ];
+      app.screenshots = MMH_SCREENSHOTS;
     }
   }
   writeJson(fullPath, payload);
