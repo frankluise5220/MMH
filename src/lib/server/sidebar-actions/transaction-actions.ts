@@ -1143,6 +1143,7 @@ export async function createTransaction(formData: FormData) {
           const withdrawable = await loadDepositWithdrawableAmount({
             householdId,
             accountId: fromAcc.id,
+            client: tx,
           });
           if (amountAbs > withdrawable.total + 0.005) {
             throw new Error(
@@ -4193,6 +4194,7 @@ export async function updateTransactionFromDialog(formData: FormData) {
             householdId: ctx.householdId,
             accountId: fromAcc.id,
             excludeEntryId: entry.id,
+            client: tx,
           });
           if (amountAbs > withdrawable.total + 0.005) {
             throw new Error(

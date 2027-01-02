@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db/prisma";
 import { formatDateUtc } from "@/lib/date-utils";
 
@@ -25,7 +26,7 @@ type DepositLotBalance = {
 export async function loadLatestDepositInterestDate(params: {
   householdId: string;
   lotId: string;
-  client?: any;
+  client?: Prisma.TransactionClient | typeof prisma;
 }): Promise<Date | null> {
   const client = params.client ?? prisma;
   const lot = await client.txRecord.findFirst({
@@ -279,7 +280,7 @@ export async function loadDepositLotBalance(params: {
   householdId: string;
   lotId: string;
   excludeEntryId?: string | null;
-  client?: any;
+  client?: Prisma.TransactionClient | typeof prisma;
 }): Promise<DepositLotBalance | null> {
   const client = params.client ?? prisma;
   const lot = await client.txRecord.findFirst({
@@ -338,7 +339,7 @@ export async function loadDepositWithdrawableAmount(params: {
   householdId: string;
   accountId: string;
   excludeEntryId?: string | null;
-  client?: any;
+  client?: Prisma.TransactionClient | typeof prisma;
 }): Promise<{ principal: number; interest: number; total: number }> {
   const client = params.client ?? prisma;
 
@@ -367,17 +368,16 @@ export async function loadDepositWithdrawableAmount(params: {
       deletedAt: true,
     },
   });
+  // 按账户取回行，不再把全部存单 id 拼进 IN：存单会随续存不断累积，超长的
+  // IN 列表（SQLite 还有绑定变量上限）会让查询直接报错。账户作用域在内存里按
+  // 显式关联过滤，与 computeDepositCashValueByAccount 的账户内分桶同口径。
+  const buyIds = new Set(buys.map((buy) => buy.id));
   const redemptionRows = await client.txRecord.findMany({
     where: {
       householdId: params.householdId,
       deletedAt: null,
       fundSubtype: { in: ["redeem", "switch_out"] },
       accountId: params.accountId,
-      OR: [
-        { depositSourceEntryId: { in: buys.map((buy) => buy.id) } },
-        // 无显式关联的旧取回行：按账户兜底（与现金价值折叠的账户内分桶同域）。
-        { depositSourceEntryId: null },
-      ],
     },
     select: {
       id: true,
@@ -388,14 +388,16 @@ export async function loadDepositWithdrawableAmount(params: {
       depositSourceEntryId: true,
       accountId: true,
       toAccountId: true,
-      fundProductId: true,
       fundName: true,
       fundCode: true,
       fundArrivalDate: true,
     },
   });
+  const scopedRedemptionRows = redemptionRows.filter(
+    (row) => !row.depositSourceEntryId || buyIds.has(row.depositSourceEntryId),
+  );
   const cashValue = computeDepositCashValueByAccount({
-    entries: [...buys, ...redemptionRows],
+    entries: [...buys, ...scopedRedemptionRows],
     asOfKey: depositCalendarDate(new Date()) ?? "",
     accountIds: [params.accountId],
   });
