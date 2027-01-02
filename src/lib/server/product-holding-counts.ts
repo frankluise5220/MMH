@@ -114,22 +114,30 @@ export async function loadDepositHoldingCounts(
       fundSubtype: FundSubtype.buy,
       depositProductId: { in: ids },
     },
-    select: { id: true, depositProductId: true, amount: true, fundArrivalAmount: true },
+    select: { id: true, depositProductId: true, amount: true, fundArrivalAmount: true, toAccountId: true },
   });
   if (lots.length === 0) return counts;
 
-  const redemptions = await prisma.txRecord.findMany({
-    where: {
-      householdId,
-      deletedAt: null,
-      depositSourceEntryId: { in: lots.map((lot) => lot.id) },
-      fundSubtype: { in: [FundSubtype.redeem, FundSubtype.switch_out] },
-    },
-    select: { depositSourceEntryId: true, amount: true, fundArrivalAmount: true, depositInterest: true },
-  });
+  // 按存单所在账户查取回行，不把全部存单 id 拼进 IN（存单随续存不断累积）。
+  const depositAccountIds = Array.from(
+    new Set(lots.map((lot) => lot.toAccountId).filter((id): id is string => Boolean(id))),
+  );
+  const lotIds = new Set(lots.map((lot) => lot.id));
+  const redemptions = depositAccountIds.length === 0
+    ? []
+    : await prisma.txRecord.findMany({
+        where: {
+          householdId,
+          deletedAt: null,
+          accountId: { in: depositAccountIds },
+          depositSourceEntryId: { not: null },
+          fundSubtype: { in: [FundSubtype.redeem, FundSubtype.switch_out] },
+        },
+        select: { depositSourceEntryId: true, amount: true, fundArrivalAmount: true, depositInterest: true },
+      });
   const redeemedByLotId = new Map<string, number>();
   for (const row of redemptions) {
-    if (!row.depositSourceEntryId) continue;
+    if (!row.depositSourceEntryId || !lotIds.has(row.depositSourceEntryId)) continue;
     redeemedByLotId.set(
       row.depositSourceEntryId,
       (redeemedByLotId.get(row.depositSourceEntryId) ?? 0) + depositRedemptionPrincipal(row),
