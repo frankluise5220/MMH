@@ -2124,6 +2124,9 @@ export function TransactionFormModal({
   }
   useEffect(() => {
     if (!open || txType === "transfer" || !accountId) return;
+    // 没有分组 SS 选项（概览/向导这类只传平铺 accounts 的入口）时保持平铺模式：
+    // 这里若把 undefined 当成空列表补成「仅当前账户」，会把整份下拉收窄成一条。
+    if (accountSSOptions === undefined && localAccountSSOpts === undefined) return;
     setLocalAccountSSOpts((prev) => {
       const currentOptions = prev ?? accountSSOptions ?? [];
       if (currentOptions.some((opt) => opt.id === accountId)) return prev;
@@ -2131,7 +2134,7 @@ export function TransactionFormModal({
       if (!fallback) return prev;
       return [...currentOptions, fallback];
     });
-  }, [open, txType, accountId, accountList, accountSSOptions]);
+  }, [open, txType, accountId, accountList, accountSSOptions, localAccountSSOpts]);
 
   function resetDraft() {
     setSubmitting(false);

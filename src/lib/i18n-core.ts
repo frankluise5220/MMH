@@ -1706,6 +1706,7 @@ const I18N_MESSAGES = {
     "dateStepper.prevMonth": "上个月",
     "dateStepper.nextMonth": "下个月",
     "overview.netWorth": "总净值",
+    "overview.recordEntry": "记一笔",
     "overview.liquidAssets": "流动资产",
     "overview.investMarketValue": "投资市值",
     "overview.insuranceCashValue": "保险现金价值",

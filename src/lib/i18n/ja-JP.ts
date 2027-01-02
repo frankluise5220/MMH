@@ -1703,6 +1703,7 @@ const MESSAGES = {
     "dateStepper.prevMonth": "前月",
     "dateStepper.nextMonth": "翌月",
     "overview.netWorth": "純資産",
+    "overview.recordEntry": "記帳",
     "overview.liquidAssets": "流動資産",
     "overview.investMarketValue": "投資時価",
     "overview.insuranceCashValue": "保険解約返戻金",

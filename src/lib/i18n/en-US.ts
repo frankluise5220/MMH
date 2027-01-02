@@ -1694,6 +1694,7 @@ const MESSAGES = {
     "dateStepper.prevMonth": "Previous month",
     "dateStepper.nextMonth": "Next month",
     "overview.netWorth": "Net Worth",
+    "overview.recordEntry": "Add Entry",
     "overview.liquidAssets": "Liquid Assets",
     "overview.investMarketValue": "Investment Market Value",
     "overview.insuranceCashValue": "Insurance Cash Value",

@@ -12,6 +12,7 @@ import {
 
 import type { MonthlyCashFlowItem } from "@/components/MonthlyCashFlowChart";
 import { OverviewCashFlowAssetPanel } from "@/components/OverviewCashFlowAssetPanel";
+import { OverviewQuickEntry } from "@/components/OverviewQuickEntry";
 import { formatCurrencyMoney, formatMoney, formatMoneyYuan, formatPercent } from "@/lib/format";
 import { pnlClassFromRedUp } from "@/lib/client/colors";
 import { InsuranceOverviewCard, type InsuranceOverview } from "@/components/InsuranceOverviewCard";
@@ -328,6 +329,14 @@ export function OverviewDashboard({
 
   return (
     <div className="flex h-full flex-col">
+      <header className="page-header">
+        <div className="flex min-h-14 flex-wrap items-center justify-between gap-2 px-4 py-2 md:px-5">
+          <span className="page-title">{t("nav.overview")}</span>
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+            <OverviewQuickEntry baseCurrency={baseCurrency} />
+          </div>
+        </div>
+      </header>
     <div className="page-body bg-transparent">
       <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-4 py-4 md:px-5 md:py-5">
         <section className="panel-surface overflow-hidden">
