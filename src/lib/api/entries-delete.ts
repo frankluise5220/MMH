@@ -143,6 +143,12 @@ export async function deleteEntriesWithLinkedPrompt({
 
   const impacts = precheck.impacts ?? [];
   const installmentWarning = formatInstallmentCascadeWarning(precheck.installmentCascade, t);
+  // 存单口径（2026-09-15）：删除存单（buy）时，其已生成的到期/取息记录不会连带
+  // 删除——弹窗里要附上这个口径，让用户带着它做选择或确认。
+  const depositGeneratedRecordCount = precheck.depositGeneratedRecordCount ?? 0;
+  const depositGeneratedWarning = depositGeneratedRecordCount > 0
+    ? `\n\n${t("entriesDelete.depositGeneratedWarning", { count: depositGeneratedRecordCount })}`
+    : "";
   if (impacts.length > 0 || precheck.needConfirm) {
     const impactText = describeBusinessImpacts(impacts, t, counterpartRecordLabel);
     const selectedIdSet = new Set(entryIds);
@@ -157,12 +163,6 @@ export async function deleteEntriesWithLinkedPrompt({
     // 整笔删除把同业务单的其余资金腿也带进了 impacts，判断「选中的是业务侧」只能看选中项。
     const selectedImpacts = impacts.filter((impact) => selectedIdSet.has(impact.selectedEntryId || impact.entryId));
     const allBusinessSide = selectedImpacts.length > 0 && selectedImpacts.every((impact) => impact.selectedSide === "business");
-    // 存单口径（2026-09-15）：删除存单（buy）时，其已生成的到期/取息记录不会连带
-    // 删除——在范围选择弹窗中附加提示，让用户带着这个口径做选择。
-    const depositGeneratedRecordCount = precheck.depositGeneratedRecordCount ?? 0;
-    const depositGeneratedWarning = depositGeneratedRecordCount > 0
-      ? `\n\n${t("entriesDelete.depositGeneratedWarning", { count: depositGeneratedRecordCount })}`
-      : "";
     const businessRecordLabel = t("entriesDelete.businessRecord");
     const selectedLabel = allBusinessSide
       ? (Array.from(new Set(selectedImpacts.map((impact) => impact.businessLabel || businessRecordLabel))).join(", ") || businessRecordLabel)
@@ -204,7 +204,7 @@ export async function deleteEntriesWithLinkedPrompt({
 
   const confirmed = await showConfirmDialog({
     title: confirmTitle ?? (entryIds.length > 1 ? t("entriesDelete.deleteSelectedTitle") : t("entriesDelete.deleteRecordTitle")),
-    message: `${confirmMessage}${installmentWarning}`,
+    message: `${confirmMessage}${depositGeneratedWarning}${installmentWarning}`,
     confirmLabel: t("common.delete"),
     cancelLabel: t("common.cancel"),
     tone: "danger",
