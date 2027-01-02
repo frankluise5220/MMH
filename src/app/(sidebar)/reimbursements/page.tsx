@@ -1,3 +1,4 @@
+import { isCreditCardCurrencyChild } from "@/lib/account-kind-utils";
 import { notFound } from "next/navigation";
 import { AccountKind } from "@prisma/client";
 import { ReimbursementView } from "@/components/ReimbursementView";
@@ -57,6 +58,7 @@ export default async function ReimbursementsPage({
         kind: true,
         currency: true,
         numberMasked: true,
+        AccountGroup: { select: { id: true, name: true } },
         Institution: { select: { name: true, shortName: true } },
         counterpartyId: true,
         Counterparty: { select: { name: true, shortName: true } },
@@ -72,10 +74,12 @@ export default async function ReimbursementsPage({
       },
       select: {
         id: true,
+        parentId: true,
         name: true,
         currency: true,
         kind: true,
         numberMasked: true,
+        AccountGroup: { select: { id: true, name: true } },
         Institution: { select: { name: true, shortName: true } },
       },
       orderBy: [{ name: "asc" }],
@@ -124,19 +128,7 @@ export default async function ReimbursementsPage({
     unlinkTransaction: unlinkReimbursementTransaction,
   };
 
-  const cashAccountOptions = cashAccounts.map((account) => {
-    const institutionName = account.Institution?.shortName || account.Institution?.name || null;
-    // 名称里已经写着机构就不再重复；卡号同样只取后四位（见 ReimbursementModal 的渲染）。
-    const nameMentionsInstitution = Boolean(institutionName) && account.name.includes(institutionName as string);
-    return {
-      id: account.id,
-      label: account.name,
-      institutionName: nameMentionsInstitution ? null : institutionName,
-      numberMasked: account.numberMasked,
-      kind: account.kind,
-      currency: account.currency,
-    };
-  });
+  const cashAccountOptions = cashAccounts.filter(account => !isCreditCardCurrencyChild(account));
 
   // Global view: no accountId → aggregate every reimbursable counterparty.
   if (!params.accountId) {

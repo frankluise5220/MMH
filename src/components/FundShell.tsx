@@ -1,4 +1,6 @@
 "use client";
+import { isInvestmentCashIn } from "@/lib/invest/cash-direction";
+import { dateRangeFields } from "./detail-columns";
 import { ModalLayer } from "@/components/ModalLayer";
 
 
@@ -9,12 +11,12 @@ import { startTransition } from "react";
 
 import { CartesianGrid, Line, LineChart as RechartsLineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
-import { formatMoney, formatPercent } from "@/lib/format";
+import { formatCompactDate, formatMoney, formatPercent } from "@/lib/format";
 import { formatDateUtc, todayDateLocalYmd } from "@/lib/date-utils";
 import { pnlClassFromRedUp } from "@/lib/client/colors";
 import { useOutsideClose } from "@/lib/client/useOutsideClose";
 import { toNumber } from "@/lib/date-utils";
-import { deleteEntriesWithLinkedPrompt, getDeleteRefreshAccountIds, getDeleteRefreshEntryIds } from "@/lib/api/entries-delete";
+import { deleteEntriesWithLinkedPrompt, deleteRefreshScope } from "@/lib/api/entries-delete";
 import {
   dispatchFinanceDataChanged,
   dispatchBatchEntryChange,
@@ -155,11 +157,6 @@ function fl(t: (key: string) => string, subtype: string | null | undefined, sour
 }
 
 function fmtDate(v: any) { if (!v) return ""; const s = typeof v === "string" ? v : v?.toISOString?.(); return s ? s.slice(0, 10) : ""; }
-
-function compactNavDate(value: string | null | undefined) {
-  const date = String(value ?? "").slice(0, 10);
-  return /^\d{4}-\d{2}-\d{2}$/.test(date) ? `${date.slice(5, 7)}.${date.slice(8, 10)}` : String(value ?? "");
-}
 
 /**
  * 只改行情 / 净值、不动任何明细行的事件。
@@ -2314,7 +2311,7 @@ export function FundShell(props: Props) {
             <div className="flex min-w-0 items-center justify-end gap-0.5">
               <span className="min-w-0 truncate">
                 {displayNav != null ? toNumber(displayNav).toFixed(4) : "-"}
-                {displayNavDate ? <span className="ml-0.5 text-slate-400">({compactNavDate(displayNavDate)})</span> : null}
+                {displayNavDate ? <span className="ml-0.5 text-slate-400">({formatCompactDate(displayNavDate)})</span> : null}
               </span>
             </div>
           );
@@ -2738,9 +2735,7 @@ export function FundShell(props: Props) {
     const subtype = String(entry?.fundSubtype ?? "");
     if (subtype === "buy" || subtype === "regular_invest" || subtype === "switch_in") return -amount;
     if (
-      subtype === "redeem" ||
-      subtype === "switch_out" ||
-      subtype === "dividend_cash" ||
+      isInvestmentCashIn(subtype) ||
       subtype === "dividend" ||
       subtype === "buy_failed" ||
       subtype === "write_off"
@@ -3091,10 +3086,9 @@ export function FundShell(props: Props) {
 
       });
 
-      const refreshEntryIds = getDeleteRefreshEntryIds(data, ids);
-      const batchDeleteAccountIds = getDeleteRefreshAccountIds(data);
-      recordRecentAccounts(batchDeleteAccountIds);
-      dispatchFinanceDataChanged({ reason: "entry-batch-delete", accountIds: batchDeleteAccountIds, deletedEntryIds: refreshEntryIds, entryIds: refreshEntryIds });
+      const scope = deleteRefreshScope(data, ids);
+      recordRecentAccounts(scope.accountIds);
+      dispatchFinanceDataChanged({ reason: "entry-batch-delete", ...scope });
 
     } catch {
 
@@ -3126,15 +3120,14 @@ export function FundShell(props: Props) {
         setBatchDeleteMessage(data.error ?? t("fundShell.deleteFailed"));
         return;
       }
-      const refreshEntryIds = getDeleteRefreshEntryIds(data, [id]);
+      const scope = deleteRefreshScope(data, [id]);
       setSelectedIds((prev) => {
         const next = new Set(prev);
         next.delete(id);
         return next;
       });
-      const deleteAccountIds = getDeleteRefreshAccountIds(data);
-      recordRecentAccounts(deleteAccountIds);
-      dispatchFinanceDataChanged({ reason: "entry-delete", accountIds: deleteAccountIds, deletedEntryIds: refreshEntryIds, entryIds: refreshEntryIds });
+      recordRecentAccounts(scope.accountIds);
+      dispatchFinanceDataChanged({ reason: "entry-delete", ...scope });
     } catch {
       setBatchDeleteMessage(t("fundShell.deleteFailed"));
     } finally {
@@ -3222,9 +3215,7 @@ export function FundShell(props: Props) {
           key,
           label: t(detailColumnLabelKeys[key]),
           ...common,
-          filterKind: "dateRange",
-          filterText: (e: any) => fundApplyDateOf(e) || "",
-          sortValue: (e: any) => fundApplyDateOf(e) || null,
+          ...dateRangeFields((e: any) => fundApplyDateOf(e), { emptySort: null }),
           render: (e: any) => <span className="tabular-nums text-slate-600">{fundApplyDateOf(e)}</span>,
         } satisfies AdvancedDataTableColumn<any>;
       }
@@ -3234,9 +3225,7 @@ export function FundShell(props: Props) {
           key,
           label: t(detailColumnLabelKeys[key]),
           ...common,
-          filterKind: "dateRange",
-          filterText: (e: any) => fmtDate(e.fundConfirmDate) || "",
-          sortValue: (e: any) => fmtDate(e.fundConfirmDate) || null,
+          ...dateRangeFields((e: any) => fmtDate(e.fundConfirmDate), { emptySort: null }),
           render: (e: any) => (
             <span className="tabular-nums text-slate-500">
               {e.fundConfirmDate ? fmtDate(e.fundConfirmDate) : <span className="text-slate-300">-</span>}
@@ -3250,9 +3239,7 @@ export function FundShell(props: Props) {
           key,
           label: t(detailColumnLabelKeys[key]),
           ...common,
-          filterKind: "dateRange",
-          filterText: (e: any) => fmtDate(e.fundArrivalDate) || "",
-          sortValue: (e: any) => fmtDate(e.fundArrivalDate) || null,
+          ...dateRangeFields((e: any) => fmtDate(e.fundArrivalDate), { emptySort: null }),
           render: (e: any) => (
             <span className="tabular-nums text-slate-500">
               {e.fundArrivalDate ? fmtDate(e.fundArrivalDate) : <span className="text-slate-300">-</span>}

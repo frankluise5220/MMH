@@ -404,6 +404,7 @@ export function FundProfileSettingsClient({ account, profile, backHref, onClose,
             </div>
             <FundScheduledTasksPanel
               accountId={account.id}
+              accountOptions={investmentAccountSSOptions}
               fundCode={profile.fundCode}
               preloadedPlans={preloadedPlans}
               reloadToken={scheduledReloadToken}

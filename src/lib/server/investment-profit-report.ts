@@ -1,3 +1,4 @@
+import { isInvestmentCashIn } from "@/lib/invest/cash-direction";
 import { AccountKind, FundCashFlowKind, FundSubtype, PropertyTransactionAction, StockTransactionAction, TransactionType } from "@prisma/client";
 
 import { isPureInvestmentAccount } from "@/lib/account-kind-utils";
@@ -475,18 +476,14 @@ function cashFlowForReturn(entry: FundPositionEntryLike) {
   if (subtype === "buy" && entry.source !== "dividend") {
     return { cashIn: Math.max(0, toNumber(entry.pendingBuyAmount ?? entry.amount)), cashOut: 0 };
   }
-  if (subtype === "redeem" || subtype === "switch_out" || subtype === "dividend_cash") {
+  if (isInvestmentCashIn(subtype)) {
     return { cashIn: 0, cashOut: Math.abs(entry.arrivalAmount ?? entry.amount) };
   }
   return { cashIn: 0, cashOut: 0 };
 }
 
-function isFundCashReceiptSubtype(subtype: string | null | undefined) {
-  return subtype === FundSubtype.redeem || subtype === FundSubtype.switch_out || subtype === FundSubtype.dividend_cash;
-}
-
 function fundBusinessTxToReportRows(row: FundBusinessTxRow): FundTxRow[] {
-  const cashReceipt = isFundCashReceiptSubtype(row.fundSubtype);
+  const cashReceipt = isInvestmentCashIn(row.fundSubtype);
   const amount = row.fundSubtype === FundSubtype.buy || row.fundSubtype === FundSubtype.switch_in
     ? -Math.abs(toNumber(row.grossAmount))
     : Math.abs(toNumber(row.arrivalAmount ?? row.grossAmount));
@@ -2031,7 +2028,7 @@ async function buildInvestmentProfitReport(
   // Dividend income events — a standalone cross-kind cash view, additive to
   // the rows above and never feeding kind profits or totalProfit.
   // 1) Fund dividend cash: statistic entries with subtype dividend_cash, the
-  //    same dividend branch of isFundCashReceiptSubtype the cash-receipt path
+  //    same dividend branch of isInvestmentCashIn the cash-receipt path
   //    uses (redeem/switch_out stay excluded). Wealth dividend actions are not
   //    part of this metric's stated scope (fund + stock only).
   // 2) Stock dividend cash: StockTransactionAction.dividend rows, valued with

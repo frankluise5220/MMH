@@ -4,7 +4,7 @@ import { cookies } from "next/headers";
 import { AccountKind } from "@prisma/client";
 
 import { SidebarClient } from "@/components/layout/SidebarClient";
-import { accountRenderSettings, buildAccountDisplayOption, SIDEBAR_CREDIT_CARD_LABEL_TEMPLATE, normalizeCreditCardLabelTemplate } from "@/lib/account-display";
+import { accountRenderSettings, getAccountDisplay } from "@/lib/account-display";
 import { prisma } from "@/lib/db/prisma";
 import { loadInvestBalances } from "@/lib/server/cached-data";
 import { loadAccountDisplayBalances } from "@/lib/server/account-display-balances";
@@ -24,10 +24,6 @@ async function getSidebarData() {
   const cookieStore = await cookies();
   const colorScheme = (cookieStore.get("colorScheme")?.value ?? "red_up_green_down") as string;
   const isRedUp = colorScheme === "red_up_green_down";
-  const creditCardSidebarLabelTemplate = normalizeCreditCardLabelTemplate(
-    cookieStore.get("mmh_credit_card_sidebar_label_template")?.value || SIDEBAR_CREDIT_CARD_LABEL_TEMPLATE,
-    "short_last4",
-  );
 
   const [household, accounts, investBalances] = await Promise.all([
     prisma.household.findUnique({
@@ -60,29 +56,16 @@ async function getSidebarData() {
   });
   const creditBillStorageIdByAccountId = displayBalances.creditBillStorageIdByAccountId;
   const baseCurrency = normalizeCurrency(household?.baseCurrency);
+  const displaySettings = accountRenderSettings(undefined, baseCurrency);
   const rawItems = accounts.map((account) => {
     const balance = displayBalances.balanceByAccountId.get(account.id) ?? Number(account.balance);
-    const display = buildAccountDisplayOption({
-      id: account.id,
-      name: account.name,
-      kind: account.kind,
-      numberMasked: account.numberMasked,
-      currency: account.currency,
-      groupId: account.groupId,
-      investProductType: account.investProductType,
-      Institution: account.Institution,
-      AccountGroup: account.AccountGroup,
-      Counterparty: account.Counterparty,
-      // 悬浮提示要补「非本位币」的 ISO 代码：不传 currency / baseCurrency 时
-      // hoverTitle 只有所有人/类型，美元、港币账户的币种会整列消失。
-    }, creditCardSidebarLabelTemplate, accountRenderSettings(undefined, baseCurrency));
-
+    const display = getAccountDisplay(account, "sidebar", displaySettings);
     return {
       id: account.id,
       name: account.name,
       label: display.label,
-      shortLabel: display.selectorCoreLabel,
-      hoverTitle: display.hoverTitle,
+      shortLabel: display.shortLabel,
+      hoverTitle: display.title,
       balance,
       currency: normalizeCurrency(account.currency),
       kind: account.kind as string,

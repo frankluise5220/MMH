@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/db/prisma";
-import { accountOptionRow, accountRenderSettings } from "@/lib/account-display";
+import { accountOptionRow, accountRenderSettings, accountTableCell } from "@/lib/account-display";
 import { getServerAccountLabelFields } from "@/lib/server/account-label-fields";
 import { getHouseholdBaseCurrency } from "@/lib/server/fx-rates";
 import { getServerT } from "@/lib/server/i18n";
@@ -255,31 +255,43 @@ function extractCreditCardTailForPreview(text: string | undefined) {
   return compact?.[1] ?? compact?.[2] ?? "";
 }
 
-function accountPreviewName(account: {
-  name: string;
-  numberMasked?: string | null;
-  Institution?: { name?: string | null; shortName?: string | null } | null;
-}) {
-  const inst = account.Institution?.shortName?.trim() || account.Institution?.name?.trim() || "";
-  const tail = String(account.numberMasked ?? "").trim();
-  return [inst, account.name, tail].filter(Boolean).join("·");
+async function previewAccounts(ctx: HouseholdContext, ids: Array<string | null | undefined>) {
+  const uniqueIds = Array.from(new Set(ids.filter((id): id is string => !!id)));
+  if (!uniqueIds.length) return (_id?: string | null, fallback?: string | null) => ({
+    accountName: fallback ?? "", accountHoverTitle: fallback ?? "",
+  });
+  const [accounts, fields, currency] = await Promise.all([
+    prisma.account.findMany({
+      where: { ...ctx.hidFilter, id: { in: uniqueIds } },
+      select: { id: true, name: true, kind: true, currency: true, numberMasked: true, investProductType: true,
+        Institution: { select: { name: true, shortName: true } }, AccountGroup: { select: { id: true, name: true } },
+        Counterparty: { select: { name: true, shortName: true } } },
+    }),
+    getServerAccountLabelFields(), getHouseholdBaseCurrency(ctx.householdId),
+  ]);
+  const settings = accountRenderSettings(fields, currency);
+  const byId = new Map(accounts.map(account => [account.id, accountTableCell(account, settings)]));
+  return (id?: string | null, fallback?: string | null) => {
+    const cell = id ? byId.get(id) : undefined;
+    return { accountName: cell?.label || fallback || "", accountHoverTitle: cell?.title || fallback || "" };
+  };
 }
 
-async function enrichPreviewAccountNames(items: ParsedItem[], hidFilter: Record<string, string>, requestAccountId?: string) {
+async function enrichPreviewAccountNames(items: ParsedItem[], ctx: HouseholdContext, requestAccountId?: string) {
   const needsCreditTail = items.some((item) =>
     extractCreditCardTailForPreview(`${item.account ?? ""} ${item.rawText ?? ""} ${item.remark ?? ""}`),
   );
-  if (!needsCreditTail) return items;
-
-  const accounts = await prisma.account.findMany({
-    where: { ...hidFilter, kind: "bank_credit" },
-    include: { Institution: { select: { name: true, shortName: true } } },
-  });
+  const ids = items.map(item => item.accountId);
+  if (!needsCreditTail && !ids.some(Boolean)) return items;
+  const accounts = needsCreditTail ? await prisma.account.findMany({
+    where: { ...ctx.hidFilter, kind: "bank_credit" }, select: { id: true, numberMasked: true },
+  }) : [];
   const requestAccount = requestAccountId ? accounts.find((account) => account.id === requestAccountId) ?? null : null;
 
-  return items.map((item) => {
+  const resolved = items.map((item) => {
+    if (item.accountId) return item.accountId;
     const tail = extractCreditCardTailForPreview(`${item.account ?? ""} ${item.rawText ?? ""} ${item.remark ?? ""}`);
-    if (!tail) return item;
+    if (!tail) return null;
     const matchesTail = (account: (typeof accounts)[number]) => {
       const masked = String(account.numberMasked ?? "").replace(/\D/g, "");
       return masked.endsWith(tail);
@@ -289,12 +301,18 @@ async function enrichPreviewAccountNames(items: ParsedItem[], hidFilter: Record<
       requestAccount && matchesTail(requestAccount)
         ? requestAccount
         : matches.length === 1 ? matches[0] : null;
-    if (!matched) return item;
+    return matched?.id;
+  });
+  const display = await previewAccounts(ctx, resolved);
+  return items.map((item, index) => {
+    const account = display(resolved[index]);
+    if (!account.accountName) return item;
     return {
       ...item,
       _meta: {
         ...(item as any)._meta,
-        accountDisplayName: accountPreviewName(matched),
+        accountDisplayName: account.accountName,
+        accountHoverTitle: account.accountHoverTitle,
       },
     } as ParsedItem;
   });
@@ -335,7 +353,8 @@ function parseBatchEditCommand(text: string, currentYear: number = Number(todayD
   };
 }
 
-async function executeBatchEditPlan(plan: { year: number; month?: number; day?: number }, hidFilter: Record<string, string>, accountId?: string) {
+async function executeBatchEditPlan(plan: { year: number; month?: number; day?: number }, ctx: HouseholdContext, accountId?: string) {
+  const { hidFilter } = ctx;
   const where: Prisma.TxRecordWhereInput = { deletedAt: null, ...hidFilter };
 
   if (plan.day) {
@@ -351,16 +370,16 @@ async function executeBatchEditPlan(plan: { year: number; month?: number; day?: 
 
   const entries = await prisma.txRecord.findMany({
     where,
-    include: { account: { select: { name: true } } },
     take: 100,
     orderBy: [{ date: "desc" }],
   });
 
+  const display = await previewAccounts(ctx, entries.map(e => e.accountId));
   const targets = entries.map(e => ({
     id: e.id,
     transactionId: e.id,
     date: e.date.toISOString().slice(0, 10),
-    accountName: e.account?.name ?? e.accountName,
+    ...display(e.accountId, e.accountName),
     amount: Number(e.amount),
     remark: e.note ?? "",
     type: e.type ?? "expense",
@@ -399,7 +418,8 @@ async function requestAccountSelection(ctx: HouseholdContext, source: boolean, d
     prisma.account.findMany({
       where: { ...ctx.hidFilter, isActive: true, isPlaceholder: { not: true }, isAggregate: false },
       select: { id: true, name: true, kind: true, currency: true, numberMasked: true, investProductType: true,
-        Institution: { select: { name: true, shortName: true } }, AccountGroup: { select: { id: true, name: true } } },
+        Institution: { select: { name: true, shortName: true } }, AccountGroup: { select: { id: true, name: true } },
+        Counterparty: { select: { name: true, shortName: true } } },
       orderBy: [{ name: "asc" }, { id: "asc" }],
     }),
     getServerAccountLabelFields(), getHouseholdBaseCurrency(ctx.householdId),
@@ -488,12 +508,14 @@ async function executeUpdatePlan(plan: ParsedUpdateCommand, apply: boolean, ctx:
     };
     const entries = await prisma.txRecord.findMany({
       where,
-      include: { account: { select: { name: true } } },
       orderBy: { date: "asc" },
       take: 500,
     });
 
     if (!apply) {
+      const display = await previewAccounts(ctx, [oldAccount.id, newAccount.id, ...entries.slice(0, 10).map(e => e.accountId)]);
+      const from = display(oldAccount.id, oldAccount.name);
+      const to = display(newAccount.id, newAccount.name);
       return {
         ok: true,
         requiresConfirm: true,
@@ -502,7 +524,10 @@ async function executeUpdatePlan(plan: ParsedUpdateCommand, apply: boolean, ctx:
         targets: entries.slice(0, 10).map((e) => ({
           transactionId: e.id,
           date: e.date.toISOString().slice(0, 10),
-          accountName: e.accountId === oldAccount.id ? `${oldAccount.name} → ${newAccount.name}` : `${e.account?.name ?? e.accountName} / ${oldAccount.name} → ${newAccount.name}`,
+          accountName: (e.accountId === oldAccount.id ? "" : display(e.accountId, e.accountName).accountName + " / ")
+            + from.accountName + " → " + to.accountName,
+          accountHoverTitle: [e.accountId !== oldAccount.id && display(e.accountId, e.accountName).accountHoverTitle,
+            from.accountHoverTitle, to.accountHoverTitle].filter(Boolean).join("\n"),
           amount: Number(e.amount),
           remark: e.note ?? "",
           type: e.type ?? "expense",
@@ -557,12 +582,12 @@ async function executeUpdatePlan(plan: ParsedUpdateCommand, apply: boolean, ctx:
 
   const entries = await prisma.txRecord.findMany({
     where,
-    include: { account: { select: { name: true } } },
     orderBy: { date: "asc" },
     take: 500,
   });
 
   if (!apply) {
+    const display = await previewAccounts(ctx, entries.slice(0, 10).map(e => e.accountId));
     return {
       ok: true,
       requiresConfirm: true,
@@ -571,7 +596,7 @@ async function executeUpdatePlan(plan: ParsedUpdateCommand, apply: boolean, ctx:
       targets: entries.slice(0, 10).map(e => ({
         transactionId: e.id,
         date: e.date.toISOString().slice(0, 10),
-        accountName: e.account?.name ?? e.accountName,
+        ...display(e.accountId, e.accountName),
         amount: Number(e.amount),
         remark: e.note ?? "",
         type: e.type ?? "expense",
@@ -870,16 +895,17 @@ async function previewDeletePlan(
 
   const preview = await prisma.txRecord.findMany({
     where: { ...hidFilter, deletedAt: null, id: { in: ids } },
-    select: { id: true, date: true, accountId: true, accountName: true, amount: true, note: true, type: true, account: { select: { name: true } } },
+    select: { id: true, date: true, accountId: true, accountName: true, amount: true, note: true, type: true },
     orderBy: [{ date: "desc" }, { dayOrder: "desc" }, { createdAt: "desc" }],
   });
 
+  const display = await previewAccounts(ctx, preview.map(tx => tx.accountId));
   const targets = preview.map((tx) => {
     return {
       transactionId: tx.id,
       accountId: tx.accountId,
       date: tx.date.toISOString().slice(0, 10),
-      accountName: tx.account?.name ?? tx.accountName,
+      ...display(tx.accountId, tx.accountName),
       amount: Number(tx.amount),
       remark: tx.note ?? "",
       type: tx.type,
@@ -901,16 +927,16 @@ function parseRestoreCommand(text: string) {
 async function executeRestorePlan(plan: { take: number }, apply: boolean, ctx: HouseholdContext, hidFilter: Record<string, string> = {}, householdId: string | null = null) {
   const rows = await prisma.txRecord.findMany({
     where: { deletedAt: { not: null }, ...hidFilter },
-    include: { account: { select: { name: true } } },
     orderBy: [{ deletedAt: "desc" }, { date: "desc" }],
     take: plan.take,
   });
   if (!rows.length) return { ok: true as const, restoredCount: 0, requiresConfirm: false as const, targets: [] as Array<{ date: string; accountName: string; amount: number; remark: string }> };
 
+  const display = await previewAccounts(ctx, rows.slice(0, 5).map(tx => tx.accountId));
   const targets = rows.slice(0, 5).map((tx) => {
     return {
       date: tx.date.toISOString().slice(0, 10),
-      accountName: tx.account?.name ?? tx.accountName,
+      ...display(tx.accountId, tx.accountName),
       amount: Number(tx.amount),
       remark: tx.note ?? "",
     };
@@ -977,14 +1003,15 @@ async function executeStatsPlan(plan: { type: TransactionType; year?: number; mo
     sum: Math.abs(Number(totals[0]._sum.amount ?? 0)) + Number(totals[1]._sum.amount ?? 0) };
 }
 
-async function executeQueryPlan(plan: { mode: "recycle_recent"; take: number }, hidFilter: Record<string, string> = {}) {
+async function executeQueryPlan(plan: { mode: "recycle_recent"; take: number }, ctx: HouseholdContext) {
+  const { hidFilter } = ctx;
   const rows = await prisma.txRecord.findMany({
     where: { deletedAt: { not: null }, ...hidFilter },
-    include: { account: { select: { name: true } } },
     orderBy: [{ deletedAt: "desc" }, { date: "desc" }],
     take: plan.take,
   });
 
+  const display = await previewAccounts(ctx, rows.map(tx => tx.accountId));
   const records = rows.map((tx) => {
     return {
       id: tx.id,
@@ -992,7 +1019,7 @@ async function executeQueryPlan(plan: { mode: "recycle_recent"; take: number }, 
       deletedAt: tx.deletedAt?.toISOString() ?? null,
       type: tx.type,
       amount: Number(tx.amount),
-      accountName: tx.account?.name ?? tx.accountName,
+      ...display(tx.accountId, tx.accountName),
       remark: tx.note ?? "",
     };
   });
@@ -1176,7 +1203,7 @@ export async function POST(req: Request) {
     if (batchEditPlan) {
       try {
         if (!currentAccount || (batchEditPlan.accountKeyword && !selectedSourceId)) return requestAccountSelection(ctx, true, false);
-        const result = await executeBatchEditPlan(batchEditPlan, hidFilter, currentAccount.id);
+        const result = await executeBatchEditPlan(batchEditPlan, ctx, currentAccount.id);
         return NextResponse.json(
           {
             ok: true,
@@ -1257,7 +1284,7 @@ export async function POST(req: Request) {
     const queryPlan = parseQueryCommand(text);
     if (queryPlan) {
       try {
-        const q = await executeQueryPlan(queryPlan, hidFilter);
+        const q = await executeQueryPlan(queryPlan, ctx);
         return NextResponse.json(
           {
             ok: true,
@@ -1288,7 +1315,7 @@ export async function POST(req: Request) {
   if (text && !imageDataUrl) {
     const successReminder = parseTransactionSuccessReminder(text, new Date());
     if (successReminder && successReminder.items.length > 0) {
-      const previewItems = await enrichPreviewAccountNames(await enrichItems(successReminder.items), hidFilter, accountId);
+      const previewItems = await enrichPreviewAccountNames(await enrichItems(successReminder.items), ctx, accountId);
       const result = {
         ok: true,
         items: previewItems,
@@ -1685,7 +1712,7 @@ export async function POST(req: Request) {
     }
 
     const parsedOut = parseItems(rawContent, now, text ?? "");
-    const items = await enrichPreviewAccountNames(await enrichItems(parsedOut.items), hidFilter, accountId);
+    const items = await enrichPreviewAccountNames(await enrichItems(parsedOut.items), ctx, accountId);
     const isBill = isBillStatement(text ?? "");
     // 与上面两处规则分支同一口径：解析层判定「需要人工确认」时必须一起参与，
     // 否则这里重算成 true 会把逐行切分/账单类结果重新放回自动入库。

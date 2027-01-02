@@ -1,4 +1,5 @@
 "use client";
+import { useNestedAccountOptions } from "@/lib/client/use-nested-account-options";
 import { ModalLayer } from "@/components/ModalLayer";
 
 import { useState, useEffect, useRef, useMemo } from "react";
@@ -9,7 +10,7 @@ import { CalcInput } from "./CalcInput";
 import { SmartSelect, type SmartSelectOption } from "./SmartSelect";
 import { NestedAddModal } from "./EntityCreateForm";
 import { isSettlementCounterpartyType, kindLabel } from "@/lib/account-kinds";
-import { buildAccountDisplayOption } from "@/lib/account-display";
+import { accountOptionRow, isSettingsAccountSource } from "@/lib/account-display";
 import { dispatchFinanceDataChanged } from "@/lib/client/refresh";
 import { fetchSettingsAccountData } from "@/lib/client/settingsCache";
 import { useSettingsDataVersion } from "@/lib/client/use-settings-data-version";
@@ -20,10 +21,9 @@ import { todayDateLocalYmd } from "@/lib/date-utils";
 
 /* Types */
 
-type AccountOption = { id: string; label: string; kind: string };
+type AccountOption = { id: string; label: string; kind: string; subLabel?: string; title?: string; accountLast4?: string };
 type EntityOption = { id: string; name: string; type?: string };
 type CashAccountOption = { id: string; label: string };
-type NestedFieldData = Record<string, Array<{ id: string; name: string; type?: string }>>;
 
 type AccountBalanceRow = {
   tempId: string;
@@ -101,8 +101,8 @@ export function InitModal({
   const tempIdCounter = useRef(0);
 
   function rebuildSSOptions(accounts: AccountOption[], investAccounts: AccountOption[]) {
-    setCashSSOptions(accounts.filter((a) => ["cash", "bank_debit", "ewallet"].includes(a.kind)).map((a) => ({ id: a.id, label: a.label, subLabel: kindLabel(a.kind) })));
-    setInvestSSOptions(investAccounts.map((a) => ({ id: a.id, label: a.label, subLabel: kindLabel(a.kind) })));
+    setCashSSOptions(accounts.filter((a) => ["cash", "bank_debit", "ewallet"].includes(a.kind)).map((a) => ({ ...a, subLabel: a.subLabel || kindLabel(a.kind) })));
+    setInvestSSOptions(investAccounts.map((a) => ({ ...a, subLabel: a.subLabel || kindLabel(a.kind) })));
   }
 
   async function fetchAccounts() {
@@ -110,9 +110,9 @@ export function InitModal({
     try {
       const data = await fetchSettingsAccountData();
       if (data.accounts) {
-        const accounts: AccountOption[] = data.accounts.map((a: any) => {
-          const display = buildAccountDisplayOption(a, undefined, readAccountDisplaySettings());
-          return { id: a.id, label: display.selectorLabel || display.label, kind: a.kind };
+        const settings = readAccountDisplaySettings();
+        const accounts: AccountOption[] = data.accounts.filter(isSettingsAccountSource).map(a => {
+          return { id: a.id, ...accountOptionRow(a, settings), kind: a.kind };
         });
         const cashAccounts = accounts.filter((a) => ["cash", "bank_debit", "ewallet"].includes(a.kind));
         const investAccounts = accounts.filter((a) => a.kind === "investment");
@@ -122,7 +122,7 @@ export function InitModal({
         setCounterparties((data.counterparties ?? [])
           .filter((it: any) => isSettlementCounterpartyType(it.type))
           .map((it: any) => ({ id: it.id, name: it.shortName?.trim() || it.name, type: it.type ?? undefined })));
-        setCashAccountList(cashAccounts.map((a) => ({ id: a.id, label: a.label })));
+        setCashAccountList(cashAccounts);
         setInvestmentAccountList(investAccounts);
         rebuildSSOptions(accounts, investAccounts);
         setBalanceRows((prev) => prev);
@@ -392,12 +392,7 @@ export function InitModal({
   }), [accountGroups, institutions, counterparties]);
   // Local copy of nested option data so newly created institutions/groups persist
   // across account-dialog instances within this modal.
-  const [localNestedFieldData, setLocalNestedFieldData] = useState<NestedFieldData | undefined>(accountNestedFieldData);
-
-  // Keep local nested option data in sync when the server-provided data changes.
-  useEffect(() => {
-    if (accountNestedFieldData) setLocalNestedFieldData(accountNestedFieldData);
-  }, [accountNestedFieldData]);
+  const { localNestedFieldData, handleNestedOptionCreated } = useNestedAccountOptions(accountNestedFieldData);
 
   async function fillFundRowFromCode(tempId: string, accountId: string, rawCode: string) {
     const fundCode = rawCode.trim();
@@ -450,7 +445,7 @@ export function InitModal({
   const balanceAccountSSOptions = useMemo(
     () => allAccounts
       .filter((account) => !isDepositAccount(account))
-      .map((account) => ({ id: account.id, label: account.label, subLabel: kindLabel(account.kind) })),
+      .map((account) => ({ ...account, subLabel: account.subLabel || kindLabel(account.kind) })),
     [allAccounts],
   );
 
@@ -472,23 +467,6 @@ export function InitModal({
   }
 
   function handleClose() { if (!busy) onOpenChange(false); }
-
-  // Called when a nested institution/group is created inside an account dialog.
-  // Keep the shared nested option data fresh so subsequent account dialogs can
-  // select the newly created entity.
-  function handleNestedOptionCreated(id: string, name: string, extra?: { kind?: string; type?: string }) {
-    setLocalNestedFieldData((prev) => {
-      const base = prev ?? accountNestedFieldData ?? {};
-      if (extra?.type !== undefined) {
-        const existing = base.institutionId ?? [];
-        if (existing.some((item) => item.id === id)) return base;
-        return { ...base, institutionId: [...existing, { id, name, type: extra.type }] };
-      }
-      const existing = base.groupId ?? [];
-      if (existing.some((item) => item.id === id)) return base;
-      return { ...base, groupId: [...existing, { id, name }] };
-    });
-  }
 
   if (!open) return null;
 

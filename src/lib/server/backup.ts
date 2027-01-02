@@ -1,3 +1,4 @@
+import { isInvestmentCashIn } from "@/lib/invest/cash-direction";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -441,7 +442,7 @@ function normalizeLegacyFundSubtype(value: unknown) {
 
 function isLegacyFundCashReceipt(item: Record<string, unknown>) {
   const subtype = normalizeLegacyFundSubtype(item.fundSubtype);
-  return subtype === "redeem" || subtype === "switch_out" || subtype === "dividend_cash";
+  return isInvestmentCashIn(subtype);
 }
 
 function isLegacyFundRefundRow(item: Record<string, unknown>) {

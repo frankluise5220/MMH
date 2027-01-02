@@ -1,5 +1,7 @@
 "use client";
 
+import { isInvestmentCashIn } from "@/lib/invest/cash-direction";
+import { useNestedAccountOptions, type NestedFieldData } from "@/lib/client/use-nested-account-options";
 import { DatabaseZap, Pencil, Plus, Repeat, Search, Trash2, X } from "lucide-react";
 import { CalcInput } from "./CalcInput";
 import { ClearableNoteField } from "./ClearableNoteField";
@@ -18,7 +20,7 @@ import { ModalLayer } from "@/components/ModalLayer";
 import { translate, useI18n } from "@/lib/i18n";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { deleteEntriesWithLinkedPrompt, getDeleteRefreshAccountIds, getDeleteRefreshEntryIds } from "@/lib/api/entries-delete";
+import { deleteEntriesWithLinkedPrompt, deleteRefreshScope } from "@/lib/api/entries-delete";
 import { recordRecentAccounts, sortByAccountUsage, useAccountUsage } from "@/lib/client/recentAccounts";
 /** 必填字段红框（统一实现：申请日期 / 基金代码 / 买入金额 / 份额）。 */
 import { REQUIRED_FIELD_CLASS } from "@/lib/client/required-field";
@@ -52,6 +54,7 @@ import {
   showFeeFor,
 } from "@/lib/investment-config";
 
+const EMPTY_NESTED_FIELDS: NestedFieldData = {};
 const KNOWN_SUBTYPES = new Set<FundSubtype>(["buy", "redeem", "dividend_cash", "dividend_reinvest", "buy_failed"]);
 
 /** 贵金属窗口的第三个 FT 页签：不是 FundSubtype，不参与普通投资记录的提交。 */
@@ -276,7 +279,6 @@ type OpenInvestmentCreateDetail = {
   opening?: boolean;
 };
 
-type NestedFieldData = Record<string, Array<{ id: string; name: string; type?: string }>>;
 type AccountOption = {
   id: string;
   label: string;
@@ -745,7 +747,7 @@ export function InvestmentFormModal({
   const [nestedEntityType, setNestedEntityType] = useState<"cash-account" | "invest-account" | null>(null);
   // Local copy of nested option data (institutions/groups) so newly created
   // nested entities persist across account-dialog instances within this modal.
-  const [nestedFieldData, setNestedFieldData] = useState<NestedFieldData>(nestedFieldDataProp ?? {});
+  const { localNestedFieldData: nestedFieldData = EMPTY_NESTED_FIELDS, handleNestedOptionCreated } = useNestedAccountOptions(nestedFieldDataProp);
   const dividendAmountRef = useRef<HTMLInputElement>(null);
   const requestIdRef = useRef<string | null>(null);
   const handledInvestmentEditRequestRef = useRef<string | null>(null);
@@ -808,13 +810,6 @@ export function InvestmentFormModal({
     arrivalDateEditedRef.current = snapshot.arrivalDateEdited;
     arrivalDaysEditedRef.current = snapshot.arrivalDaysEdited;
   }
-
-  // Keep the local nested option data in sync when the server-provided prop
-  // changes (e.g. after a page refresh), without discarding locally created
-  // institutions/groups.
-  useEffect(() => {
-    if (nestedFieldDataProp) setNestedFieldData(nestedFieldDataProp);
-  }, [nestedFieldDataProp]);
 
   const currentEditEntry = mode === "edit" ? (eventEditEntry ?? entry ?? null) : null;
 
@@ -1275,22 +1270,6 @@ export function InvestmentFormModal({
       setToAccountId(id);
     }
     setNestedEntityType(null);
-  }
-
-  // Called when a nested institution/group is created inside an account dialog.
-  // Keep the shared nested option data fresh so subsequent account dialogs
-  // (e.g. the cash-account dialog) can select the newly created entity.
-  function handleNestedOptionCreated(id: string, name: string, extra?: { kind?: string; type?: string }) {
-    setNestedFieldData((prev) => {
-      if (extra?.type !== undefined) {
-        const existing = prev.institutionId ?? [];
-        if (existing.some((item) => item.id === id)) return prev;
-        return { ...prev, institutionId: [...existing, { id, name, type: extra.type }] };
-      }
-      const existing = prev.groupId ?? [];
-      if (existing.some((item) => item.id === id)) return prev;
-      return { ...prev, groupId: [...existing, { id, name }] };
-    });
   }
 
   function applyMetalType(nextId: string, fallback?: MetalDictionaryItem) {
@@ -1866,9 +1845,7 @@ export function InvestmentFormModal({
             : [],
       );
       const isRedeemEntry =
-        detail.fundSubtype === "redeem" ||
-        detail.fundSubtype === "switch_out" ||
-        detail.fundSubtype === "dividend_cash";
+        isInvestmentCashIn(detail.fundSubtype);
       const nextFundAccountId = isRedeemEntry ? detail.accountId : detail.toAccountId;
       const nextCashAccountId = detail.cashAccountId ?? (isRedeemEntry ? detail.toAccountId : detail.accountId);
       setCashAccountId(nextCashAccountId ?? "");
@@ -3686,10 +3663,9 @@ export function InvestmentFormModal({
         return;
       }
       requestAnimationFrame(() => {
-        const refreshEntryIds = getDeleteRefreshEntryIds(data, [entry.id]);
-        const accountIds = getDeleteRefreshAccountIds(data);
-        recordRecentAccounts(accountIds);
-        dispatchFinanceDataChanged({ reason: "investment-delete", accountIds, deletedEntryIds: refreshEntryIds, entryIds: refreshEntryIds });
+        const scope = deleteRefreshScope(data, [entry.id]);
+        recordRecentAccounts(scope.accountIds);
+        dispatchFinanceDataChanged({ reason: "investment-delete", ...scope });
       });
     } catch {
       window.alert(t("investForm.alert.deleteFailed"));

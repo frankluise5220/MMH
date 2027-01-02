@@ -1,4 +1,5 @@
 "use client";
+import { accountHintProps } from "@/components/AccountDisplay";
 import { ModalLayer } from "@/components/ModalLayer";
 import dynamic from "next/dynamic";
 import type { StatementImportPreviewItem } from "@/components/StatementImportPreviewDialog";
@@ -9,7 +10,7 @@ import { usePathname, useSearchParams } from "next/navigation";
 import { PanelRightClose, PanelRightOpen, Send, X, Wand2, ImagePlus, Plus, Settings, ChevronDown, ChevronRight, Sparkles, Trash2, Eye, Pencil, Mail } from "lucide-react";
 import { formatMoney } from "@/lib/format";
 import { AI_API_MODES, CHANNEL_TYPES, getModelsUrl, normalizeAiApiMode, type AiApiMode } from "@/lib/ai/config";
-import { callDeleteEntries, formatInstallmentCascadeWarning, getDeleteRefreshAccountIds, getDeleteRefreshEntryIds } from "@/lib/api/entries-delete";
+import { callDeleteEntries, formatInstallmentCascadeWarning, deleteRefreshScope } from "@/lib/api/entries-delete";
 import { AI_CONFIG_CHANGED_EVENT, dispatchAiConfigChanged, loadActiveModel, saveActiveModel } from "@/lib/client/aiConfig";
 import { AI_PREFILL_EVENT } from "@/lib/client/clipboard-drafts";
 import { dispatchFinanceDataChanged } from "@/lib/client/refresh";
@@ -81,6 +82,7 @@ type ConfirmTarget = {
   transactionId?: string;
   date: string;
   accountName: string;
+  accountHoverTitle?: string;
   amount: number;
   remark: string;
   type?: string;
@@ -970,10 +972,9 @@ export function AIPanel({
         if (!data?.ok) throw new Error(data?.error || t("settingsDelete.deleteFailed"));
         setMessages((m) => [...m, { role: "assistant", text: data.message || t("aiPanel.deleted", { count: entryIds.length }) }]);
         setConfirmDialog(null);
-        const refreshEntryIds = getDeleteRefreshEntryIds(data, entryIds);
-        const aiDeleteAccountIds = getDeleteRefreshAccountIds(data);
-        recordRecentAccounts(aiDeleteAccountIds);
-        dispatchFinanceDataChanged({ reason: "ai-entry-delete", accountIds: aiDeleteAccountIds, deletedEntryIds: refreshEntryIds, entryIds: refreshEntryIds });
+        const scope = deleteRefreshScope(data, entryIds);
+        recordRecentAccounts(scope.accountIds);
+        dispatchFinanceDataChanged({ reason: "ai-entry-delete", ...scope });
         return;
       }
       const src = String(confirmDialog.payload.sourceText ?? "").trim();
@@ -1567,7 +1568,7 @@ export function AIPanel({
                       </td>
                       <td className="whitespace-nowrap border-b border-slate-100 px-3 py-2 font-mono text-xs text-slate-600">{target.date}</td>
                       <td className="whitespace-nowrap border-b border-slate-100 px-3 py-2 text-slate-600">{targetTypeLabel(target.type)}</td>
-                      <td className="max-w-[260px] truncate border-b border-slate-100 px-3 py-2 text-slate-800" title={target.accountName}>{target.accountName}</td>
+                      <td className="max-w-[260px] truncate border-b border-slate-100 px-3 py-2 text-slate-800" {...accountHintProps(target.accountHoverTitle || target.accountName)}>{target.accountName}</td>
                       <td className={`whitespace-nowrap border-b border-slate-100 px-3 py-2 text-right font-semibold ${target.amount < 0 ? "text-red-500" : "text-emerald-600"}`}>
                         {target.amount < 0 ? "-" : "+"}¥{formatMoney(Math.abs(target.amount || 0))}
                       </td>
@@ -2378,7 +2379,7 @@ export function AIPanel({
                         <span className="font-mono text-foreground/50">{target.date}</span>
                         <span className="font-bold text-accent-green">¥{formatMoney(Math.abs(target.amount || 0))}</span>
                       </div>
-                      <div className="mt-1 truncate font-bold" title={target.accountName}>{target.accountName}</div>
+                      <div className="mt-1 truncate font-bold" {...accountHintProps(target.accountHoverTitle || target.accountName)}>{target.accountName}</div>
                       <div className="mt-1 flex items-center justify-between gap-2 text-foreground/45">
                         <span>{target.type ?? t("aiPanel.recordDefault")}</span>
                         <span className="truncate" title={target.remark}>{target.remark || t("detailView.noNote")}</span>
@@ -2488,7 +2489,7 @@ export function AIPanel({
                                 {target.amount < 0 ? "-" : "+"}¥{formatMoney(Math.abs(target.amount || 0))}
                               </span>
                             </div>
-                            <div className="mt-1 truncate font-bold" title={target.accountName}>{target.accountName}</div>
+                            <div className="mt-1 truncate font-bold" {...accountHintProps(target.accountHoverTitle || target.accountName)}>{target.accountName}</div>
                             <div className="mt-0.5 flex items-center justify-between gap-2 text-foreground/50">
                               <span>{targetTypeLabel(target.type)}</span>
                               <span className="truncate" title={target.remark}>{target.remark || t("detailView.noNote")}</span>

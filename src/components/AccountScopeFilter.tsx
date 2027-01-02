@@ -1,10 +1,12 @@
 "use client";
 
+import { includesGroup, toggleSelection, toggleSelectionGroup } from "@/lib/filter-selection";
 import { ChevronDown } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "@/lib/i18n";
-import { accountTableCell } from "@/lib/account-display";
+import { AccountDisplay, accountHintProps } from "@/components/AccountDisplay";
+import { accountOptionRow, distinguishAccountOptions } from "@/lib/account-display";
 import { useAccountDisplaySettings } from "@/lib/client/account-display-settings";
 import { accountCustomGroupKey, accountFilterGroupKey, accountFilterGroupLabel, UNGROUPED_GROUP_KEY } from "@/lib/account-kinds";
 import {
@@ -27,6 +29,7 @@ export type StatisticsAccountItem = {
    */
   accountGroup?: string | null;
   userId?: string | null;
+  Counterparty?: { name: string; shortName?: string | null } | null;
   /** 币种/卡号用于按「账户显示格式」渲染并生成 hover。 */
   currency?: string | null;
   numberMasked?: string | null;
@@ -341,25 +344,21 @@ export function AccountScopeFilter({
 
   function toggleDraft(kind: ScopeKind, id: string) {
     if (kind === "groups") {
-      setDraftGroupKeys((current) => current.includes(id) ? current.filter((value) => value !== id) : [...current, id]);
+      setDraftGroupKeys((current) => toggleSelection(current, id));
       return;
     }
     const setter = kind === "users" ? setDraftUserIds : kind === "institutions" ? setDraftInstitutionIds : setDraftAccountIds;
-    setter((current) => current.includes(id) ? current.filter((value) => value !== id) : [...current, id]);
+    setter((current) => toggleSelection(current, id));
   }
 
   function toggleInstitutionType(type: string) {
     const ids = institutionOptions.filter((institution) => institutionGroupKey(institution.type) === type).map((institution) => institution.id);
-    setDraftInstitutionIds((current) => ids.every((id) => current.includes(id))
-      ? current.filter((id) => !ids.includes(id))
-      : [...new Set([...current, ...ids])]);
+    setDraftInstitutionIds((current) => toggleSelectionGroup(current, ids));
   }
 
   function toggleFundCompanyGroup() {
     const ids = fundCompanyOptions.map((item) => item.id);
-    setDraftInstitutionIds((current) => ids.every((id) => current.includes(id))
-      ? current.filter((id) => !ids.includes(id))
-      : [...new Set([...current, ...ids])]);
+    setDraftInstitutionIds((current) => toggleSelectionGroup(current, ids));
   }
 
   /** Grouping key for the account menu: investment accounts group by product
@@ -375,7 +374,7 @@ export function AccountScopeFilter({
 
   function toggleAccountType(type: string) {
     const ids = accountOptions.filter((account) => accountGroupKey(account) === type).map((account) => account.id);
-    setDraftAccountIds((current) => ids.every((id) => current.includes(id)) ? current.filter((id) => !ids.includes(id)) : [...new Set([...current, ...ids])]);
+    setDraftAccountIds((current) => toggleSelectionGroup(current, ids));
   }
 
   function clearSelection(kind: ScopeKind) {
@@ -451,8 +450,8 @@ export function AccountScopeFilter({
         ?? fundCompanyOptions.find((item) => item.id === id)?.name
         ?? parseFundCompanyInstitutionId(id)
         ?? id;
-      const account = allAccounts.find((item) => item.id === id);
-      return accountLabel(account);
+      const option = accountById.get(id);
+      return (selected.length === 1 ? option?.label : option?.listLabel) || id;
     });
     if (labels.length > 1 && kind !== "users") {
       const key = kind === "groups" ? "statistics.selectedGroupsSummary" : kind === "institutions" ? "statistics.selectedInstitutionsSummary" : "statistics.selectedAccountsSummary";
@@ -461,31 +460,17 @@ export function AccountScopeFilter({
     return labels.join(", ");
   }
 
-  // 筛选器也走「账户显示格式」：手拼 `机构·名称` 会忽略用户配置，也没有 hover。
-  function accountCell(account: StatisticsAccountItem | StatisticsUserItem | undefined) {
-    if (!account) return { label: "", title: "" };
-    if (!("Institution" in account)) return { label: account.name, title: "" };
-    return accountTableCell(
-      {
-        id: account.id,
-        name: account.name,
-        kind: account.kind ?? "other",
-        numberMasked: account.numberMasked,
-        currency: account.currency,
-        Institution: account.Institution,
-      },
-      displaySettings,
-    );
-  }
-
-  function accountLabel(account: StatisticsAccountItem | StatisticsUserItem | undefined) {
-    return accountCell(account).label;
-  }
-
-  function accountTitle(account: StatisticsAccountItem | StatisticsUserItem | undefined) {
-    const cell = accountCell(account);
-    return cell.title || cell.label;
-  }
+  const accountById = useMemo(() => {
+    const owners = new Map(allUsers.map(owner => [owner.id, owner]));
+    const options = validAccounts.map(account => {
+      const display = accountOptionRow({
+        ...account, kind: account.kind || "other",
+        AccountGroup: owners.get(account.groupId || account.userId || ""),
+      }, displaySettings);
+      return { id: account.id, ...display };
+    });
+    return new Map(distinguishAccountOptions(options).map(option => [option.id, option]));
+  }, [allUsers, validAccounts, displaySettings]);
 
   // 顺序固定为 人员 → 分组 → 机构 → 账户（分组紧跟人员，用户 2026-11-15 指定）。
   const filterKinds: ScopeKind[] = ["users"];
@@ -537,19 +522,25 @@ export function AccountScopeFilter({
     onToggleItem: (id: string) => void;
     itemLabel: (id: string) => string;
     itemTitle: (id: string) => string;
+    itemDetail?: (id: string) => string | undefined;
     onPick: (id: string) => void;
   }) {
+    const selected = new Set(params.selectedIds);
     return params.groups.map((group) => (
       <div key={group.key} className={menuGroupShellClass}>
         <label className={menuGroupLabelClass}>
-          <input type="checkbox" checked={group.ids.every((id) => params.selectedIds.includes(id))} onChange={() => params.onToggleGroup(group)} />
+          <input type="checkbox" checked={includesGroup(selected, group.ids)} onChange={() => params.onToggleGroup(group)} />
           {group.label}
         </label>
         <div className={menuGroupGridClass}>
           {group.ids.map((id) => (
             <div key={id} className={menuOptionRowClass}>
-              <input type="checkbox" className="shrink-0" checked={params.selectedIds.includes(id)} onChange={() => params.onToggleItem(id)} />
-              <button type="button" className="min-w-0 flex-1 truncate text-left" title={params.itemTitle(id)} onClick={() => params.onPick(id)}>{params.itemLabel(id)}</button>
+              <input type="checkbox" className="shrink-0" checked={selected.has(id)} onChange={() => params.onToggleItem(id)} />
+              <button type="button" className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left" {...(params.itemDetail ? accountHintProps(params.itemTitle(id)) : { title: params.itemTitle(id) })} onClick={() => params.onPick(id)}>
+                {params.itemDetail ? <AccountDisplay mode="dropdown" display={{
+                  label: params.itemLabel(id), title: params.itemTitle(id), subLabel: params.itemDetail(id),
+                }} /> : <span className="truncate">{params.itemLabel(id)}</span>}
+              </button>
             </div>
           ))}
         </div>
@@ -557,12 +548,13 @@ export function AccountScopeFilter({
     ));
   }
 
+  const institutionSelection = useMemo(() => new Set(draftInstitutionIds), [draftInstitutionIds]);
   const fundCompanyGroupBlock = fundCompanyOptions.length === 0 ? null : (
     <div className={menuGroupShellClass}>
       <label className={menuGroupLabelClass}>
         <input
           type="checkbox"
-          checked={fundCompanyOptions.every((item) => draftInstitutionIds.includes(item.id))}
+          checked={fundCompanyOptions.every((item) => institutionSelection.has(item.id))}
           onChange={toggleFundCompanyGroup}
         />
         {t("statistics.fundCompanies")}
@@ -579,7 +571,7 @@ export function AccountScopeFilter({
                   <input
                     type="checkbox"
                     className="shrink-0"
-                    checked={draftInstitutionIds.includes(item.id)}
+                    checked={institutionSelection.has(item.id)}
                     onChange={() => toggleDraft("institutions", item.id)}
                   />
                   <button
@@ -606,14 +598,17 @@ export function AccountScopeFilter({
         const isGroups = kind === "groups";
         const isInstitutions = kind === "institutions";
         const selected = isUsers ? userIds : isGroups ? groupKeys : isInstitutions ? institutionIds : accountIds;
+        const accountTitle = kind === "accounts" ? selected.map(id => accountById.get(id)?.title).filter(Boolean).join("\n") : "";
         const draft = isUsers ? draftUserIds : isGroups ? draftGroupKeys : isInstitutions ? draftInstitutionIds : draftAccountIds;
         const items = isInstitutions ? institutionOptions : isUsers ? userOptions : accountOptions;
         const isWideMenu = isInstitutions || kind === "accounts";
         const emptyHint = isGroups ? t("statistics.noGroups") : t("table.empty");
         const menuTitle = isUsers ? t("statistics.allPeople") : isGroups ? t("statistics.allGroups") : isInstitutions ? t("statistics.allInstitutions") : t("reports.allAccounts");
         return <div key={kind} className="relative shrink-0">
-          <button type="button" title={selectionLabel(kind, selected)} aria-haspopup="listbox" aria-expanded={openMenu === kind} style={isInstitutions && institutionTriggerWidth ? ({ "--mmh-inst-trigger-w": `${institutionTriggerWidth}px` } as CSSProperties) : undefined} className={`inline-flex h-9 min-w-0 flex-1 items-center justify-between gap-2 rounded-md border border-slate-300 bg-white px-2.5 text-left text-xs text-slate-700 shadow-sm hover:border-slate-400 md:h-8 md:flex-none ${triggerWidthClass(kind)}`} onClick={(event) => toggleMenu(kind, event.currentTarget)}>
-            <span className="truncate">{selectionLabel(kind, selected)}</span>
+          <button type="button" {...(accountTitle ? accountHintProps(accountTitle) : { title: selectionLabel(kind, selected) })} aria-haspopup="listbox" aria-expanded={openMenu === kind} style={isInstitutions && institutionTriggerWidth ? ({ "--mmh-inst-trigger-w": `${institutionTriggerWidth}px` } as CSSProperties) : undefined} className={`inline-flex h-9 min-w-0 flex-1 items-center justify-between gap-2 rounded-md border border-slate-300 bg-white px-2.5 text-left text-xs text-slate-700 shadow-sm hover:border-slate-400 md:h-8 md:flex-none ${triggerWidthClass(kind)}`} onClick={(event) => toggleMenu(kind, event.currentTarget)}>
+            {kind === "accounts" && selected.length === 1 ? <AccountDisplay mode="dropdown" display={{
+              label: selectionLabel(kind, selected), title: accountTitle, subLabel: accountById.get(selected[0])?.subLabel,
+            }} /> : <span className="truncate">{selectionLabel(kind, selected)}</span>}
             <ChevronDown className={`h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform ${openMenu === kind ? "rotate-180" : ""}`} />
           </button>
           {openMenu === kind && createPortal(<div ref={menuRef} style={{ left: menuPosition.left, top: menuPosition.top }} className={`fixed z-[100] max-h-[min(70vh,520px)] overflow-y-auto rounded-md ${isWideMenu ? "w-[620px]" : "w-56"} border border-slate-200 bg-white p-2 shadow-lg`}>
@@ -641,8 +636,9 @@ export function AccountScopeFilter({
                     selectedIds: draftAccountIds,
                     onToggleGroup: (group) => toggleAccountType(group.key),
                     onToggleItem: (id) => toggleDraft("accounts", id),
-                    itemLabel: (id) => accountLabel(accountOptions.find((account) => account.id === id)),
-                    itemTitle: (id) => accountTitle(accountOptions.find((account) => account.id === id)),
+                    itemLabel: (id) => accountById.get(id)?.label ?? id,
+                    itemTitle: (id) => accountById.get(id)?.title ?? "",
+                    itemDetail: (id) => accountById.get(id)?.subLabel,
                     onPick: (id) => selectSingle("accounts", id),
                   })
                 : isGroups

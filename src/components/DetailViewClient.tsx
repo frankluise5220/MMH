@@ -1,5 +1,8 @@
 "use client";
 
+import { isInvestmentCashIn } from "@/lib/invest/cash-direction";
+import { patchDetailOrderAfterSave } from "@/lib/client/detail-all-store";
+import { dateRangeFields } from "./detail-columns";
 import { replaceCurrentRouteUrl } from "@/lib/client/route-url-sync";
 
 import { useCallback, useState, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode, type MouseEvent } from "react";
@@ -29,7 +32,7 @@ import { useI18n } from "@/lib/i18n";
 import { BALANCE_INITIALIZATION_SOURCE, BALANCE_RECONCILE_SOURCE, effectiveAmountForAccount, getBalanceReconcileTarget, isReconciledEntry } from "@/lib/balance-reconcile";
 import { createDetailDateSorter, getDetailEntryDisplayDate, getDetailEntryTradeDate } from "@/lib/detail-entry-order";
 import { removeEntriesAndUpdateRunningBalances } from "@/lib/detail-running-balance";
-import { isReorderBalanceAnchor, normalizeSameDayOrders, rebaseRunningBalancesAfterSameDayReorder, startOfDayRunningBalanceSeed } from "@/lib/entry-reorder";
+import { isReorderBalanceAnchor, normalizeSameDayOrders, rebaseRunningBalancesAfterSameDayReorder, startOfDayRunningBalanceSeed, moveEntryToTarget, applyConfirmedEntryOrder } from "@/lib/entry-reorder";
 import { buildLiabilityActivityEditEvent, inferLiabilityMode, isLiabilityActivityEntry, type LiabilityMode } from "@/lib/liability-entry-edit";
 import { resolveAccountProductType, resolveEntryProductType, toBusinessLinkType } from "@/lib/entry-product-type";
 import { parseLoanPrepayStrategy } from "@/lib/loan-prepay-strategy";
@@ -57,17 +60,22 @@ import {
   readStoredDetailPreference,
 } from "@/lib/detail-pagination-preference";
 import { parseImportAccountId } from "@/lib/account-import-match";
-import { accountNumberTail, formatAccountTableLabel, formatAccountTableTitle } from "@/lib/account-display";
+import { accountNumberTail, buildAccountTableCells } from "@/lib/account-display";
 import { systemCategoryLabel } from "@/lib/system-category-labels";
 import { repoCategoryLabel } from "@/lib/bond-entry-display";
 import { APP_PREFS_EVENT, getDateDisplayFormatPreference, getDetailDateBackgroundPreference, getDetailSelectOnRowClickPreference, getTimeZonePreference, type DateDisplayFormat } from "@/lib/client/appPreferences";
-import { readAccountDisplaySettings } from "@/lib/client/account-display-settings";
+import { useAccountDisplaySettings } from "@/lib/client/account-display-settings";
 import { cashLedgerFlowAccountId, isAllCashDetailScope } from "@/lib/all-cash-entries";
 import { signedCreditBillAmountFromCardSide } from "@/lib/credit/billing";
 import { DETAIL_FILTER_EMPTY_VALUE } from "@/lib/detail-search";
 import { buildRepayGroupEditRows } from "@/lib/repay-group-edit";
 
 const LEGACY_BASIC_DETAIL_STORAGE_KEY = "mmh_basic_detail_table_v1";
+
+const ACCOUNT_FILTER_PREFIX = "account:";
+function accountFilterKey(id?: string | null) {
+  return id ? ACCOUNT_FILTER_PREFIX + id : undefined;
+}
 
 function basicDetailTableStorageKey(accountId: string) {
   return `${LEGACY_BASIC_DETAIL_STORAGE_KEY}:${accountId || "none"}`;
@@ -593,6 +601,7 @@ function buildBasicEntryEditPayload(entry: DetailEntry, currentAccountId?: strin
 
 type DetailAccountOption = {
   id: string;
+  institutionFullName?: string | null;
   /** 账户原始名；表头筛选的展示值可能是它，反查服务端 related id 时要能命中。 */
   name?: string | null;
   label: string;
@@ -736,19 +745,6 @@ function batchCategoryTypeForEntry(entry: DetailEntry) {
   return "";
 }
 
-function reorderEntriesToTarget(entries: DetailEntry[], sourceId: string, targetId: string, position: AdvancedDataTableDropPosition) {
-  const sourceIndex = entries.findIndex((entry) => entry.id === sourceId);
-  const targetIndex = entries.findIndex((entry) => entry.id === targetId);
-  if (sourceIndex < 0 || targetIndex < 0 || sourceIndex === targetIndex) return entries;
-  const next = [...entries];
-  const [moving] = next.splice(sourceIndex, 1);
-  const targetIndexAfterRemoval = next.findIndex((entry) => entry.id === targetId);
-  if (targetIndexAfterRemoval < 0) return entries;
-  next.splice(position === "after" ? targetIndexAfterRemoval + 1 : targetIndexAfterRemoval, 0, moving);
-  if (next.every((entry, index) => entry.id === entries[index]?.id)) return entries;
-  return next;
-}
-
 /**
  * 本地改序时同步重编当天各行的 `dayOrder`，口径与服务端 `normalizeSameDayOrders`
  * 完全一致（新→旧编号，越靠前越大；余额锚点不参与）。
@@ -773,26 +769,6 @@ function applyLocalSameDayOrders(
     if (order == null || entry.dayOrder === order) return entry;
     changed = true;
     return { ...entry, dayOrder: order };
-  });
-  return changed ? next : entries;
-}
-
-function applyServerEntryOrder(entries: DetailEntry[], orderedEntryIds: string[]) {
-  if (orderedEntryIds.length === 0) return entries;
-  const orderedIdSet = new Set(orderedEntryIds);
-  const entryById = new Map(entries.map((entry) => [entry.id, entry]));
-  const orderedEntries = orderedEntryIds
-    .map((id) => entryById.get(id))
-    .filter((entry): entry is DetailEntry => !!entry);
-  if (orderedEntries.length === 0) return entries;
-
-  let orderedIndex = 0;
-  let changed = false;
-  const next = entries.map((entry) => {
-    if (!orderedIdSet.has(entry.id)) return entry;
-    const replacement = orderedEntries[orderedIndex++] ?? entry;
-    if (replacement.id !== entry.id) changed = true;
-    return replacement;
   });
   return changed ? next : entries;
 }
@@ -1137,27 +1113,10 @@ export function DetailViewClient({
     () => new Map(accountOptions.map((option) => [option.id, option])),
     [accountOptions],
   );
-  // 多币种信用卡的币种子户在明细里按父卡显示（2026-12-23 用户报障：20260304 那笔
-  // 9840→2615 的对手账户显示「万事达金 · USD」）。记账表单的下拉早已只显示父卡
-  // （normalizeCreditCardTargetId），明细必须同一套口径，否则同一张卡两个名字。
-  const creditCardParentIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const option of accountOptions) {
-      if (option.kind === "bank_credit" && option.isAggregate === true) ids.add(option.id);
-    }
-    return ids;
-  }, [accountOptions]);
-  const resolveCreditCardParentDisplay = useCallback(
-    (id?: string | null): { id: string; option?: DetailAccountOption } | null => {
-      const raw = String(id ?? "").trim();
-      if (!raw) return null;
-      const meta = accountOptionById.get(raw);
-      if (!meta || meta.kind !== "bank_credit") return null;
-      const parentId = String(meta.accountParentId ?? "").trim();
-      if (!parentId || !creditCardParentIds.has(parentId)) return null;
-      return { id: parentId, option: accountOptionById.get(parentId) };
-    },
-    [accountOptionById, creditCardParentIds],
+  const displaySettings = useAccountDisplaySettings();
+  const accountCells = useMemo(
+    () => buildAccountTableCells(accountOptionById, displaySettings),
+    [accountOptionById, displaySettings],
   );
   // 账户 → 业务产品类型。必须同时看 `kind`：新式存款账户是
   // `kind="deposit"` + `investProductType=NULL`，只看 investProductType
@@ -1176,11 +1135,7 @@ export function DetailViewClient({
     }
     return map;
   }, [accountOptions, investmentProductTypeByAccountId]);
-  /**
-   * 「账户 / 关联账户」列表头筛选的类型词，按账户 id 预先算好。
-   * hover 标题会按账户显示格式去重，不能保证带类型，所以筛选词里显式补上
-   * kind 与投资产品类别：输入「信用卡 / 贷款 / 股票」命中的是该类型的账户。
-   */
+  // Search also accepts the full institution name and investment product type.
   const accountTypeFilterTextById = useMemo(() => {
     const map = new Map<string, string>();
     for (const option of accountOptions) {
@@ -1188,7 +1143,8 @@ export function DetailViewClient({
         kind: option.kind,
         investProductType: investmentProductTypeByAccountId[option.id] ?? null,
       }, t);
-      if (text) map.set(option.id, text);
+      const searchText = [option.institutionFullName, text].filter(Boolean).join(" ");
+      if (searchText) map.set(option.id, searchText);
     }
     for (const [id, investProductType] of Object.entries(investmentProductTypeByAccountId)) {
       if (map.has(id) || !investProductType) continue;
@@ -1216,33 +1172,13 @@ export function DetailViewClient({
   // 另有一套（通常只允许收支记账账户），两者不能混用。
   const resolvedBatchReplaceAccountOptions = batchReplaceAccountOptions ?? accountOptions;
   const accountDisplayFallback = useCallback((accountId?: string | null, fallback?: string | null) => {
-    const byId = accountId ? accountOptionById.get(accountId) : undefined;
-    if (byId) {
-      // 信用卡币种子户按父卡显示（与记账表单下拉同口径）。
-      const parentDisplay = resolveCreditCardParentDisplay(accountId);
-      if (parentDisplay?.option) {
-        const parentLabel = formatAccountTableLabel(parentDisplay.option, "", readAccountDisplaySettings());
-        return { label: parentLabel, title: formatAccountTableTitle(parentDisplay.option, parentLabel, readAccountDisplaySettings()) };
-      }
-      const label = formatAccountTableLabel(byId, "", readAccountDisplaySettings());
-      return { label, title: formatAccountTableTitle(byId, label, readAccountDisplaySettings()) };
-    }
+    const cell = accountId ? accountCells.get(accountId) : undefined;
+    if (cell) return cell;
     const raw = String(fallback ?? "").trim();
     if (!raw) return { label: "", title: "" };
-    const encodedId = parseImportAccountId(raw);
-    const directId = encodedId || (/^cm[a-z0-9]{8,}$/i.test(raw) ? raw : "");
-    const byFallbackId = directId ? accountOptionById.get(directId) : undefined;
-    if (byFallbackId) {
-      const parentDisplay = resolveCreditCardParentDisplay(directId);
-      if (parentDisplay?.option) {
-        const parentLabel = formatAccountTableLabel(parentDisplay.option, "", readAccountDisplaySettings());
-        return { label: parentLabel, title: formatAccountTableTitle(parentDisplay.option, parentLabel, readAccountDisplaySettings()) };
-      }
-      const label = formatAccountTableLabel(byFallbackId, "", readAccountDisplaySettings());
-      return { label, title: formatAccountTableTitle(byFallbackId, label, readAccountDisplaySettings()) };
-    }
-    return { label: raw, title: raw };
-  }, [accountOptionById, resolveCreditCardParentDisplay]);
+    const directId = parseImportAccountId(raw) || (/^cm[a-z0-9]{8,}$/i.test(raw) ? raw : "");
+    return (directId ? accountCells.get(directId) : undefined) ?? { label: raw, title: raw };
+  }, [accountCells]);
   const accountColumnScopeIds = useMemo(
     () => new Set((reorderAccountIds?.length ? reorderAccountIds : (isAllCashDetailScope(accountId) ? [] : [accountId])).filter(Boolean)),
     [accountId, reorderAccountIds],
@@ -1770,9 +1706,7 @@ export function DetailViewClient({
     }
     const entryFundProductType = entryProductTypeOf(e);
     const isRedeemEditEntry =
-      e.fundSubtype === "redeem" ||
-      e.fundSubtype === "switch_out" ||
-      e.fundSubtype === "dividend_cash" ||
+      isInvestmentCashIn(e.fundSubtype) ||
       isRegularInvestRefundEntry(e) ||
       (e.type === "investment" &&
         !e.fundSubtype &&
@@ -2058,6 +1992,11 @@ export function DetailViewClient({
   const entriesRef = useRef(entries);
   const reorderPersistChainRef = useRef(Promise.resolve());
   const reorderGenRef = useRef(0);
+  const reorderBatchRef = useRef<{ confirmed: DetailEntry[] } | null>(null);
+  useEffect(() => {
+    reorderBatchRef.current = null;
+    reorderGenRef.current += 1;
+  }, [accountId, resetKey]);
   useEffect(() => {
     entriesRef.current = entries;
   }, [entries]);
@@ -2106,46 +2045,52 @@ export function DetailViewClient({
     }
     if (!canDropDetailEntry(source, target, position)) return;
     const previousEntries = entriesRef.current;
-    const nextEntries = reorderEntriesToTarget(previousEntries, source.id, target.id, position);
+    const nextEntries = moveEntryToTarget(previousEntries, source.id, target.id, position);
     if (nextEntries === previousEntries) return;
     const dayKey = detailEntryDayKey(source, flowAccountIdOf(source));
-    const seed = startOfDayRunningBalanceSeed(previousEntries, accountId, dayKey);
+    const seed = showRunningBalance ? startOfDayRunningBalanceSeed(previousEntries, accountId, dayKey) : null;
     const nextWithBalances = showRunningBalance
       ? rebaseRunningBalancesAfterSameDayReorder(nextEntries, accountId, dayKey, seed)
       : nextEntries;
     // 排序开着时同日顺序由 dayOrder 决定，必须把编号一起改掉（与数组顺序改动同一帧提交）。
     const nextWithOrders = applyLocalSameDayOrders(nextWithBalances, dayKey, flowAccountIdOf);
+    // A second drag may start while the first one is still awaiting a response.
+    // Only advance the rollback point when the server confirms a write.
+    const batch = reorderBatchRef.current ?? { confirmed: previousEntries };
+    reorderBatchRef.current = batch;
     const gen = ++reorderGenRef.current;
     detailRefreshSeqRef.current += 1;
     entriesRef.current = nextWithOrders;
     setRefreshedEntries({ accountId, entries: nextWithOrders });
     reorderPersistChainRef.current = reorderPersistChainRef.current
-      .catch(() => undefined)
       .then(async () => {
         // 每个拖拽都要落库：服务端按「当天整组重排」计算，跳过中间的拖拽会让
         // 前一次的相对位置整个丢失（A 拖完立刻拖 B，只发 B 的话 A 就白拖了）。
         // 代次只用来决定「谁有资格把响应写回界面」。
         const data = await persistEntryReorder({ entryId: source.id, targetEntryId: target.id, targetPosition: position });
-        if (gen !== reorderGenRef.current) return;
-        if (!data.orderedEntryIds?.length && !data.runningBalances) return;
-        const currentEntries = entriesRef.current;
-        const orderedEntries = applyServerEntryOrder(currentEntries, data.orderedEntryIds ?? []);
-        const confirmed = showRunningBalance
+        if (data.orderedEntryIds?.length) {
+          patchDetailOrderAfterSave(accountId, data.orderedEntryIds, dayKey, showRunningBalance);
+        }
+        const ordered = applyConfirmedEntryOrder(batch.confirmed, data.orderedEntryIds ?? []);
+        batch.confirmed = showRunningBalance
           ? (data.runningBalances
-            ? applyServerRunningBalances(orderedEntries, data.runningBalances)
-            : rebaseRunningBalancesAfterSameDayReorder(orderedEntries, accountId, dayKey, seed))
-          : orderedEntries;
+            ? applyServerRunningBalances(ordered, data.runningBalances)
+            : rebaseRunningBalancesAfterSameDayReorder(ordered, accountId, dayKey,
+              startOfDayRunningBalanceSeed(batch.confirmed, accountId, dayKey)))
+          : ordered;
         if (gen !== reorderGenRef.current) return;
-        // 服务端返回的落位可能与本地乐观结果不同，编号要跟着最终数组再对一次。
-        const confirmedWithOrders = applyLocalSameDayOrders(confirmed, dayKey, flowAccountIdOf);
-        entriesRef.current = confirmedWithOrders;
-        setRefreshedEntries({ accountId, entries: confirmedWithOrders });
+        reorderBatchRef.current = null;
+        entriesRef.current = batch.confirmed;
+        setRefreshedEntries({ accountId, entries: batch.confirmed });
       })
       .catch((error) => {
-        // 已被更晚的拖拽取代就别回滚：那会把更新的乐观结果一起抹掉。
-        if (gen !== reorderGenRef.current) return;
-        entriesRef.current = previousEntries;
-        setRefreshedEntries({ accountId, entries: previousEntries });
+        if (gen !== reorderGenRef.current) {
+          console.warn("Superseded entry reorder failed", error);
+          return;
+        }
+        reorderBatchRef.current = null;
+        entriesRef.current = batch.confirmed;
+        setRefreshedEntries({ accountId, entries: batch.confirmed });
         window.alert(error instanceof Error ? error.message : t("detailView.alert.reorderFailed"));
       });
   }, [accountId, canDropDetailEntry, flowAccountIdOf, persistEntryReorder, showRunningBalance, t]);
@@ -2289,6 +2234,11 @@ export function DetailViewClient({
       hideable: true,
       defaultHidden: accountColumnDefaultHidden,
       filterText: (e: DetailEntry) => accountColumnDisplayFallback(e).label,
+      filterOptionKey: (e: DetailEntry) => accountFilterKey(accountColumnTarget(e).id),
+      filterMatch: (e: DetailEntry, values: string[]) => {
+        const option = accountColumnDisplayFallback(e);
+        return values.includes(accountFilterKey(option.id) ?? "-") || values.includes(option.label || "-");
+      },
       filterTitle: (e: DetailEntry) => accountColumnDisplayFallback(e).title,
       truncate: true,
       cellTitle: (e: DetailEntry) => {
@@ -2302,8 +2252,7 @@ export function DetailViewClient({
         return [
           option.label,
           option.title,
-          e.accountName,
-          e.toAccountName,
+          accountColumnTarget(e).name,
           accountTypeFilterTextOf(option.id),
         ].filter(Boolean).join(" ");
       },
@@ -2319,9 +2268,7 @@ export function DetailViewClient({
       width: 132,
       minWidth: 110,
       hideable: true,
-      filterKind: "dateRange",
-      filterText: (e) => (e.postedAt ?? "").slice(0, 10),
-      sortValue: (e) => (e.postedAt ?? "").slice(0, 10),
+      ...dateRangeFields((e: DetailEntry) => (e.postedAt ?? "").slice(0, 10)),
       render: (e) => (
         <span className="tabular-nums text-slate-500">
           {e.postedAt ? formatDateDisplay(e.postedAt, dateDisplayFormat) : ""}
@@ -2523,6 +2470,7 @@ export function DetailViewClient({
       minWidth: 100,
       hideable: true,
       defaultHidden: relatedAccountDefaultHidden,
+      filterOptionKey: (e) => accountFilterKey(relatedAccountTarget(e).id),
       filterText: (e) => {
         const related = relatedAccountTarget(e);
         return accountDisplayFallback(related.id, related.name).label;
@@ -2560,7 +2508,7 @@ export function DetailViewClient({
         const related = relatedAccountTarget(e);
         const label = accountDisplayFallback(related.id, related.name).label;
         // 漏斗把空值显示成 "-"（activeFilterMeta 的约定），这里同口径比较。
-        return values.includes(label || "-");
+        return values.includes(accountFilterKey(related.id) ?? "-") || values.includes(label || "-");
       },
       render: (e) => {
         const related = relatedAccountTarget(e);
@@ -2811,13 +2759,11 @@ export function DetailViewClient({
           server[key] = list;
           break;
         case "account": {
-          // 能全部反查回 accountId 就用 id（精确）；只要有一个落空就整列退回展示文本
-          // —— 服务端 account 谓词同时认 id 与 name，至少不会把条件丢掉。
-          const ids = list.map((value) => {
+          server.account = Array.from(new Set(list.map((value) => {
+            if (value.startsWith(ACCOUNT_FILTER_PREFIX)) return value.slice(ACCOUNT_FILTER_PREFIX.length);
             const row = findRow("account", value);
-            return row ? (accountColumnDisplayFallback(row).id ?? "") : "";
-          });
-          server.account = ids.every(Boolean) ? Array.from(new Set(ids)) : list;
+            return (row && accountColumnDisplayFallback(row).id) || accountIdByFilterLabel.get(value) || value;
+          })));
           break;
         }
         case "category": {
@@ -2866,6 +2812,10 @@ export function DetailViewClient({
           for (const value of list) {
             if (value === "-") {
               wantsEmptyBucket = true;
+              continue;
+            }
+            if (value.startsWith(ACCOUNT_FILTER_PREFIX)) {
+              ids.push(value.slice(ACCOUNT_FILTER_PREFIX.length));
               continue;
             }
             const row = findRow("related", value);

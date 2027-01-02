@@ -33,12 +33,7 @@ export type InterestAccrualResult = {
  * 口径是 UTC：DB 的日历日字段存 UTC 零点，用本地 getter 会整体偏一天
  * （2026-09 存款付息因此反复补生成，见 autoAccruePeriodicInterest 的注释）。
  */
-export function utcDayKey(date: Date): string {
-  const y = date.getUTCFullYear();
-  const m = String(date.getUTCMonth() + 1).padStart(2, "0");
-  const d = String(date.getUTCDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
+export { businessDateKey as utcDayKey } from "@/lib/date-utils";
 
 const singleFlight = new Map<string, Promise<unknown>>();
 const exclusiveKeys = new Set<string>();

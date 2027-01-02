@@ -3,7 +3,7 @@ import { z } from "zod";
 import { TransactionType, AccountKind } from "@prisma/client";
 import { createHash } from "node:crypto";
 import { prisma } from "@/lib/db/prisma";
-import { addDaysUtc, parseFlexibleDateTimeInputToUtc, parseFlexibleDateToYmd, resolvePostedAtUtc, toStatementMonth, businessTodayUtcStart } from "@/lib/date-utils";
+import { addDaysUtc, parseFlexibleDateTimeInputToUtc, parseFlexibleDateToYmd, resolvePostedAtUtc, toStatementMonth, businessTodayUtcStart, statementCalendarPrefix } from "@/lib/date-utils";
 import { getCurrentUser } from "@/lib/server/auth";
 import { getHouseholdScope } from "@/lib/server/household-scope";
 import { getHouseholdTimeZone } from "@/lib/server/household-preferences";
@@ -268,9 +268,7 @@ function parseDate(date?: string) {
 function normalizeDateOnlyText(value?: string | null) {
   const raw = value == null ? "" : String(value).trim();
   const rawOnly = raw.replace(/\s+.*$/, "");
-  const match = rawOnly.match(/^(\d{4})[-\/.年](\d{1,2})[-\/.月](\d{1,2})(?:日)?/);
-  if (match) return `${match[1]}-${match[2].padStart(2, "0")}-${match[3].padStart(2, "0")}`;
-  return parseFlexibleDateToYmd(rawOnly) ?? "";
+  return statementCalendarPrefix(rawOnly) ?? parseFlexibleDateToYmd(rawOnly) ?? "";
 }
 
 function parseDateOnlyUtc(value?: string | null) {

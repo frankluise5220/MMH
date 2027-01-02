@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo } from "react";
-import { formatCurrencyMoney, formatMoney, formatPercent } from "@/lib/format";
+import { formatCompactDate, formatCurrencyMoney, formatMoney, formatPercent, formatSignedCurrencyMoney } from "@/lib/format";
 import { pnlClassFromRedUp } from "@/lib/client/colors";
 import type {
   StockHoldingReportRow,
@@ -21,17 +21,8 @@ function valueClass(value: number, isRedUp: boolean) {
   return pnlClassFromRedUp(value, isRedUp, "muted");
 }
 
-function signedMoney(value: number, currency = "CNY") {
-  return `${value > 0 ? "+" : ""}${formatCurrencyMoney(value, currency)}`;
-}
-
 function formatRate(value: number) {
   return formatPercent(value);
-}
-
-function compactDate(value: string | null) {
-  const date = String(value ?? "").slice(0, 10);
-  return /^\d{4}-\d{2}-\d{2}$/.test(date) ? `${date.slice(5, 7)}.${date.slice(8, 10)}` : String(value ?? "");
 }
 
 /** 移动端卡片里的小指标格：label 一行 + 数值一行。 */
@@ -136,7 +127,7 @@ export function StockHoldingReport({ rows, totals, isRedUp }: Props) {
       render: (row) => (
         <>
           {row.latestPrice == null ? "-" : formatMoney(row.latestPrice)}
-          {row.latestPriceDate ? <span className="ml-1 text-xs text-slate-400">({compactDate(row.latestPriceDate)})</span> : null}
+          {row.latestPriceDate ? <span className="ml-1 text-xs text-slate-400">({formatCompactDate(row.latestPriceDate)})</span> : null}
         </>
       ),
     },
@@ -160,7 +151,7 @@ export function StockHoldingReport({ rows, totals, isRedUp }: Props) {
       className: "tabular-nums",
       filterText: (row) => String(row.floatingPnL),
       sortValue: (row) => row.floatingPnL,
-      render: (row) => <span className={valueClass(row.floatingPnL, isRedUp)}>{signedMoney(row.floatingPnL, row.currency)}</span>,
+      render: (row) => <span className={valueClass(row.floatingPnL, isRedUp)}>{formatSignedCurrencyMoney(row.floatingPnL, row.currency)}</span>,
     },
     {
       key: "floatingPnLRate",
@@ -182,7 +173,7 @@ export function StockHoldingReport({ rows, totals, isRedUp }: Props) {
       className: "tabular-nums",
       filterText: (row) => String(row.historicalProfit),
       sortValue: (row) => row.historicalProfit,
-      render: (row) => <span className={valueClass(row.historicalProfit, isRedUp)}>{signedMoney(row.historicalProfit, row.currency)}</span>,
+      render: (row) => <span className={valueClass(row.historicalProfit, isRedUp)}>{formatSignedCurrencyMoney(row.historicalProfit, row.currency)}</span>,
     },
     {
       key: "totalProfit",
@@ -193,7 +184,7 @@ export function StockHoldingReport({ rows, totals, isRedUp }: Props) {
       className: "tabular-nums",
       filterText: (row) => String(row.totalProfit),
       sortValue: (row) => row.totalProfit,
-      render: (row) => <span className={valueClass(row.totalProfit, isRedUp)}>{signedMoney(row.totalProfit, row.currency)}</span>,
+      render: (row) => <span className={valueClass(row.totalProfit, isRedUp)}>{formatSignedCurrencyMoney(row.totalProfit, row.currency)}</span>,
     },
     {
       // 券商/同花顺默认按「摊薄成本」显示浮动盈亏：已实现盈亏摊回剩余股数，成本因此更高（亏损时）。
@@ -228,10 +219,10 @@ export function StockHoldingReport({ rows, totals, isRedUp }: Props) {
         quantity: <span className="tabular-nums text-xs text-slate-700">{formatQuantityWithDecimals(totals.quantity, 4)}</span>,
         cost: <span className="tabular-nums text-xs text-slate-700">{formatCurrencyMoney(totals.cost, currency)}</span>,
         marketValue: <span className="tabular-nums text-xs text-slate-700">{formatCurrencyMoney(totals.marketValue, currency)}</span>,
-        floatingPnL: <span className={`tabular-nums text-xs ${valueClass(totals.floatingPnL, isRedUp)}`}>{signedMoney(totals.floatingPnL, currency)}</span>,
+        floatingPnL: <span className={`tabular-nums text-xs ${valueClass(totals.floatingPnL, isRedUp)}`}>{formatSignedCurrencyMoney(totals.floatingPnL, currency)}</span>,
         floatingPnLRate: <span className={`tabular-nums text-xs ${valueClass(totals.floatingPnLRate, isRedUp)}`}>{formatRate(totals.floatingPnLRate)}</span>,
-        historicalProfit: <span className={`tabular-nums text-xs ${valueClass(totals.historicalProfit, isRedUp)}`}>{signedMoney(totals.historicalProfit, currency)}</span>,
-        totalProfit: <span className={`tabular-nums text-xs ${valueClass(totals.totalProfit, isRedUp)}`}>{signedMoney(totals.totalProfit, currency)}</span>,
+        historicalProfit: <span className={`tabular-nums text-xs ${valueClass(totals.historicalProfit, isRedUp)}`}>{formatSignedCurrencyMoney(totals.historicalProfit, currency)}</span>,
+        totalProfit: <span className={`tabular-nums text-xs ${valueClass(totals.totalProfit, isRedUp)}`}>{formatSignedCurrencyMoney(totals.totalProfit, currency)}</span>,
         dilutedCost: <span className="tabular-nums text-xs text-slate-700">{formatCurrencyMoney(totals.dilutedCost, currency)}</span>,
         totalPnLRate: <span className={`tabular-nums text-xs ${valueClass(totals.totalPnLRate, isRedUp)}`}>{formatRate(totals.totalPnLRate)}</span>,
       },
@@ -254,8 +245,8 @@ export function StockHoldingReport({ rows, totals, isRedUp }: Props) {
         {[
           { key: "marketValue", labelKey: "stockHoldingReport.summary.marketValue", value: formatCurrencyMoney(totals.marketValue, currency), className: "text-slate-800" },
           { key: "cost", labelKey: "stockHoldingReport.summary.cost", value: formatCurrencyMoney(totals.cost, currency), className: "text-slate-800" },
-          { key: "floatingPnL", labelKey: "stockHoldingReport.summary.floatingPnL", value: signedMoney(totals.floatingPnL, currency), className: valueClass(totals.floatingPnL, isRedUp) },
-          { key: "realizedProfit", labelKey: "stockHoldingReport.summary.realizedProfit", value: signedMoney(totals.historicalProfit, currency), className: valueClass(totals.historicalProfit, isRedUp) },
+          { key: "floatingPnL", labelKey: "stockHoldingReport.summary.floatingPnL", value: formatSignedCurrencyMoney(totals.floatingPnL, currency), className: valueClass(totals.floatingPnL, isRedUp) },
+          { key: "realizedProfit", labelKey: "stockHoldingReport.summary.realizedProfit", value: formatSignedCurrencyMoney(totals.historicalProfit, currency), className: valueClass(totals.historicalProfit, isRedUp) },
           { key: "holdingCount", labelKey: "stockHoldingReport.summary.holdingCount", value: String(totals.holdingCount), className: "text-slate-800" },
         ].map((item) => (
           <div key={item.key} className="rounded-lg border border-slate-200 bg-white p-3">
@@ -272,12 +263,12 @@ export function StockHoldingReport({ rows, totals, isRedUp }: Props) {
             {best
               ? t("stockHoldingReport.bestHolding")
                   .replace("{name}", best.stockName)
-                  .replace("{amount}", signedMoney(best.totalProfit, best.currency))
+                  .replace("{amount}", formatSignedCurrencyMoney(best.totalProfit, best.currency))
               : t("stockHoldingReport.noHoldings")}
             {worst && worst.id !== best?.id
               ? ` · ${t("stockHoldingReport.worstHolding")
                   .replace("{name}", worst.stockName)
-                  .replace("{amount}", signedMoney(worst.totalProfit, worst.currency))}`
+                  .replace("{amount}", formatSignedCurrencyMoney(worst.totalProfit, worst.currency))}`
               : ""}
           </div>
         </div>
@@ -305,21 +296,21 @@ export function StockHoldingReport({ rows, totals, isRedUp }: Props) {
                 </div>
                 <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1.5">
                   <MobileMetric label={t("stockHoldingReport.colCost")} value={formatCurrencyMoney(row.cost, row.currency)} className="text-slate-700" />
-                  <MobileMetric label={t("stockHoldingReport.colClosePrice")} value={row.latestPrice == null ? "-" : `${formatMoney(row.latestPrice)}${row.latestPriceDate ? ` (${compactDate(row.latestPriceDate)})` : ""}`} className="text-slate-700" />
+                  <MobileMetric label={t("stockHoldingReport.colClosePrice")} value={row.latestPrice == null ? "-" : `${formatMoney(row.latestPrice)}${row.latestPriceDate ? ` (${formatCompactDate(row.latestPriceDate)})` : ""}`} className="text-slate-700" />
                   <MobileMetric
                     label={t("stockHoldingReport.colFloatingPnL")}
-                    value={`${signedMoney(row.floatingPnL, row.currency)} (${formatRate(row.floatingPnLRate)})`}
+                    value={`${formatSignedCurrencyMoney(row.floatingPnL, row.currency)} (${formatRate(row.floatingPnLRate)})`}
                     className={valueClass(row.floatingPnL, isRedUp)}
                   />
-                  <MobileMetric label={t("stockHoldingReport.colRealized")} value={signedMoney(row.historicalProfit, row.currency)} className={valueClass(row.historicalProfit, isRedUp)} />
-                  <MobileMetric label={t("stockHoldingReport.colTotalPnL")} value={`${signedMoney(row.totalProfit, row.currency)} (${formatRate(row.totalPnLRate)})`} className={valueClass(row.totalProfit, isRedUp)} />
+                  <MobileMetric label={t("stockHoldingReport.colRealized")} value={formatSignedCurrencyMoney(row.historicalProfit, row.currency)} className={valueClass(row.historicalProfit, isRedUp)} />
+                  <MobileMetric label={t("stockHoldingReport.colTotalPnL")} value={`${formatSignedCurrencyMoney(row.totalProfit, row.currency)} (${formatRate(row.totalPnLRate)})`} className={valueClass(row.totalProfit, isRedUp)} />
                   <MobileMetric label={t("stockHoldingReport.colDilutedCost")} value={formatCurrencyMoney(row.dilutedCost, row.currency)} className="text-slate-700" />
                 </div>
               </div>
             ))}
             <div className="flex items-center justify-between bg-slate-50 px-3 py-2.5">
               <span className="text-xs font-semibold text-slate-700">{t("common.total")}</span>
-              <span className={`text-sm font-semibold tabular-nums ${valueClass(totals.totalProfit, isRedUp)}`}>{signedMoney(totals.totalProfit, currency)}</span>
+              <span className={`text-sm font-semibold tabular-nums ${valueClass(totals.totalProfit, isRedUp)}`}>{formatSignedCurrencyMoney(totals.totalProfit, currency)}</span>
             </div>
           </div>
         )}

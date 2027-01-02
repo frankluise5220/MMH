@@ -1,6 +1,7 @@
 "use client";
 
-import { accountOptionFromParts } from "@/lib/account-display";
+import { useAccountDisplaySettings } from "@/lib/client/account-display-settings";
+import { accountOptionFromParts, type AccountRenderSettings } from "@/lib/account-display";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
 import { EntryAttachmentButton, uploadEntryAttachmentFiles } from "./EntryAttachmentPanel";
@@ -73,6 +74,9 @@ type StockDividendMode = "cash" | "shares" | "cash_shares";
 type SubmitMode = "close" | "repeat";
 
 type AccountOption = {
+  accountLast4?: string;
+  listLabel?: string;
+  searchAliases?: string[];
   id: string;
   name?: string;
   label: string;
@@ -89,6 +93,7 @@ type AccountOption = {
 };
 
 type CreatedAccountPayload = {
+  numberMasked?: string | null;
   id: string;
   name: string;
   kind?: string | null;
@@ -108,6 +113,7 @@ type CreatedAccountResponse = {
 };
 
 type StockAccountCreatedExtra = {
+  numberMasked?: string | null;
   kind?: string;
   groupId?: string;
   groupName?: string;
@@ -381,56 +387,23 @@ function mergeOptions(primary: SmartSelectOption[] | undefined, secondary: Smart
   return result;
 }
 
-function createdAccountToOption(account: NonNullable<CreatedAccountResponse["account"]>, t: (key: string) => string): AccountOption {
-  // 走统一入口：按「账户显示格式」渲染，不再手拼机构·名称。
-  const label = accountOptionFromParts({
-    id: account.id,
-    name: account.name,
-    kind: account.kind ?? "investment",
-    institutionName: account.Institution?.name,
-    institutionShortName: account.Institution?.shortName,
-    currency: account.currency,
-    groupName: account.AccountGroup?.name,
-  }).label;
+function createdAccountToOption(account: CreatedAccountPayload, settings: AccountRenderSettings, cash = false): AccountOption {
+  const kind = account.kind ?? (cash ? "ewallet" : "investment");
+  const investProductType = cash ? account.investProductType ?? null : "stock";
   return {
     id: account.id,
     name: account.name,
-    label,
-    subLabel: [
-      account.AccountGroup?.name ?? "",
-      t("stockPanel.stockAccountTitle"),
-    ].filter(Boolean).join(" · "),
-    kind: account.kind ?? "investment",
+    ...accountOptionFromParts({
+      id: account.id, name: account.name, kind, investProductType,
+      institutionName: account.Institution?.name, institutionShortName: account.Institution?.shortName,
+      groupName: account.AccountGroup?.name, currency: account.currency, numberMasked: account.numberMasked,
+    }, settings),
+    kind,
     groupId: account.groupId ?? account.AccountGroup?.id ?? null,
     groupName: account.AccountGroup?.name ?? null,
     institutionId: account.institutionId ?? account.Institution?.id ?? null,
     institutionType: account.Institution?.type ?? null,
-    investProductType: "stock",
-    currency: account.currency ?? "CNY",
-  };
-}
-
-function createdCashAccountToOption(account: CreatedAccountPayload, t: (key: string) => string): AccountOption {
-  const institutionName = account.Institution?.shortName?.trim() || account.Institution?.name?.trim() || "";
-  const groupName = account.AccountGroup?.name?.trim() || "";
-  const labelParts = account.name.includes(institutionName)
-    ? [groupName, account.name]
-    : [groupName, institutionName, account.name];
-  const label = labelParts.filter(Boolean).join("·") || account.name;
-  return {
-    id: account.id,
-    name: account.name,
-    label,
-    subLabel: [
-      account.AccountGroup?.name ?? "",
-      t("stockTx.brokerageCashAccountSubLabel"),
-    ].filter(Boolean).join(" · "),
-    kind: account.kind ?? "ewallet",
-    groupId: account.groupId ?? account.AccountGroup?.id ?? null,
-    groupName: account.AccountGroup?.name ?? null,
-    institutionId: account.institutionId ?? account.Institution?.id ?? null,
-    institutionType: account.Institution?.type ?? null,
-    investProductType: account.investProductType ?? null,
+    investProductType,
     currency: account.currency ?? "CNY",
   };
 }
@@ -448,9 +421,9 @@ function inferBrokerageNameFromStockAccount(account: AccountOption | null, defau
   return "";
 }
 
-function investmentAccountToOption(account: NonNullable<InvestmentAccountsResponse["accounts"]>[number], t: (key: string) => string): AccountOption {
+function investmentAccountToOption(account: NonNullable<InvestmentAccountsResponse["accounts"]>[number], settings: AccountRenderSettings): AccountOption {
   // 走统一入口：按「账户显示格式」渲染，不再手拼机构·名称。
-  const label = accountOptionFromParts({
+  const display = accountOptionFromParts({
     id: account.id,
     name: account.name,
     kind: "investment",
@@ -458,12 +431,11 @@ function investmentAccountToOption(account: NonNullable<InvestmentAccountsRespon
     currency: account.currency,
     groupName: account.groupName,
     investProductType: "stock",
-  }).label;
+  }, settings);
   return {
     id: account.id,
     name: account.name,
-    label,
-    subLabel: t("stockPanel.stockAccountTitle"),
+    ...display,
     kind: "investment",
     investProductType: "stock",
     groupId: account.groupId ?? null,
@@ -480,6 +452,7 @@ function accountToSmartOption(account: AccountOption): SmartSelectOption {
     label: account.label,
     subLabel: account.subLabel,
     title: account.title ?? account.hoverTitle,
+    accountLast4: account.accountLast4, listLabel: account.listLabel, searchAliases: account.searchAliases,
     parentId: account.groupId ? `group:${account.groupId}` : undefined,
     kind: account.kind ?? null,
     investProductType: "stock",
@@ -494,6 +467,7 @@ function cashAccountToSmartOption(account: AccountOption): SmartSelectOption {
     label: account.label,
     subLabel: account.subLabel,
     title: account.title ?? account.hoverTitle,
+    accountLast4: account.accountLast4, listLabel: account.listLabel, searchAliases: account.searchAliases,
     parentId: account.groupId ? `group:${account.groupId}` : undefined,
     kind: account.kind ?? null,
     investProductType: account.investProductType ?? null,
@@ -560,6 +534,7 @@ export function StockTransactionFormModal({
   const today = useMemo(() => todayDateInputValue(), []);
   const accountUsage = useAccountUsage();
   const { t, language } = useI18n();
+  const displaySettings = useAccountDisplaySettings();
 
   const [open, setOpen] = useState(false);
   const [requestId, setRequestId] = useState<string | null>(null);
@@ -1361,7 +1336,7 @@ export function StockTransactionFormModal({
         ? (existingData.accounts ?? []).filter((account) => account.investProductType === "stock")
         : [];
       if (existingStockAccounts.length > 0) {
-        const options = existingStockAccounts.map((account) => investmentAccountToOption(account, t));
+        const options = existingStockAccounts.map((account) => investmentAccountToOption(account, displaySettings));
         const nextStockAccountId = options[0]?.id ?? "";
         setLocalStockAccounts((prev) => mergeAccounts(options, prev));
         setLocalStockSSOptions((prev) => mergeOptions(prev, options.map(accountToSmartOption)));
@@ -1397,8 +1372,8 @@ export function StockTransactionFormModal({
       if (!res.ok || !data?.ok || !data.account?.id) {
         throw new Error(data?.error ?? t("stockTx.error.autoCreateStockAccountFailed"));
       }
-      const option = createdAccountToOption(data.account, t);
-      const brokerageCashOption = data.brokerageCashAccount ? createdCashAccountToOption(data.brokerageCashAccount, t) : null;
+      const option = createdAccountToOption(data.account, displaySettings);
+      const brokerageCashOption = data.brokerageCashAccount ? createdAccountToOption(data.brokerageCashAccount, displaySettings, true) : null;
       setLocalStockAccounts((prev) => mergeAccounts([option], prev));
       setLocalStockSSOptions((prev) => mergeOptions(prev, [accountToSmartOption(option)]));
       if (brokerageCashOption) {
@@ -1423,7 +1398,7 @@ export function StockTransactionFormModal({
     } finally {
       setAutoCreatingAccount(false);
     }
-  }, [autoCreatingAccount, cashAccountId, defaultCashAccountId, localCashAccounts, localStockAccounts.length, t]);
+  }, [autoCreatingAccount, cashAccountId, defaultCashAccountId, localCashAccounts, localStockAccounts.length, displaySettings, t]);
 
   function handleStockAccountCreated(id: string, name: string, extra?: StockAccountCreatedExtra) {
     // 走统一入口：按「账户显示格式」渲染，不再手拼机构·名称。
@@ -1434,13 +1409,12 @@ export function StockTransactionFormModal({
       institutionName: extra?.institutionName,
       institutionShortName: extra?.institutionShortName,
       currency: extra?.currency,
-      groupName: extra?.groupName,
-    });
+      groupName: extra?.groupName, numberMasked: extra?.numberMasked, investProductType: "stock",
+    }, displaySettings);
     const option: AccountOption = {
       id,
       name,
-      label: display.label,
-      subLabel: [extra?.groupName ?? "", t("stockPanel.stockAccountTitle")].filter(Boolean).join(" · "),
+      ...display,
       kind: "investment",
       investProductType: "stock",
       groupId: extra?.groupId ?? null,
@@ -1449,7 +1423,7 @@ export function StockTransactionFormModal({
       institutionType: "brokerage",
       currency: extra?.currency ?? "CNY",
     };
-    const brokerageCashOption = extra?.brokerageCashAccount ? createdCashAccountToOption(extra.brokerageCashAccount, t) : null;
+    const brokerageCashOption = extra?.brokerageCashAccount ? createdAccountToOption(extra.brokerageCashAccount, displaySettings, true) : null;
     setLocalStockAccounts((prev) => mergeAccounts([option], prev));
     setLocalStockSSOptions((prev) => mergeOptions(prev, [accountToSmartOption(option)]));
     if (brokerageCashOption) {
@@ -1485,14 +1459,14 @@ export function StockTransactionFormModal({
       || extra?.institutionName?.trim()
       || inferBrokerageNameFromStockAccount(selectedAccount, t("stockTx.defaultStockAccountName"));
     const groupName = extra?.groupName ?? selectedAccount?.groupName ?? "";
-    const labelParts = name.includes(institutionName)
-      ? [groupName, name]
-      : [groupName, institutionName, name];
     const option: AccountOption = {
       id,
       name,
-      label: labelParts.filter(Boolean).join("·") || name,
-      subLabel: [groupName, t("stockTx.brokerageCashAccountSubLabel")].filter(Boolean).join(" · "),
+      ...accountOptionFromParts({
+        id, name, groupName, kind: extra?.kind ?? "ewallet", numberMasked: extra?.numberMasked,
+        institutionName: extra?.institutionName ?? institutionName, institutionShortName: extra?.institutionShortName,
+        currency: extra?.currency ?? selectedAccount?.currency,
+      }, displaySettings),
       kind: extra?.kind ?? "ewallet",
       groupId: extra?.groupId ?? selectedAccount?.groupId ?? null,
       groupName: groupName || null,

@@ -3,7 +3,7 @@ import { prisma } from "@/lib/db/prisma";
 import { AccountKind, TransactionType } from "@prisma/client";
 import { loadAccountDisplayBalances } from "@/lib/server/account-display-balances";
 import { InvestHeaderSync } from "@/components/InvestHeaderSync";
-import { buildAccountDisplayOption, normalizeCreditCardLabelTemplate, accountRenderSettings } from "@/lib/account-display";
+import { accountTableCell, accountRenderSettings } from "@/lib/account-display";
 import { addDaysUtc, businessTodayUtcStart, formatDateUtc, toNumber } from "@/lib/date-utils";
 import { resolveHouseholdTimeZone } from "@/lib/server/business-time-zone";
 import { formatMoneyYuan, formatPercent } from "@/lib/format";
@@ -42,11 +42,6 @@ export default async function InvestPage({ searchParams }: { searchParams: Promi
   const cookieStore = await cookies();
   const accountLabelFields = accountLabelFieldsFromCookieValue(cookieStore.get(ACCOUNT_LABEL_FIELDS_COOKIE)?.value);
   const colorScheme = (cookieStore.get("colorScheme")?.value ?? "red_up_green_down") as "red_up_green_down" | "green_up_red_down";
-  const creditCardLabelMode = cookieStore.get("mmh_credit_card_label_mode")?.value === "full_name" ? "full_name" : "short_last4";
-  const creditCardLabelTemplate = normalizeCreditCardLabelTemplate(
-    cookieStore.get("mmh_credit_card_label_template")?.value,
-    creditCardLabelMode,
-  );
   const isRedUp = colorScheme === "red_up_green_down";
   const pnlClass = (n: number) => pnlClassFromRedUp(n, isRedUp);
   const ctx = await getHouseholdScope();
@@ -81,6 +76,8 @@ export default async function InvestPage({ searchParams }: { searchParams: Promi
     loadAccountDisplayBalances(ctx, tab === "stats" ? [] : accounts),
   ]);
   const { baseCurrency } = fx;
+  const displaySettings = accountRenderSettings(accountLabelFields, baseCurrency);
+
   const rateById = new Map(accounts.map(a => [a.id, fx.convertForTotal(1, a.currency)]));
   const totalsById = createInvestmentTotals(accountIds);
   const before = addDaysUtc(businessTodayUtcStart(timeZone), 1);
@@ -201,17 +198,7 @@ export default async function InvestPage({ searchParams }: { searchParams: Promi
     const floatingPnLRate = totalCost > 0 ? floatingPnL / totalCost : 0;
     const totalReturnRate = totalBuy > 0 ? totalReturn / totalBuy : 0;
 
-    const display = buildAccountDisplayOption({
-      id: a.id,
-      name: a.name,
-      kind: a.kind,
-      numberMasked: a.numberMasked,
-      currency: a.currency,
-      groupId: a.groupId,
-      investProductType: a.investProductType,
-      Institution: a.Institution,
-      AccountGroup: a.AccountGroup,
-    }, creditCardLabelTemplate, accountRenderSettings(accountLabelFields, baseCurrency));
+    const display = accountTableCell(a, displaySettings);
     const label = display.label;
     const groupName = a.AccountGroup?.name?.trim() || t("invest.noOwner");
     const productTypeLabel = investProductTypeLabel(a.investProductType, t);
@@ -219,7 +206,7 @@ export default async function InvestPage({ searchParams }: { searchParams: Promi
     return {
       id: a.id,
       label,
-      hoverTitle: display.hoverTitle,
+      hoverTitle: display.title,
       groupName,
       investProductType: a.investProductType,
       productTypeLabel,

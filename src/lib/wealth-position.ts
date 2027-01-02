@@ -1,3 +1,4 @@
+import { isInvestmentCashIn } from "@/lib/invest/cash-direction";
 import { FundSubtype } from "@prisma/client";
 
 import { prisma } from "@/lib/db/prisma";
@@ -52,10 +53,6 @@ function time(value: Date | string | null | undefined) {
   if (!value) return 0;
   const d = value instanceof Date ? value : new Date(value);
   return Number.isNaN(d.getTime()) ? 0 : d.getTime();
-}
-
-function isCashInAction(action: FundSubtype | string | null | undefined) {
-  return action === FundSubtype.redeem || action === FundSubtype.switch_out || action === FundSubtype.dividend_cash;
 }
 
 /** 坏账核销：本金直接损失，无现金流动（债券收不回的部分）。 */
@@ -172,7 +169,7 @@ export function calculateWealthPositionsFromEntries(
       continue;
     }
 
-    if (!isCashInAction(action)) {
+    if (!isInvestmentCashIn(action)) {
       if (units != null && units > UNITS_EPS) {
         bucket.cycleHasUnits = true;
         bucket.units = roundFundUnits(bucket.units + units, fundUnitsDecimals);
@@ -279,7 +276,7 @@ export async function recalcWealthPositions(accountId: string) {
   for (const row of rows) {
     const action = row.action;
     // write_off 的已实现损失（=-核销额）、dividend_reinvest 的已实现收益也要回写，与 redeem/dividend 同等地位。
-    if (!isCashInAction(action) && !isWriteOffAction(action) && !isDividendReinvestAction(action)) continue;
+    if (!isInvestmentCashIn(action) && !isWriteOffAction(action) && !isDividendReinvestAction(action)) continue;
     const realizedProfit = calc.realizedProfitByTransactionId.get(row.id) ?? null;
     if (isBond) {
       await prisma.bondTransaction.update({

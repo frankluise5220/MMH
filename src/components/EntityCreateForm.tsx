@@ -13,7 +13,8 @@ import { ClearableNoteField } from "@/components/ClearableNoteField";
 import { notifySmartSelectOptionCreated, SmartSelect, type SmartSelectOption } from "@/components/SmartSelect";
 import { CurrencySmartSelect } from "@/components/CurrencySmartSelect";
 import { fetchSettingsAccountData, notifySettingsDataChanged, type SettingsDataScope } from "@/lib/client/settingsCache";
-import { accountNumberTail } from "@/lib/account-display";
+import { accountNumberTail, isSettingsAccountSource, primaryCardRows } from "@/lib/account-display";
+import { readAccountDisplaySettings } from "@/lib/client/account-display-settings";
 import { dispatchFinanceDataChanged } from "@/lib/client/refresh";
 import { CURRENCY_OPTIONS, normalizeCurrency } from "@/lib/currency";
 import { institutionFullName } from "@/lib/institution-display";
@@ -42,6 +43,7 @@ type EntityCreatedExtra = {
   type?: string;
   groupId?: string;
   groupName?: string;
+  numberMasked?: string;
   institutionId?: string;
   institutionName?: string;
   institutionShortName?: string;
@@ -543,7 +545,7 @@ export function EntityCreateForm(props: EntityCreateFormProps) {
   // Nested creation state (for full mode "+ New" buttons on dynamic select fields)
   const [nestedEntityType, setNestedEntityType] = useState<NestedEntityType | null>(null);
   const [nestedOpen, setNestedOpen] = useState(false);
-  const [nestedFieldData, setNestedFieldData] = useState<Record<string, Array<{ id: string; name: string; type?: string; institutionId?: string | null }>>>(fieldData ?? compactNestedFieldData ?? {});
+  const [nestedFieldData, setNestedFieldData] = useState<Record<string, Array<{ id: string; name: string; type?: string } & Partial<SmartSelectOption>>>>(fieldData ?? compactNestedFieldData ?? {});
   // Set when a nested entity is created so the compact sync effect does not
   // re-initialize (and wipe) the form that just gained the new entity.
   const nestedCreatedRef = useRef(false);
@@ -849,29 +851,10 @@ export function EntityCreateForm(props: EntityCreateFormProps) {
     fetchSettingsAccountData()
       .then((data) => {
         if (cancelled) return;
-        const accounts = (data.accounts ?? []) as Array<{
-          id: string;
-          name?: string | null;
-          kind?: string | null;
-          creditBillMode?: string | null;
-          cardRole?: string | null;
-          numberMasked?: string | null;
-          institutionId?: string | null;
-        }>;
-        const primaryCards = accounts
-          .filter((account) => account.kind === "bank_credit" && account.creditBillMode !== "supplementary" && account.cardRole !== "supplementary")
-          .map((account) => {
-            const name = String(account.name ?? "");
-            const tail = accountNumberTail(account.numberMasked);
-            return {
-              id: account.id,
-              name: tail && !name.includes(tail) ? `${name} · ${tail}` : name,
-              institutionId: account.institutionId ?? null,
-            };
-          });
+        const primaryCards = primaryCardRows(data.accounts.filter(isSettingsAccountSource), readAccountDisplaySettings());
         setNestedFieldData((prev) => (prev.primaryCardId ? prev : { ...prev, primaryCardId: primaryCards }));
       })
-      .catch(() => null);
+      .catch((error) => console.warn("Failed to load primary cards", error));
     return () => { cancelled = true; };
   }, [accountFormVisible, providedPrimaryCards]);
 
@@ -1144,7 +1127,7 @@ export function EntityCreateForm(props: EntityCreateFormProps) {
     const institutionId = String(form.institutionId ?? "");
     const options: SmartSelectOption[] = !institutionId ? [] : (nestedFieldData.primaryCardId ?? [])
       .filter((card) => card.institutionId === institutionId)
-      .map((card) => ({ id: card.id, label: card.name }));
+      .map((card) => ({ ...card, label: card.label ?? card.name }));
     return (
       <div key={field.key}>
         <label className="form-label mb-1 block">{t(field.labelKey)}</label>
@@ -1293,6 +1276,7 @@ export function EntityCreateForm(props: EntityCreateFormProps) {
           parentId: form.parentId || undefined,
           kind: entityType === "account" ? (form.kind || created.kind || "") : undefined,
           groupId: entityType === "account" ? created.groupId ?? form.groupId ?? undefined : undefined,
+          numberMasked: entityType === "account" ? accountNumberTail(form.numberMasked) : undefined,
           groupName: entityType === "account" ? created.AccountGroup?.name : undefined,
           institutionId: entityType === "account" ? created.institutionId ?? form.institutionId ?? undefined : undefined,
           institutionName: entityType === "account" ? created.Institution?.name : undefined,

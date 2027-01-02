@@ -1,3 +1,4 @@
+import { isInvestmentCashIn } from "@/lib/invest/cash-direction";
 import {
   applyBalanceReconcileEntry,
   effectiveAmountForAccount,
@@ -59,15 +60,11 @@ export function isReorderBalanceAnchor(entry: { source?: string | null; toNote?:
   return getBalanceAnchorTarget(entry) != null || isReconciledEntry(entry);
 }
 
-function isWealthCashReceiptAction(action?: string | null) {
-  return action === "redeem" || action === "dividend_cash" || action === "switch_out";
-}
-
 function rowWithLinkedWealthDisplayDate<T extends ReorderDisplayEntry>(
   row: T,
   wealthRow?: LinkedWealthForReorder | null,
 ): T {
-  if (!wealthRow || wealthRow.deletedAt || !isWealthCashReceiptAction(wealthRow.action)) return row;
+  if (!wealthRow || wealthRow.deletedAt || !isInvestmentCashIn(wealthRow.action)) return row;
   return {
     ...row,
     fundSubtype: wealthRow.action ?? row.fundSubtype,
@@ -98,7 +95,7 @@ export function rowWithLinkedFundDisplayDate<T extends ReorderDisplayEntry>(
   // 主业务行仍是 buy，也不该因此丢掉退款语义。
   if (isFundBuyRefundCashLeg(row)) return row;
   const subtype = String(fundRow.fundSubtype ?? "").trim();
-  const isCashReceipt = subtype === "redeem" || subtype === "dividend_cash" || subtype === "switch_out";
+  const isCashReceipt = isInvestmentCashIn(subtype);
   const isBuyFailedRefund = subtype === "buy_failed" && String(row.source ?? "") === "regular_invest_refund";
   if (!isCashReceipt && !isBuyFailedRefund) return row;
   return {
@@ -183,7 +180,40 @@ export function reorderRowsWithinDay<T extends { id: string }>(
   return { changed: true, rows: reorderedRows };
 }
 
-export function normalizeSameDayOrders<T extends { id: string }>(reorderedRows: T[], step = 1000) {
+// Drag previews and persisted moves must agree about relative positions and no-op drops.
+export function moveEntryToTarget<T extends { id: string }>(rows: T[], id: string, targetEntryId: string, targetPosition: "before" | "after") {
+  const result = reorderRowsWithinDay(rows, id, { targetEntryId, targetPosition });
+  if ("error" in result || !result.changed || result.rows.every((row, index) => row === rows[index])) return rows;
+  return result.rows;
+}
+
+// Use the full server order to number even a partial view. Keep other rows in their original slots.
+export function applyConfirmedEntryOrder<T extends { id: string; dayOrder?: number | null }>(entries: T[], ids: readonly string[]) {
+  if (!ids.length || !entries.length) return entries;
+  const positions = new Map(ids.map((id, index) => [id, index]));
+  const slots: number[] = [];
+  const ordered: T[] = [];
+  entries.forEach((entry, i) => {
+    const index = positions.get(entry.id);
+    if (index === undefined) return;
+    slots.push(i);
+    const dayOrder = (ids.length - index) * DAY_ORDER_STEP;
+    ordered[index] = entry.dayOrder === dayOrder ? entry : { ...entry, dayOrder };
+  });
+  let next = entries;
+  let slot = 0;
+  ordered.forEach(entry => {
+    const index = slots[slot++];
+    if (entries[index] === entry) return;
+    if (next === entries) next = entries.slice();
+    next[index] = entry;
+  });
+  return next;
+}
+
+const DAY_ORDER_STEP = 1000;
+
+export function normalizeSameDayOrders<T extends { id: string }>(reorderedRows: T[], step = DAY_ORDER_STEP) {
   const normalizedOrders = new Map<string, number>();
   for (let index = 0; index < reorderedRows.length; index += 1) {
     normalizedOrders.set(reorderedRows[index].id, (reorderedRows.length - index) * step);

@@ -1,5 +1,6 @@
 "use client";
 
+import { toggleSelection } from "@/lib/filter-selection";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -336,7 +337,7 @@ export function MobileInvestments({
     setCollapsedGroups((prev) => {
       // 首次操作时先把「默认全部收起」落成显式列表，再翻转这一组。
       const list = prev[groupMode] ?? groups.map((group) => group.id);
-      const next = list.includes(id) ? list.filter((value) => value !== id) : [...list, id];
+      const next = toggleSelection(list, id);
       try {
         window.localStorage.setItem(COLLAPSED_STORAGE_KEYS[groupMode], JSON.stringify(next));
       } catch {

@@ -1,4 +1,7 @@
 "use client";
+import { dateRangeFields, previewFlowFields } from "./detail-columns";
+import { statementCalendarPrefix } from "@/lib/date-utils";
+import { amountPatchForPreviewItem, flowAmountPatchForPreviewItem, normalizeTransferFlow, previewTransferDirection } from "@/lib/statement/preview-flow";
 import { ModalLayer } from "@/components/ModalLayer";
 
 import dynamic from "next/dynamic";
@@ -13,7 +16,7 @@ import type { SmartSelectOption } from "@/components/SmartSelect";
 import { StatementImportPreviewDialog, type StatementImportPreviewItem } from "@/components/StatementImportPreviewDialog";
 import { sortCategorySources } from "@/components/categorySmartSelect";
 import { useAccountSSFilter } from "@/components/accountSSFilter";
-import { buildAccountDisplayOption, buildGroupedAccountOptions, formatAccountTableLabel, formatAccountTableTitle } from "@/lib/account-display";
+import { buildGroupedAccountOptions } from "@/lib/account-display";
 import { encodeImportAccountId, parseImportAccountId } from "@/lib/account-import-match";
 import {
   getColorSchemeFromCookie,
@@ -41,7 +44,7 @@ import {
 } from "@/lib/statement/preview-meta";
 import { useI18n } from "@/lib/i18n";
 import { formatAmountDraft } from "@/lib/format";
-import { readAccountDisplaySettings } from "@/lib/client/account-display-settings";
+import { useImportAccountDisplays, importAccountReplaceOptions } from "@/lib/client/import-account-display";
 import { getAccountDropdownGroupByPreference } from "@/lib/client/appPreferences";
 
 type I18nT = (key: string, params?: Record<string, string | number>) => string;
@@ -318,24 +321,6 @@ const PREVIEW_TYPE_OPTIONS = (t: I18nT): Array<{ value: ParsedItem["type"]; labe
   { value: "investment", label: t("transaction.type.investment") },
 ];
 
-function buildBookAccountDisplayOption(account: BookAccount) {
-  return buildAccountDisplayOption({
-    ...account,
-    Institution: account.Institution
-      ? {
-          name: account.Institution.name ?? null,
-          shortName: account.Institution.shortName ?? null,
-        }
-      : null,
-    AccountGroup: account.AccountGroup
-      ? {
-          id: account.AccountGroup.id,
-          name: account.AccountGroup.name ?? null,
-        }
-      : null,
-  }, undefined, readAccountDisplaySettings());
-}
-
 function isPlaceholderText(value?: string | null) {
   const text = String(value ?? "").trim();
   return !text || /^[-—–]+$/.test(text) || text === "?";
@@ -349,10 +334,7 @@ function cleanOptionalText(value?: string | null) {
 function normalizeDateOnlyText(value?: string | null) {
   const raw = String(value ?? "").trim();
   if (!raw) return undefined;
-  // Matches Chinese date formats such as 2024-01-05 or 2024/1/5 as well as -/. separators.
-  const match = raw.match(/^(\d{4})[-\/.\u5e74](\d{1,2})[-\/.\u6708](\d{1,2})(?:\u65e5)?/);
-  if (!match) return raw.slice(0, 10);
-  return `${match[1]}-${match[2].padStart(2, "0")}-${match[3].padStart(2, "0")}`;
+  return statementCalendarPrefix(raw) ?? raw.slice(0, 10);
 }
 
 function inferKnownMerchant(item: ParsedItem) {
@@ -1413,61 +1395,6 @@ export function EmailSettingsPanel({
     return (row ? selectedPreviewAccountRef(row) : null) ?? cleanOptionalText(item.account) ?? cleanOptionalText(item.fromAccount);
   }
 
-  function previewTransferDirection(item: ParsedItem): "in" | "out" {
-    const inflow = Math.abs(Number(item.inflow ?? 0)) || 0;
-    const outflow = Math.abs(Number(item.outflow ?? 0)) || 0;
-    const text = [item.rawText, item.remark, item.fromAccount, item.toAccount].filter(Boolean).join(" ");
-    if (
-      item.type === "transfer" &&
-      outflow <= 0 &&
-      /\u94f6\u8054\u5165\u8d26|\u94f6\u8054\u8f6c\u8d26|\u8fd8\u6b3e|\u81ea\u52a8\u6263\u6b3e|\u81ea\u52a8\u8fd8\u6b3e|repayment|payment|autopay/i.test(text)
-    ) {
-      return "in";
-    }
-    if (item.transferDirection === "in" || item.transferDirection === "out") return item.transferDirection;
-    return inflow > 0 && outflow <= 0 ? "in" : "out";
-  }
-
-  function normalizeTransferFlow(item: ParsedItem): ParsedItem {
-    if (item.type !== "transfer") return item;
-    const inflow = Math.abs(Number(item.inflow ?? 0)) || 0;
-    const outflow = Math.abs(Number(item.outflow ?? 0)) || 0;
-    const amount = Math.abs(Number(item.amount ?? 0)) || inflow || outflow;
-    const direction = previewTransferDirection(item);
-    return {
-      ...item,
-      amount,
-      transferDirection: direction,
-      inflow: direction === "in" ? inflow || amount || undefined : undefined,
-      outflow: direction === "out" ? outflow || amount || undefined : undefined,
-    };
-  }
-
-  function amountPatchForPreviewItem(item: ParsedItem, nextAmount: number): Partial<ParsedItem> {
-    const amount = Math.abs(Number(nextAmount) || 0);
-    if (item.type === "transfer") {
-      return previewTransferDirection(item) === "in"
-        ? { amount, inflow: amount, outflow: undefined, transferDirection: "in" }
-        : { amount, inflow: undefined, outflow: amount, transferDirection: "out" };
-    }
-    const isAccountInflow = item.type === "income" || (Number(item.inflow ?? 0) > 0 && Number(item.outflow ?? 0) <= 0);
-    return isAccountInflow
-      ? { amount, inflow: amount, outflow: undefined }
-      : { amount, inflow: undefined, outflow: amount };
-  }
-
-  function flowAmountPatchForPreviewItem(item: ParsedItem, side: "inflow" | "outflow", nextAmount: number): Partial<ParsedItem> {
-    const amount = Math.abs(Number(nextAmount) || 0);
-    if (item.type === "transfer") {
-      return side === "inflow"
-        ? { amount, inflow: amount, outflow: undefined, transferDirection: "in" }
-        : { amount, inflow: undefined, outflow: amount, transferDirection: "out" };
-    }
-    return side === "inflow"
-      ? { type: "income", amount, inflow: amount, outflow: undefined }
-      : { type: "expense", amount, inflow: undefined, outflow: amount };
-  }
-
   function normalizeItemForImport(item: ParsedItem): ParsedItem {
     const merchant = inferKnownMerchant(item);
     const remark = cleanOptionalText(item.remark);
@@ -1636,25 +1563,16 @@ export function EmailSettingsPanel({
     const accountId = row.selectedAccountId ?? row.matchedAccountId ?? importPreview?.statementAccountId;
     return accountId ? encodeImportAccountId(accountId) : undefined;
   }, [importPreview?.statementAccountId]);
-  const previewAccountDisplayOptions = useMemo(
-    () => bookAccounts
-      .map((account) => buildBookAccountDisplayOption(account))
-      .sort((a, b) => a.selectorLabel.localeCompare(b.selectorLabel, "zh-Hans-CN")),
-    [bookAccounts],
-  );
-  const previewAccountDisplayById = useMemo(
-    () => new Map(previewAccountDisplayOptions.map((account) => [account.id, account])),
-    [previewAccountDisplayOptions],
-  );
+  const { options: previewAccountDisplayOptions, byId: previewAccountDisplayById } = useImportAccountDisplays(bookAccounts);
   const previewAccountDisplayLabelById = useCallback((accountId?: string | null) => {
     if (!accountId) return null;
     const account = previewAccountDisplayById.get(accountId);
-    return account ? formatAccountTableLabel(account, "", readAccountDisplaySettings()) || null : null;
+    return account ? account.listLabel || null : null;
   }, [previewAccountDisplayById]);
   const previewAccountDisplayTitleById = useCallback((accountId?: string | null) => {
     if (!accountId) return null;
     const account = previewAccountDisplayById.get(accountId);
-    return account ? formatAccountTableTitle(account, "", readAccountDisplaySettings()) || null : null;
+    return account ? account.tableHoverTitle || null : null;
   }, [previewAccountDisplayById]);
   const selectedPreviewAccountDisplayLabel = useCallback((row: ImportPreviewItem) => {
     const accountId = row.selectedAccountId ?? row.matchedAccountId ?? importPreview?.statementAccountId;
@@ -1670,40 +1588,12 @@ export function EmailSettingsPanel({
     if (!hasImportPreview) return [{ value: "", label: t("batchImport.unselected") }];
     return [
       { value: "", label: t("batchImport.unselected") },
-      ...previewAccountDisplayOptions
-        .map((account) => ({ value: account.id, label: formatAccountTableLabel(account, "", readAccountDisplaySettings()), title: formatAccountTableTitle(account, "", readAccountDisplaySettings()) })),
+      ...importAccountReplaceOptions(previewAccountDisplayOptions),
     ];
   }, [hasImportPreview, previewAccountDisplayOptions, t]);
-  const previewDebitAccountReplaceOptions = useMemo<BatchReplaceOption[]>(() => {
-    if (!hasImportPreview) return [{ value: "", label: t("batchImport.unselected") }];
-    return [
-      { value: "", label: t("batchImport.unselected") },
-      ...previewAccountDisplayOptions
-        .map((account) => ({ value: account.id, label: formatAccountTableLabel(account, "", readAccountDisplaySettings()), title: formatAccountTableTitle(account, "", readAccountDisplaySettings()) })),
-    ];
-  }, [hasImportPreview, previewAccountDisplayOptions, t]);
-  const previewDebitAccountDisplayOptions = useMemo(
-    () => {
-      if (!hasImportPreview) return [];
-      return previewAccountDisplayOptions;
-    },
-    [hasImportPreview, previewAccountDisplayOptions],
-  );
   const previewDebitAccountOptions = useMemo<SmartSelectOption[]>(
-    () => {
-      if (!hasImportPreview) return [];
-      const displayById = new Map(previewDebitAccountDisplayOptions.map((account) => [account.id, account]));
-      return buildGroupedAccountOptions(previewDebitAccountDisplayOptions, getAccountDropdownGroupByPreference()).map((option) => {
-        if (option.isHeader) return option;
-        const account = displayById.get(option.id);
-        return {
-          ...option,
-          subLabel: undefined,
-          title: account ? formatAccountTableTitle(account, "", readAccountDisplaySettings()) : option.title,
-        };
-      });
-    },
-    [hasImportPreview, previewDebitAccountDisplayOptions],
+    () => hasImportPreview ? buildGroupedAccountOptions(previewAccountDisplayOptions, getAccountDropdownGroupByPreference()) : [],
+    [hasImportPreview, previewAccountDisplayOptions],
   );
   const {
     ownerFilterLabel: previewDebitOwnerFilterLabel,
@@ -1831,7 +1721,7 @@ export function EmailSettingsPanel({
         value: "counterAccount",
         label: importPreviewFieldLabels.counterAccount,
         kind: "smartSelect",
-        options: previewDebitAccountReplaceOptions,
+        options: previewAccountReplaceOptions,
         smartSelectBehavior: { search: true, density: "micro", dropdownMaxHeight: 180, minDropdownWidth: 156, resizableDropdown: true },
       },
       {
@@ -1861,7 +1751,7 @@ export function EmailSettingsPanel({
       { value: "inflow", label: importPreviewFieldLabels.inflow, kind: "number", placeholder: t("statementImportPreview.amountExpressionPlaceholder") },
       { value: "remark", label: importPreviewFieldLabels.remark, kind: "text", placeholder: t("statementImportPreview.remarkPlaceholder") },
     ];
-  }, [hasImportPreview, importPreviewFieldLabels, previewTypeOptions, previewAccountReplaceOptions, previewCategoryReplaceOptions, previewDebitAccountReplaceOptions, t]);
+  }, [hasImportPreview, importPreviewFieldLabels, previewTypeOptions, previewAccountReplaceOptions, previewCategoryReplaceOptions, t]);
 
   function recomputePreviewRow(row: ImportPreviewItem, itemPatch: Partial<ParsedItem>, accountId?: string | null): ImportPreviewItem {
     let item = { ...row.item, ...itemPatch };
@@ -2067,9 +1957,7 @@ export function EmailSettingsPanel({
       label: importPreviewFieldLabels.date,
       width: 100,
       minWidth: 84,
-      filterKind: "dateRange",
-      filterText: (row) => row.item.date?.trim() || t("settings.email.emptyFilter"),
-      sortValue: (row) => row.item.date || "",
+      ...dateRangeFields((row: ImportPreviewItem) => row.item.date, { trimFilter: true, emptyFilter: t("settings.email.emptyFilter") }),
       render: (row) => <span className="whitespace-nowrap tabular-nums text-slate-700">{row.item.date || "-"}</span>,
     },
     {
@@ -2077,9 +1965,7 @@ export function EmailSettingsPanel({
       label: importPreviewFieldLabels.postedDate,
       width: 110,
       minWidth: 96,
-      filterKind: "dateRange",
-      filterText: (row) => normalizeDateOnlyText(row.item.postedDate) || t("settings.email.emptyFilter"),
-      sortValue: (row) => normalizeDateOnlyText(row.item.postedDate) || "",
+      ...dateRangeFields((row: ImportPreviewItem) => normalizeDateOnlyText(row.item.postedDate), { emptyFilter: t("settings.email.emptyFilter") }),
       render: (row) => {
         const item = row.item;
         return (
@@ -2304,10 +2190,7 @@ export function EmailSettingsPanel({
       minWidth: 70,
       truncate: true,
       align: "right",
-      filterKind: "numberRange",
-      filterText: (row) => importPreviewFlowAmountTextFor(row.item, "inflow"),
-      filterNumber: (row) => row.item.inflow ?? (row.item.type === "income" ? row.item.amount : 0),
-      sortValue: (row) => row.item.inflow ?? (row.item.type === "income" ? row.item.amount : 0),
+      ...previewFlowFields<ImportPreviewItem>("inflow"),
       render: (row) => <span className={`whitespace-nowrap tabular-nums ${importPreviewFlowAmountColorFor(row.item, "inflow", getColorSchemeFromCookie(typeof document === "undefined" ? null : document.cookie))}`}>{importPreviewFlowAmountTextFor(row.item, "inflow")}</span>,
     },
     {
@@ -2317,10 +2200,7 @@ export function EmailSettingsPanel({
       minWidth: 70,
       truncate: true,
       align: "right",
-      filterKind: "numberRange",
-      filterText: (row) => importPreviewFlowAmountTextFor(row.item, "outflow"),
-      filterNumber: (row) => row.item.outflow ?? (row.item.type === "expense" && !row.item.inflow ? row.item.amount : 0),
-      sortValue: (row) => row.item.outflow ?? (row.item.type === "expense" && !row.item.inflow ? row.item.amount : 0),
+      ...previewFlowFields<ImportPreviewItem>("outflow"),
       render: (row) => <span className={`whitespace-nowrap tabular-nums ${importPreviewFlowAmountColorFor(row.item, "outflow", getColorSchemeFromCookie(typeof document === "undefined" ? null : document.cookie))}`}>{importPreviewFlowAmountTextFor(row.item, "outflow")}</span>,
     },
     {

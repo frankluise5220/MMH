@@ -1,11 +1,12 @@
 "use client";
 
+import { toggleSelection } from "@/lib/filter-selection";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, CheckCircle2, Loader2, Pencil, Trash2 } from "lucide-react";
 import { AccountEditDialog } from "@/components/accounts/AccountEditDialog";
 import { InstitutionEditButton } from "@/components/InstitutionEditButton";
 import { accountInstitutionTypeIsAllowed } from "@/lib/account-institution-rules";
-import { accountNumberTail } from "@/lib/account-display";
+import { supplementalAccountTail } from "@/lib/account-display";
 import { COUNTERPARTY_TYPE_VALUES, institutionTypeLabel, isSettlementCounterpartyType } from "@/lib/account-kinds";
 import { dispatchFinanceDataChanged } from "@/lib/client/refresh";
 import {
@@ -164,7 +165,8 @@ export function GuideQuickAccountSetup({
   }, [cashCell, counterpartyCells, institutionCells, selectedCells]);
 
   const memberAccounts = useMemo(
-    () => accounts.filter((account) => account.groupId === ownerGroupId && !account.isPlaceholder),
+    () => accounts.filter((account) => account.groupId === ownerGroupId && !account.isPlaceholder)
+      .map(account => ({ ...account, displayTail: supplementalAccountTail(account.name, account.numberMasked) })),
     [accounts, ownerGroupId],
   );
 
@@ -211,7 +213,7 @@ export function GuideQuickAccountSetup({
   }
 
   function toggleCell(key: string) {
-    setSelectedCells((prev) => (prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key]));
+    setSelectedCells((prev) => (toggleSelection(prev, key)));
   }
 
   function baseName(descriptor: CellDescriptor) {
@@ -656,8 +658,8 @@ export function GuideQuickAccountSetup({
                         >
                           {account.name}
                         </span>
-                        {accountNumberTail(account.numberMasked) ? (
-                          <span className="shrink-0 text-[11px] text-slate-400">{accountNumberTail(account.numberMasked)}</span>
+                        {account.displayTail ? (
+                          <span className="shrink-0 text-[11px] text-slate-400">{account.displayTail}</span>
                         ) : null}
                       </button>
                     </td>

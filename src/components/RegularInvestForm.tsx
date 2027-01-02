@@ -1,5 +1,6 @@
 "use client";
 
+import { useNestedAccountOptions, type NestedFieldData } from "@/lib/client/use-nested-account-options";
 import { ArrowLeftRight, ArrowRight,  ChevronDown, ChevronUp } from "lucide-react";
 import { useState, useEffect, useRef, type FormEvent } from "react";
 import { createPortal } from "react-dom";
@@ -96,7 +97,6 @@ function parseLoanAnnualRateInput(value: string, allowZero: boolean) {
 
 type SaveAction = (formData: FormData) => Promise<{ ok: true } | { ok: false; error: string; code?: string }>;
 type ApiAction = (payload: any) => Promise<{ ok: boolean; error?: string; message?: string; code?: string }>;
-type NestedFieldData = Record<string, Array<{ id: string; name: string; type?: string }>>;
 
 function getRegularInvestSaveErrorMessage(
   result: { error?: string; message?: string; code?: string } | undefined,
@@ -625,12 +625,7 @@ export function RegularInvestForm({
   const [nestedEntityType, setNestedEntityType] = useState<"cash-account" | "invest-account" | null>(null);
   // Local copy of nested option data so newly created institutions/groups persist
   // across account-dialog instances within this modal.
-  const [localNestedFieldData, setLocalNestedFieldData] = useState<NestedFieldData | undefined>(nestedFieldData);
-
-  // Keep local nested option data in sync when the server-provided prop changes.
-  useEffect(() => {
-    if (nestedFieldData) setLocalNestedFieldData(nestedFieldData);
-  }, [nestedFieldData]);
+  const { localNestedFieldData, handleNestedOptionCreated } = useNestedAccountOptions(nestedFieldData);
 
   const actualOpen = showTriggerButton ? internalOpen : open ?? false;
   const setActualOpen = showTriggerButton ? setInternalOpen : onOpenChange ?? (() => {});
@@ -1748,23 +1743,6 @@ export function RegularInvestForm({
     }
 
     setNestedEntityType(null);
-  }
-
-  // Called when a nested institution/group is created inside an account dialog.
-  // Keep the shared nested option data fresh so subsequent account dialogs can
-  // select the newly created entity.
-  function handleNestedOptionCreated(id: string, name: string, extra?: { kind?: string; type?: string }) {
-    setLocalNestedFieldData((prev) => {
-      const base = prev ?? nestedFieldData ?? {};
-      if (extra?.type !== undefined) {
-        const existing = base.institutionId ?? [];
-        if (existing.some((item) => item.id === id)) return base;
-        return { ...base, institutionId: [...existing, { id, name, type: extra.type }] };
-      }
-      const existing = base.groupId ?? [];
-      if (existing.some((item) => item.id === id)) return base;
-      return { ...base, groupId: [...existing, { id, name }] };
-    });
   }
 
   return (

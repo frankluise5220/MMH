@@ -45,6 +45,7 @@
  * - cookie session (browser users)
  * - X-Api-Key header (Android client, password verified)
  */
+import { isInvestmentCashIn } from "@/lib/invest/cash-direction";
 import { detailEtagOf, detailVersionQuery } from "@/lib/server/detail-version";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db/prisma";
@@ -455,10 +456,6 @@ function normalizeFundSubtype(value: unknown): FundSubtype {
   return Object.values(FundSubtype).includes(text as FundSubtype) ? (text as FundSubtype) : FundSubtype.buy;
 }
 
-function isWealthCashInSubtype(subtype: FundSubtype) {
-  return subtype === FundSubtype.redeem || subtype === FundSubtype.switch_out || subtype === FundSubtype.dividend_cash;
-}
-
 function parseNonNegativeMoney(value: unknown) {
   const amount = parseMoney(value);
   return Number.isFinite(amount) && amount >= 0 ? amount : 0;
@@ -542,7 +539,7 @@ async function createSplitWealthTransactionFromBody(body: Record<string, unknown
   const date = toDateOrNull(body.date) ?? new Date();
   const subtype = normalizeFundSubtype(body.fundSubtype ?? body.subtype);
   const isWriteOff = subtype === FundSubtype.write_off;
-  const isCashIn = isWealthCashInSubtype(subtype);
+  const isCashIn = isInvestmentCashIn(subtype);
   const isDividend = subtype === FundSubtype.dividend_cash;
   const isDividendReinvest = subtype === FundSubtype.dividend_reinvest;
   if (isDividendReinvest && String(body.fundProductType ?? body.productType ?? "").trim() === "advisor") {
@@ -767,7 +764,7 @@ async function editSplitWealthTransactionFromBody(body: Record<string, unknown>,
   const date = toDateOrNull(body.date) ?? new Date();
   const subtype = normalizeFundSubtype(body.fundSubtype ?? body.subtype);
   const isWriteOff = subtype === FundSubtype.write_off;
-  const isCashIn = isWealthCashInSubtype(subtype);
+  const isCashIn = isInvestmentCashIn(subtype);
   const isDividend = subtype === FundSubtype.dividend_cash;
   const isDividendReinvest = subtype === FundSubtype.dividend_reinvest;
   const wealthEditSourceValue = String(body.source ?? "").trim();
@@ -1258,10 +1255,6 @@ async function loadApiDetailRecord(entryId: string) {
   };
 }
 
-function isFundCashReceiptSubtype(subtype: FundSubtype | string | null | undefined) {
-  return subtype === FundSubtype.redeem || subtype === FundSubtype.switch_out || subtype === FundSubtype.dividend_cash;
-}
-
 function signedFundTransactionAmount(row: {
   fundSubtype: FundSubtype | string;
   grossAmount: unknown;
@@ -1297,7 +1290,7 @@ async function loadApiFundTransactionRecord(fundTransactionId: string) {
   if (!row) return null;
 
   const primaryCashEntry = row.cashEntryId ? await loadApiDetailRecord(row.cashEntryId) : null;
-  const cashReceipt = isFundCashReceiptSubtype(row.fundSubtype);
+  const cashReceipt = isInvestmentCashIn(row.fundSubtype);
   const account = cashReceipt ? row.Account : row.CashAccount ?? row.Account;
   const toAccount = cashReceipt ? row.CashAccount : row.Account;
   const validBusinessLinks = row.EntryBusinessLink.filter((link) => (
@@ -1438,7 +1431,7 @@ function linkedExchangeFundDetailFields(row: any) {
 
 function linkedWealthDetailFields(record: any, wealthRow: any) {
   const action = normalizeFundSubtype(wealthRow.action);
-  const isCashIn = isWealthCashInSubtype(action);
+  const isCashIn = isInvestmentCashIn(action);
   const isOpening = wealthRow.source === "opening";
   const principalAmount = Math.abs(toNumber(wealthRow.grossAmount));
   const arrivalAmount = wealthRow.arrivalAmount == null ? null : Math.abs(toNumber(wealthRow.arrivalAmount));
@@ -1546,7 +1539,7 @@ function linkedFundDetailFields(record: any, fundRow: any): Record<string, unkno
       businessNote: fundRow.note ?? null,
     };
   }
-  const isCashIn = isFundCashReceiptSubtype(fundRow.fundSubtype);
+  const isCashIn = isInvestmentCashIn(fundRow.fundSubtype);
   const fundAccount = fundRow.Account ?? null;
   const cashAccount = fundRow.CashAccount ?? null;
   const fundAccountId = fundRow.fundAccountId ?? null;
@@ -2127,7 +2120,7 @@ export async function GET(req: Request) {
             select: { id: true, name: true },
           })
         : null;
-      const linkedFundCashReceipt = linkedFundTransaction ? isFundCashReceiptSubtype(linkedFundTransaction.fundSubtype) : false;
+      const linkedFundCashReceipt = linkedFundTransaction ? isInvestmentCashIn(linkedFundTransaction.fundSubtype) : false;
       const linkedFundIsOpening = linkedFundTransaction?.source === "opening";
       const linkedFundCashAccountId = linkedFundTransaction?.cashAccountId ?? record.accountId;
       const linkedFundCandidateSeed = linkedFundTransaction

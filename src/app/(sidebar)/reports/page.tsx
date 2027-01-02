@@ -22,11 +22,10 @@ import { FundHoldingReport, type FundGroupMode } from "@/components/FundHoldingR
 import { FundGroupModeFilter } from "@/components/FundGroupModeFilter";
 import FundPortfolioTrendChart from "@/components/FundPortfolioTrendChart";
 import { loadFundPortfolioTrendData } from "@/lib/server/fund-portfolio-trend";
-import { buildAccountDisplayOption, buildGroupedAccountOptions, normalizeCreditCardLabelTemplate, accountRenderSettings } from "@/lib/account-display";
+import { buildAccountDisplayOption, buildGroupedAccountOptions, accountDropdownFields, accountRenderSettings } from "@/lib/account-display";
 import { buildAccountOwnerOptions, filterAccountOwnersWithGroupIds } from "@/lib/account-owner-options";
 import { ACCOUNT_LABEL_FIELDS_COOKIE, accountLabelFieldsFromCookieValue } from "@/lib/server/account-label-fields";
 import { ACCOUNT_DROPDOWN_GROUP_BY_COOKIE, accountDropdownGroupByFromCookieValue } from "@/lib/server/account-dropdown-group-by";
-import { kindLabel } from "@/lib/account-kinds";
 import { isDepositAccount, isInsuranceCashAccount, isPureInvestmentAccount } from "@/lib/account-kind-utils";
 import { prisma } from "@/lib/db/prisma";
 import { loadHouseholdAvailableYears } from "@/lib/server/available-years";
@@ -219,13 +218,7 @@ export default async function ReportsPage({
   const colorScheme = (cookieStore.get("colorScheme")?.value === "green_up_red_down"
     ? "green_up_red_down"
     : "red_up_green_down") satisfies ColorScheme;
-  const creditCardLabelMode = cookieStore.get("mmh_credit_card_label_mode")?.value === "full_name" ? "full_name" : "short_last4";
-  const creditCardLabelTemplate = normalizeCreditCardLabelTemplate(
-    cookieStore.get("mmh_credit_card_label_template")?.value,
-    creditCardLabelMode,
-  );
   const ctx = await getHouseholdScope();
-  // hover 补币种需要本位币（本位币不显示，外币显示 ISO 代码）。
   const baseCurrency = await getHouseholdBaseCurrency(ctx.householdId);
   const currentYear = now.getUTCFullYear();
   const currentMonth = now.getUTCMonth() + 1;
@@ -252,20 +245,8 @@ export default async function ReportsPage({
     account.isActive && account.isPlaceholder !== true && account.name !== "未指定账户",
   );
   const accountRecords = allAccountRecords.filter((account) => !isPureInvestmentAccount(account));
-  const allAccountDisplayOptions = allAccountRecords.map((account) =>
-    buildAccountDisplayOption({
-      id: account.id,
-      name: account.name,
-      kind: account.kind,
-      numberMasked: account.numberMasked,
-      currency: account.currency,
-      groupId: account.groupId,
-      investProductType: account.investProductType,
-      Institution: account.Institution,
-      AccountGroup: account.AccountGroup,
-      Counterparty: account.Counterparty,
-    }, creditCardLabelTemplate, accountRenderSettings(accountLabelFields, baseCurrency)),
-  );
+  const displaySettings = accountRenderSettings(accountLabelFields, baseCurrency);
+  const allAccountDisplayOptions = allAccountRecords.map(account => buildAccountDisplayOption(account, undefined, displaySettings));
   const allAccountDisplayById = new Map(allAccountDisplayOptions.map((account) => [account.id, account]));
   // 持仓类报表走 unstable_cache，缓存里不能读 cookie（账户显示格式），所以那里只能按
   // 默认字段拼 accountName。这里按当前请求的设置重渲染一次，并补上列 hover。
@@ -277,49 +258,38 @@ export default async function ReportsPage({
     });
   }
   const accountDisplayOptions = accountRecords.map((account) => allAccountDisplayById.get(account.id)!).filter(Boolean);
-  const accountDisplayById = new Map(accountDisplayOptions.map((account) => [account.id, account]));
-  const accounts = accountRecords.map((account) => ({
-    id: account.id,
-    label: accountDisplayById.get(account.id)?.label ?? account.name,
-    listLabel: accountDisplayById.get(account.id)?.listLabel,
-    selectorLabel: accountDisplayById.get(account.id)?.selectorLabel,
-    fullLabel: accountDisplayById.get(account.id)?.fullLabel,
-    title: accountDisplayById.get(account.id)?.hoverTitle,
-    hoverTitle: accountDisplayById.get(account.id)?.hoverTitle,
-    tableHoverTitle: accountDisplayById.get(account.id)?.tableHoverTitle,
-    subLabel: kindLabel(account.kind),
-    kind: account.kind,
-    investProductType: account.investProductType,
-    liabilityDirection: account.liabilityDirection,
-    institutionId: account.institutionId,
-    currency: account.currency,
-    // 多币种父账户不能记账：报表下钻编辑窗的落账候选要能过滤掉它。
-    isAggregate: account.isAggregate === true,
-  }));
-  const detailAccountOptions = allAccountRecords.map((account) => ({
-    id: account.id,
-    label: allAccountDisplayById.get(account.id)?.label ?? account.name,
-    listLabel: allAccountDisplayById.get(account.id)?.listLabel,
-    selectorLabel: allAccountDisplayById.get(account.id)?.selectorLabel,
-    fullLabel: allAccountDisplayById.get(account.id)?.fullLabel,
-    title: allAccountDisplayById.get(account.id)?.hoverTitle,
-    hoverTitle: allAccountDisplayById.get(account.id)?.hoverTitle,
-    tableHoverTitle: allAccountDisplayById.get(account.id)?.tableHoverTitle,
-    kind: account.kind,
-    investProductType: account.investProductType,
-    liabilityDirection: account.liabilityDirection,
-    institutionId: account.institutionId,
-    currency: account.currency,
-  }));
+  function reportAccountOption(account: typeof allAccountRecords[number]) {
+    const display = allAccountDisplayById.get(account.id)!;
+    return {
+      id: account.id,
+      ...accountDropdownFields(display),
+      selectorLabel: display.selectorLabel,
+      fullLabel: display.fullLabel,
+      hoverTitle: display.hoverTitle,
+      tableHoverTitle: display.tableHoverTitle,
+      kind: account.kind,
+      investProductType: account.investProductType,
+      liabilityDirection: account.liabilityDirection,
+      institutionId: account.institutionId,
+      currency: account.currency,
+      isAggregate: account.isAggregate === true,
+    };
+  }
+  const accounts = accountRecords.map(reportAccountOption);
+  const detailAccountOptions = allAccountRecords.map(reportAccountOption);
   const accountSSOptions = buildGroupedAccountOptions(accountDisplayOptions, accountDropdownGroupBy);
   const incomeFilterAccounts = accountRecords.map((account) => ({
     id: account.id,
     name: account.name,
     kind: account.kind,
-    label: allAccountDisplayById.get(account.id)?.fullLabel ?? allAccountDisplayById.get(account.id)?.label ?? account.name,
+    label: allAccountDisplayById.get(account.id)?.listLabel ?? account.name,
+    numberMasked: allAccountDisplayById.get(account.id)?.accountLast4,
+    currency: account.currency,
+    investProductType: account.investProductType,
+    Counterparty: account.Counterparty,
     groupId: account.groupId,
     accountGroup: account.accountGroup,
-    Institution: account.Institution ? { id: account.Institution.id, name: account.Institution.name } : null,
+    Institution: account.Institution,
   }));
   const incomeFilterInstitutions = commonData.institutions
     .filter((institution) => incomeFilterAccounts.some((account) => account.Institution?.id === institution.id))
@@ -365,22 +335,7 @@ export default async function ReportsPage({
   const insuranceCashAccountIds = new Set(insuranceCashAccounts.map((account) => account.id));
   const investmentAccountRecords = allAccountRecords.filter((account) => account.isAggregate !== true && isPureInvestmentAccount(account));
   const stockAccountRecords = investmentAccountRecords.filter((account) => account.investProductType === "stock");
-  const investmentAccounts = investmentAccountRecords.map((account) => ({
-    id: account.id,
-    label: allAccountDisplayById.get(account.id)?.label ?? account.name,
-    listLabel: allAccountDisplayById.get(account.id)?.listLabel,
-    selectorLabel: allAccountDisplayById.get(account.id)?.selectorLabel,
-    fullLabel: allAccountDisplayById.get(account.id)?.fullLabel,
-    title: allAccountDisplayById.get(account.id)?.hoverTitle,
-    hoverTitle: allAccountDisplayById.get(account.id)?.hoverTitle,
-    tableHoverTitle: allAccountDisplayById.get(account.id)?.tableHoverTitle,
-    subLabel: kindLabel(account.kind),
-    kind: account.kind,
-    investProductType: account.investProductType,
-    liabilityDirection: account.liabilityDirection,
-    institutionId: account.institutionId,
-    currency: account.currency,
-  }));
+  const investmentAccounts = investmentAccountRecords.map(reportAccountOption);
   const investmentAccountIds = new Set(investmentAccounts.map((account) => account.id));
   const cashAccountSSOptions = buildGroupedAccountOptions(
     allAccountDisplayOptions.filter((account) => cashAccountIds.has(account.id)),
@@ -398,34 +353,10 @@ export default async function ReportsPage({
   // 不会出现在上面的 investmentAccounts 里。存款编辑窗必须单独拿到它们，否则
   // 「取出账户」下拉为空、存单列表也不请求（2026-10-17 报表下钻编辑取款报障）。
   const depositAccountRecords = accountRecords.filter((account) => account.isAggregate !== true && isDepositAccount(account));
-  const depositAccounts = depositAccountRecords.map((account) => ({
-    id: account.id,
-    label: allAccountDisplayById.get(account.id)?.label ?? account.name,
-    listLabel: allAccountDisplayById.get(account.id)?.listLabel,
-    selectorLabel: allAccountDisplayById.get(account.id)?.selectorLabel,
-    fullLabel: allAccountDisplayById.get(account.id)?.fullLabel,
-    title: allAccountDisplayById.get(account.id)?.hoverTitle,
-    hoverTitle: allAccountDisplayById.get(account.id)?.hoverTitle,
-    tableHoverTitle: allAccountDisplayById.get(account.id)?.tableHoverTitle,
-    subLabel: kindLabel(account.kind),
-    kind: account.kind,
-    investProductType: account.investProductType,
-    liabilityDirection: account.liabilityDirection,
-    institutionId: account.institutionId,
-    currency: account.currency,
-  }));
+  const depositAccounts = depositAccountRecords.map(reportAccountOption);
   // 必须带 kind / investProductType：DepositFormModal 会再按 isDepositLikeOption 过滤一次，
   // 只给分组后的 {id,label} 会被整体滤空（下拉打开是空白）。
-  const depositAccountSSOptions = depositAccounts.map((account) => ({
-    id: account.id,
-    label: account.label,
-    subLabel: account.subLabel,
-    title: account.hoverTitle,
-    kind: account.kind,
-    investProductType: account.investProductType,
-    institutionId: account.institutionId,
-    currency: account.currency,
-  }));
+  const depositAccountSSOptions = depositAccounts;
   const selectedUserIds = typeof params.userIds === "string"
     ? params.userIds.split(",").map((id) => id.trim()).filter(Boolean)
     : [];
@@ -482,10 +413,14 @@ export default async function ReportsPage({
     id: account.id,
     name: account.name,
     kind: account.kind,
-    label: allAccountDisplayById.get(account.id)?.fullLabel ?? allAccountDisplayById.get(account.id)?.label ?? account.name,
+    label: allAccountDisplayById.get(account.id)?.listLabel ?? account.name,
+    numberMasked: allAccountDisplayById.get(account.id)?.accountLast4,
+    currency: account.currency,
+    investProductType: account.investProductType,
+    Counterparty: account.Counterparty,
     groupId: account.groupId,
     accountGroup: account.accountGroup,
-    Institution: account.Institution ? { id: account.Institution.id, name: account.Institution.name } : null,
+    Institution: account.Institution,
   }));
   if (reportType === "investment-profit") {
     const investmentReport = await loadInvestmentProfitReport(ctx, {
@@ -687,10 +622,14 @@ export default async function ReportsPage({
       id: account.id,
       name: account.name,
       kind: account.kind,
-      label: allAccountDisplayById.get(account.id)?.fullLabel ?? allAccountDisplayById.get(account.id)?.label ?? account.name,
+      label: allAccountDisplayById.get(account.id)?.listLabel ?? account.name,
+      numberMasked: allAccountDisplayById.get(account.id)?.accountLast4,
+      currency: account.currency,
+      investProductType: account.investProductType,
+      Counterparty: account.Counterparty,
       groupId: account.groupId,
       accountGroup: account.accountGroup,
-      Institution: account.Institution ? { id: account.Institution.id, name: account.Institution.name } : null,
+      Institution: account.Institution,
     }));
     const stockExportHref = buildCsvDataUri([
       [
@@ -833,10 +772,14 @@ export default async function ReportsPage({
       id: account.id,
       name: account.name,
       kind: account.kind,
-      label: allAccountDisplayById.get(account.id)?.fullLabel ?? allAccountDisplayById.get(account.id)?.label ?? account.name,
+      label: allAccountDisplayById.get(account.id)?.listLabel ?? account.name,
+      numberMasked: allAccountDisplayById.get(account.id)?.accountLast4,
+      currency: account.currency,
+      investProductType: account.investProductType,
+      Counterparty: account.Counterparty,
       groupId: account.groupId,
       accountGroup: account.accountGroup,
-      Institution: account.Institution ? { id: account.Institution.id, name: account.Institution.name } : null,
+      Institution: account.Institution,
     }));
     // Shared across the fund-holdings filter controls so switching one filter
     // does not silently drop the others.

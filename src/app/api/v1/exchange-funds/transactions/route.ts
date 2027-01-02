@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ExchangeFundAction, ExchangeFundVariant } from "@prisma/client";
 import { ENTRY_ORIGIN_MANUAL, TRANSACTION_SOURCE_MANUAL } from "@/lib/transaction-semantics";
-import { toNumber } from "@/lib/date-utils";
+import { parseDateOrTimestamp, toNumber } from "@/lib/date-utils";
 import { prisma } from "@/lib/db/prisma";
 import { logger } from "@/lib/logger";
 import { recalcAndSaveAccountBalance } from "@/lib/server/account-balance";
@@ -35,13 +35,6 @@ function corsHeaders() {
 
 export async function OPTIONS() {
   return new NextResponse(null, { status: 204, headers: corsHeaders() });
-}
-
-function parseDateOnly(value: unknown) {
-  const raw = String(value ?? "").trim();
-  if (!raw) return null;
-  const date = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? new Date(`${raw}T00:00:00.000Z`) : new Date(raw);
-  return Number.isNaN(date.getTime()) ? null : date;
 }
 
 function parseOptionalNonNegativeNumber(value: unknown) {
@@ -158,8 +151,8 @@ export async function POST(req: NextRequest) {
     const action = normalizeAction(body.action);
     const cashAccountIdRaw = String(body.cashAccountId ?? "").trim();
     const cashAccount = await findCashAccount(cashAccountIdRaw || null, householdId);
-    const tradeDate = parseDateOnly(body.tradeDate);
-    const settleDate = parseDateOnly(body.settleDate);
+    const tradeDate = parseDateOrTimestamp(body.tradeDate);
+    const settleDate = parseDateOrTimestamp(body.settleDate);
     if (!tradeDate) return NextResponse.json({ ok: false, code: "INVALID_TRADE_DATE", error: "成交日期无效" }, { status: 400, headers: corsHeaders() });
 
     const quantityInput = parseOptionalNonNegativeNumber(body.quantity);
@@ -335,10 +328,10 @@ export async function PATCH(req: NextRequest) {
 
     const action = body.action == null ? existing.action : normalizeAction(body.action);
     const buySell = isBuySellAction(action);
-    const tradeDate = parseDateOnly(body.tradeDate ?? existing.tradeDate);
+    const tradeDate = parseDateOrTimestamp(body.tradeDate ?? existing.tradeDate);
     const settleDate = body.settleDate === undefined
       ? existing.settleDate
-      : parseDateOnly(body.settleDate);
+      : parseDateOrTimestamp(body.settleDate);
     if (!tradeDate) return NextResponse.json({ ok: false, code: "INVALID_TRADE_DATE", error: "成交日期无效" }, { status: 400, headers: corsHeaders() });
 
     const quantityInput = body.quantity === undefined

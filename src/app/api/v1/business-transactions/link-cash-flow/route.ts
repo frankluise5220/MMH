@@ -8,6 +8,7 @@
  * transaction, then writes the EntryBusinessLink. A highlighted link icon means
  * this cash-side record exists and is not soft-deleted.
  */
+import { isInvestmentCashIn } from "@/lib/invest/cash-direction";
 import { NextResponse } from "next/server";
 import { FundCashFlowKind, FundSubtype, TransactionType } from "@prisma/client";
 
@@ -30,10 +31,6 @@ import { recalcExchangeFundPositions } from "@/lib/exchange-fund/recalcPosition"
 import { getCashFlowDate } from "@/lib/cash-flow-date";
 
 export const runtime = "nodejs";
-
-function isWealthCashInAction(action: FundSubtype | string | null | undefined) {
-  return action === FundSubtype.redeem || action === FundSubtype.switch_out || action === FundSubtype.dividend_cash;
-}
 
 function cashFlowDirection(amount: number) {
   return amount < 0 ? "outflow" : amount > 0 ? "inflow" : "none";
@@ -80,7 +77,7 @@ export async function POST(req: Request) {
         if (!row.cashAccountId || !row.CashAccount) throw new Error("这条理财记录缺少资金账户，无法自动建立资金侧记录");
 
         const action = row.action;
-        const isCashIn = isWealthCashInAction(action);
+        const isCashIn = isInvestmentCashIn(action);
         const grossAmount = Math.abs(toNumber(row.grossAmount));
         const arrivalAmount = row.arrivalAmount == null ? null : Math.abs(toNumber(row.arrivalAmount));
         const cashAmount = isCashIn ? (arrivalAmount ?? grossAmount) : grossAmount;
@@ -174,7 +171,7 @@ export async function POST(req: Request) {
         });
         if (!row) throw new Error("存款交易记录不存在");
         if (!row.cashAccountId || !row.CashAccount) throw new Error("这条存款记录缺少资金账户，无法自动建立资金侧记录");
-        const isCashIn = isWealthCashInAction(row.action);
+        const isCashIn = isInvestmentCashIn(row.action);
         const principal = Math.abs(toNumber(row.principalAmount));
         const arrivalAmount = row.arrivalAmount == null ? null : Math.abs(toNumber(row.arrivalAmount));
         const cashAmount = isCashIn ? (arrivalAmount ?? principal) : principal;
@@ -319,7 +316,7 @@ export async function POST(req: Request) {
         });
         if (!row) throw new Error("基金交易记录不存在");
         if (!row.cashAccountId || !row.CashAccount) throw new Error("这条基金记录缺少资金账户，无法自动建立资金侧记录");
-        const isCashIn = isWealthCashInAction(row.fundSubtype);
+        const isCashIn = isInvestmentCashIn(row.fundSubtype);
         const grossAmount = Math.abs(toNumber(row.grossAmount));
         const arrivalAmount = row.arrivalAmount == null ? null : Math.abs(toNumber(row.arrivalAmount));
         const cashAmount = isCashIn ? (arrivalAmount ?? grossAmount) : grossAmount;
@@ -480,7 +477,7 @@ export async function POST(req: Request) {
       });
       if (!row) throw new Error("贵金属交易记录不存在");
       if (!row.cashAccountId || !row.CashAccount) throw new Error("这条贵金属记录缺少资金账户，无法自动建立资金侧记录");
-      const isCashIn = isWealthCashInAction(row.action);
+      const isCashIn = isInvestmentCashIn(row.action);
       const cashAmount = Math.abs(toNumber(row.amount));
       if (!cashAmount) throw new Error("这条贵金属记录金额不正确，无法建立资金侧记录");
       const categoryName = getInvestmentCategoryName({ fundProductType: "metal", fundSubtype: row.action });

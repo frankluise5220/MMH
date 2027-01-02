@@ -33,6 +33,31 @@ export function formatMoney(amount: number): string {
   return `${sign}${abs.toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
+// Localized previews use the active UI language, including its rounding conventions.
+export function formatOptionalNumber(value: number | null | undefined, digits = 2) {
+  return typeof value === "number" && Number.isFinite(value) ? value.toFixed(digits) : "-";
+}
+
+export function formatLocalizedMoney(value: number, language: string): string {
+  return value.toLocaleString(language, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+export function formatSignedMoney(amount: number, sign: "positive" | "nonnegative" = "positive"): string {
+  const showPlus = sign === "nonnegative" ? amount >= 0 : amount > 0;
+  return (showPlus ? "+" : "") + formatMoney(amount);
+}
+
+export function formatSignedCurrencyMoney(amount: number, currency = "CNY"): string {
+  return (amount > 0 ? "+" : "") + formatCurrencyMoney(amount, currency);
+}
+
+// Keep the quoted calendar date even when a timestamp carries an offset.
+export function formatCompactDate(value: string | null | undefined): string {
+  const text = value ?? "";
+  const date = text.slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(date) ? date.slice(5).replace("-", ".") : text;
+}
+
 /** Format an amount with a ¥ prefix and 2 decimal places. */
 export function formatMoneyYuan(amount: number): string {
   return `¥${formatMoney(amount)}`;

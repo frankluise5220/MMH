@@ -1,4 +1,6 @@
 "use client";
+import { batchTransferDirection } from "@/lib/statement/preview-flow";
+import { buildStatementAccountDisplays, importAccountPickerOptions } from "@/lib/client/import-account-display";
 import { ModalLayer } from "@/components/ModalLayer";
 import { ImportPreviewTabs } from "@/components/ImportPreviewTabs";
 
@@ -12,7 +14,6 @@ import { evaluateCalcInputExpression } from "@/components/CalcInput";
 import { DateStepper } from "@/components/DateStepper";
 import { SmartSelect, type SmartSelectOption } from "@/components/SmartSelect";
 import { CATEGORY_BATCH_REPLACE_SMART_SELECT_BEHAVIOR, CATEGORY_SMART_SELECT_BEHAVIOR, buildCategorySmartSelectOptions, type CategorySmartSelectOption } from "@/components/categorySmartSelect";
-import { formatAccountSelectorLabel, formatAccountTableLabel, formatAccountTableTitle } from "@/lib/account-display";
 import {
   IMPORT_ACCOUNT_ID_PREFIX,
   createImportAccountMatcher,
@@ -88,7 +89,7 @@ import {
   isCreditCardRepaymentTargetAccountKind,
   type CreditCardRepaymentBusinessType,
 } from "@/lib/transaction-semantics";
-import { readAccountDisplaySettings } from "@/lib/client/account-display-settings";
+import { useAccountDisplaySettings } from "@/lib/client/account-display-settings";
 
 type ParsedItem = {
   rawText: string;
@@ -717,16 +718,8 @@ function normalizeFlowFields(
   return { amount, inflow, outflow };
 }
 
-function previewTransferDirectionFor(
-  item: Pick<ParsedItem, "importMode" | "businessType" | "transferDirection" | "inflow" | "outflow">,
-): "in" | "out" {
-  if (item.importMode === "credit_card" && isCreditCardRepaymentBusinessType(item.businessType)) return "in";
-  if (isCreditCardRepaymentBusinessType(item.businessType)) return "out";
-  return item.transferDirection ?? ((item.inflow ?? 0) > 0 && (item.outflow ?? 0) <= 0 ? "in" : "out");
-}
-
 function directionalAccountValues(item: ParsedItem) {
-  const direction = previewTransferDirectionFor(item);
+  const direction = batchTransferDirection(item);
   if (item.type === "transfer") {
     const account = (direction === "in" ? item.toAccount : item.fromAccount) || item.account || "";
     const counter = (direction === "in" ? item.fromAccount : item.toAccount) || "";
@@ -1059,7 +1052,7 @@ function normalRowsToItems(
         type === "income" || isExpenseRefund || creditCardSignedInflow ? rawAmount : 0,
         type === "income" || isExpenseRefund || creditCardSignedInflow ? 0 : rawAmount,
         type === "transfer"
-          ? previewTransferDirectionFor({ importMode, businessType, transferDirection: creditCardSignedInflow ? "in" : "out", inflow: creditCardSignedInflow ? rawAmount : 0, outflow: creditCardSignedInflow ? 0 : rawAmount })
+          ? batchTransferDirection({ importMode, businessType, transferDirection: creditCardSignedInflow ? "in" : "out", inflow: creditCardSignedInflow ? rawAmount : 0, outflow: creditCardSignedInflow ? 0 : rawAmount })
           : undefined,
       )
       : null;
@@ -1067,7 +1060,7 @@ function normalRowsToItems(
     const outflow = onlyAmountFlow?.outflow ?? rawOutflow;
     const transferDirection = type === "transfer"
       ? businessType === CREDIT_CARD_REPAYMENT_BUSINESS_TYPE
-        ? previewTransferDirectionFor({ importMode, businessType, transferDirection: "out", inflow, outflow })
+        ? batchTransferDirection({ importMode, businessType, transferDirection: "out", inflow, outflow })
         : explicitFlowDirection
           ? explicitFlowDirection
         : onlyAmountFlow
@@ -1431,40 +1424,15 @@ export default function BatchImportPage() {
     return () => { cancelled = true; };
   }, [refreshCategoryRuleSamples]);
 
-  const accountDisplayLabel = useCallback((account: AccountOption) => {
-    const settings = readAccountDisplaySettings();
-    const provided = formatAccountTableLabel(account, "", settings);
-    if (provided) return provided;
-    return formatAccountSelectorLabel({
-      accountName: account.name,
-      institution: account.Institution
-        ? {
-            name: account.Institution.name ?? null,
-            shortName: account.Institution.shortName ?? null,
-        }
-        : null,
-      numberMasked: account.numberMasked,
-      currency: account.currency ?? null,
-      baseCurrency: settings.baseCurrency,
-      fields: settings.fields,
-    });
-  }, []);
-
-  const accountHoverTitle = useCallback((account: AccountOption) => {
-    return formatAccountTableTitle(account, accountDisplayLabel(account), readAccountDisplaySettings());
-  }, [accountDisplayLabel]);
-
-  // 下拉同样列全部账户（停用账户也能被匹配到、也要能被手选回来），
-  // 只是排序把启用账户放前面：「停用不要阻止匹配」（2026-11-18 用户裁定）。
-  const accountPickerOptions = useMemo(
-    () => accountOptions
-      .slice()
-      .sort((a, b) => {
-        const activeDiff = Number(b.isActive !== false) - Number(a.isActive !== false);
-        return activeDiff !== 0 ? activeDiff : accountDisplayLabel(a).localeCompare(accountDisplayLabel(b), "zh-Hans-CN");
-      }),
-    [accountDisplayLabel, accountOptions],
+  const displaySettings = useAccountDisplaySettings();
+  const { options: accountPickerOptions, byId: displayById } = useMemo(
+    () => buildStatementAccountDisplays(accountOptions, displaySettings),
+    [accountOptions, displaySettings],
   );
+  const accountDisplayLabel = useCallback((account: AccountOption) =>
+    displayById.get(account.id)?.listLabel ?? account.name, [displayById]);
+  const accountHoverTitle = useCallback((account: AccountOption) =>
+    displayById.get(account.id)?.hoverTitle ?? account.name, [displayById]);
   const getAccountIdentityConflict = useMemo(
     () => accountIdentityConflictRef.current,
     [],
@@ -1475,13 +1443,8 @@ export default function BatchImportPage() {
   ), [getAccountMatch]);
 
   const accountSmartSelectOptions = useMemo<SmartSelectOption[]>(
-    () =>
-      accountPickerOptions.map((account) => ({
-        id: account.id,
-        label: accountDisplayLabel(account),
-        title: accountHoverTitle(account),
-      })),
-    [accountDisplayLabel, accountHoverTitle, accountPickerOptions],
+    () => importAccountPickerOptions(accountPickerOptions),
+    [accountPickerOptions],
   );
   const accountById = useMemo(() => new Map(accountOptions.map((account) => [account.id, account])), [accountOptions]);
 
@@ -1492,15 +1455,11 @@ export default function BatchImportPage() {
     return true;
   }, []);
 
-  const accountSmartSelectOptionsByRole = useCallback((role: AccountPickerRole) =>
-    accountPickerOptions
-      .filter((account) => accountMatchesPickerRole(account, role))
-      .map((account) => ({
-        id: account.id,
-        label: accountDisplayLabel(account),
-        title: accountHoverTitle(account),
-      } satisfies SmartSelectOption)),
-  [accountDisplayLabel, accountHoverTitle, accountMatchesPickerRole, accountPickerOptions]);
+  const accountSmartSelectOptionsByRole = useMemo(() => ({
+    any: accountSmartSelectOptions,
+    credit: accountSmartSelectOptions.filter(option => accountMatchesPickerRole(accountById.get(option.id), "credit")),
+    repayment_source: accountSmartSelectOptions.filter(option => accountMatchesPickerRole(accountById.get(option.id), "repayment_source")),
+  }), [accountById, accountMatchesPickerRole, accountSmartSelectOptions]);
 
   const matchedAccountForText = useCallback((value: string) => {
     const matchedId = findMatchedAccountId(value);
@@ -1564,7 +1523,7 @@ export default function BatchImportPage() {
         : "";
       return { account, counterAccount };
     }
-    const direction = previewTransferDirectionFor(item);
+    const direction = batchTransferDirection(item);
     return {
       account: item.type === "transfer"
         ? (direction === "in" ? item.toAccount : item.fromAccount) || ""
@@ -1588,7 +1547,7 @@ export default function BatchImportPage() {
     const current = currentValue.trim();
     const matchedId = findMatchedAccountId(current);
     const matched = matchedId ? accountById.get(matchedId) : undefined;
-    const roleOptions = role === "any" ? accountSmartSelectOptions : accountSmartSelectOptionsByRole(role);
+    const roleOptions = accountSmartSelectOptionsByRole[role];
     if (!current || (matchedId && accountMatchesPickerRole(matched, role))) return roleOptions;
     if (role !== "any") return roleOptions;
     return [{
@@ -1596,7 +1555,7 @@ export default function BatchImportPage() {
       label: formatText("batchImport.unmatchedAccount", { value: current }),
       subLabel: t("batchImport.originalImportedValue"),
     }, ...roleOptions];
-  }, [accountById, accountMatchesPickerRole, accountSmartSelectOptions, accountSmartSelectOptionsByRole, findMatchedAccountId, formatText, t]);
+  }, [accountById, accountMatchesPickerRole, accountSmartSelectOptionsByRole, findMatchedAccountId, formatText, t]);
 
   const accountSelectTextById = useCallback((selectedId: string) => {
     if (!selectedId) return "";
@@ -1922,7 +1881,7 @@ export default function BatchImportPage() {
     const draft = drafts[idx] ?? {};
     const type = draft.type ?? item.type ?? "expense";
     const businessType = draft.businessType !== undefined ? draft.businessType : item.businessType;
-    const transferDirection = previewTransferDirectionFor({
+    const transferDirection = batchTransferDirection({
       ...item,
       ...draft,
       businessType,
@@ -2362,7 +2321,7 @@ export default function BatchImportPage() {
       const item = { ...getItem(idx), ...(nextDrafts[idx] ?? {}) };
       const patch: Partial<ParsedItem> = {};
       const type = item.type ?? "expense";
-      const direction = previewTransferDirectionFor(item);
+      const direction = batchTransferDirection(item);
       if (replaceField === "date") patch.date = value;
       else if (replaceField === "type") {
         const nextPreviewType = value as PreviewType;
@@ -2699,15 +2658,8 @@ export default function BatchImportPage() {
 
   const accountReplaceOptions = useMemo<BatchReplaceOption[]>(() => [
     { value: "", label: t("batchImport.unselected") },
-    ...accountPickerOptions.map((account) => {
-      const label = accountDisplayLabel(account);
-      return {
-        value: account.id,
-        label,
-        title: accountHoverTitle(account),
-      };
-    }),
-  ], [accountDisplayLabel, accountHoverTitle, accountPickerOptions, t]);
+    ...accountSmartSelectOptions.map(({ id, label, subLabel, title }) => ({ value: id, label, subLabel, title })),
+  ], [accountSmartSelectOptions, t]);
 
   const replaceFields = useMemo<BatchReplaceFieldConfig<ReplaceField>[]>(() => [
     { value: "date", label: replaceFieldLabels.date, kind: "date" },
@@ -2899,7 +2851,7 @@ export default function BatchImportPage() {
         const draft = drafts[row.idx] ?? {};
         const type = draft.type ?? item.type ?? "expense";
         const businessType = draft.businessType !== undefined ? draft.businessType : item.businessType;
-        const direction = previewTransferDirectionFor({
+        const direction = batchTransferDirection({
           ...item,
           ...draft,
           businessType,
@@ -2915,7 +2867,7 @@ export default function BatchImportPage() {
         const draft = drafts[row.idx] ?? {};
         const type = draft.type ?? item.type ?? "expense";
         const businessType = draft.businessType !== undefined ? draft.businessType : item.businessType;
-        const direction = previewTransferDirectionFor({
+        const direction = batchTransferDirection({
           ...item,
           ...draft,
           businessType,
@@ -2930,7 +2882,7 @@ export default function BatchImportPage() {
         const draft = drafts[row.idx] ?? {};
         const type = draft.type ?? item.type ?? "expense";
         const businessType = draft.businessType !== undefined ? draft.businessType : item.businessType;
-        const direction = previewTransferDirectionFor({
+        const direction = batchTransferDirection({
           ...item,
           ...draft,
           businessType,
@@ -2946,7 +2898,7 @@ export default function BatchImportPage() {
         const draft = drafts[idx] ?? {};
         const type = draft.type ?? item.type ?? "expense";
         const businessType = draft.businessType !== undefined ? draft.businessType : item.businessType;
-        const direction = previewTransferDirectionFor({
+        const direction = batchTransferDirection({
           ...item,
           ...draft,
           businessType,
@@ -2992,7 +2944,7 @@ export default function BatchImportPage() {
         const draft = drafts[row.idx] ?? {};
         const type = draft.type ?? item.type ?? "expense";
         const businessType = draft.businessType !== undefined ? draft.businessType : item.businessType;
-        const direction = previewTransferDirectionFor({
+        const direction = batchTransferDirection({
           ...item,
           ...draft,
           businessType,
@@ -3008,7 +2960,7 @@ export default function BatchImportPage() {
         const draft = drafts[row.idx] ?? {};
         const type = draft.type ?? item.type ?? "expense";
         const businessType = draft.businessType !== undefined ? draft.businessType : item.businessType;
-        const direction = previewTransferDirectionFor({
+        const direction = batchTransferDirection({
           ...item,
           ...draft,
           businessType,
@@ -3023,7 +2975,7 @@ export default function BatchImportPage() {
         const draft = drafts[row.idx] ?? {};
         const type = draft.type ?? item.type ?? "expense";
         const businessType = draft.businessType !== undefined ? draft.businessType : item.businessType;
-        const direction = previewTransferDirectionFor({
+        const direction = batchTransferDirection({
           ...item,
           ...draft,
           businessType,
@@ -3039,7 +2991,7 @@ export default function BatchImportPage() {
         const draft = drafts[idx] ?? {};
         const type = draft.type ?? item.type ?? "expense";
         const businessType = draft.businessType !== undefined ? draft.businessType : item.businessType;
-        const direction = previewTransferDirectionFor({
+        const direction = batchTransferDirection({
           ...item,
           ...draft,
           businessType,
@@ -3089,7 +3041,7 @@ export default function BatchImportPage() {
         const draft = drafts[idx] ?? {};
         const type = draft.type ?? item.type ?? "expense";
         const currentRowItem = getItem(idx);
-        const direction = previewTransferDirectionFor(currentRowItem);
+        const direction = batchTransferDirection(currentRowItem);
         const { account } = previewAccountValuesForItem(currentRowItem);
         const accountPickerRole = accountPickerRoleForCell(currentRowItem, "account");
         const editingField = editingCell?.idx === idx ? editingCell.field : null;
@@ -3138,7 +3090,7 @@ export default function BatchImportPage() {
       render: (row) => {
         const idx = row.idx;
         const currentRowItem = getItem(idx);
-        const direction = previewTransferDirectionFor(currentRowItem);
+        const direction = batchTransferDirection(currentRowItem);
         const { counterAccount } = previewAccountValuesForItem(currentRowItem);
         const counterAccountPickerRole = accountPickerRoleForCell(currentRowItem, "counterAccount");
         const editingField = editingCell?.idx === idx ? editingCell.field : null;

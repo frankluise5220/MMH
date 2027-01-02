@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { includesGroup, toggleSelection, toggleSelectionGroup } from "@/lib/filter-selection";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown } from "lucide-react";
 
@@ -216,22 +217,15 @@ export function MultiSelectFilterDropdown({
   const { anchorRef, panelRef, position, mounted } = useAnchoredPanel(open, resolvedWidth);
   useCloseOnOutsidePointer(open, () => setOpen(false), anchorRef, panelRef);
 
-  const toggleValue = (value: string) => {
-    onChange(selectedValues.includes(value)
-      ? selectedValues.filter((item) => item !== value)
-      : [...selectedValues, value]);
-  };
-
-  const toggleGroup = (values: string[]) => {
-    onChange(values.every((value) => selectedValues.includes(value))
-      ? selectedValues.filter((item) => !values.includes(item))
-      : [...new Set([...selectedValues, ...values])]);
-  };
+  const selected = useMemo(() => new Set(selectedValues), [selectedValues]);
+  const available = useMemo(() => new Set(options), [options]);
+  const toggleValue = (value: string) => onChange(toggleSelection(selectedValues, value));
+  const toggleGroup = (values: string[]) => onChange(toggleSelectionGroup(selectedValues, values));
 
   const summaryLabel = selectedSummaryLabel ?? ((first: string, count: number) => `${first} +${count}`);
   const clearText = clearLabel ?? allLabel;
   const emptyText = emptyLabel ?? allLabel;
-  const allSelected = options.length > 0 && options.every((value) => selectedValues.includes(value));
+  const allSelected = options.length > 0 && includesGroup(selected, options);
   const label = selectedValues.length === 0
     ? (zeroSelectionLabel ?? allLabel)
     : showAllLabelWhenFull && allSelected
@@ -260,7 +254,7 @@ export function MultiSelectFilterDropdown({
       <input
         type="checkbox"
         className="h-3.5 w-3.5 shrink-0 accent-blue-600"
-        checked={selectedValues.includes(value)}
+        checked={selected.has(value)}
         onChange={() => toggleValue(value)}
         aria-label={labelFor(value)}
       />
@@ -276,7 +270,7 @@ export function MultiSelectFilterDropdown({
     </div>
   );
 
-  const grouped = groups?.filter((group) => group.values.some((value) => options.includes(value))) ?? [];
+  const grouped = groups?.filter((group) => group.values.some((value) => available.has(value))) ?? [];
 
   return (
     <div className="relative shrink-0">
@@ -318,14 +312,14 @@ export function MultiSelectFilterDropdown({
             <div className="px-2 py-2 text-xs text-slate-400">{emptyText}</div>
           ) : grouped.length > 0 ? (
             grouped.map((group) => {
-              const values = group.values.filter((value) => options.includes(value));
+              const values = group.values.filter((value) => available.has(value));
               return (
                 <div key={group.key} className="grid grid-cols-[96px_1fr] items-start gap-2 border-b border-slate-200 py-2 last:border-b-0">
                   <label className="flex min-h-7 items-center gap-1.5 px-2 text-xs font-medium text-slate-600">
                     <input
                       type="checkbox"
                       className="h-3.5 w-3.5 shrink-0 accent-blue-600"
-                      checked={values.every((value) => selectedValues.includes(value))}
+                      checked={includesGroup(selected, values)}
                       onChange={() => toggleGroup(values)}
                     />
                     {group.label}
@@ -346,7 +340,7 @@ export function MultiSelectFilterDropdown({
                   <input
                     type="checkbox"
                     className="h-3.5 w-3.5 shrink-0 accent-blue-600"
-                    checked={selectedValues.includes(value)}
+                    checked={selected.has(value)}
                     onChange={() => toggleValue(value)}
                     aria-label={labelFor(value)}
                   />

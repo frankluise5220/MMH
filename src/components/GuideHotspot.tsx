@@ -3,29 +3,32 @@
 import { useState, type CSSProperties } from "react";
 import { useI18n } from "@/lib/i18n";
 
-/** 视口坐标下的矩形（热点框与提示都用它定位）。 */
+// Coordinates are relative to the viewport or the supplied panel bounds.
 export type GuideRect = { left: number; top: number; right: number; bottom: number; width: number; height: number };
 export type GuideBoxStyle = CSSProperties & { left: number; top: number; width: number; height: number };
 
 export const GUIDE_TOOLTIP_WIDTH = 268;
 export const GUIDE_TOOLTIP_GAP = 8;
 
-export function visibleGuideRect(element: Element | null, viewport: { width: number; height: number }): GuideRect | null {
+type GuideBounds = { width: number; height: number; left?: number; top?: number };
+
+export function visibleGuideRect(element: Element | null, bounds: GuideBounds): GuideRect | null {
   if (!(element instanceof HTMLElement)) return null;
   const rect = element.getBoundingClientRect();
-  const left = Math.max(0, rect.left);
-  const top = Math.max(0, rect.top);
-  const right = Math.min(viewport.width, rect.right);
-  const bottom = Math.min(viewport.height, rect.bottom);
+  const { left: originX = 0, top: originY = 0 } = bounds;
+  const left = Math.max(0, rect.left - originX);
+  const top = Math.max(0, rect.top - originY);
+  const right = Math.min(bounds.width, rect.right - originX);
+  const bottom = Math.min(bounds.height, rect.bottom - originY);
   const width = right - left;
   const height = bottom - top;
   if (width < 3 || height < 3) return null;
   return { left, top, right, bottom, width, height };
 }
 
-export function firstVisibleGuideRect(root: ParentNode, viewport: { width: number; height: number }, selector: string): GuideRect | null {
+export function firstVisibleGuideRect(root: ParentNode, bounds: GuideBounds, selector: string): GuideRect | null {
   for (const element of Array.from(root.querySelectorAll(selector))) {
-    const rect = visibleGuideRect(element, viewport);
+    const rect = visibleGuideRect(element, bounds);
     if (rect) return rect;
   }
   return null;

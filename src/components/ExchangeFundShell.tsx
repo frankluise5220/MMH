@@ -1,5 +1,6 @@
 "use client";
 
+import { createCashAccountColumn, dateRangeFields, numberRangeFields } from "./detail-columns";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { ArrowDownLeft, ArrowUpRight, LineChart, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
@@ -196,13 +197,13 @@ export function ExchangeFundShell({
       ),
     },
     { key: "variant", label: t("exchangeFund.col.variant"), width: 104, minWidth: 76, hideable: true, filterText: (row) => row.variantLabel, sortValue: (row) => row.variantLabel, render: (row) => <span className="text-slate-600">{row.variantLabel}</span> },
-    { key: "quantity", label: t("exchangeFund.col.quantity"), width: 120, minWidth: 90, align: "right", hideable: true, filterKind: "numberRange", filterText: (row) => String(row.quantity), filterNumber: (row) => row.quantity, sortValue: (row) => row.quantity, render: (row) => qtyCell(row.quantity) },
-    { key: "avgCost", label: t("exchangeFund.col.avgCost"), width: 110, minWidth: 84, align: "right", hideable: true, filterKind: "numberRange", filterText: (row) => String(row.avgCost), filterNumber: (row) => row.avgCost, sortValue: (row) => row.avgCost, render: (row) => <span className="tabular-nums text-slate-600">{row.avgCost.toFixed(4)}</span> },
-    { key: "latestPrice", label: t("exchangeFund.col.price"), width: 116, minWidth: 88, align: "right", hideable: true, filterKind: "numberRange", filterText: (row) => (row.latestPrice == null ? null : String(row.latestPrice)), filterNumber: (row) => row.latestPrice ?? null, sortValue: (row) => row.latestPrice ?? 0, render: (row) => <span className="tabular-nums text-slate-700">{row.latestPrice == null ? "-" : row.latestPrice.toFixed(4)}</span> },
-    { key: "marketValue", label: t("exchangeFund.col.marketValue"), width: 130, minWidth: 96, align: "right", filterKind: "numberRange", filterText: (row) => String(row.marketValue), filterNumber: (row) => row.marketValue, sortValue: (row) => row.marketValue, render: (row) => moneyCell(row.marketValue) },
-    { key: "floatingProfit", label: t("exchangeFund.col.floatingPnL"), width: 124, minWidth: 90, align: "right", hideable: true, filterKind: "numberRange", filterText: (row) => String(row.floatingProfit), filterNumber: (row) => Math.abs(row.floatingProfit), sortValue: (row) => row.floatingProfit, render: (row) => moneyCell(row.floatingProfit, amountClass(row.floatingProfit)) },
-    { key: "historicalProfit", label: t("exchangeFund.col.realizedPnL"), width: 124, minWidth: 90, align: "right", hideable: true, filterKind: "numberRange", filterText: (row) => String(row.historicalProfit), filterNumber: (row) => Math.abs(row.historicalProfit), sortValue: (row) => row.historicalProfit, render: (row) => moneyCell(row.historicalProfit, amountClass(row.historicalProfit)) },
-    { key: "totalProfit", label: t("exchangeFund.col.totalPnL"), width: 124, minWidth: 90, align: "right", hideable: true, filterKind: "numberRange", filterText: (row) => String(row.totalProfit), filterNumber: (row) => Math.abs(row.totalProfit), sortValue: (row) => row.totalProfit, render: (row) => moneyCell(row.totalProfit, amountClass(row.totalProfit)) },
+    { key: "quantity", label: t("exchangeFund.col.quantity"), width: 120, minWidth: 90, align: "right", hideable: true, ...numberRangeFields((row: ExchangeFundShellHolding) => row.quantity), render: (row) => qtyCell(row.quantity) },
+    { key: "avgCost", label: t("exchangeFund.col.avgCost"), width: 110, minWidth: 84, align: "right", hideable: true, ...numberRangeFields((row: ExchangeFundShellHolding) => row.avgCost), render: (row) => <span className="tabular-nums text-slate-600">{row.avgCost.toFixed(4)}</span> },
+    { key: "latestPrice", label: t("exchangeFund.col.price"), width: 116, minWidth: 88, align: "right", hideable: true, ...numberRangeFields((row: ExchangeFundShellHolding) => row.latestPrice), render: (row) => <span className="tabular-nums text-slate-700">{row.latestPrice == null ? "-" : row.latestPrice.toFixed(4)}</span> },
+    { key: "marketValue", label: t("exchangeFund.col.marketValue"), width: 130, minWidth: 96, align: "right", ...numberRangeFields((row: ExchangeFundShellHolding) => row.marketValue), render: (row) => moneyCell(row.marketValue) },
+    { key: "floatingProfit", label: t("exchangeFund.col.floatingPnL"), width: 124, minWidth: 90, align: "right", hideable: true, ...numberRangeFields((row: ExchangeFundShellHolding) => row.floatingProfit, "absolute"), render: (row) => moneyCell(row.floatingProfit, amountClass(row.floatingProfit)) },
+    { key: "historicalProfit", label: t("exchangeFund.col.realizedPnL"), width: 124, minWidth: 90, align: "right", hideable: true, ...numberRangeFields((row: ExchangeFundShellHolding) => row.historicalProfit, "absolute"), render: (row) => moneyCell(row.historicalProfit, amountClass(row.historicalProfit)) },
+    { key: "totalProfit", label: t("exchangeFund.col.totalPnL"), width: 124, minWidth: 90, align: "right", hideable: true, ...numberRangeFields((row: ExchangeFundShellHolding) => row.totalProfit, "absolute"), render: (row) => moneyCell(row.totalProfit, amountClass(row.totalProfit)) },
   ], [moneyCell, qtyCell, t]);
 
   const holdingsSummaryRow = useMemo<AdvancedDataTableSummaryRow | undefined>(() => {
@@ -222,7 +223,7 @@ export function ExchangeFundShell({
   const selectedEntryCount = selectedEntryIds.size;
 
   const entryColumns = useMemo<AdvancedDataTableColumn<ExchangeFundShellEntry>[]>(() => [
-    { key: "tradeDate", label: t("detail.column.date"), width: 100, minWidth: 80, filterKind: "dateRange", filterText: (row) => row.tradeDate, sortValue: (row) => row.tradeDate, render: (row) => <span className="tabular-nums text-slate-700">{row.tradeDate}</span> },
+    { key: "tradeDate", label: t("detail.column.date"), width: 100, minWidth: 80, ...dateRangeFields((row: ExchangeFundShellEntry) => row.tradeDate), render: (row) => <span className="tabular-nums text-slate-700">{row.tradeDate}</span> },
     {
       key: "action",
       label: t("exchangeFund.col.action"),
@@ -251,8 +252,8 @@ export function ExchangeFundShell({
         </div>
       ),
     },
-    { key: "quantity", label: t("exchangeFund.col.quantity"), width: 110, minWidth: 84, align: "right", hideable: true, filterKind: "numberRange", filterText: (row) => (row.quantity == null ? null : String(row.quantity)), filterNumber: (row) => (row.quantity == null ? null : Math.abs(row.quantity)), sortValue: (row) => row.quantity ?? 0, render: (row) => qtyCell(row.quantity) },
-    { key: "price", label: t("exchangeFund.col.price"), width: 110, minWidth: 84, align: "right", hideable: true, filterKind: "numberRange", filterText: (row) => (row.price == null ? null : String(row.price)), filterNumber: (row) => row.price ?? null, sortValue: (row) => row.price ?? 0, render: (row) => <span className="tabular-nums text-slate-600">{row.price == null ? "-" : row.price.toFixed(4)}</span> },
+    { key: "quantity", label: t("exchangeFund.col.quantity"), width: 110, minWidth: 84, align: "right", hideable: true, ...numberRangeFields((row: ExchangeFundShellEntry) => row.quantity, "absolute"), render: (row) => qtyCell(row.quantity) },
+    { key: "price", label: t("exchangeFund.col.price"), width: 110, minWidth: 84, align: "right", hideable: true, ...numberRangeFields((row: ExchangeFundShellEntry) => row.price), render: (row) => <span className="tabular-nums text-slate-600">{row.price == null ? "-" : row.price.toFixed(4)}</span> },
     {
       key: "netAmount",
       label: t("exchangeFund.col.cashAmount"),
@@ -277,9 +278,9 @@ export function ExchangeFundShell({
         );
       },
     },
-    { key: "fee", label: t("exchangeFund.field.fee"), width: 96, minWidth: 72, align: "right", hideable: true, filterKind: "numberRange", filterText: (row) => String(row.fee), filterNumber: (row) => row.fee, sortValue: (row) => row.fee, render: (row) => (row.fee > 0 ? moneyCell(row.fee, "text-orange-600") : moneyCell(null)) },
-    { key: "realizedProfit", label: t("exchangeFund.col.realizedPnL"), width: 124, minWidth: 90, align: "right", hideable: true, filterKind: "numberRange", filterText: (row) => (row.realizedProfit == null ? null : String(row.realizedProfit)), filterNumber: (row) => (row.realizedProfit == null ? null : Math.abs(row.realizedProfit)), sortValue: (row) => row.realizedProfit ?? 0, render: (row) => moneyCell(row.realizedProfit, row.realizedProfit == null ? undefined : amountClass(row.realizedProfit)) },
-    { key: "cashAccount", label: t("exchangeFund.field.cashAccount"), width: 150, minWidth: 100, hideable: true, filterText: (row) => row.cashAccountName ?? "", filterSearchText: (row) => row.cashAccountName ?? "", sortValue: (row) => row.cashAccountName ?? "", render: (row) => <span className="truncate text-slate-600">{row.cashAccountName ?? "-"}</span> },
+    { key: "fee", label: t("exchangeFund.field.fee"), width: 96, minWidth: 72, align: "right", hideable: true, ...numberRangeFields((row: ExchangeFundShellEntry) => row.fee), render: (row) => (row.fee > 0 ? moneyCell(row.fee, "text-orange-600") : moneyCell(null)) },
+    { key: "realizedProfit", label: t("exchangeFund.col.realizedPnL"), width: 124, minWidth: 90, align: "right", hideable: true, ...numberRangeFields((row: ExchangeFundShellEntry) => row.realizedProfit, "absolute"), render: (row) => moneyCell(row.realizedProfit, row.realizedProfit == null ? undefined : amountClass(row.realizedProfit)) },
+    createCashAccountColumn<ExchangeFundShellEntry>(t("exchangeFund.field.cashAccount")),
     { key: "note", label: t("detail.column.remark"), width: 200, minWidth: 110, hideable: true, filterText: (row) => row.note, filterSearchText: (row) => row.note, sortValue: (row) => row.note, render: (row) => <span className="block truncate text-slate-600" title={row.note}>{row.note || "-"}</span> },
   ], [moneyCell, qtyCell, t]);
 

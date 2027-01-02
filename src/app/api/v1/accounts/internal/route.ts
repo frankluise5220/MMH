@@ -4,7 +4,8 @@ import { AccountKind } from "@prisma/client";
 import { getHouseholdScope } from "@/lib/server/household-scope";
 import { loadAccountDisplayBalances, netWorthContributions } from "@/lib/server/account-display-balances";
 import { creditBillGroupKey as buildCreditBillGroupKey } from "@/lib/server/credit-card-institution-settings";
-import { buildAccountDisplayOption, type AccountLabelField, type AccountRenderSettings, accountRenderSettings } from "@/lib/account-display";
+import { withAccountDisplayFields } from "@/lib/server/account-display-fields";
+import { accountRenderSettings } from "@/lib/account-display";
 import { getServerAccountLabelFields } from "@/lib/server/account-label-fields";
 import { convertCurrencyAmounts, getHouseholdBaseCurrency } from "@/lib/server/fx-rates";
 import { normalizeCurrency } from "@/lib/currency";
@@ -20,41 +21,6 @@ import { selfHealOwnerMemberPairing } from "@/lib/server/account-group-member-pa
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
-function normalizeReturnedAccountKind<T extends { kind: AccountKind; investProductType?: string | null }>(account: T): T {
-  if (account.kind === AccountKind.investment && account.investProductType === "deposit") {
-    return { ...account, kind: AccountKind.deposit };
-  }
-  return account;
-}
-
-function withAccountDisplayFields<T extends {
-  id: string;
-  name: string;
-  kind: AccountKind;
-  numberMasked?: string | null;
-  groupId?: string | null;
-  investProductType?: string | null;
-  Institution?: { name: string | null; shortName?: string | null } | null;
-  AccountGroup?: { id: string; name: string | null } | null;
-}>(account: T, settings?: AccountRenderSettings | null) {
-  const normalized = normalizeReturnedAccountKind(account);
-  const display = buildAccountDisplayOption(normalized, undefined, settings ?? undefined);
-  return {
-    ...normalized,
-    label: display.selectorLabel || display.label,
-    // Table cells render `listLabel`, which follows the configured display
-    // fields (owner and account kind included).
-    listLabel: display.listLabel,
-    selectorLabel: display.selectorLabel,
-    selectorCoreLabel: display.selectorCoreLabel,
-    fullLabel: display.fullLabel,
-    hoverTitle: display.hoverTitle,
-    // 表格单元格按 listLabel 渲染，悬浮只补行里看不到的信息（所有人/类型/机构/币种）。
-    tableHoverTitle: display.tableHoverTitle,
-    displaySubLabel: display.subLabel,
-  };
-}
-
 /**
  * Fetches all data needed by the account settings page (filtered by the current household).
  * GET /api/v1/accounts/internal
@@ -69,6 +35,7 @@ export async function GET(request: Request) {
     const ctx = await getHouseholdScope();
     const { householdId, hidFilter } = ctx;
     const baseCurrency = await getHouseholdBaseCurrency(householdId);
+    const displaySettings = accountRenderSettings(accountLabelFields, baseCurrency);
 
     // Self-heal owner group <-> family member pairing so upgraded ledgers
     // expose every existing owner as a family member the moment the account
@@ -113,7 +80,7 @@ export async function GET(request: Request) {
     };
 
     if (!includeBalances) {
-      return NextResponse.json({ ok: true, baseCurrency, accounts: accounts.map((account) => withRecordCounts(withAccountDisplayFields(account, accountRenderSettings(accountLabelFields, baseCurrency)))), groups, institutions: institutionsWithCounts, counterparties: counterpartiesWithCounts, users });
+      return NextResponse.json({ ok: true, baseCurrency, accounts: accounts.map((account) => withRecordCounts(withAccountDisplayFields(account, displaySettings))), groups, institutions: institutionsWithCounts, counterparties: counterpartiesWithCounts, users });
     }
 
     const displayBalances = await loadAccountDisplayBalances(ctx, accounts);
@@ -174,7 +141,7 @@ export async function GET(request: Request) {
       netWorthById,
       missingFxCurrencies: conversion.missingCurrencies,
       rates: conversion.rates,
-      accounts: convertedAccounts.map((account) => withRecordCounts(withAccountDisplayFields(account, accountRenderSettings(accountLabelFields, baseCurrency)))),
+      accounts: convertedAccounts.map((account) => withRecordCounts(withAccountDisplayFields(account, displaySettings))),
       groups,
       institutions: institutionsWithCounts,
       counterparties: counterpartiesWithCounts,

@@ -8,14 +8,10 @@ import { CalcInput } from "./CalcInput";
 import { dispatchFinanceDataChanged } from "@/lib/client/refresh";
 import { useI18n } from "@/lib/i18n";
 import { todayDateLocalYmd } from "@/lib/date-utils";
-import { formatAmountDraft } from "@/lib/format";
+import { formatAmountDraft, formatLocalizedMoney } from "@/lib/format";
 
 function todayYmd() {
   return todayDateLocalYmd();
-}
-
-function formatMoneyValue(value: number, language: string) {
-  return value.toLocaleString(language, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
 type EditDetail = {
@@ -111,7 +107,7 @@ export function DebitBalanceReconcileButton({
       const data = await res.json().catch(() => null);
       if (!data?.ok) throw new Error(data?.error || t("balanceReconcile.failed"));
       setInfo(t(editingEntryId ? "balanceReconcile.resultUpdated" : "balanceReconcile.resultCreated", {
-        amount: formatMoneyValue(Number(data.actualBalance ?? parsedReconcileAmount), language),
+        amount: formatLocalizedMoney(Number(data.actualBalance ?? parsedReconcileAmount), language),
       }));
       dispatchFinanceDataChanged({
         reason: "balance-reconcile",
@@ -190,7 +186,7 @@ export function DebitBalanceReconcileButton({
 
               <div className="text-[11px] text-slate-400">
                 {t("balanceReconcile.balanceInfo", {
-                  balance: formatMoneyValue(currentBalance, language),
+                  balance: formatLocalizedMoney(currentBalance, language),
                   date: date || t("balanceReconcile.selectedDate"),
                 })}
               </div>

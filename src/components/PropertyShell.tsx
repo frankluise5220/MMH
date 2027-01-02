@@ -1,5 +1,6 @@
 "use client";
 
+import { dateRangeFields, numberRangeFields } from "./detail-columns";
 import { Boxes, Paperclip, Pencil, RefreshCcw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -38,9 +39,9 @@ import {
 } from "@/lib/fixed-asset";
 import { normalizeDepreciationMethod, normalizeWeightUnit } from "@/lib/fixed-asset-depreciation";
 import { buildLiabilityActivityEditEvent } from "@/lib/liability-entry-edit";
-import { formatAccountTableLabel, formatAccountTableTitle, type AccountTableDisplaySource } from "@/lib/account-display";
+import { buildAccountTableCells, type AccountTableDisplaySource } from "@/lib/account-display";
 import { systemCategoryLabel } from "@/lib/system-category-labels";
-import { readAccountDisplaySettings } from "@/lib/client/account-display-settings";
+import { useAccountDisplaySettings } from "@/lib/client/account-display-settings";
 
 // 固定资产明细显示的是「金额」一列（正负即成本增减），批量修改沿用「金额」，
 // 不按普通明细的「流入 / 流出」口径。
@@ -275,7 +276,7 @@ type FixedAssetTransactionTableProps = {
   selectedPosition: PropertyPosition;
   selectedEntries: FixedAssetTransaction[];
   transactionColumns: AdvancedDataTableColumn<FixedAssetTransaction>[];
-  accountOptions: Array<AccountTableDisplaySource & { id: string }>;
+  normalizedAccountOptions: Array<{ id: string; label: string; title: string }>;
   categoryOptions: BasicDetailBatchCategoryOption[];
   tagOptions: BasicDetailBatchCategoryOption[];
   /** 页码 / 每页行数 / 全部 / 自适应：父层持有的唯一状态点，子层只读。 */
@@ -291,7 +292,7 @@ function FixedAssetTransactionTable({
   selectedPosition,
   selectedEntries,
   transactionColumns,
-  accountOptions,
+  normalizedAccountOptions,
   categoryOptions,
   tagOptions,
   transactionPager,
@@ -305,17 +306,6 @@ function FixedAssetTransactionTable({
   usePruneBasicDetailSelection(currentEntryIds);
   // 房产明细行就是背后的现金流水：现金明细页锁定的记录，这里同样要显示锁并能就地解锁。
   const { isReconciled } = useEntryReconcileState(currentEntryIds);
-  const normalizedAccountOptions = useMemo(
-    () => accountOptions.map((account) => {
-      const label = formatAccountTableLabel(account, account.name ?? "", readAccountDisplaySettings());
-      return {
-        id: account.id,
-        label: label || account.name?.trim() || account.id,
-        title: formatAccountTableTitle(account, label, readAccountDisplaySettings()),
-      };
-    }),
-    [accountOptions],
-  );
   const categoryTypes = useMemo(() => {
     const types = new Set<string>();
     for (const entry of selectedEntries) {
@@ -536,6 +526,12 @@ export function PropertyShell({
     [accountOptions],
   );
 
+  const displaySettings = useAccountDisplaySettings();
+  const accountCells = useMemo(() => buildAccountTableCells(accountOptionById, displaySettings), [accountOptionById, displaySettings]);
+  const normalizedAccountOptions = useMemo(
+    () => Array.from(accountCells, ([id, { label, title }]) => ({ id, label: label || accountOptionById.get(id)?.name?.trim() || id, title })),
+    [accountCells, accountOptionById],
+  );
   const typedDetailColumns = useMemo(
     () => typedDetailColumnsFor(assetType),
     [assetType],
@@ -835,9 +831,7 @@ export function PropertyShell({
       width: 112,
       minWidth: 88,
       className: "tabular-nums text-slate-600",
-      sortValue: (position) => position.holdingDate,
-      filterKind: "dateRange",
-      filterText: (position) => position.holdingDate,
+      ...dateRangeFields((position: PropertyPosition) => position.holdingDate),
       render: (position) => position.holdingDate || "-",
     },
     {
@@ -847,10 +841,7 @@ export function PropertyShell({
       minWidth: 92,
       align: "right",
       className: "tabular-nums",
-      filterKind: "numberRange",
-      filterText: (position) => String(position.cost),
-      filterNumber: (position) => position.cost,
-      sortValue: (position) => position.cost,
+      ...numberRangeFields((position: PropertyPosition) => position.cost),
       render: (position) => formatCurrencyMoney(position.cost, displayCurrency),
     },
     {
@@ -860,10 +851,7 @@ export function PropertyShell({
       minWidth: 92,
       align: "right",
       className: "tabular-nums",
-      filterKind: "numberRange",
-      filterText: (position) => String(position.marketValue),
-      filterNumber: (position) => position.marketValue,
-      sortValue: (position) => position.marketValue,
+      ...numberRangeFields((position: PropertyPosition) => position.marketValue),
       render: (position) => <span className={pnlCls(position.marketValue)}>{formatCurrencyMoney(position.marketValue, displayCurrency)}</span>,
     },
     {
@@ -872,9 +860,7 @@ export function PropertyShell({
       width: 112,
       minWidth: 88,
       className: "tabular-nums text-slate-600",
-      sortValue: (position) => position.navDate,
-      filterKind: "dateRange",
-      filterText: (position) => position.navDate,
+      ...dateRangeFields((position: PropertyPosition) => position.navDate),
       render: (position) => position.navDate || "-",
     },
     {
@@ -884,10 +870,7 @@ export function PropertyShell({
       minWidth: 92,
       align: "right",
       className: "tabular-nums",
-      filterKind: "numberRange",
-      filterText: (position) => String(position.floatingPnL),
-      filterNumber: (position) => position.floatingPnL,
-      sortValue: (position) => position.floatingPnL,
+      ...numberRangeFields((position: PropertyPosition) => position.floatingPnL),
       render: (position) => <span className={pnlCls(position.floatingPnL)}>{formatCurrencyMoney(position.floatingPnL, displayCurrency)}</span>,
     },
     {
@@ -897,10 +880,7 @@ export function PropertyShell({
       minWidth: 76,
       align: "right",
       className: "tabular-nums",
-      filterKind: "numberRange",
-      filterText: (position) => String(position.floatingPnLRate),
-      filterNumber: (position) => position.floatingPnLRate,
-      sortValue: (position) => position.floatingPnLRate,
+      ...numberRangeFields((position: PropertyPosition) => position.floatingPnLRate),
       render: (position) => <span className={pnlCls(position.floatingPnLRate)}>{rate(position.floatingPnLRate)}</span>,
     },
     {
@@ -1025,9 +1005,7 @@ export function PropertyShell({
       width: 112,
       minWidth: 88,
       className: "tabular-nums text-slate-600",
-      sortValue: (row) => row.firstBuyDate,
-      filterKind: "dateRange",
-      filterText: (row) => row.firstBuyDate,
+      ...dateRangeFields((row: PropertyClearedPosition) => row.firstBuyDate),
       render: (row) => row.firstBuyDate || "-",
     },
     {
@@ -1036,9 +1014,7 @@ export function PropertyShell({
       width: 112,
       minWidth: 88,
       className: "tabular-nums text-slate-600",
-      sortValue: (row) => row.clearedDate,
-      filterKind: "dateRange",
-      filterText: (row) => row.clearedDate,
+      ...dateRangeFields((row: PropertyClearedPosition) => row.clearedDate),
       render: (row) => row.clearedDate || "-",
     },
     {
@@ -1048,10 +1024,7 @@ export function PropertyShell({
       minWidth: 92,
       align: "right",
       className: "tabular-nums",
-      filterKind: "numberRange",
-      filterText: (row) => String(row.totalBuyAmount),
-      filterNumber: (row) => row.totalBuyAmount,
-      sortValue: (row) => row.totalBuyAmount,
+      ...numberRangeFields((row: PropertyClearedPosition) => row.totalBuyAmount),
       render: (row) => formatCurrencyMoney(row.totalBuyAmount, displayCurrency),
     },
     {
@@ -1061,10 +1034,7 @@ export function PropertyShell({
       minWidth: 92,
       align: "right",
       className: "tabular-nums",
-      filterKind: "numberRange",
-      filterText: (row) => String(row.totalRedeemAmount),
-      filterNumber: (row) => row.totalRedeemAmount,
-      sortValue: (row) => row.totalRedeemAmount,
+      ...numberRangeFields((row: PropertyClearedPosition) => row.totalRedeemAmount),
       render: (row) => formatCurrencyMoney(row.totalRedeemAmount, displayCurrency),
     },
     {
@@ -1074,10 +1044,7 @@ export function PropertyShell({
       minWidth: 92,
       align: "right",
       className: "tabular-nums",
-      filterKind: "numberRange",
-      filterText: (row) => String(row.historicalProfit),
-      filterNumber: (row) => row.historicalProfit,
-      sortValue: (row) => row.historicalProfit,
+      ...numberRangeFields((row: PropertyClearedPosition) => row.historicalProfit),
       render: (row) => <span className={pnlCls(row.historicalProfit)}>{formatCurrencyMoney(row.historicalProfit, displayCurrency)}</span>,
     },
     {
@@ -1087,10 +1054,7 @@ export function PropertyShell({
       minWidth: 76,
       align: "right",
       className: "tabular-nums",
-      filterKind: "numberRange",
-      filterText: (row) => String(row.returnRate),
-      filterNumber: (row) => row.returnRate,
-      sortValue: (row) => row.returnRate,
+      ...numberRangeFields((row: PropertyClearedPosition) => row.returnRate),
       render: (row) => <span className={pnlCls(row.returnRate)}>{rate(row.returnRate)}</span>,
     },
   ], [assetType, displayCurrency, pnlCls, selectedAssetId, t]);
@@ -1110,9 +1074,9 @@ export function PropertyShell({
 
   const transactionColumns = useMemo<AdvancedDataTableColumn<FixedAssetTransaction>[]>(() => {
     const accountDisplay = (id: string | null | undefined, fallback: string | null | undefined) => {
-      const source = id ? accountOptionById.get(id) : undefined;
-      const label = source ? formatAccountTableLabel(source, fallback ?? "", readAccountDisplaySettings()) : (fallback ?? "").trim();
-      return { label: label || "-", title: source ? formatAccountTableTitle(source, label, readAccountDisplaySettings()) : label };
+      const cell = id ? accountCells.get(id) : undefined;
+      const label = cell?.label || (fallback ?? "").trim();
+      return { label: label || "-", title: cell?.title || label };
     };
     const currencyFor = (entry: FixedAssetTransaction) => entry.currency || displayCurrency;
     /**
@@ -1128,9 +1092,7 @@ export function PropertyShell({
         // 与「入账日期」列同宽，避免同格式日期列宽不一致、被压缩后换行。
         width: 132,
         minWidth: 110,
-        filterKind: "dateRange",
-        filterText: (entry) => entry.date,
-        sortValue: (entry) => entry.date,
+        ...dateRangeFields((entry: FixedAssetTransaction) => entry.date),
         render: (entry) => <span className="whitespace-nowrap tabular-nums text-slate-600">{formatDateDisplay(entry.date)}</span>,
       },
       {
@@ -1139,9 +1101,7 @@ export function PropertyShell({
         width: 132,
         minWidth: 110,
         hideable: true,
-        filterKind: "dateRange",
-        filterText: (entry) => (entry.postedAt ?? "").slice(0, 10),
-        sortValue: (entry) => (entry.postedAt ?? "").slice(0, 10),
+        ...dateRangeFields((entry: FixedAssetTransaction) => (entry.postedAt ?? "").slice(0, 10)),
         render: (entry) => <span className="whitespace-nowrap tabular-nums text-slate-500">{entry.postedAt ? formatDateDisplay(entry.postedAt) : ""}</span>,
       },
       {
@@ -1262,7 +1222,7 @@ export function PropertyShell({
         render: (entry) => <span className="block truncate text-slate-500" title={entry.note ?? ""}>{entry.note || ""}</span>,
       },
     ];
-  }, [accountOptionById, displayCurrency, pnlCls, t]);
+  }, [accountCells, displayCurrency, pnlCls, t]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-transparent p-4 md:p-5">
@@ -1409,7 +1369,7 @@ export function PropertyShell({
                   selectedPosition={selectedPosition}
                   selectedEntries={selectedEntries}
                   transactionColumns={transactionColumns}
-                  accountOptions={accountOptions}
+                  normalizedAccountOptions={normalizedAccountOptions}
                   categoryOptions={categoryOptions}
                   tagOptions={tagOptions}
                   transactionPager={transactionPager}

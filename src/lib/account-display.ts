@@ -1,9 +1,24 @@
 import type { SmartSelectOption } from "@/components/SmartSelect";
 import { kindLabel } from "@/lib/account-kinds";
-import { normalizeUserFacingAccountKind } from "@/lib/account-kind-utils";
+import { isCreditCardCurrencyChild, normalizeUserFacingAccountKind } from "@/lib/account-kind-utils";
 import { accountCurrencyLabelText, accountNameMentionsCurrency } from "@/lib/currency";
 import { FIXED_ASSET_EXPENSE_CATEGORY_NAME, isFixedAssetAccountLike } from "@/lib/fixed-asset";
 import { institutionFullName, institutionShortName } from "@/lib/institution-display";
+
+export type SettingsAccountSource = AccountDisplaySource & {
+  parentId?: string | null;
+  institutionId?: string | null;
+  cardRole?: string | null;
+  creditBillMode?: string | null;
+  isActive?: boolean;
+  isPlaceholder?: boolean;
+  recordCount?: number;
+};
+
+export function isSettingsAccountSource(value: unknown): value is SettingsAccountSource {
+  return !!value && typeof value === "object" && "id" in value && typeof value.id === "string"
+    && "name" in value && typeof value.name === "string" && "kind" in value && typeof value.kind === "string";
+}
 
 export type AccountDisplaySource = {
   id: string;
@@ -28,9 +43,7 @@ export type AccountDisplaySource = {
   Institution?: { name: string | null; shortName?: string | null; type?: string | null } | null;
   AccountGroup?: { id: string; name: string | null } | null;
   /**
-   * Linked counterparty of a loan/settlement account. Used to qualify
-   * list/table labels when the account name does not already contain the
-   * counterparty name; dropdown selectors keep the raw name.
+   * Qualifies loan/settlement labels without changing the account owner.
    */
   Counterparty?: { name?: string | null; shortName?: string | null } | null;
 };
@@ -214,6 +227,20 @@ export function accountNumberTail(numberMasked: string | null | undefined): stri
   return source.length > 4 ? source.slice(-4) : source;
 }
 
+// Match a complete digit run. A longer identifier containing the same digits is ambiguous.
+export function accountLabelHasTail(label: string, tail: string): boolean {
+  if (!tail) return false;
+  for (let at = label.indexOf(tail); at !== -1; at = label.indexOf(tail, at + 1)) {
+    if (!/\d/.test(label.charAt(at - 1)) && !/\d/.test(label.charAt(at + tail.length))) return true;
+  }
+  return false;
+}
+
+export function supplementalAccountTail(label: string, numberMasked?: string | null): string {
+  const tail = accountNumberTail(numberMasked);
+  return accountLabelHasTail(label, tail) ? "" : tail;
+}
+
 /**
  * 标签里该显示的币种文本（本位币、以及名称里已写过的币种都返回空串）。
  * 抽出来是因为 `buildAccountDisplayOption` 的 hover 补全也要用同一份判断。
@@ -235,18 +262,21 @@ export function resolveAccountCurrencyText(
  * and identical fragments never repeat.
  */
 export function renderAccountLabel(input: AccountLabelRenderInput) {
+  return renderLabelFields(input, normalizeAccountLabelFields(input.fields));
+}
+
+function renderLabelFields(input: AccountLabelRenderInput, fields: readonly AccountLabelField[]) {
   const accountName = input.accountName.trim();
   const institutionShort = input.institution?.shortName?.trim() ?? "";
   const institutionFull = input.institution?.name?.trim() ?? "";
   const ownerName = input.ownerName?.trim() ?? "";
   const last4Tail = accountNumberTail(input.numberMasked);
   // 判重只看后四位：库里存完整卡号时，名称里的「2445」也要能压掉它。
-  const last4 = last4Tail && accountName.includes(last4Tail) ? "" : last4Tail;
+  const last4 = accountLabelHasTail(accountName, last4Tail) ? "" : last4Tail;
   const institutionSuppressed = accountNameContainsInstitution(accountName, input.institution);
   // 币种：本位币不显示；名称里已经写了币种（子户默认名「原名 · USD」）也不再重复，
   // 否则会渲染成「… · USD · USD」。
   const currencyText = resolveAccountCurrencyText(accountName, input.currency, input.baseCurrency);
-  const fields = normalizeAccountLabelFields(input.fields);
 
   const parts: string[] = [];
   const seen = new Set<string>();
@@ -291,9 +321,7 @@ export type AccountDisplayOption = {
   /**
    * Label for data lists and table cells. It follows the configured display
    * fields exactly, so it includes the owner and the account kind when the user
-   * selected them. Dropdowns keep using `selectorLabel`, which omits them
-   * because the owner is already rendered as a group header and the account
-   * kind as a sub-label.
+   * selected them. Dropdowns render owner and kind on the right instead.
    */
   listLabel: string;
   selectorLabel: string;
@@ -313,16 +341,14 @@ export type AccountDisplayOption = {
   subLabel: string;
   fullLabel: string;
   hoverTitle: string;
-  /**
-   * Hover title for table cells that render `listLabel`. It follows the
-   * "hover shows what the cell does not show" rule: only the fields hidden by
-   * the configured label (owner / account kind) are appended, and the full
-   * label is used only when every configured field is already visible.
-   */
+  accountLast4?: string;
+  currency?: string | null;
   tableHoverTitle: string;
 };
 
 export type AccountTableDisplaySource = {
+  isAggregate?: boolean | null;
+  accountParentId?: string | null;
   name?: string | null;
   /**
    * Configured list/table label produced by `buildAccountDisplayOption`. It is
@@ -364,59 +390,19 @@ function joinAccountSubLabel(parts: Array<string | null | undefined>) {
   return result.join(" · ");
 }
 
-/**
- * 从悬浮标题里剔除「行里已经显示」的片段（所有人通常出现在下拉右侧的
- * `subLabel` 或分组表头里，不该在悬浮里再说一遍）。
- */
-export function stripVisibleHoverParts(
-  hoverTitle: string | null | undefined,
-  visibleParts: Array<string | null | undefined>,
-): string {
-  const text = String(hoverTitle ?? "").trim();
-  if (!text) return "";
-  const visible = visibleParts.map((part) => String(part ?? "").trim()).filter(Boolean);
-  if (visible.length === 0) return text;
-  return joinAccountSubLabel(
-    text
-      .split(ACCOUNT_LABEL_SEPARATOR)
-      .map((part) => part.trim())
-      .filter((part) => part && !visible.includes(part)),
-  );
-}
-
-/**
- * 悬浮标题：**只补行里看不到的信息**（2026-10-18 用户裁定，与 ADT 表格同一口径）。
- *
- * 行的可见文本是 `label` + `subLabel`（下拉右侧那一列），所以 `label` 和
- * `subLabel` 本身绝不再重复；只有所有人不在可见范围里时才补上。
- */
-/**
- * 可见文本里是否已经**成段**出现某个片段：按分隔符切开后整段相等才算。
- *
- * 逐字 `includes` 会把「张四的现金」误判成"行里已经显示所有人张四"，于是悬浮
- * 永远补不出所有人（2026-10-24 用户报障）。所有人/机构这类标签必须整段比较。
- */
-function visibleTextHasSegment(visibleText: string, segment: string | null | undefined) {
-  const target = String(segment ?? "").trim();
-  if (!target) return false;
-  return String(visibleText ?? "")
-    .split(ACCOUNT_LABEL_SEPARATOR)
-    .some((part) => part.trim() === target);
-}
-
+// Identity fields are positional: a name and its owner may have identical text.
 export function formatAccountHoverTitle(input: {
   label: string;
+  institution?: string | null;
+  numberMasked?: string | null;
+  currency?: string | null;
   groupName?: string | null;
   subLabel?: string | null;
+  counterparty?: string | null;
 }) {
-  const visible = joinAccountSubLabel([input.label, input.subLabel]);
-  const groupName = input.groupName?.trim() ?? "";
-  if (!groupName || visibleTextHasSegment(visible, groupName)) return "";
-  return groupName;
-}
-
-function accountUsesOwnerInDisplay(account: { kind?: string | null }) {
-  return account.kind !== "loan";
+  return [input.institution, input.label, accountNumberTail(input.numberMasked), input.currency,
+    input.groupName, input.subLabel, input.counterparty]
+    .map(part => part?.trim()).filter(Boolean).join(" · ");
 }
 
 function accountNameContainsInstitution(accountName: string, institution?: { name: string | null; shortName?: string | null } | null) {
@@ -552,7 +538,7 @@ function formatAccountSelectorCoreLabel(input: {
   const accountName = input.accountName.trim();
   const last4 = accountNumberTail(input.numberMasked);
   const parts = [accountName];
-  if (last4 && !accountName.includes(last4)) parts.push(last4);
+  if (last4 && !accountLabelHasTail(accountName, last4)) parts.push(last4);
   return parts.filter(Boolean).join("·").trim() || accountName;
 }
 
@@ -578,12 +564,8 @@ export function formatAccountTableLabel(
   fallback = "",
   settings?: AccountTableRenderSettings,
 ) {
-  // `listLabel` is the configured label and wins when present. `selectorLabel`
-  // is the dropdown label: it follows the configured institution/name/last-four
-  // order but never contains the owner or the account kind, so preferring it
-  // here silently dropped those two fields from every table.
-  const provided = firstTrimmedText([account.listLabel, account.selectorLabel, account.label]);
-  if (provided) return provided;
+  if (account.listLabel?.trim()) return account.listLabel.trim();
+  if (!settings && account.label?.trim()) return account.label.trim();
   const accountName = account.name?.trim();
   if (accountName) {
     const { fields, baseCurrency } = normalizeTableRenderSettings(settings);
@@ -606,7 +588,7 @@ export function formatAccountTableLabel(
       fields,
     });
   }
-  return fallback.trim();
+  return firstTrimmedText([account.label, account.selectorLabel, fallback]);
 }
 
 export function formatAccountTableTitle(
@@ -614,14 +596,15 @@ export function formatAccountTableTitle(
   fallback = "",
   settings?: AccountTableRenderSettings,
 ) {
-  const visibleLabel = formatAccountTableLabel(account, fallback, settings);
-  const title = firstTrimmedText([account.tableHoverTitle, account.hoverTitle, account.title, account.fullLabel, visibleLabel]);
-  // 写死规则：hover 必须比可见标签多出信息；两者一样时返回空串，
-  // 由调用方省略 title 属性，免得悬浮只是把同一句话再说一遍。
-  // 比较时忽略连接符差异（`a·b` 与 `a · b` 是同一句话）。
-  const normalize = (text: string) => text.replace(/[\s·・•|/\\()（）\-—_]+/g, "");
-  if (!title || title === visibleLabel) return "";
-  return normalize(title) === normalize(visibleLabel) ? "" : title;
+  const provided = firstTrimmedText([account.tableHoverTitle, account.hoverTitle, account.title]);
+  if (provided) return provided;
+  if (!account.name?.trim()) return account.fullLabel || formatAccountTableLabel(account, fallback, settings);
+  return formatAccountHoverTitle({
+    institution: account.Institution?.shortName?.trim() || account.Institution?.name,
+    label: account.name, numberMasked: account.numberMasked, currency: account.currency,
+    groupName: account.AccountGroup?.name,
+    subLabel: account.kind ? kindLabel(normalizeUserFacingAccountKind({ kind: account.kind })) : null,
+  });
 }
 
 /** 表格账户列用的「按账户 id 预渲染好的标签 / hover」查表。 */
@@ -629,6 +612,23 @@ export type AccountTableLabelLookup = {
   labels?: Map<string, string> | Record<string, string> | null;
   titles?: Map<string, string> | Record<string, string> | null;
 };
+
+// Scope this projection to the current options and settings, never to the process.
+export function buildAccountTableCells(
+  options: ReadonlyMap<string, AccountTableDisplaySource>,
+  settings: AccountRenderSettings,
+) {
+  const cells = new Map<string, AccountDisplayText>();
+  for (const [id, account] of options) {
+    const parent = account.kind === "bank_credit" && account.accountParentId
+      ? options.get(account.accountParentId) : undefined;
+    // Show the parent card, but preserve the posted currency in the child title.
+    const source = parent?.kind === "bank_credit" && parent.isAggregate ? parent : account;
+    const label = formatAccountTableLabel(source, "", settings);
+    cells.set(id, { label, title: formatAccountTableTitle(account, label, settings) });
+  }
+  return cells;
+}
 
 function lookupAccountTableText(
   source: Map<string, string> | Record<string, string> | null | undefined,
@@ -652,10 +652,7 @@ export function resolveAccountTableLabel(
   lookup?: AccountTableLabelLookup | null,
 ) {
   const label = lookupAccountTableText(lookup?.labels, accountId) || (fallbackName ?? "").trim();
-  const rawTitle = lookupAccountTableText(lookup?.titles, accountId) || label;
-  // 与 formatAccountTableTitle 同一条规则：hover 不比可见标签多信息时返回空串，
-  // 调用方据此省略 title，避免「悬浮出来还是同一句话」。
-  const title = rawTitle === label ? "" : rawTitle;
+  const title = lookupAccountTableText(lookup?.titles, accountId) || label;
   return { label, title };
 }
 
@@ -707,56 +704,34 @@ export function buildAccountDisplayOption(
   // `institution·name` is what produced "只显示名称/不按设置渲染" reports — so the
   // fallback is the documented default field list, never a bespoke shape.
   const settings = options && "fields" in options ? options : undefined;
-  const labelFields = normalizeAccountLabelFields(settings?.fields ?? DEFAULT_ACCOUNT_LABEL_FIELDS);
+  const labelFields = settings?.fields ?? DEFAULT_ACCOUNT_LABEL_FIELDS;
   const baseCurrency = settings?.baseCurrency ?? account.baseCurrency ?? null;
   const isFixedAsset = isFixedAssetAccountLike(account);
   // User-facing kind: legacy deposit (`investment` + `deposit`) and fixed assets
   // (`investment` + `property`) must render as their real type, not "investment",
   // so the dropdown/table sub-label matches what the account actually is.
   const displayKind = normalizeUserFacingAccountKind(account);
-  const institutionName = isFixedAsset ? "" : formatDisplayInstitutionName(account.Institution, true);
-  const institutionFull = isFixedAsset ? "" : institutionFullName(account.Institution);
-  const showOwner = accountUsesOwnerInDisplay(account);
-  const groupId = showOwner ? account.groupId ?? account.AccountGroup?.id ?? "" : "";
-  const groupName = showOwner ? account.AccountGroup?.name?.trim() ?? "" : "";
+  const institutionName = formatDisplayInstitutionName(account.Institution, true);
+  const institutionFull = institutionFullName(account.Institution);
+  const groupId = account.groupId ?? account.AccountGroup?.id ?? "";
+  const groupName = account.AccountGroup?.name?.trim() ?? "";
   // `creditCardLabelTemplateOrMode` is kept for call-site compatibility only.
   // The rendered label is now driven by `options.fields` (the account display
   // format setting), so the credit-card template string is no longer consumed
   // here; see `formatCreditCardDisplayName` for the retained template renderer.
   void creditCardLabelTemplateOrMode;
 
-  // Insurance policies and fixed assets keep their product-name-only shape; the
-  // institution/card-last-four expansion does not apply to them.
-  // Loan/settlement accounts linked to a counterparty get the counterparty name
-  // prefixed in list/table labels when the account name does not already
-  // contain it. Dropdown selectors keep the raw name because the counterparty
-  // is already rendered as a group header there.
+  // Keep the counterparty qualifier even in ungrouped selectors.
   const accountDisplayName =
     (account.kind === "loan" || account.kind === "settlement")
       ? counterpartyQualifiedAccountName(account.name, account.Counterparty)
       : account.name.trim();
-  const label =
-    account.kind === "insurance" || isFixedAsset
-      ? account.name.trim()
-      : renderAccountLabel({
-          accountName: accountDisplayName,
-          institution: isFixedAsset ? null : account.Institution,
-          numberMasked: account.numberMasked,
-          ownerName: groupName,
-          kindLabelText: kindLabel(displayKind),
-          currency: account.currency,
-          baseCurrency,
-          fields: labelFields,
-        });
-
-  const selectorLabel = formatAccountSelectorLabel({
-    accountName: account.name,
-    institution: isFixedAsset ? null : account.Institution,
-    numberMasked: account.numberMasked,
-    currency: account.currency,
-    baseCurrency,
-    fields: labelFields,
-  });
+  const kindText = isFixedAsset ? FIXED_ASSET_EXPENSE_CATEGORY_NAME : kindLabel(displayKind);
+  const identity = { accountName: accountDisplayName, institution: account.Institution, currency: account.currency, baseCurrency };
+  const label = renderLabelFields({
+    ...identity, numberMasked: account.numberMasked, ownerName: groupName, kindLabelText: kindText,
+  }, labelFields);
+  const selectorLabel = renderLabelFields(identity, ["institutionShort", "name", "currency"]);
   const selectorCoreLabel = formatAccountSelectorCoreLabel({
     accountName: account.name,
     numberMasked: account.numberMasked,
@@ -771,73 +746,24 @@ export function buildAccountDisplayOption(
             // selected, so appending them again would repeat the text.
             labelFields.includes("owner") ? "" : groupName,
             label,
-            labelFields.includes("kind") ? "" : kindLabel(displayKind),
+            labelFields.includes("kind") ? "" : kindText,
           ]);
 
-  const subLabel = isFixedAsset ? FIXED_ASSET_EXPENSE_CATEGORY_NAME : kindLabel(displayKind);
-  // 币种文本（悬浮补全用）：只看「是不是本位币」，不看名称里写没写币种。
-  // 名称写的是中文（「美元现金」）时，行里并没有 ISO 代码，悬浮必须补上 `USD`，
-  // 否则用户看不出这笔钱记在哪个币种上；名称里已经带 `· USD` 的情况交给下面的
-  // `selectorVisibleText.includes` / `label.includes` 去重，不会渲染成两个 USD。
-  const tableCurrencyText =
-    accountCurrencyLabelText(account.currency, baseCurrency) ||
-    // 本位币未知时保守显示币种代码：漏传 baseCurrency 的调用方也会得到
-    // 「外币账户 hover 里有币种」，而不是彻底丢失这条线索。
-    (baseCurrency ? "" : (account.currency ?? "").trim());
-  // 机构是否已经在标签里（设置里选了机构字段，或名称本身就是「机构·卡名」）。
-  const institutionInLabel =
-    labelFields.includes("institution") || labelFields.includes("institutionShort");
-  const institutionInName = Boolean(institutionName) && accountDisplayName.includes(institutionName);
-  const institutionHoverText =
-    !isFixedAsset && institutionName && !institutionInLabel && !institutionInName ? institutionName : "";
-  // 写死规则（2026-10-18 用户裁定，与 ADT 表格同一口径）：悬浮只补「行里看不到」
-  // 的信息，已经显示出来的元素不再重复。
-  // - 选择器行显示 `selectorLabel` + `subLabel`（类型/所有人可能已在其中）；
-  // - 表格行显示 `listLabel` + 类型列。
-  const selectorVisibleText = joinAccountSubLabel([selectorLabel, subLabel]);
-  const hoverParts: string[] = [];
-  if (institutionHoverText && !selectorVisibleText.includes(institutionHoverText)) {
-    hoverParts.push(institutionHoverText);
-  }
-  if (showOwner && groupName && !visibleTextHasSegment(selectorVisibleText, groupName)) hoverParts.push(groupName);
-  // 名称里已经写着 `USD` 的不重复；只写中文（「美元现金」）的仍要补 ISO 代码。
-  const nameShowsCurrency = Boolean(tableCurrencyText) && accountDisplayName.includes(tableCurrencyText);
-  if (tableCurrencyText && !nameShowsCurrency && !selectorVisibleText.includes(tableCurrencyText)) {
-    hoverParts.push(tableCurrencyText);
-  }
-  const hoverTitle = joinAccountSubLabel(hoverParts);
-
-  // Table hover: show only what the configured label does not already show
-  // (owner first, then the account kind). Loan/settlement accounts have no
-  // AccountGroup owner — their counterparty is already merged into the
-  // rendered account name.
-  const tableLabelFields = labelFields ?? DEFAULT_ACCOUNT_LABEL_FIELDS;
-  const tableHoverParts: string[] = [];
-  if (institutionHoverText && !label.includes(institutionHoverText)) {
-    tableHoverParts.push(institutionHoverText);
-  }
-  if (!tableLabelFields.includes("owner") && showOwner && groupName) {
-    tableHoverParts.push(groupName);
-  }
-  if (!tableLabelFields.includes("kind") && subLabel) {
-    tableHoverParts.push(subLabel);
-  }
-  // 不看 `fields` 是否含 currency，只看「标签里到底有没有」——本位币缺失时
-  // 标签不会渲染币种，此时必须由 hover 补上，否则外币账户彻底没有币种线索。
-  if (tableCurrencyText && !nameShowsCurrency && !label.includes(tableCurrencyText)) {
-    tableHoverParts.push(tableCurrencyText);
-  }
-  const tableHoverTitle = tableHoverParts.length > 0
-    ? joinAccountSubLabel(tableHoverParts)
-    : "";
+  const subLabel = [groupName, kindText].filter(Boolean).join(" · ");
+  const hoverTitle = formatAccountHoverTitle({
+    institution: institutionName, label: account.name, numberMasked: account.numberMasked,
+    currency: account.currency, groupName, subLabel: kindText,
+    counterparty: accountDisplayName !== account.name.trim()
+      ? account.Counterparty?.shortName?.trim() || account.Counterparty?.name : null,
+  });
 
   return {
     id: account.id,
     name: account.name,
     kind: account.kind,
     label,
-    // `label` already renders the configured fields, including the owner and
-    // the account kind. Insurance policies and fixed assets stay name-only.
+    accountLast4: accountNumberTail(account.numberMasked),
+    currency: account.currency,
     listLabel: label,
     selectorLabel,
     selectorCoreLabel,
@@ -850,7 +776,7 @@ export function buildAccountDisplayOption(
     subLabel,
     fullLabel: ownerQualifiedLabel,
     hoverTitle,
-    tableHoverTitle,
+    tableHoverTitle: hoverTitle,
   };
 }
 
@@ -888,27 +814,78 @@ export function accountRenderSettings(
   } as AccountRenderSettings;
 }
 
-/**
- * 表格 / 列表单元格的唯一渲染入口。
- *
- * `label` 严格按「系统设置 - 显示 - 账户显示格式」渲染；`title` 只补行里看不到的
- * 信息（所有人 / 类型 / 非本位币代码），没有增益时返回空串，调用方据此省略 `title`
- * 属性。禁止在表格里自己拼 `机构·名称`——那正是「只显示名称、hover 没有机构/币种」
- * 的来源。
- */
-export function accountTableCell(account: AccountDisplaySource, settings?: AccountRenderSettings) {
-  const display = buildAccountDisplayOption(account, undefined, settings);
-  return { label: display.listLabel, title: display.tableHoverTitle };
+export type AccountDisplayMode = "dropdown" | "table" | "sidebar" | "management";
+export type AccountDisplayText = { label: string; title: string };
+
+// Reuse a precomputed identity when a caller also needs grouping or export metadata.
+type AccountOptionSource = AccountSearchAliasSource & Pick<AccountDisplayOption, "label" | "subLabel"> & {
+  selectorLabel?: string;
+  listLabel?: string;
+  title?: string | null;
+  hoverTitle?: string | null;
+  currency?: string | null;
+  searchAliases?: string[];
+};
+
+export function accountDropdownFields<T extends AccountOptionSource>(display: T) {
+  const listLabel: T["listLabel"] = display.listLabel;
+  const accountLast4 = display.accountLast4 ?? undefined;
+  const label = display.selectorLabel || display.label;
+  return {
+    label,
+    subLabel: display.subLabel,
+    accountLast4,
+    searchAliases: display.searchAliases ?? accountSearchAliases(display),
+    title: display.hoverTitle || display.title || formatAccountHoverTitle({ label, subLabel: display.subLabel, currency: display.currency }),
+    listLabel,
+  };
 }
 
-/** 下拉 / 选择器行的唯一渲染入口：label、右侧说明、hover 使用同一份口径。 */
-export function accountOptionRow(account: AccountDisplaySource, settings?: AccountRenderSettings) {
-  const display = buildAccountDisplayOption(account, undefined, settings);
+function sidebarFields(display: AccountDisplayOption) {
   return {
-    label: display.selectorLabel,
-    subLabel: buildOptionSubLabel(display.selectorLabel, [display.subLabel]),
+    label: display.listLabel,
+    shortLabel: display.selectorCoreLabel,
     title: display.hoverTitle,
+    groupName: display.groupName,
+    accountGroupName: display.accountGroupName,
+    institutionName: display.institutionName,
+    institutionFullName: display.institutionFullName,
   };
+}
+
+// The visible label depends on context. The full title never depends on it.
+export function getAccountDisplay(account: AccountDisplaySource, mode: "dropdown", settings?: AccountRenderSettings): ReturnType<typeof accountDropdownFields<AccountDisplayOption>>;
+export function getAccountDisplay(account: AccountDisplaySource, mode: "sidebar", settings?: AccountRenderSettings): ReturnType<typeof sidebarFields>;
+export function getAccountDisplay(account: AccountDisplaySource, mode: AccountDisplayMode, settings?: AccountRenderSettings): AccountDisplayText;
+export function getAccountDisplay(account: AccountDisplaySource, mode: AccountDisplayMode, settings?: AccountRenderSettings) {
+  const display = buildAccountDisplayOption(account, undefined, settings);
+  switch (mode) {
+    case "dropdown": return accountDropdownFields(display);
+    case "sidebar": return sidebarFields(display);
+    case "management": return accountManagementLabel(account, display.hoverTitle);
+    case "table": return { label: display.listLabel, title: display.hoverTitle };
+  }
+}
+
+export function accountManagementLabel(account: Pick<AccountDisplaySource, "name">, title: string) {
+  return { label: account.name, title };
+}
+
+export function accountTableCell(account: AccountDisplaySource, settings?: AccountRenderSettings) {
+  return getAccountDisplay(account, "table", settings);
+}
+
+export function accountOptionRow(account: AccountDisplaySource, settings?: AccountRenderSettings) {
+  return getAccountDisplay(account, "dropdown", settings);
+}
+
+export function primaryCardRows(accounts: SettingsAccountSource[], settings: AccountRenderSettings, excludeId?: string) {
+  return accounts.filter(account => account.kind === "bank_credit" && !isCreditCardCurrencyChild(account)
+    && account.id !== excludeId && account.creditBillMode !== "supplementary" && account.cardRole !== "supplementary")
+    .map(account => ({
+      id: account.id, name: account.name, institutionId: account.institutionId,
+      ...accountOptionRow(account, settings),
+    }));
 }
 
 /**
@@ -922,6 +899,7 @@ export function accountOptionFromParts(
     kind?: string | null;
     institutionName?: string | null;
     institutionShortName?: string | null;
+    counterpartyName?: string | null;
     numberMasked?: string | null;
     currency?: string | null;
     groupName?: string | null;
@@ -939,6 +917,7 @@ export function accountOptionFromParts(
       currency: parts.currency,
       groupId: null,
       investProductType: parts.investProductType ?? null,
+      Counterparty: parts.counterpartyName ? { name: parts.counterpartyName } : null,
       AccountGroup: parts.groupName ? { id: "", name: parts.groupName } : null,
       Institution: institutionNameText
         ? { name: institutionNameText, shortName: parts.institutionShortName ?? null }
@@ -947,29 +926,22 @@ export function accountOptionFromParts(
     undefined,
     settings,
   );
-  return {
-    label: display.selectorLabel,
-    subLabel: buildOptionSubLabel(display.selectorLabel, [display.subLabel]),
-    title: display.hoverTitle,
-    listLabel: display.listLabel,
-    tableHoverTitle: display.tableHoverTitle,
-  };
+  return { ...accountDropdownFields(display), tableHoverTitle: display.tableHoverTitle };
 }
 
-/**
- * 下拉右侧的 `subLabel`：剔除主标签里已经出现的元素（类型/所有人/币种），
- * 保证同一个元素在一个选项行里只出现一次（2026-10-18 与 ADT 表格同口径）。
- */
-function buildOptionSubLabel(
-  label: string | null | undefined,
-  parts: Array<string | null | undefined>,
-): string {
-  const text = String(label ?? "");
-  return joinAccountSubLabel(
-    parts
-      .map((part) => String(part ?? "").trim())
-      .filter((part) => part && !text.includes(part)),
-  );
+export function distinguishAccountOptions<T extends { label: string; subLabel?: string; accountLast4?: string }>(options: T[]): T[] {
+  if (!options.some(option => option.accountLast4)) return options;
+  const key = (option: T) => JSON.stringify([option.label, option.subLabel]);
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const option of options) {
+    const identity = key(option);
+    if (seen.has(identity)) duplicates.add(identity);
+    seen.add(identity);
+  }
+  return options.map(option => option.accountLast4 && duplicates.has(key(option)) && !accountLabelHasTail(option.label, option.accountLast4)
+    ? { ...option, label: [option.label, option.accountLast4].join(ACCOUNT_LABEL_SEPARATOR) }
+    : option);
 }
 
 /**
@@ -1001,7 +973,7 @@ function resolveAccountGroupBucket(
     const name = account.institutionFullName.trim();
     return name ? { id: `group:in:${name}`, name } : null;
   }
-  if (account.groupId && accountUsesOwnerInDisplay(account)) {
+  if (account.groupId) {
     return { id: `group:${account.groupId}`, name: account.groupName || "未命名所有人" };
   }
   return null;
@@ -1014,6 +986,7 @@ function resolveAccountGroupBucket(
  * 避免跨字段拼出假命中。
  */
 export type AccountSearchAliasSource = {
+  accountLast4?: string | null;
   institutionFullName?: string | null;
   institutionName?: string | null;
   institutionShortName?: string | null;
@@ -1032,7 +1005,7 @@ export function accountSearchAliases(account: AccountSearchAliasSource): string[
     account.groupName?.trim(),
     account.accountGroupName?.trim(),
     account.counterpartyName?.trim(),
-    account.numberMasked?.trim(),
+    account.accountLast4 || accountNumberTail(account.numberMasked),
     account.note?.trim(),
   ].filter((value): value is string => !!value);
   return aliases.length > 0 ? Array.from(new Set(aliases)) : undefined;
@@ -1064,64 +1037,31 @@ export function buildGroupedAccountOptions(
     .sort((a, b) =>
       (a.groupName + a.account.selectorLabel).localeCompare(b.groupName + b.account.selectorLabel, "zh-Hans-CN"),
     )
-    .map(({ account, headerId }) => ({
-      id: account.id,
-      label: account.selectorLabel,
-      subLabel: buildOptionSubLabel(account.selectorLabel, [account.subLabel]),
-      // 悬浮必须能看到「所有人」：分组表头会被折叠/搜索过滤，平铺场景下更是看不到，
-      // 而 hoverTitle 已经按「行内可见文本才剔除」生成，直接使用即可。
-      title: account.hoverTitle,
-      parentId: headerId,
-      searchAliases: accountSearchAliases(account),
-    }));
+    .map(({ account, headerId }) => ({ id: account.id, parentId: headerId, ...accountDropdownFields(account) }));
 
   const ungroupedItems = ungrouped
     .sort((a, b) => a.selectorLabel.localeCompare(b.selectorLabel, "zh-Hans-CN"))
-    .map((account) => ({
-      id: account.id,
-      label: account.selectorLabel,
-      subLabel: buildOptionSubLabel(account.selectorLabel, [account.subLabel]),
-      title: account.hoverTitle,
-      searchAliases: accountSearchAliases(account),
-    }));
+    .map(account => ({ id: account.id, ...accountDropdownFields(account) }));
 
   return [...headers, ...groupedItems, ...ungroupedItems];
 }
 
 export function buildFlatAccountOptions(
-  accounts: Array<Pick<AccountDisplayOption, "id" | "label" | "subLabel"> & {
-    selectorLabel?: string;
-    groupName?: string | null;
-    institutionName?: string | null;
-    institutionFullName?: string | null;
-    hoverTitle?: string | null;
-    title?: string | null;
+  accounts: Array<AccountOptionSource & {
+    id: string;
     kind?: string | null;
     investProductType?: string | null;
     liabilityDirection?: string | null;
     institutionId?: string | null;
-    currency?: string | null;
   }>,
 ): SmartSelectOption[] {
   return accounts.map((account) => ({
     id: account.id,
-    label: account.selectorLabel ?? account.label,
-    // 主标签里已有的元素（所有人/类型）不再重复到右侧。
-    subLabel: buildOptionSubLabel(account.selectorLabel ?? account.label, [account.groupName, account.subLabel]),
-    // 所有人已经在下拉右侧显示，悬浮里剔除（2026-10-18：只补行里看不到的）。
-    title: stripVisibleHoverParts(
-      account.hoverTitle ?? account.title ?? formatAccountHoverTitle({
-        groupName: accountUsesOwnerInDisplay(account) ? account.groupName : null,
-        label: account.selectorLabel ?? account.label,
-        subLabel: account.subLabel,
-      }),
-      [account.groupName],
-    ),
+    ...accountDropdownFields(account),
     kind: account.kind ?? null,
     investProductType: account.investProductType ?? null,
     liabilityDirection: account.liabilityDirection ?? null,
     institutionId: account.institutionId ?? null,
     currency: account.currency ?? null,
-    searchAliases: accountSearchAliases(account),
   }));
 }

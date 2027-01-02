@@ -1,5 +1,8 @@
 "use client";
 
+import { toggleSelection } from "@/lib/filter-selection";
+import { AccountDisplay, accountHintProps } from "@/components/AccountDisplay";
+import { distinguishAccountOptions } from "@/lib/account-display";
 import { SpriteIcon } from "./IconSprite";
 import {
   useCallback,
@@ -55,6 +58,8 @@ export type SmartSelectOption = {
   id: string;
   label: string;
   subLabel?: string;
+  accountLast4?: string;
+  listLabel?: string;
   /** Short label used only inside the closed trigger (e.g. the ISO code in a
    * narrow currency cell). The dropdown list keeps rendering `label`, so the
    * list can stay in the UI language while the trigger stays compact. */
@@ -318,7 +323,12 @@ function subLabelDuplicatesLabel(label: string, subLabel?: string | null): boole
   return tokens.every((token) => normalizedLabel.includes(token));
 }
 
-function rowSubLabel(option: Pick<SmartSelectOption, "label" | "subLabel">): string | null {
+function isAccountOption(option?: SmartSelectOption) {
+  return option?.accountLast4 != null || option?.listLabel != null || !!option?.kind;
+}
+
+function rowSubLabel(option: Pick<SmartSelectOption, "label" | "subLabel" | "accountLast4" | "kind">): string | null {
+  if (option.accountLast4 != null || option.kind) return option.subLabel || null;
   if (!option.subLabel) return null;
   return subLabelDuplicatesLabel(option.label, option.subLabel) ? null : option.subLabel;
 }
@@ -634,7 +644,7 @@ export function SmartSelect(props: SmartSelectProps) {
     return createdOptions.filter((option) => selectedIds.has(option.id));
   }, [createdOptions, mode, value]);
   const effectiveOptions = useMemo(
-    () => mergeSmartSelectOptions(options, selectedCreatedOptions),
+    () => distinguishAccountOptions(mergeSmartSelectOptions(options, selectedCreatedOptions)),
     [options, selectedCreatedOptions],
   );
   const normalizedBehavior = mode === "single"
@@ -1066,9 +1076,7 @@ export function SmartSelect(props: SmartSelectProps) {
 
   function toggleMulti(id: string) {
     const current = multiDraft ?? (value as string[]);
-    const next = current.includes(id)
-      ? current.filter((item) => item !== id)
-      : [...current, id];
+    const next = toggleSelection(current, id);
     // Checkbox interaction only updates the draft; the dropdown stays open
     // until the user confirms, clicks a label (single-select), or clicks away.
     setMultiDraft(next);
@@ -1319,10 +1327,21 @@ export function SmartSelect(props: SmartSelectProps) {
           {renderHighlightedLabel(optionLabel, search)}
         </span>
         {!singleGridColumns && !insidePanel && rowSubLabel(option) ? (
-          <span className="max-w-[48%] shrink-0 truncate text-[10px] text-slate-400" title={option.subLabel}>{option.subLabel}</span>
+          <span className="max-w-[48%] shrink-0 truncate text-[10px] text-slate-400" title={option.title || option.subLabel}>{option.subLabel}</span>
         ) : null}
       </button>
     );
+  }
+
+  function renderOptionText(option: SmartSelectOption, label: string, highlight: boolean, insidePanel = false) {
+    const text = highlight ? renderHighlightedLabel(label, search) : label;
+    if (isAccountOption(option)) return <AccountDisplay mode="dropdown" display={option}>{text}</AccountDisplay>;
+    return <>
+      <span className="min-w-0 flex-1 truncate" title={option.title || label}>{text}</span>
+      {!insidePanel && rowSubLabel(option) ? (
+        <span className="max-w-[48%] shrink-0 truncate text-[10px] text-slate-400" title={option.title || option.subLabel}>{option.subLabel}</span>
+      ) : null}
+    </>;
   }
 
   function renderSingleLeafOption(option: SmartSelectOption, insidePanel = false) {
@@ -1336,7 +1355,7 @@ export function SmartSelect(props: SmartSelectProps) {
         type="button"
         role="option"
         aria-selected={selected}
-        title={option.title || optionLabel}
+        {...(isAccountOption(option) ? accountHintProps(option.title || optionLabel) : { title: option.title || optionLabel })}
         onClick={() => selectSingle(option.id)}
         onMouseEnter={() => setFocusedIndex(index)}
         className={
@@ -1353,10 +1372,7 @@ export function SmartSelect(props: SmartSelectProps) {
                 } ${selected ? "font-medium text-blue-700" : "text-slate-700"}`
         }
       >
-        <span className="min-w-0 flex-1 truncate" title={option.title || optionLabel}>{optionLabel}</span>
-        {!insidePanel && rowSubLabel(option) ? (
-          <span className="max-w-[48%] shrink-0 truncate text-[10px] text-slate-400" title={option.subLabel}>{option.subLabel}</span>
-        ) : null}
+        {renderOptionText(option, optionLabel, false, insidePanel)}
       </button>
     );
   }
@@ -1572,7 +1588,7 @@ export function SmartSelect(props: SmartSelectProps) {
                   </span>
                   <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
                     {group.options.map((option) => {
-                      const chipLabel = stripIndent(option.label);
+                      const chipLabel = stripIndent(option.listLabel || option.label);
                       const active = option.id === value;
                       return (
                         <button
@@ -1654,7 +1670,7 @@ export function SmartSelect(props: SmartSelectProps) {
                   type="button"
                   role="option"
                   aria-selected={selected}
-                  title={option.title || optionLabel}
+                  {...(isAccountOption(option) ? accountHintProps(option.title || optionLabel) : { title: option.title || optionLabel })}
                   onClick={() => selectSingle(option.id)}
                   onMouseEnter={() => setFocusedIndex(index)}
                   className={singleGridColumns
@@ -1665,10 +1681,7 @@ export function SmartSelect(props: SmartSelectProps) {
                         index === focusedIndex ? "bg-blue-50" : ""
                       } ${selected ? "font-medium text-blue-700" : "text-slate-700"}`}
                 >
-                  <span className="min-w-0 flex-1 truncate" title={option.title || optionLabel}>{renderHighlightedLabel(optionLabel, search)}</span>
-                  {rowSubLabel(option) ? (
-                    <span className="max-w-[48%] shrink-0 truncate text-[10px] text-slate-400" title={option.subLabel}>{option.subLabel}</span>
-                  ) : null}
+                  {renderOptionText(option, optionLabel, true)}
                 </button>
               );
             })}
@@ -1798,6 +1811,7 @@ export function SmartSelect(props: SmartSelectProps) {
                   id={`${listId}-${index}`}
                   role="option"
                   aria-selected={checked}
+                  {...(isAccountOption(option) ? accountHintProps(option.title) : { title: option.title })}
                   onMouseEnter={() => setFocusedIndex(index)}
                   className={`flex ${micro ? "h-[var(--field-h-tight)] px-1.5 text-[11px]" : dense ? "h-[var(--field-h-dense)] px-2 text-xs" : compact ? "h-[var(--field-h-compact)] px-2 text-xs" : "h-[var(--field-h)] px-3 text-sm"} w-full items-center gap-2 text-left transition-colors cursor-pointer ${
                     index === focusedIndex ? "bg-blue-50" : ""
@@ -1819,7 +1833,10 @@ export function SmartSelect(props: SmartSelectProps) {
                     {checked ? <Check className="h-3 w-3" /> : null}
                   </span>
                   <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: color }} />
-                  <span className="truncate text-slate-700">{renderHighlightedLabel(option.label, search)}</span>
+                  {isAccountOption(option) ? renderOptionText(option, option.label, true) : <>
+                    <span className="truncate text-slate-700">{renderHighlightedLabel(option.label, search)}</span>
+                    {rowSubLabel(option) && <span className="ml-auto max-w-[48%] shrink-0 truncate text-[10px] text-slate-400">{option.subLabel}</span>}
+                  </>}
                 </div>
               );
             })}
@@ -1849,6 +1866,7 @@ export function SmartSelect(props: SmartSelectProps) {
       <div
         ref={triggerRef}
         data-smart-select-trigger="true"
+        {...(isAccountOption(selectedOption) ? accountHintProps(selectedTitle) : {})}
         role="button"
         tabIndex={0}
         onClick={() => (open ? commitMultiAndClose() : openDropdown())}
@@ -1859,10 +1877,12 @@ export function SmartSelect(props: SmartSelectProps) {
         className={`flex ${micro ? "h-[var(--field-h-micro)] rounded-[7px] px-1.5 text-[11px]" : dense ? "h-[var(--field-h-dense)] rounded-[8px] px-2 text-xs" : compact ? "h-[var(--field-h-compact)] rounded-[8px] px-2 text-xs" : "h-[var(--field-h)] smart-select-trigger rounded-[10px] px-3 text-sm"} w-full items-center justify-between border border-slate-300/70 bg-surface-white outline-none transition-colors hover:border-slate-400/60 focus-visible:border-blue-400 focus-visible:ring-2 focus-visible:ring-blue-100`}
       >
         {mode === "single" ? (
-          <span className={`${selectedLabel ? "text-slate-800" : "text-slate-400"} flex min-w-0 flex-1 items-center`} title={selectedTitle}>
+          selectedOption && isAccountOption(selectedOption) ? (
+            <AccountDisplay mode="dropdown" display={selectedOption} className="text-slate-800">{selectedLabel}</AccountDisplay>
+          ) : <span className={`${selectedLabel ? "text-slate-800" : "text-slate-400"} flex min-w-0 flex-1 items-center`} title={selectedTitle}>
             <span className="min-w-0 truncate">{selectedLabel || placeholder || t("txForm.selectPlaceholder")}</span>
-            {selectedOption?.subLabel && rowSubLabel({ label: selectedLabel, subLabel: selectedOption.subLabel }) ? (
-              <span className="ml-1 max-w-[42%] shrink-0 truncate text-[10px] text-slate-400">{selectedOption.subLabel}</span>
+            {selectedOption?.subLabel && rowSubLabel({ ...selectedOption, label: selectedLabel }) ? (
+              <span className="ml-auto max-w-[48%] shrink-0 truncate pl-1 text-[10px] text-slate-400">{selectedOption.subLabel}</span>
             ) : null}
           </span>
         ) : (
@@ -1912,7 +1932,8 @@ function MultiTriggerDisplay({
   onRemove?: (id: string) => void;
 }) {
   const { t } = useI18n();
-  const selected = options.filter((option) => value.includes(option.id));
+  const selectedIds = new Set(value);
+  const selected = options.filter((option) => selectedIds.has(option.id));
 
   if (selected.length === 0) {
     return <span className="text-slate-400">{placeholder || t("txForm.selectPlaceholder")}</span>;
@@ -1923,6 +1944,7 @@ function MultiTriggerDisplay({
       {selected.slice(0, 3).map((option) => (
         <span
           key={option.id}
+          {...(isAccountOption(option) ? accountHintProps(option.title) : { title: option.title })}
           className="inline-flex min-w-0 max-w-[120px] items-center gap-1 rounded-full border px-2 py-0.5 text-xs"
           style={{
             backgroundColor: `${option.color || PRESET_COLORS[0]}18`,
@@ -1934,7 +1956,7 @@ function MultiTriggerDisplay({
             className="h-2 w-2 shrink-0 rounded-full"
             style={{ backgroundColor: option.color || PRESET_COLORS[0] }}
           />
-          <span className="truncate">{option.label}</span>
+          <span className="truncate">{option.listLabel || option.label}</span>
           {removableChips && onRemove ? (
             <button
               type="button"

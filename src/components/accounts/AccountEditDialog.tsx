@@ -10,8 +10,9 @@
  * 「货币基金」弹窗（MoneyFundIncomeDialog）；这里保持原本的账户字段布局，不掺货基内容。
  */
 
+import { AccountKindIcon } from "@/components/accounts/AccountKindIcon";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Banknote, Building2, CreditCard, Landmark, PiggyBank, Wallet, X } from "lucide-react";
+import { X } from "lucide-react";
 import type { AccountKind } from "@prisma/client";
 import { ModalLayer } from "@/components/ModalLayer";
 import { SmartSelect } from "@/components/SmartSelect";
@@ -21,17 +22,18 @@ import { CreditCardBillingDayRulesTable } from "@/components/CreditCardBillingDa
 import { CreditCardCreditLimitRulesTable } from "@/components/CreditCardCreditLimitRulesTable";
 import { TransparentSideNavButtons } from "@/components/TransparentSideNavButtons";
 import { SettingsInfoHint, useHideSettingDescriptions } from "@/components/settings/SettingsPageScaffold";
-import { institutionTypeLabel, isSettlementCounterpartyType, kindColor, kindIconName, kindOrder } from "@/lib/account-kinds";
+import { institutionTypeLabel, isSettlementCounterpartyType, kindColor, kindOrder } from "@/lib/account-kinds";
 import { PRODUCT_TYPES, supportsCostBasisMethod } from "@/lib/investment-config";
 import { CURRENCY_OPTIONS, normalizeCurrency } from "@/lib/currency";
 import { isMultiCurrencyAccount } from "@/lib/account-hierarchy";
-import { FIXED_ASSET_TYPES, isFixedAssetAccountLike } from "@/lib/fixed-asset";
+import { FIXED_ASSET_TYPES } from "@/lib/fixed-asset";
 import { TRADING_CALENDARS, supportsTradingCalendarForAccount } from "@/lib/fund/trading-calendar";
 import {
   accountKindOptionsForEdit,
   accountRecordLockErrorKey,
   defaultAllowForeignCurrency,
-  isDepositAccount,
+  accountParentErrorKey,
+  normalizeUserFacingAccountKind,
   supportsMultiCurrencyHierarchy,
 } from "@/lib/account-kind-utils";
 import {
@@ -42,7 +44,8 @@ import {
   isStockInvestmentAccount,
 } from "@/lib/account-institution-rules";
 import { institutionFullName } from "@/lib/institution-display";
-import { accountNumberTail } from "@/lib/account-display";
+import { primaryCardRows } from "@/lib/account-display";
+import { readAccountDisplaySettings } from "@/lib/client/account-display-settings";
 import { buildAccountOwnerOptions } from "@/lib/account-owner-options";
 import { dispatchFinanceDataChanged } from "@/lib/client/refresh";
 import { fetchSettingsAccountData, getCachedSettingsAccountData } from "@/lib/client/settingsCache";
@@ -96,19 +99,6 @@ function fetchCreditLimitRulesOnce(accountId: string) {
   return promise;
 }
 
-/* ---- Render icon from kindIconName ---- */
-function kindIcon(k: string) {
-  const map: Record<string, React.ReactNode> = {
-    "credit-card": <CreditCard className="w-3.5 h-3.5" />,
-    "landmark": <Landmark className="w-3.5 h-3.5" />,
-    "wallet": <Wallet className="w-3.5 h-3.5" />,
-    "banknote": <Banknote className="w-3.5 h-3.5" />,
-    "piggy-bank": <PiggyBank className="w-3.5 h-3.5" />,
-    "building-2": <Building2 className="w-3.5 h-3.5" />,
-  };
-  return map[kindIconName(k)] || <Building2 className="w-3.5 h-3.5" />;
-}
-
 type Group = { id: string; name: string; sortOrder: number; institutionId?: string | null };
 type LoanCategoryView = { id: string; name: string; baseType: string; sortOrder: number; isSystem: boolean; isActive: boolean };
 type Institution = { id: string; name: string; shortName?: string | null; type?: string };
@@ -156,27 +146,6 @@ type Account = {
 const investmentProductTypeOptions = PRODUCT_TYPES
   .filter((value) => value !== "deposit")
   .map((value) => ({ value, labelKey: `investment.product.${value}` }));
-
-function normalizedAccountKind(account: Pick<Account, "kind" | "investProductType">): string {
-  if (isFixedAssetAccountLike(account)) return "fixed_asset";
-  return isDepositAccount(account) ? "deposit" : account.kind;
-}
-
-/** 多币种归属校验错误码 → 本地化文案 key（后端 error 是英文，直接展示体验差）。 */
-function accountParentErrorKey(code: string | undefined) {
-  switch (code) {
-    case "ACCOUNT_PARENT_NOT_FOUND": return "settings.accounts.parentError.notFound";
-    case "ACCOUNT_PARENT_NOT_AGGREGATE": return "settings.accounts.parentError.notAggregate";
-    case "ACCOUNT_PARENT_IS_AGGREGATE": return "settings.accounts.parentError.isAggregate";
-    case "ACCOUNT_PARENT_SELF": return "settings.accounts.parentError.self";
-    case "ACCOUNT_PARENT_CURRENCY_CONFLICT": return "settings.accounts.parentError.currencyConflict";
-    case "ACCOUNT_PARENT_KIND_MISMATCH": return "settings.accounts.parentError.kindMismatch";
-    case "ACCOUNT_HIERARCHY_KIND_NOT_ALLOWED": return "settings.accounts.parentError.kindNotAllowed";
-    case "ACCOUNT_PARENT_KIND_NOT_ALLOWED": return "settings.accounts.parentError.kindNotAllowed";
-    case "ACCOUNT_FOREIGN_CURRENCY_IN_USE": return "settings.accounts.parentError.foreignCurrencyInUse";
-    default: return "";
-  }
-}
 
 function accountInstitutionTypeMatches(kind: string, investProductType: string | null | undefined, type: string | null | undefined) {
   return accountInstitutionTypeIsAllowed(kind, investProductType, type, { includeLegacyLiabilityInstitution: true });
@@ -415,7 +384,7 @@ export function AccountEditDialog({
   useEffect(() => {
     if (!editingId) return;
     if (editingBillingAccount) {
-      if (normalizedAccountKind(editingBillingAccount) !== "bank_credit") return;
+      if (normalizeUserFacingAccountKind(editingBillingAccount) !== "bank_credit") return;
       if (
         editingBillingAccount.cardRole === "supplementary" ||
         editingBillingAccount.creditBillMode === "supplementary"
@@ -429,7 +398,7 @@ export function AccountEditDialog({
   useEffect(() => {
     if (!editingId) return;
     if (editingBillingAccount) {
-      if (normalizedAccountKind(editingBillingAccount) !== "bank_credit") return;
+      if (normalizeUserFacingAccountKind(editingBillingAccount) !== "bank_credit") return;
       if (
         editingBillingAccount.cardRole === "supplementary" ||
         editingBillingAccount.creditBillMode === "supplementary"
@@ -457,7 +426,7 @@ export function AccountEditDialog({
 
   // ---- Account handlers ----
   function buildEditForm(a: Account): Record<string, string> {
-    const normalizedKind = normalizedAccountKind(a);
+    const normalizedKind = normalizeUserFacingAccountKind(a);
     const editKind = normalizedKind;
     const editInvestProductType = editKind === "investment" ? (a.investProductType || "fund") : editKind === "fixed_asset" ? "property" : "";
     const supportsInstitution = editKind !== "settlement" && allowedInstitutionTypesForEdit(editKind, editInvestProductType).length > 0;
@@ -501,7 +470,7 @@ export function AccountEditDialog({
   buildEditFormRef.current = buildEditForm;
 
   const openEdit = useCallback((a: Account) => {
-    const normalizedKind = normalizedAccountKind(a);
+    const normalizedKind = normalizeUserFacingAccountKind(a);
     const nextForm = buildEditFormRef.current(a);
     setEditingId(a.id);
     setEditError("");
@@ -770,7 +739,7 @@ export function AccountEditDialog({
 
         const editingAccount = accounts.find((account) => account.id === editingId);
         if (!editingAccount) return null;
-        const normalizedKind = normalizedAccountKind(editingAccount);
+        const normalizedKind = normalizeUserFacingAccountKind(editingAccount);
         // 口径（2026-09-15）：贷款账户建立后基本信息不可修改（与负债侧 4c0a7a7 一致）——
         // 设置侧只读展示，还款资金账户在负债明细中调整；如需变更参数请删除贷款后重建。
         const loanEditLocked = normalizedKind === "loan";
@@ -794,13 +763,10 @@ export function AccountEditDialog({
         const isSupplementaryCard = isBillLikeKind
           && (editForm.cardRole === "supplementary" || editForm.creditBillMode === "supplementary");
         // 主卡候选：先按当前机构过滤，再排除自身与其他附属卡（附属卡不能再挂附属卡）。
-        const primaryCardOptions = accounts
-          .filter((candidate) => candidate.kind === "bank_credit"
-            && candidate.id !== editingAccount.id
-            && candidate.creditBillMode !== "supplementary"
-            && candidate.cardRole !== "supplementary"
-            && candidate.institutionId === editForm.institutionId)
-          .map((candidate) => ({ id: candidate.id, label: candidate.name, subLabel: accountNumberTail(candidate.numberMasked) }));
+        const primaryCardOptions = !editForm.institutionId ? [] : primaryCardRows(
+          accounts.filter(candidate => candidate.institutionId === editForm.institutionId),
+          readAccountDisplaySettings(), editingAccount.id,
+        );
         const supportsLastFour = editKind === "bank_credit" || editKind === "bank_debit";
         const hasRecords = (editingAccount.recordCount ?? 0) > 0;
         const kindEdit = accountKindOptionsForEdit({
@@ -845,7 +811,7 @@ export function AccountEditDialog({
                   {/* 副标题把「这是什么账户」一次说清：类型 · 币种 · 归属状态，省得在表单里再找。 */}
                   <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-slate-500">
                     <span className={`inline-flex shrink-0 items-center gap-1 rounded border px-1 py-px font-medium [&>svg]:h-3 [&>svg]:w-3 ${kindColor(normalizedKind)}`}>
-                      {kindIcon(normalizedKind)}
+                      <AccountKindIcon kind={normalizedKind} />
                       {accountKindLabel(normalizedKind)}
                     </span>
                     <span className="shrink-0 tabular-nums text-slate-400">

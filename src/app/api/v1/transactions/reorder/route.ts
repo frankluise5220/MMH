@@ -32,6 +32,8 @@ import { txRecordAccountScopeWhere } from "@/lib/transaction-account-scope";
 
 export const runtime = "nodejs";
 
+class EntryOrderConflict extends Error {}
+
 type Direction = "up" | "down";
 type TargetPosition = "before" | "after";
 
@@ -41,6 +43,7 @@ type ReorderRow = {
   postedAt: Date | null;
   createdAt: Date;
   dayOrder: number | null;
+  reconciledAt: Date | null;
   amount: unknown;
   type: string;
   accountId: string | null;
@@ -86,6 +89,7 @@ export async function POST(req: Request) {
       postedAt: true,
       createdAt: true,
       dayOrder: true,
+      reconciledAt: true,
       amount: true,
       type: true,
       accountId: true,
@@ -221,10 +225,11 @@ export async function POST(req: Request) {
     if (changedOrders.length > 0) {
       await prisma.$transaction(async (tx) => {
         for (const row of changedOrders) {
-          await tx.txRecord.updateMany({
-            where: { id: row.id, householdId },
+          const result = await tx.txRecord.updateMany({
+            where: { id: row.id, householdId, deletedAt: null, reconciledAt: null, dayOrder: row.before ?? 0 },
             data: { dayOrder: row.dayOrder },
           });
+          if (result.count !== 1) throw new EntryOrderConflict();
         }
       });
     }
@@ -233,6 +238,9 @@ export async function POST(req: Request) {
 
     return NextResponse.json({ ok: true, changed: true, orderedEntryIds: reorderedRows.map((row) => row.id) });
   } catch (error) {
+    if (error instanceof EntryOrderConflict) {
+      return NextResponse.json({ ok: false, code: "ENTRY_ORDER_CONFLICT" }, { status: 409 });
+    }
     console.error("POST /api/v1/transactions/reorder error:", error);
     const message = error instanceof Error ? error.message : "调整顺序失败";
     return NextResponse.json({ ok: false, code: "INTERNAL_ERROR", error: message || "调整顺序失败" }, { status: 500 });

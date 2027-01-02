@@ -1,5 +1,6 @@
 "use client";
 
+import { includesGroup, resolveFilterDraft, toggleSelection } from "@/lib/filter-selection";
 import { X } from "lucide-react";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
@@ -15,6 +16,7 @@ type TableColumnFilterProps = {
   label: string;
   options: string[];
   optionCounts?: Record<string, number | undefined>;
+  optionLabels?: Record<string, string | undefined>;
   optionTitles?: Record<string, string | undefined>;
   optionSearchText?: Record<string, string | undefined>;
   selectedValues: string[];
@@ -121,6 +123,7 @@ export function TableColumnFilter({
   label,
   options,
   optionCounts = {},
+  optionLabels = {},
   optionTitles = {},
   optionSearchText = {},
   selectedValues,
@@ -166,13 +169,25 @@ export function TableColumnFilter({
     if (!query) return options;
     return options.filter((value) => {
       const haystack = [
-        value,
+        optionLabels[value] ?? value,
         optionTitles[value] ?? "",
         optionSearchText[value] ?? "",
       ].join(" ").toLowerCase();
       return haystack.includes(query);
     });
-  }, [optionSearchText, optionTitles, options]);
+  }, [optionLabels, optionSearchText, optionTitles, options]);
+
+  const duplicateLabels = useMemo(() => {
+    const seen = new Set<string>();
+    const repeated = new Set<string>();
+    for (const value of options) {
+      const label = optionLabels[value];
+      if (!label) continue;
+      if (seen.has(label)) repeated.add(label);
+      seen.add(label);
+    }
+    return repeated;
+  }, [options, optionLabels]);
 
   const visibleOptions = useMemo(() => {
     return filterOptionsByKeyword(keyword);
@@ -200,19 +215,17 @@ export function TableColumnFilter({
   }, []);
   const effectiveSelectedValues = draftValues ?? committedSelectedValues;
   const keywordActive = keyword.trim().length > 0;
-  // A search alone applies all matches. Once edited, only checked matches count.
-  const valuesToApply = useMemo(() => {
-    if (!keywordActive) return draftValues;
-    if (draftValues === null) return visibleOptions;
-    const checked = new Set(draftValues);
-    return visibleOptions.filter((value) => checked.has(value));
-  }, [draftValues, keywordActive, visibleOptions]);
+  const checkedValues = useMemo(() => new Set(effectiveSelectedValues), [effectiveSelectedValues]);
+  const valuesToApply = useMemo(
+    () => resolveFilterDraft(draftValues, keywordActive, visibleOptions),
+    [draftValues, keywordActive, visibleOptions],
+  );
 
   // Encode an empty selection only at the table boundary, never in the draft.
   const commitValues = useCallback((values: string[]) => {
     if (values.length === 0) {
       onChange([NO_MATCH_VALUE]);
-    } else if (values.length === options.length && values.every((value) => options.includes(value))) {
+    } else if (values.length === options.length && includesGroup(new Set(options), values)) {
       onChange([]);
     } else {
       onChange(values);
@@ -256,17 +269,13 @@ export function TableColumnFilter({
     if (!optionsComplete) return;
     // 未筛选时勾选框是全勾状态（"空数组＝全选"）。此时取消某一条必须是「排除它」
     // （其余全部保留），不能把选择收窄成只剩这一条。
-    const next = effectiveSelectedValues.includes(value)
-      ? effectiveSelectedValues.filter((item) => item !== value)
-      : Array.from(new Set([...effectiveSelectedValues, value]));
-    setDraft(next);
+    setDraft(toggleSelection(effectiveSelectedValues, value));
   }, [effectiveSelectedValues, optionsComplete, setDraft]);
 
   const invertSelection = useCallback(() => {
-    const selected = new Set(effectiveSelectedValues);
-    const next = options.filter((value) => !selected.has(value));
+    const next = options.filter((value) => !checkedValues.has(value));
     setDraft(next);
-  }, [effectiveSelectedValues, options, setDraft]);
+  }, [checkedValues, options, setDraft]);
 
   /**
    * 只保留这一个值（单击选项行 / 选项名），提交后关闭窗口。
@@ -386,18 +395,20 @@ export function TableColumnFilter({
           ) : null}
           <div className="max-h-[calc(100%-116px)] space-y-1 overflow-auto pr-1">
             {visibleOptions.map((value) => {
-              const checked = effectiveSelectedValues.includes(value);
-              const title = optionTitles[value] || value;
+              const checked = checkedValues.has(value);
+              const label = optionLabels[value] ?? value;
+              const title = optionTitles[value] || label;
               const count = optionCounts[value];
               return (
                 <div
                   key={value}
+                  data-account-hint={optionLabels[value] ? title : undefined}
                   // 整行都可点，但语义是**单选**：只留这一个值并关闭弹窗（2026-11-29 用户裁定）。
                   // 行还是要整块可点——点在行空白处没反应会被当成「筛选坏了」；
                   // 多选只走前面的勾选框。
                   onClick={() => selectOnly(value)}
                   onPointerEnter={(event) => {
-                    if (event.pointerType === "touch" || title === value) return;
+                    if (event.pointerType === "touch" || title === label) return;
                     optionHint.enter(event.currentTarget, {
                       key: `table-filter-option:${value}`,
                       items: [{ id: "option", label: title, wrap: true }],
@@ -438,7 +449,7 @@ export function TableColumnFilter({
                       className={`flex h-3.5 w-3.5 items-center justify-center rounded border text-[10px] ${
                         checked ? "border-blue-600 bg-blue-600 text-white" : "border-slate-300 bg-white text-transparent"
                       } ${optionsComplete ? "" : "pointer-events-none opacity-50"}`}
-                      aria-label={t("tableFilter.checkRow", { value })}
+                      aria-label={t("tableFilter.checkRow", { value: label })}
                     >
                       ✓
                     </button>
@@ -452,7 +463,10 @@ export function TableColumnFilter({
                     }}
                     className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left"
                   >
-                    <span className="min-w-0 truncate">{value}</span>
+                    <span className="min-w-0 truncate">
+                      {label}
+                      {duplicateLabels.has(label) && title !== label && <span className="block truncate text-[10px] text-slate-500">{title}</span>}
+                    </span>
                     {count != null ? (
                       <span className="shrink-0 rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] tabular-nums text-slate-500">
                         {count}

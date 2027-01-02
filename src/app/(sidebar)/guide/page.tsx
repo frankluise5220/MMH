@@ -1,5 +1,6 @@
 "use client";
 
+import { toggleSelection } from "@/lib/filter-selection";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, ArrowRight, Check, CheckCircle2, ChevronDown, ChevronRight, Loader2, Plus, Trash2, X } from "lucide-react";
@@ -683,7 +684,7 @@ export default function GuidePage() {
   }
 
   function toggleInstitutionGroup(type: string) {
-    setExpandedInstitutionGroups((prev) => (prev.includes(type) ? prev.filter((item) => item !== type) : [...prev, type]));
+    setExpandedInstitutionGroups((prev) => (toggleSelection(prev, type)));
   }
 
   function addInstitutionFromDropdown(id: string) {

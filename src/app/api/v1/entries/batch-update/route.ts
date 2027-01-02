@@ -1,3 +1,4 @@
+import { isInvestmentCashIn } from "@/lib/invest/cash-direction";
 import { NextRequest, NextResponse } from "next/server";
 import { TransactionType } from "@prisma/client";
 import { prisma } from "@/lib/db/prisma";
@@ -244,7 +245,7 @@ export async function POST(req: NextRequest) {
         })
       : [];
     for (const row of directFundTransactions) {
-      const cashReceiptLike = row.fundSubtype === "redeem" || row.fundSubtype === "switch_out" || row.fundSubtype === "dividend_cash";
+      const cashReceiptLike = isInvestmentCashIn(row.fundSubtype);
       existingMap.set(row.id, {
         id: row.id,
         date: row.applyDate,
@@ -709,7 +710,7 @@ export async function POST(req: NextRequest) {
 
 
       if (item.cashAccountId !== undefined || item.fundAccountId !== undefined) {
-        const isRedeemLike = existing.fundSubtype === "redeem" || existing.fundSubtype === "dividend_cash" || existing.fundSubtype === "switch_out";
+        const isRedeemLike = isInvestmentCashIn(existing.fundSubtype);
         const isCashOnToSide = isRedeemLike || (existing.fundSubtype === "buy_failed" && existing.source === "regular_invest_refund");
 
         const cashAccountId = item.cashAccountId !== undefined ? String(item.cashAccountId).trim() : "";
@@ -1075,7 +1076,7 @@ export async function POST(req: NextRequest) {
       const currentFundCode = String(linkedFundTransaction?.fundCode ?? existing.fundCode ?? "").trim();
       const currentProductType = String(linkedFundTransaction?.fundProductType ?? existing.fundProductType ?? "");
       const currentSubtype = String(linkedFundTransaction?.fundSubtype ?? existing.fundSubtype ?? "");
-      const dateCashReceiptLike = currentSubtype === "redeem" || currentSubtype === "switch_out" || currentSubtype === "dividend_cash";
+      const dateCashReceiptLike = isInvestmentCashIn(currentSubtype);
       const fundAccountIdForDateRule = linkedFundTransaction?.fundAccountId ?? (dateCashReceiptLike ? finalAccountId : finalToAccountId);
       const fundTradingCalendar = resolveAccountMeta(fundAccountIdForDateRule)?.tradingCalendar ?? "cn_fund";
       // Fund business rows keep confirmDate / arrivalDate in fund_transactions: the TxRecord under
@@ -1140,9 +1141,7 @@ export async function POST(req: NextRequest) {
         && currentProductType !== "metal"
         && currentProductType !== "wealth"
       ) {
-        const amountCashReceiptLike = currentSubtype === "redeem"
-          || currentSubtype === "switch_out"
-          || currentSubtype === "dividend_cash";
+        const amountCashReceiptLike = isInvestmentCashIn(currentSubtype);
         const fundAmountData: Record<string, unknown> = {};
         if (amountCashReceiptLike) {
           fundAmountData.arrivalAmount = amountUpdateAbs;
@@ -1415,7 +1414,7 @@ export async function POST(req: NextRequest) {
         if (r.accountId) balanceAccountIds.add(r.accountId);
         if (r.toAccountId) balanceAccountIds.add(r.toAccountId);
 
-        const isRedeemOrRefund = r.fundSubtype === "redeem" || r.fundSubtype === "switch_out" || r.fundSubtype === "dividend_cash"
+        const isRedeemOrRefund = isInvestmentCashIn(r.fundSubtype)
           || (r.fundSubtype === "buy_failed" && r.source === "regular_invest_refund");
         const investAccId = isRedeemOrRefund ? r.accountId : r.toAccountId;
         if (r.type !== "investment") continue;

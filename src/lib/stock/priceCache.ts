@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
 
-import { formatDateUtc, toNumber } from "@/lib/date-utils";
+import { parseDateOrTimestamp, formatDateUtc, toNumber } from "@/lib/date-utils";
 import { prisma } from "@/lib/db/prisma";
 import {
   inferStockExchangeFromCode,
@@ -21,15 +21,6 @@ type StockClosePriceLookupItem = {
   exchange?: string | null;
   source: string;
 };
-
-function parseDateOnly(value: unknown) {
-  const raw = String(value ?? "").trim();
-  if (!raw) return null;
-  const date = /^\d{4}-\d{2}-\d{2}$/.test(raw)
-    ? new Date(`${raw}T00:00:00.000Z`)
-    : new Date(raw);
-  return Number.isNaN(date.getTime()) ? null : date;
-}
 
 function dateOnlyUtc(value: string) {
   return new Date(`${value}T00:00:00.000Z`);
@@ -65,7 +56,7 @@ export async function getStockClosePriceByDate(
 ): Promise<StockClosePriceLookupItem | null> {
   const stockCode = normalizeStockCode(params.stockCode);
   const market = params.market ? normalizeStockMarket(params.market) : inferStockMarketFromCode(stockCode);
-  const targetDate = parseDateOnly(params.priceDate);
+  const targetDate = parseDateOrTimestamp(params.priceDate);
   if (!stockCode || !targetDate) return null;
 
   const cached = await client.stockPriceCache.findFirst({

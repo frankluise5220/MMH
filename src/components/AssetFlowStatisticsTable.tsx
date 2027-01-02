@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   Bar, ComposedChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
 } from "recharts";
-import { formatMoney } from "@/lib/format";
+import { MoneyChartTooltip } from "./MoneyChartTooltip";
 import { useI18n } from "@/lib/i18n";
 import {
   applyAssetCurveIncludes,
@@ -49,22 +49,6 @@ const STORAGE_KEY = "mmh:stats:assetCurveIncludes";
 function compactTick(v: number, unit: string) {
   if (Math.abs(v) >= 10000) return `${(v / 10000).toFixed(0)}${unit}`;
   return String(Math.round(v));
-}
-
-function FlowTooltip({ active, payload, label }: any) {
-  if (!active || !payload?.length) return null;
-  return (
-    <div className="bg-white border border-slate-200 rounded-lg shadow-lg p-3 text-xs">
-      <div className="font-medium text-slate-700 mb-1">{label}</div>
-      {payload.map((p: any, i: number) => (
-        <div key={i} className="flex items-center gap-2">
-          <span className="w-2 h-2 rounded-full" style={{ background: p.color }} />
-          <span className="text-slate-500">{p.name}:</span>
-          <span className="tabular-nums font-medium">{formatMoney(p.value)}</span>
-        </div>
-      ))}
-    </div>
-  );
 }
 
 function readStoredIncludes(): AssetCurveIncludes {
@@ -175,7 +159,7 @@ export default function AssetFlowStatisticsTable({ points, isRedUp, showCashFlow
               tickLine={false}
               width={56}
             />
-            <Tooltip content={<FlowTooltip />} />
+            <Tooltip content={<MoneyChartTooltip />} />
             <Legend wrapperStyle={{ fontSize: 11 }} />
             <Bar dataKey="income" name={t("stats.income")} fill={incomeColor} radius={[3, 3, 0, 0]} barSize={16} />
             <Bar dataKey="expense" name={t("stats.expense")} fill={expenseColor} radius={[3, 3, 0, 0]} barSize={16} />
@@ -204,7 +188,7 @@ export default function AssetFlowStatisticsTable({ points, isRedUp, showCashFlow
                 axisLine={false}
                 width={56}
               />
-              <Tooltip content={<FlowTooltip />} />
+              <Tooltip content={<MoneyChartTooltip />} />
               <Legend wrapperStyle={{ fontSize: 11 }} />
               <Line
                 type="monotone"

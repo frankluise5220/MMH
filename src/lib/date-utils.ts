@@ -1,3 +1,19 @@
+// These inputs accept a calendar date (UTC midnight) or an existing timestamp.
+export function parseDateOrTimestamp(value: unknown) {
+  const raw = String(value ?? "").trim();
+  if (!raw) return null;
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(raw)
+    ? new Date(`${raw}T00:00:00.000Z`)
+    : new Date(raw);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+// Statement previews accept unpadded calendar components. The caller owns validation and fallback text.
+export function statementCalendarPrefix(raw: string): string | undefined {
+  const match = raw.match(/^(\d{4})[-/.\u5e74](\d{1,2})[-/.\u6708](\d{1,2})(?:\u65e5)?/);
+  return match ? match[1] + "-" + match[2].padStart(2, "0") + "-" + match[3].padStart(2, "0") : undefined;
+}
+
 export function startOfDayUtc(date: Date) {
   return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
 }

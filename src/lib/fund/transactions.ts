@@ -1,3 +1,4 @@
+import { isInvestmentCashIn } from "@/lib/invest/cash-direction";
 import { FundCashFlowKind, FundProductType, FundSubtype, Prisma, TransactionType } from "@prisma/client";
 import { prisma } from "@/lib/db/prisma";
 import { formatDateUtc, toNumber } from "@/lib/date-utils";
@@ -133,18 +134,14 @@ function isRefundRow(row: { fundSubtype?: string | null; source?: string | null 
   return isRegularInvestRefundEntry(row);
 }
 
-function isCashReceiptSubtype(subtype: string | null | undefined) {
-  return subtype === FundSubtype.redeem || subtype === FundSubtype.switch_out || subtype === FundSubtype.dividend_cash;
-}
-
 function fundAccountIdOf(row: { fundSubtype?: string | null; accountId: string; toAccountId?: string | null }) {
-  return isCashReceiptSubtype(row.fundSubtype) || isRefundRow(row)
+  return isInvestmentCashIn(row.fundSubtype) || isRefundRow(row)
     ? row.accountId
     : row.toAccountId ?? row.accountId;
 }
 
 function cashAccountIdOf(row: { fundSubtype?: string | null; accountId: string; toAccountId?: string | null }) {
-  return isCashReceiptSubtype(row.fundSubtype) || isRefundRow(row)
+  return isInvestmentCashIn(row.fundSubtype) || isRefundRow(row)
     ? row.toAccountId ?? null
     : row.accountId;
 }
@@ -813,12 +810,12 @@ export async function syncFundTransactionsFromTxRecords(entryIds: string[], clie
           txRecordId: row.id,
           kind: row.id === primaryCashRow?.id ? cashFlowKindOf(main) : cashFlowKindOf(row),
           amount: Math.abs(toNumber(row.fundArrivalAmount ?? row.amount)),
-          flowDate: isCashReceiptSubtype(row.fundSubtype ?? main.fundSubtype) || isRefundRow(row)
+          flowDate: isInvestmentCashIn(row.fundSubtype ?? main.fundSubtype) || isRefundRow(row)
             ? row.fundArrivalDate ?? row.date
             : row.date,
           accountId: row.id === primaryCashRow?.id
             ? primaryCashFlowAccountId
-            : isCashReceiptSubtype(row.fundSubtype) || isRefundRow(row)
+            : isInvestmentCashIn(row.fundSubtype) || isRefundRow(row)
             ? row.toAccountId
             : row.accountId,
         })),
@@ -942,11 +939,11 @@ export async function loadFundTransactionEntryLike(params: {
       amount: row.source === "opening" ? Math.abs(toNumber(row.grossAmount)) : signedFundAmount(row),
       accountId: row.source === "opening"
         ? row.fundAccountId
-        : isCashReceiptSubtype(row.fundSubtype) ? row.fundAccountId : row.cashAccountId,
+        : isInvestmentCashIn(row.fundSubtype) ? row.fundAccountId : row.cashAccountId,
       accountName: null,
       toAccountId: row.source === "opening"
         ? null
-        : isCashReceiptSubtype(row.fundSubtype) ? row.cashAccountId : row.fundAccountId,
+        : isInvestmentCashIn(row.fundSubtype) ? row.cashAccountId : row.fundAccountId,
       toAccountName: null,
       fundCode: row.fundCode,
       fundName: displayFundName,

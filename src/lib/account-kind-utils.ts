@@ -382,3 +382,18 @@ export function isSpecialCashTargetAccount(account: AccountKindLike | null | und
   if (account?.kind === "insurance") return true;
   return getCashTargetOperation(account) !== "transfer";
 }
+
+export function accountParentErrorKey(code: string | undefined) {
+  switch (code) {
+    case "ACCOUNT_PARENT_NOT_FOUND": return "settings.accounts.parentError.notFound";
+    case "ACCOUNT_PARENT_NOT_AGGREGATE": return "settings.accounts.parentError.notAggregate";
+    case "ACCOUNT_PARENT_IS_AGGREGATE": return "settings.accounts.parentError.isAggregate";
+    case "ACCOUNT_PARENT_SELF": return "settings.accounts.parentError.self";
+    case "ACCOUNT_PARENT_CURRENCY_CONFLICT": return "settings.accounts.parentError.currencyConflict";
+    case "ACCOUNT_PARENT_KIND_MISMATCH": return "settings.accounts.parentError.kindMismatch";
+    case "ACCOUNT_HIERARCHY_KIND_NOT_ALLOWED": return "settings.accounts.parentError.kindNotAllowed";
+    case "ACCOUNT_PARENT_KIND_NOT_ALLOWED": return "settings.accounts.parentError.kindNotAllowed";
+    case "ACCOUNT_FOREIGN_CURRENCY_IN_USE": return "settings.accounts.parentError.foreignCurrencyInUse";
+    default: return "";
+  }
+}

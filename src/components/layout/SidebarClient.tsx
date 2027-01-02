@@ -40,7 +40,8 @@ import { LanguageSwitcher } from "../LanguageSwitcher";
 import { formatCurrencyMoney, isDisplayZeroMoney, roundDisplayNumber } from "@/lib/format";
 import { matchesPinyinInitials } from "@/lib/pinyin-initials";
 import { resolveAccountCurrencyDisplayValue } from "@/lib/account-currency-display";
-import { accountRenderSettings, buildAccountDisplayOption, SIDEBAR_CREDIT_CARD_LABEL_TEMPLATE } from "@/lib/account-display";
+import { AccountDisplay } from "@/components/AccountDisplay";
+import { accountRenderSettings, getAccountDisplay } from "@/lib/account-display";
 import { balanceRefreshScope, FINANCE_DATA_CHANGED_EVENT, type FinanceDataChangedDetail } from "@/lib/client/refresh";
 import {
   coversBalanceScope,
@@ -482,26 +483,15 @@ function getSidebarItemSignature(item: AccountItem): string {
   ].join("\u0001");
 }
 
-function toSidebarAccountItem(a: any, t: (key: string, params?: Record<string, string | number>) => string, creditCardSidebarLabelTemplate = SIDEBAR_CREDIT_CARD_LABEL_TEMPLATE): AccountItem {
+function toSidebarAccountItem(a: any, t: (key: string, params?: Record<string, string | number>) => string): AccountItem {
   const convertedBalance = a.convertedBalance == null ? null : Number(a.convertedBalance);
-  const display = buildAccountDisplayOption({
-    id: a.id,
-    name: a.name,
-    kind: a.kind,
-    numberMasked: a.numberMasked,
-    currency: a.currency ?? null,
-    groupId: a.groupId ?? "",
-    investProductType: a.investProductType ?? null,
-    Institution: a.Institution ?? null,
-    AccountGroup: a.AccountGroup ?? null,
-    Counterparty: a.Counterparty ?? null,
-  }, creditCardSidebarLabelTemplate, accountRenderSettings(undefined, a.baseCurrency ?? null));
+  const display = getAccountDisplay(a, "sidebar", accountRenderSettings(undefined, a.baseCurrency));
   return {
     id: a.id,
     name: a.name,
     label: display.label,
-    shortLabel: display.selectorCoreLabel,
-    hoverTitle: display.hoverTitle,
+    shortLabel: display.shortLabel,
+    hoverTitle: display.title,
     balance: Number(a.balance ?? 0),
     convertedBalance: convertedBalance != null && Number.isFinite(convertedBalance) ? convertedBalance : null,
     currency: a.currency ?? null,
@@ -836,10 +826,9 @@ export function SidebarClient({
           if (freshAccounts) {
             startTransition(() => {
               setItems(prev => {
-                const { creditCardSidebarLabelTemplate } = getAppPreferences();
                 const fresh: AccountItem[] = normalizeSidebarItems(freshAccounts
                   .filter((a: any) => a.isActive !== false)
-                  .map((a: any) => toSidebarAccountItem(a, t, creditCardSidebarLabelTemplate)), t);
+                  .map((a: any) => toSidebarAccountItem(a, t)), t);
                 // Merge: only update items whose data actually changed
                 // Unchanged items keep their object reference → React skips re-render
                 let changed = false;
@@ -1201,9 +1190,7 @@ export function SidebarClient({
         name: label,
         label,
         shortLabel: label,
-        hoverTitle: [leader.groupName, label, members.map((member) => member.name).filter(Boolean).join(" / ")]
-          .filter(Boolean)
-          .join(" · "),
+        hoverTitle: members.map(member => member.hoverTitle || member.name).filter(Boolean).join("\n"),
         isCreditBillGroupRow: true,
         creditBillGroupAccountIds: members.map((member) => member.id).filter((id): id is string => !!id),
       }];
@@ -2166,7 +2153,7 @@ export function SidebarClient({
                                         className={`${accountLinkCls(active)} ${rowIndentCls} ${rowBorderCls} w-full text-left`}
                                       >
                                         <span className="min-w-0 flex-1 pr-2">
-                                          <span className="text-fade-right block min-w-0" title={itemTitle}>{sidebarItemRowLabel(it)}</span>
+                                          <AccountDisplay mode="sidebar" className="text-fade-right block" display={{ label: sidebarItemRowLabel(it), title: itemTitle }} />
                                         </span>
                                         <span className={`shrink-0 pl-2 text-[11px] font-medium tabular-nums ${itemBalanceCls(it)}`}>{formatSidebarBalance(it)}</span>
                                         <ChevronDown size={14} className={`ml-1 shrink-0 text-slate-300 transition-transform ${subAccountsCollapsed ? "-rotate-90" : ""}`} />
@@ -2184,7 +2171,7 @@ export function SidebarClient({
                                         className={`${accountLinkCls(active)} ${rowIndentCls} ${rowBorderCls}`}
                                       >
                                         <span className="min-w-0 flex-1 pr-2">
-                                          <span className="text-fade-right block min-w-0" title={itemTitle}>{sidebarItemRowLabel(it)}</span>
+                                          <AccountDisplay mode="sidebar" className="text-fade-right block" display={{ label: sidebarItemRowLabel(it), title: itemTitle }} />
                                         </span>
                                         <span className={`shrink-0 pl-2 text-[11px] font-medium tabular-nums ${itemBalanceCls(it)}`}>{formatSidebarBalance(it)}</span>
                                         <SidebarLinkPending />

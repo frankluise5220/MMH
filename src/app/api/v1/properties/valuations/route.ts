@@ -10,7 +10,7 @@
  */
 import { NextRequest, NextResponse } from "next/server";
 
-import { formatDateUtc, toNumber } from "@/lib/date-utils";
+import { parseDateOrTimestamp, formatDateUtc, toNumber } from "@/lib/date-utils";
 import { prisma } from "@/lib/db/prisma";
 import { getApiHouseholdScope } from "@/lib/server/api-auth";
 import { revalidateAfterInvestChange } from "@/lib/server/revalidate";
@@ -29,15 +29,6 @@ export async function OPTIONS() {
   return new NextResponse(null, { status: 204, headers: corsHeaders() });
 }
 
-function parseDateOnly(value: unknown) {
-  const raw = String(value ?? "").trim();
-  if (!raw) return null;
-  const date = /^\d{4}-\d{2}-\d{2}$/.test(raw)
-    ? new Date(`${raw}T00:00:00.000Z`)
-    : new Date(raw);
-  return Number.isNaN(date.getTime()) ? null : date;
-}
-
 function parseNonNegativeNumber(value: unknown) {
   if (value == null || value === "") return null;
   const num = Number(String(value).replace(/,/g, ""));
@@ -52,7 +43,7 @@ export async function POST(req: NextRequest) {
 
     const propertyAssetId = String(body.propertyAssetId ?? "").trim();
     if (!propertyAssetId) return NextResponse.json({ ok: false, code: "MISSING_PROPERTY_ASSET", error: "缺少房产" }, { status: 400, headers: corsHeaders() });
-    const valuationDate = parseDateOnly(body.valuationDate) ?? new Date();
+    const valuationDate = parseDateOrTimestamp(body.valuationDate) ?? new Date();
     const marketValue = parseNonNegativeNumber(body.marketValue);
     if (marketValue == null) return NextResponse.json({ ok: false, code: "INVALID_MARKET_VALUE", error: "市值必须是不小于 0 的数字" }, { status: 400, headers: corsHeaders() });
 

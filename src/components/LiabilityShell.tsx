@@ -1,4 +1,5 @@
 "use client";
+import { dateRangeFields } from "./detail-columns";
 import { ModalLayer } from "@/components/ModalLayer";
 
 import { Check, ChevronDown, ChevronRight, HandCoins, Pencil, Percent, ReceiptText, RefreshCw, Trash2, X } from "lucide-react";
@@ -1871,9 +1872,7 @@ export function LiabilityShell({
         minWidth: 80,
         hideable: true,
         defaultHidden: true,
-        filterKind: "dateRange",
-        filterText: (entry) => entry.postedAt ?? "",
-        sortValue: (entry) => entry.postedAt ?? "",
+        ...dateRangeFields((entry: LiabilityEntry) => entry.postedAt ?? ""),
         render: (entry) => <span className="tabular-nums text-slate-500">{entry.postedAt ? formatDateDisplay(entry.postedAt) : "-"}</span>,
       },
       { key: "note", label: t("detail.column.remark"), width: 260, minWidth: 120, hideable: true, filterText: (entry) => entry.note, render: (entry) => <span className="block truncate text-slate-600" title={entry.note}>{entry.note || "-"}</span> },

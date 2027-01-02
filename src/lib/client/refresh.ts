@@ -48,6 +48,11 @@ export type FinanceDataChangedDetail = {
    * 明细页据此按 id 就地改行：锁标记立刻出现 / 消失，余额列与行集合都不动。
    */
   reconciledRecords?: Array<{ id: string; reconciledAt?: string | null; reconciledBalance?: number | null }>;
+  /**
+   * 编辑前后的账户集合（转账两侧都在内）。明细页据此判断「这一行还在不在当前视图的
+   * 账户范围里」：还在时改账户只需就地换账户名，不必把整份明细重取一遍。
+   */
+  accountScope?: { before: string[]; after: string[] };
 };
 
 /**

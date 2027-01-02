@@ -4,9 +4,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { DepositFormModal } from "@/components/DepositFormModal";
 import type { SmartSelectOption } from "@/components/SmartSelect";
-import { buildAccountDisplayOption } from "@/lib/account-display";
+import { accountOptionRow } from "@/lib/account-display";
 import { institutionFullName } from "@/lib/institution-display";
-import { readAccountDisplaySettings } from "@/lib/client/account-display-settings";
+import { useAccountDisplaySettings, type AccountDisplaySettings } from "@/lib/client/account-display-settings";
 import { fetchSettingsAccountData } from "@/lib/client/settingsCache";
 import { useSettingsDataVersion } from "@/lib/client/use-settings-data-version";
 
@@ -30,6 +30,8 @@ type AccountOption = {
   label: string;
   icon?: string;
   subLabel?: string;
+  title?: string;
+  accountLast4?: string;
   investProductType?: string | null;
 };
 
@@ -51,17 +53,11 @@ type SettingsAccountRecord = {
   AccountGroup?: { id: string; name: string | null } | null;
 };
 
-function toOption(account: SettingsAccountRecord): AccountOption {
-  const display = buildAccountDisplayOption(
-    account as Parameters<typeof buildAccountDisplayOption>[0],
-    undefined,
-    readAccountDisplaySettings(),
-  );
+function toOption(account: SettingsAccountRecord, settings: AccountDisplaySettings): AccountOption {
   return {
     id: account.id,
     name: account.name,
-    label: display.selectorLabel || display.label,
-    subLabel: display.subLabel,
+    ...accountOptionRow({ ...account, kind: account.kind ?? "other" }, settings),
     kind: account.kind ?? undefined,
     investProductType: account.investProductType ?? null,
     institutionId: account.institutionId ?? null,
@@ -153,7 +149,8 @@ export function DepositEntryHost({
     };
   }, [mounted, settingsVersion]);
 
-  const accountOptions = useMemo(() => accounts.map(toOption), [accounts]);
+  const settings = useAccountDisplaySettings();
+  const accountOptions = useMemo(() => accounts.map(account => toOption(account, settings)), [accounts, settings]);
   const cashAccountOptions = useMemo(
     () =>
       accountOptions.filter(

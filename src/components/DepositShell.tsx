@@ -1,5 +1,6 @@
 "use client";
 
+import { createAmountColumn, createCashAccountColumn, createDateColumn, createEntryDateColumn, createRateColumn, createTextColumn } from "./detail-columns";
 import { useCallback, useEffect, useMemo,  useState, type ReactNode } from "react";
 import { ArrowDownLeft, ArrowUpRight, Coins, Landmark, Library, Repeat, SlidersHorizontal, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
@@ -22,7 +23,7 @@ import { useIsMobileDevice } from "./DeviceKindProvider";
 import { MobileRecordCards, MobileSummaryGrid } from "./mobile/MobileRecordCards";
 import { ProductLibraryModal } from "./ProductLibraryModal";
 import { ResizableVerticalSplit } from "./ResizableVerticalSplit";
-import { deleteEntriesWithLinkedPrompt, getDeleteRefreshAccountIds, getDeleteRefreshEntryIds } from "@/lib/api/entries-delete";
+import { deleteEntriesWithLinkedPrompt, deleteRefreshScope } from "@/lib/api/entries-delete";
 import {
   dispatchFinanceDataChanged,
   dispatchBatchEntryChange,
@@ -52,7 +53,6 @@ type DepositEntry = {
    */
   arrivalDate?: string | null;
   cashAccountLabel: string;
-  /** 账户单元格的 hover：只含标签里没显示的字段（所有人 / 账户类型）。 */
   cashAccountTitle?: string | null;
   note: string;
   amount: number;
@@ -407,8 +407,8 @@ export function DepositShell({
       return;
     }
     setSelectedEntryIds(new Set());
-    const refreshEntryIds = getDeleteRefreshEntryIds(data, entryIds);
-    dispatchFinanceDataChanged({ reason: "entry-batch-delete", accountIds: getDeleteRefreshAccountIds(data), deletedEntryIds: refreshEntryIds, entryIds: refreshEntryIds });
+    const scope = deleteRefreshScope(data, entryIds);
+    dispatchFinanceDataChanged({ reason: "entry-batch-delete", ...scope });
   }
 
   async function linkDepositCashFlow(entry: DepositEntry) {
@@ -456,14 +456,19 @@ export function DepositShell({
         </div>
       ),
     },
-    { key: "startDate", label: t("depositShell.colStartDate"), width: 110, minWidth: 84, hideable: true, filterKind: "dateRange", filterText: (lot) => lot.startDate ?? "", sortValue: (lot) => lot.startDate ?? "", render: (lot) => <span className="tabular-nums text-slate-600">{lot.startDate || "-"}</span> },
-    { key: "maturityDate", label: t("depositShell.colMaturityDate"), width: 110, minWidth: 84, hideable: true, filterKind: "dateRange", filterText: (lot) => lot.maturityDate ?? "", sortValue: (lot) => lot.maturityDate ?? "", render: (lot) => <span className="tabular-nums text-slate-600">{lot.maturityDate || "-"}</span> },
+    createDateColumn<DepositLot>({ key: "startDate", label: t("depositShell.colStartDate"), width: 110, minWidth: 84, hideable: true }, (lot) => lot.startDate),
+    createDateColumn<DepositLot>({ key: "maturityDate", label: t("depositShell.colMaturityDate"), width: 110, minWidth: 84, hideable: true }, (lot) => lot.maturityDate),
     { key: "maturityAction", label: t("depositShell.colMaturityAction"), width: 130, minWidth: 96, hideable: true, filterText: (lot) => maturityActionLabel(lot.maturityAction), sortValue: (lot) => lot.maturityAction ?? "", render: (lot) => <span className="text-slate-600">{maturityActionLabel(lot.maturityAction)}</span> },
     { key: "interestPayoutFrequency", label: t("depositShell.colPayoutFrequency"), width: 110, minWidth: 88, hideable: true, filterText: (lot) => payoutFrequencyLabel(lot.interestPayoutFrequency), sortValue: (lot) => lot.interestPayoutFrequency ?? "", render: (lot) => <span className="text-slate-600">{payoutFrequencyLabel(lot.interestPayoutFrequency)}</span> },
-    { key: "originalAmount", label: t("depositShell.colOriginalAmount"), width: 120, minWidth: 86, align: "right", hideable: true, filterKind: "numberRange", filterText: (lot) => String(lot.remainingAmount), filterNumber: (lot) => lot.remainingAmount, sortValue: (lot) => lot.remainingAmount, render: (lot) => <span className="font-semibold tabular-nums text-slate-700">{formatMoney(lot.remainingAmount)}</span> },
-    { key: "expectedInterest", label: t("depositShell.colExpectedInterest"), width: 110, minWidth: 80, align: "right", hideable: true, filterKind: "numberRange", filterText: (lot) => lot.expectedInterest != null ? String(lot.expectedInterest) : null, filterNumber: (lot) => lot.expectedInterest ?? null, sortValue: (lot) => lot.expectedInterest ?? 0, render: (lot) => lot.expectedInterest != null ? <span className="font-semibold tabular-nums text-emerald-700">{formatMoney(lot.expectedInterest)}</span> : <span className="tabular-nums text-slate-400">-</span> },
-    { key: "takenInterest", label: t("depositShell.colTakenInterest"), width: 110, minWidth: 80, align: "right", hideable: true, filterKind: "numberRange", filterText: (lot) => lot.takenInterest != null && lot.takenInterest > 0 ? String(lot.takenInterest) : null, filterNumber: (lot) => lot.takenInterest ?? null, sortValue: (lot) => lot.takenInterest ?? 0, render: (lot) => lot.takenInterest != null && lot.takenInterest > 0 ? <span className="tabular-nums text-emerald-600">{formatMoney(lot.takenInterest)}</span> : <span className="tabular-nums text-slate-400">-</span> },
-    { key: "annualRate", label: t("depositShell.colAnnualRate"), width: 100, minWidth: 72, align: "right", hideable: true, filterKind: "numberRange", filterText: (lot) => lot.annualRate != null ? String(lot.annualRate) : null, filterNumber: (lot) => lot.annualRate ?? null, sortValue: (lot) => lot.annualRate ?? 0, render: (lot) => <span className="tabular-nums text-slate-600">{lot.annualRate != null ? `${lot.annualRate}%` : "-"}</span> },
+    createAmountColumn<DepositLot>({ key: "originalAmount", label: t("depositShell.colOriginalAmount"), width: 120, minWidth: 86, hideable: true }, (lot) => lot.remainingAmount),
+    createAmountColumn<DepositLot>({ key: "expectedInterest", label: t("depositShell.colExpectedInterest"), width: 110, minWidth: 80, hideable: true }, (lot) => lot.expectedInterest, {
+      className: "font-semibold tabular-nums text-emerald-700",
+    }),
+    createAmountColumn<DepositLot>({ key: "takenInterest", label: t("depositShell.colTakenInterest"), width: 110, minWidth: 80, hideable: true }, (lot) => lot.takenInterest, {
+      className: "tabular-nums text-emerald-600", visible: (amount) => amount > 0,
+      filterText: (lot) => lot.takenInterest != null && lot.takenInterest > 0 ? String(lot.takenInterest) : null,
+    }),
+    createRateColumn<DepositLot>({ key: "annualRate", label: t("depositShell.colAnnualRate"), width: 100, minWidth: 72, hideable: true }, (lot) => lot.annualRate),
   ], [maturityActionLabel, payoutFrequencyLabel, t]);
 
   const expiredLotColumns = useMemo<AdvancedDataTableColumn<DepositLot>[]>(() => [
@@ -482,10 +487,10 @@ export function DepositShell({
         </div>
       ),
     },
-    { key: "startDate", label: t("depositShell.colStartDate"), width: 110, minWidth: 84, hideable: true, filterKind: "dateRange", filterText: (lot) => lot.startDate ?? "", sortValue: (lot) => lot.startDate ?? "", render: (lot) => <span className="tabular-nums text-slate-600">{lot.startDate || "-"}</span> },
-    { key: "maturityDate", label: t("depositShell.colMaturityDate"), width: 110, minWidth: 84, hideable: true, filterKind: "dateRange", filterText: (lot) => lot.maturityDate ?? "", sortValue: (lot) => lot.maturityDate ?? "", render: (lot) => <span className="tabular-nums text-slate-600">{lot.maturityDate || "-"}</span> },
-    { key: "originalAmount", label: t("depositShell.colOriginalAmount"), width: 120, minWidth: 86, align: "right", hideable: true, filterKind: "numberRange", filterText: (lot) => String(lot.originalAmount), filterNumber: (lot) => lot.originalAmount, sortValue: (lot) => lot.originalAmount, render: (lot) => <span className="font-semibold tabular-nums text-slate-700">{formatMoney(lot.originalAmount)}</span> },
-    { key: "annualRate", label: t("depositShell.colAnnualRate"), width: 100, minWidth: 72, align: "right", hideable: true, filterKind: "numberRange", filterText: (lot) => lot.annualRate != null ? String(lot.annualRate) : null, filterNumber: (lot) => lot.annualRate ?? null, sortValue: (lot) => lot.annualRate ?? 0, render: (lot) => <span className="tabular-nums text-slate-600">{lot.annualRate != null ? `${lot.annualRate}%` : "-"}</span> },
+    createDateColumn<DepositLot>({ key: "startDate", label: t("depositShell.colStartDate"), width: 110, minWidth: 84, hideable: true }, (lot) => lot.startDate),
+    createDateColumn<DepositLot>({ key: "maturityDate", label: t("depositShell.colMaturityDate"), width: 110, minWidth: 84, hideable: true }, (lot) => lot.maturityDate),
+    createAmountColumn<DepositLot>({ key: "originalAmount", label: t("depositShell.colOriginalAmount"), width: 120, minWidth: 86, hideable: true }, (lot) => lot.originalAmount),
+    createRateColumn<DepositLot>({ key: "annualRate", label: t("depositShell.colAnnualRate"), width: 100, minWidth: 72, hideable: true }, (lot) => lot.annualRate),
   ], [t]);
 
   const lotColumns = lotTab === "held" ? heldLotColumns : expiredLotColumns;
@@ -511,12 +516,12 @@ export function DepositShell({
   }, [lotTab, t, visibleLots]);
 
   const entryColumns = useMemo<AdvancedDataTableColumn<DepositEntry>[]>(() => [
-    { key: "date", label: t("detail.column.date"), width: 100, minWidth: 80, filterKind: "dateRange", filterText: (entry) => entry.date, sortValue: (entry) => entry.date, render: (entry) => <span className="tabular-nums text-slate-700">{entry.date}</span> },
+    createEntryDateColumn<DepositEntry>(t("detail.column.date")),
     { key: "action", label: t("depositShell.colAction"), width: 90, minWidth: 70, filterText: (entry) => entry.typeLabel, sortValue: (entry) => entry.typeLabel, render: (entry) => <span className="text-slate-700">{entry.typeLabel}</span> },
-    { key: "product", label: t("depositShell.colProduct"), width: 190, minWidth: 120, filterText: (entry) => entry.fundName, filterSearchText: (entry) => entry.fundName, sortValue: (entry) => entry.fundName, render: (entry) => <span className="truncate text-slate-700" title={entry.fundName}>{entry.fundName || "-"}</span> },
-    { key: "arrivalDate", label: t("depositShell.colArrivalDate"), width: 110, minWidth: 84, hideable: true, filterKind: "dateRange", filterText: (entry) => entry.arrivalDate ?? "", sortValue: (entry) => entry.arrivalDate ?? "", render: (entry) => <span className="tabular-nums text-slate-600">{entry.arrivalDate || "-"}</span> },
-    { key: "cashAccount", label: t("depositShell.colCashAccount"), width: 150, minWidth: 100, hideable: true, filterText: (entry) => entry.cashAccountLabel, filterSearchText: (entry) => entry.cashAccountLabel, sortValue: (entry) => entry.cashAccountLabel, render: (entry) => <span className="truncate text-slate-600" title={entry.cashAccountTitle || undefined}>{entry.cashAccountLabel || "-"}</span> },
-    { key: "note", label: t("detail.column.remark"), width: 240, minWidth: 120, hideable: true, filterText: (entry) => entry.note, filterSearchText: (entry) => entry.note, sortValue: (entry) => entry.note, render: (entry) => <span className="block truncate text-slate-600" title={entry.note}>{entry.note || "-"}</span> },
+    createTextColumn<DepositEntry>({ key: "product", label: t("depositShell.colProduct"), width: 190, minWidth: 120 }, (entry) => entry.fundName, "truncate text-slate-700"),
+    createDateColumn<DepositEntry>({ key: "arrivalDate", label: t("depositShell.colArrivalDate"), width: 110, minWidth: 84, hideable: true }, (entry) => entry.arrivalDate),
+    createCashAccountColumn<DepositEntry>(t("depositShell.colCashAccount")),
+    createTextColumn<DepositEntry>({ key: "note", label: t("detail.column.remark"), width: 240, minWidth: 120, hideable: true }, (entry) => entry.note, "block truncate text-slate-600"),
     {
       key: "amount",
       label: t("depositShell.colAmount"),

@@ -6,11 +6,11 @@ export function detailEtagOf(parts: Array<string | number | null | undefined>) {
 }
 
 // A later import timestamp can mask edits under MAX(updatedAt). Include every
-// active row version and the two sides of the movement, even on timestamp ties.
+// active row version, movement sides and manual day order, even on timestamp ties.
 export function detailVersionQuery(accountIds: string[], householdId: string, sqlite: boolean) {
   if (!accountIds.length) throw new Error("Empty detail version scope");
   const ids = Prisma.join(accountIds);
-  const fields = Prisma.sql`"id", "updatedAt", "createdAt", "type", "accountId", "toAccountId"`;
+  const fields = Prisma.sql`"id", "updatedAt", "createdAt", "type", "accountId", "toAccountId", "dayOrder"`;
   const scope = Prisma.sql`FROM "transactions"
     WHERE "householdId" = ${householdId} AND "deletedAt" IS NULL
       AND ("accountId" IN (${ids}) OR "toAccountId" IN (${ids}))`;

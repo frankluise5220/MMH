@@ -5,7 +5,7 @@ import { Pencil, Trash2 } from "lucide-react";
 import { ROW_ACTION_BUTTON_BOX_CLASS } from "@/components/AdvancedDataTable";
 import { TABLE_HINT_MAX_SHOWS, useHint } from "@/components/HintLayer";
 import { BasicDetailReconcileLockButton } from "@/components/BasicDetailSelection";
-import { deleteEntriesWithLinkedPrompt, getDeleteRefreshAccountIds, getDeleteRefreshEntryIds } from "@/lib/api/entries-delete";
+import { deleteEntriesWithLinkedPrompt, deleteRefreshScope } from "@/lib/api/entries-delete";
 import { setEntryModalReconciledReadOnly } from "@/lib/client/entryModalLock";
 import { dispatchFinanceDataChanged } from "@/lib/client/refresh";
 import { recordRecentAccounts } from "@/lib/client/recentAccounts";
@@ -283,10 +283,9 @@ export function EntryRowActions({
         if (data?.code === "DELETE_CANCELLED" || data?.error === "已取消删除") return;
         throw new Error(data?.error ?? t("entryRowActions.deleteFailed"));
       }
-      const refreshEntryIds = getDeleteRefreshEntryIds(data, targetEntryIds);
-      const deleteAccountIds = getDeleteRefreshAccountIds(data);
-      recordRecentAccounts(deleteAccountIds);
-      dispatchFinanceDataChanged({ reason: "entry-delete", accountIds: deleteAccountIds, deletedEntryIds: refreshEntryIds, entryIds: refreshEntryIds });
+      const scope = deleteRefreshScope(data, targetEntryIds);
+      recordRecentAccounts(scope.accountIds);
+      dispatchFinanceDataChanged({ reason: "entry-delete", ...scope });
 
     } catch (e) {
       const msg =

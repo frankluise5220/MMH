@@ -1,4 +1,5 @@
 "use client";
+import { toggleSelection } from "@/lib/filter-selection";
 import { ModalLayer } from "@/components/ModalLayer";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -578,7 +579,7 @@ function InstitutionFilterDropdown({
       : `${selectedLabels[0] ?? ""} +${selected.length - 1}`;
 
   const toggle = (id: string) => {
-    onChange(selected.includes(id) ? selected.filter((item) => item !== id) : [...selected, id]);
+    onChange(toggleSelection(selected, id));
   };
 
   return (

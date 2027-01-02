@@ -6,7 +6,7 @@ import {
   ComposedChart, Line, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
   Area, Cell,
 } from "recharts";
-import { formatMoney } from "@/lib/format";
+import { formatMoney, formatSignedMoney } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { BENCHMARK_OPTIONS, DEFAULT_BENCHMARK_CODE } from "@/lib/benchmark-options";
 
@@ -351,7 +351,7 @@ export default function FundPortfolioTrendChart({ initialData, refreshKey, colla
               />
               <SummaryCard
                 label={t("stats.floatingPnL")}
-                value={`${totalPnL >= 0 ? "+" : ""}${formatMoney(totalPnL)}`}
+                value={formatSignedMoney(totalPnL, "nonnegative")}
                 hint={totalCumInvested > 0 ? `${(totalRate * 100).toFixed(2)}%` : ""}
                 positive={totalPnL >= 0}
               />
@@ -425,7 +425,7 @@ export default function FundPortfolioTrendChart({ initialData, refreshKey, colla
                           <div className="mt-1.5 pt-1.5 border-t border-slate-100 text-slate-500">
                             {t("stats.netFlowLabel")}
                             <span className="tabular-nums font-medium ml-1">
-                              {point.netFlow >= 0 ? "+" : ""}{formatMoney(point.netFlow)}
+                              {formatSignedMoney(point.netFlow, "nonnegative")}
                             </span>
                           </div>
                         )}

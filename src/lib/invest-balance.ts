@@ -7,6 +7,7 @@
  * Reading here never triggers recalculation, avoiding duplicate computation.
  */
 
+import { isInvestmentCashIn } from "@/lib/invest/cash-direction";
 import { prisma } from "@/lib/db/prisma";
 import { cache } from "react";
 import { formatDateUtc, toNumber, todayDateBusinessYmd } from "@/lib/date-utils";
@@ -148,10 +149,6 @@ type PropertyAssetDisplayRow = {
   note?: string | null;
   createdAt?: Date;
 };
-
-function isCashInSubtype(subtype: FundSubtype | string | null | undefined) {
-  return subtype === FundSubtype.redeem || subtype === FundSubtype.switch_out || subtype === FundSubtype.dividend_cash;
-}
 
 function isDividendSubtype(subtype: FundSubtype | string | null | undefined) {
   return subtype === FundSubtype.dividend_cash;
@@ -622,8 +619,8 @@ export const computeInvestBalances = cache(
         key: productKey,
         date: row.tradeDate.toISOString().slice(0, 10),
         createdAt: row.createdAt,
-        action: isDividendSubtype(row.action) ? "dividend" : isCashInSubtype(row.action) ? "cash_in" : "buy",
-        principalDelta: isCashInSubtype(row.action) ? -gross : gross,
+        action: isDividendSubtype(row.action) ? "dividend" : isInvestmentCashIn(row.action) ? "cash_in" : "buy",
+        principalDelta: isInvestmentCashIn(row.action) ? -gross : gross,
         units: row.units == null ? null : Math.abs(toNumber(row.units)),
       });
     }
@@ -1239,7 +1236,7 @@ export const computePositionDisplay = cache(
           ? "dividend_reinvest"
           : isDividendSubtype(row.action)
             ? "dividend"
-            : isCashInSubtype(row.action)
+            : isInvestmentCashIn(row.action)
               ? "cash_in"
               : "buy",
         buyAmount: gross,

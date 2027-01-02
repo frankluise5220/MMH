@@ -1,6 +1,6 @@
 "use client";
 
-import { formatMoney } from "@/lib/format";
+import { formatSignedMoney } from "@/lib/format";
 import { pnlClassFromRedUp } from "@/lib/client/colors";
 import type {
   InvestmentProfitPeriod,
@@ -37,10 +37,6 @@ type Props = {
 
 function valueClass(value: number, isRedUp: boolean) {
   return pnlClassFromRedUp(value, isRedUp, "muted");
-}
-
-function signedMoney(value: number) {
-  return `${value > 0 ? "+" : ""}${formatMoney(value)}`;
 }
 
 // Row labels (day cells, month/year rows, best/worst names) are derived
@@ -87,7 +83,7 @@ function dailyCells(rows: InvestmentProfitReportRow[]) {
 function ProfitNumber({ value, isRedUp }: { value: number; isRedUp: boolean }) {
   return (
     <span className={`tabular-nums font-medium ${valueClass(value, isRedUp)}`}>
-      {signedMoney(value)}
+      {formatSignedMoney(value)}
     </span>
   );
 }
@@ -112,7 +108,7 @@ export function InvestmentProfitReport({ period, year, month, rows, totals, isRe
           <div key={item.key} className="rounded-lg border border-slate-200 bg-white p-3">
             <div className="text-[11px] text-slate-500">{item.label}</div>
             <div className={`mt-1 text-base font-semibold tabular-nums ${valueClass(item.value, isRedUp)}`}>
-              {signedMoney(item.value)}
+              {formatSignedMoney(item.value)}
             </div>
           </div>
         ))}
@@ -126,17 +122,17 @@ export function InvestmentProfitReport({ period, year, month, rows, totals, isRe
               {best
                 ? t("investmentProfitReport.bestPeriod")
                     .replace("{name}", rowLabel(t, period, best.key))
-                    .replace("{amount}", signedMoney(best.totalProfit))
+                    .replace("{amount}", formatSignedMoney(best.totalProfit))
                 : t("investmentProfitReport.noProfitRecords")}
               {worst && worst.key !== best?.key
                 ? ` · ${t("investmentProfitReport.worstPeriod")
                     .replace("{name}", rowLabel(t, period, worst.key))
-                    .replace("{amount}", signedMoney(worst.totalProfit))}`
+                    .replace("{amount}", formatSignedMoney(worst.totalProfit))}`
                 : ""}
             </div>
           </div>
           <div className={`text-sm font-semibold tabular-nums ${valueClass(totals.totalProfit, isRedUp)}`}>
-            {signedMoney(totals.totalProfit)}
+            {formatSignedMoney(totals.totalProfit)}
           </div>
         </div>
 
@@ -158,21 +154,21 @@ export function InvestmentProfitReport({ period, year, month, rows, totals, isRe
                     className={`flex min-h-[76px] flex-col rounded-md border px-2 py-1.5 ${
                       hasProfit ? "border-slate-200 bg-white" : "border-slate-100 bg-slate-50/50"
                     }`}
-                    title={`${row.subLabel} ${signedMoney(row.totalProfit)}`}
+                    title={`${row.subLabel} ${formatSignedMoney(row.totalProfit)}`}
                   >
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-semibold text-slate-600">{rowLabel(t, period, row.key)}</span>
                       <span className={`text-sm font-bold tabular-nums ${valueClass(row.totalProfit, isRedUp)}`}>
-                        {hasProfit ? signedMoney(row.totalProfit) : "-"}
+                        {hasProfit ? formatSignedMoney(row.totalProfit) : "-"}
                       </span>
                     </div>
                     {hasProfit ? (
                       <div className="mt-auto space-y-0.5 text-[10px] tabular-nums text-slate-400">
-                        {row.fundProfit !== 0 ? <div>{t("investmentProfitReport.daily.fund")} {signedMoney(row.fundProfit)}</div> : null}
-                        {row.stockProfit !== 0 ? <div>{t("investmentProfitReport.daily.stock")} {signedMoney(row.stockProfit)}</div> : null}
-                        {row.wealthProfit !== 0 ? <div>{t("investmentProfitReport.daily.wealth")} {signedMoney(row.wealthProfit)}</div> : null}
-                        {row.fixedAssetProfit !== 0 ? <div>{t("investmentProfitReport.daily.fixedAsset")} {signedMoney(row.fixedAssetProfit)}</div> : null}
-                        {row.dividendIncome !== 0 ? <div>{t("investmentProfitReport.daily.dividend")} {signedMoney(row.dividendIncome)}</div> : null}
+                        {row.fundProfit !== 0 ? <div>{t("investmentProfitReport.daily.fund")} {formatSignedMoney(row.fundProfit)}</div> : null}
+                        {row.stockProfit !== 0 ? <div>{t("investmentProfitReport.daily.stock")} {formatSignedMoney(row.stockProfit)}</div> : null}
+                        {row.wealthProfit !== 0 ? <div>{t("investmentProfitReport.daily.wealth")} {formatSignedMoney(row.wealthProfit)}</div> : null}
+                        {row.fixedAssetProfit !== 0 ? <div>{t("investmentProfitReport.daily.fixedAsset")} {formatSignedMoney(row.fixedAssetProfit)}</div> : null}
+                        {row.dividendIncome !== 0 ? <div>{t("investmentProfitReport.daily.dividend")} {formatSignedMoney(row.dividendIncome)}</div> : null}
                       </div>
                     ) : null}
                   </div>
@@ -193,7 +189,7 @@ export function InvestmentProfitReport({ period, year, month, rows, totals, isRe
                     className={`min-h-[116px] rounded-md border p-3 ${
                       hasProfit ? "border-slate-200 bg-white" : "border-slate-100 bg-slate-50/50"
                     }`}
-                    title={`${row.subLabel || rowLabel(t, period, row.key)} ${signedMoney(row.totalProfit)}`}
+                    title={`${row.subLabel || rowLabel(t, period, row.key)} ${formatSignedMoney(row.totalProfit)}`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
@@ -207,7 +203,7 @@ export function InvestmentProfitReport({ period, year, month, rows, totals, isRe
                       ) : null}
                     </div>
                     <div className={`mt-3 text-base font-semibold tabular-nums ${valueClass(row.totalProfit, isRedUp)}`}>
-                      {hasProfit ? signedMoney(row.totalProfit) : "-"}
+                      {hasProfit ? formatSignedMoney(row.totalProfit) : "-"}
                     </div>
                     {hasProfit ? (
                       <div className="mt-2 grid grid-cols-1 gap-1 text-[11px] tabular-nums text-slate-500">

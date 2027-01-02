@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
 
-import { formatDateUtc, toNumber } from "@/lib/date-utils";
+import { parseDateOrTimestamp, formatDateUtc, toNumber } from "@/lib/date-utils";
 import { prisma } from "@/lib/db/prisma";
 import {
   inferExchangeFundExchange,
@@ -21,15 +21,6 @@ export type ExchangeFundClosePriceLookupItem = {
   exchange?: string | null;
   source: string;
 };
-
-function parseDateOnly(value: unknown) {
-  const raw = String(value ?? "").trim();
-  if (!raw) return null;
-  const date = /^\d{4}-\d{2}-\d{2}$/.test(raw)
-    ? new Date(`${raw}T00:00:00.000Z`)
-    : new Date(raw);
-  return Number.isNaN(date.getTime()) ? null : date;
-}
 
 function dateOnlyUtc(value: string) {
   return new Date(`${value}T00:00:00.000Z`);
@@ -71,7 +62,7 @@ export async function getExchangeFundClosePriceByDate(
 ): Promise<ExchangeFundClosePriceLookupItem | null> {
   const fundCode = normalizeExchangeFundCode(params.fundCode);
   const market = params.market ? normalizeExchangeFundMarket(params.market) : inferExchangeFundMarketFromCode(fundCode);
-  const targetDate = parseDateOnly(params.priceDate);
+  const targetDate = parseDateOrTimestamp(params.priceDate);
   if (!fundCode || !targetDate) return null;
 
   const cached = await client.exchangeFundPriceCache.findFirst({

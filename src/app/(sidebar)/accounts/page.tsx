@@ -4,7 +4,8 @@ import type { Prisma } from "@prisma/client";
 import { cookies } from "next/headers";
 import Link from "next/link";
 
-import { buildAccountDisplayOption, normalizeCreditCardLabelTemplate, accountRenderSettings } from "@/lib/account-display";
+import { AccountDisplay, accountHintProps } from "@/components/AccountDisplay";
+import { accountTableCell, accountRenderSettings } from "@/lib/account-display";
 import { TopEntryLauncher } from "@/components/TopEntryLauncher";
 import { DepositEntryHost } from "@/components/DepositEntryHost";
 import { BondEntryHost } from "@/components/BondEntryHost";
@@ -110,17 +111,10 @@ export default async function AccountsPage({ searchParams }: { searchParams: Sea
       : "assets";
   const ctx = await getHouseholdScope();
   const { hidFilter } = ctx;
-  // 币种要进 hover：`buildAccountDisplayOption` 只有拿到账户币种与账簿本位币
-  // 才会补「非本位币」的 ISO 代码（见 resolveAccountCurrencyText），不传就永远
-  // 只有所有人/类型。本位币账户仍然不显示币种。
   const baseCurrency = await getHouseholdBaseCurrency(ctx.householdId);
   const cookieStore = await cookies();
   const accountLabelFields = accountLabelFieldsFromCookieValue(cookieStore.get(ACCOUNT_LABEL_FIELDS_COOKIE)?.value);
-  const creditCardLabelMode = cookieStore.get("mmh_credit_card_label_mode")?.value === "full_name" ? "full_name" : "short_last4";
-  const creditCardLabelTemplate = normalizeCreditCardLabelTemplate(
-    cookieStore.get("mmh_credit_card_label_template")?.value,
-    creditCardLabelMode,
-  );
+  const displaySettings = accountRenderSettings(accountLabelFields, baseCurrency);
   const colorScheme = (cookieStore.get("colorScheme")?.value ?? "red_up_green_down") as "red_up_green_down" | "green_up_red_down";
   const isRedUp = colorScheme === "red_up_green_down";
 
@@ -198,22 +192,11 @@ export default async function AccountsPage({ searchParams }: { searchParams: Sea
       return domain === "funds" || domain === "other_asset";
     })
     .map((account) => {
-      const display = buildAccountDisplayOption({
-        id: account.id,
-        name: account.name,
-        kind: account.kind,
-        numberMasked: account.numberMasked,
-        currency: account.currency,
-        groupId: account.groupId,
-        investProductType: account.investProductType,
-        Institution: account.Institution,
-        AccountGroup: account.AccountGroup,
-        Counterparty: account.Counterparty,
-      }, creditCardLabelTemplate, accountRenderSettings(accountLabelFields, baseCurrency));
+      const display = accountTableCell(account, displaySettings);
       return {
         id: account.id,
         name: display.label,
-        hoverTitle: display.hoverTitle,
+        hoverTitle: display.title,
         kind: normalizeUserFacingAccountKind(account) as AccountKind,
         groupName: account.AccountGroup?.name?.trim() || t("batchImport.ownerUnset"),
         balance: displayBalanceByAccountId.get(account.id) ?? toNumber(account.balance),
@@ -298,18 +281,7 @@ export default async function AccountsPage({ searchParams }: { searchParams: Sea
   const creditAccounts = accounts
     .filter((account) => account.kind === AccountKind.bank_credit && !account.parentId)
     .map((account) => {
-      const display = buildAccountDisplayOption({
-        id: account.id,
-        name: account.name,
-        kind: account.kind,
-        numberMasked: account.numberMasked,
-        currency: account.currency,
-        groupId: account.groupId,
-        investProductType: account.investProductType,
-        Institution: account.Institution,
-        AccountGroup: account.AccountGroup,
-        Counterparty: account.Counterparty,
-      }, creditCardLabelTemplate, accountRenderSettings(accountLabelFields, baseCurrency));
+      const display = accountTableCell(account, displaySettings);
       const creditBillStorageId = creditBillStorageIdByAccountId.get(account.id) ?? account.id;
       const parentMetric = account.isAggregate ? creditParentMetricById.get(account.id) : null;
       const childMetric = parentMetric ? null : creditMetricByStorageId.get(creditBillStorageId);
@@ -330,7 +302,7 @@ export default async function AccountsPage({ searchParams }: { searchParams: Sea
       return {
         id: account.id,
         name: display.label,
-        hoverTitle: display.hoverTitle,
+        hoverTitle: display.title,
         kind: account.kind,
         creditBillStorageId,
         // 合并账单组键：与侧边栏折叠用同一份口径（同机构 + 同所有人 + 同币种）。
@@ -468,10 +440,10 @@ export default async function AccountsPage({ searchParams }: { searchParams: Sea
               <div className="divide-y divide-slate-100">
                 {creditAccounts.length > 0 ? (
                   creditAccounts.map((account) => (
-                    <Link key={account.id} href={`/?accountId=${account.id}&view=bill`} title={account.hoverTitle} className="block px-4 py-4 hover:bg-slate-50">
+                    <Link key={account.id} href={`/?accountId=${account.id}&view=bill`} {...accountHintProps(account.hoverTitle)} className="block px-4 py-4 hover:bg-slate-50">
                       <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
                         <div className="min-w-0">
-                          <div className="truncate text-sm font-semibold text-slate-800" title={account.hoverTitle}>{account.name}</div>
+                          <AccountDisplay mode="table" className="block text-sm font-semibold text-slate-800" display={{ label: account.name, title: account.hoverTitle }} />
                           <div className="mt-1 flex flex-wrap gap-2 text-[11px] text-slate-500">
                             <span className="rounded bg-slate-100 px-1.5 py-0.5">{account.groupName}</span>
                             <span>{account.billingDay ? t("settings.accounts.billingDay", { day: billingDayDisplayValue(account.billingDay, t) }) : t("liabilities.notSet")}</span>
@@ -554,12 +526,12 @@ export default async function AccountsPage({ searchParams }: { searchParams: Sea
                           ? "liability"
                           : "detail";
                     return (
-                      <Link key={account.id} href={`/?accountId=${account.id}&view=${detailView}`} title={account.hoverTitle} className="flex items-center gap-3 px-4 py-3 hover:bg-slate-50">
+                      <Link key={account.id} href={`/?accountId=${account.id}&view=${detailView}`} {...accountHintProps(account.hoverTitle)} className="flex items-center gap-3 px-4 py-3 hover:bg-slate-50">
                         <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-500">
                           <Icon className="h-4 w-4" />
                         </div>
                         <div className="min-w-0 flex-1">
-                          <div className="truncate text-sm font-semibold text-slate-800" title={account.hoverTitle}>{account.name}</div>
+                          <AccountDisplay mode="table" className="block text-sm font-semibold text-slate-800" display={{ label: account.name, title: account.hoverTitle }} />
                           <div className="mt-1 flex flex-wrap gap-2 text-[11px] text-slate-500">
                             <span>{kindLabel(t, account.kind)}</span>
                             <span className="rounded bg-slate-100 px-1.5 py-0.5">{account.groupName}</span>

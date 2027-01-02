@@ -35,7 +35,7 @@ import { z } from "zod";
 import { loadReportSnapshots, monthSlot } from "@/lib/server/report-snapshots";
 import { prisma } from "@/lib/db/prisma";
 import { partitionCreditCycles } from "@/lib/server/credit-cycles";
-import { toNumber, todayDateBusinessYmd } from "@/lib/date-utils";
+import { businessDateKey, toNumber, todayDateBusinessYmd } from "@/lib/date-utils";
 import { depositRedemptionPrincipal } from "@/lib/server/deposit-lot-balance";
 import type { HouseholdContext } from "@/lib/server/household-scope";
 import { getHouseholdTimeZone } from "@/lib/server/household-preferences";
@@ -62,14 +62,6 @@ type AssetFlowMonthEndLevel = z.infer<typeof assetLevelSchema>;
 
 type AssetFlowMonthEndLevels = Map<string, AssetFlowMonthEndLevel>;
 const pendingAssetLevels = new Map<string, Promise<AssetFlowMonthEndLevels>>();
-
-// 口径是 UTC（名称沿用历史）：DB 日历日字段存 UTC 零点。
-function localDateKey(date: Date) {
-  const y = date.getUTCFullYear();
-  const m = String(date.getUTCMonth() + 1).padStart(2, "0");
-  const d = String(date.getUTCDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
 
 function monthEndDayKey(month: string) {
   const [y, m] = month.split("-").map(Number);
@@ -285,7 +277,7 @@ async function computeLevels(ctx: HouseholdContext, months: string[], today: str
       // Resolve the account-side posting day once rather than twice per sort
       // comparison. Keep the canonical order for all same-day anchors and legs.
       const rows = (txByAccountId.get(account.id) ?? [])
-        .map(entry => ({ entry, dayKey: localDateKey(getDetailEntryDisplayDate(entry, account.id)) }))
+        .map(entry => ({ entry, dayKey: businessDateKey(getDetailEntryDisplayDate(entry, account.id)) }))
         .sort((a, b) => a.dayKey === b.dayKey
           ? compareDetailEntriesAsc(a.entry, b.entry, account.id)
           : a.dayKey < b.dayKey ? -1 : 1);
@@ -354,7 +346,7 @@ async function computeLevels(ctx: HouseholdContext, months: string[], today: str
       const remainingByLotId = new Map<string, number>();
       let remaining = 0;
       for (const entry of entriesByAccount.get(account.id) ?? []) {
-        walker.flushBefore(localDateKey(entry.tradeDate), (index) => { snapshots[index] = remaining; });
+        walker.flushBefore(businessDateKey(entry.tradeDate), (index) => { snapshots[index] = remaining; });
         const isRedeem = entry.action === "redeem" || entry.action === "switch_out";
         const isDividend = entry.action === "dividend_cash" || entry.action === "dividend_reinvest";
         if (isDividend) continue;
@@ -422,7 +414,7 @@ async function computeLevels(ctx: HouseholdContext, months: string[], today: str
       if (!Number.isFinite(nav) || nav <= 0) continue;
       const entry = {
         nav,
-        dayKey: product.manualNavDate ? localDateKey(product.manualNavDate) : null,
+        dayKey: product.manualNavDate ? businessDateKey(product.manualNavDate) : null,
       };
       manualNavByKey.set(product.id, entry);
       manualNavByKey.set(product.name, entry);
@@ -459,7 +451,7 @@ async function computeLevels(ctx: HouseholdContext, months: string[], today: str
       };
 
       for (const row of (rowsByAccount.get(account.id) ?? []).slice()) {
-        walker.flushBefore(localDateKey(row.tradeDate), (index) => {
+        walker.flushBefore(businessDateKey(row.tradeDate), (index) => {
           const totals = computeTotals(boundaries[index]!.dayKey);
           costSnapshots[index] = totals.cost;
           marketSnapshots[index] = totals.market;
@@ -546,7 +538,7 @@ async function computeLevels(ctx: HouseholdContext, months: string[], today: str
       };
 
       for (const row of rowsByAccount.get(account.id) ?? []) {
-        const dayKey = localDateKey(row.tradeDate);
+        const dayKey = businessDateKey(row.tradeDate);
         walker.flushBefore(dayKey, (index) => {
           const totals = computeTotals(boundaries[index]!.dayKey);
           costSnapshots[index] = totals.cost;
@@ -631,7 +623,7 @@ async function computeLevels(ctx: HouseholdContext, months: string[], today: str
     for (const row of priceRows) {
       const key = `${row.market}|${row.stockCode}`;
       const series = priceSeriesByCode.get(key) ?? [];
-      series.push({ dayKey: localDateKey(row.priceDate), value: toNumber(row.closePrice) });
+      series.push({ dayKey: businessDateKey(row.priceDate), value: toNumber(row.closePrice) });
       priceSeriesByCode.set(key, series);
     }
 
@@ -662,7 +654,7 @@ async function computeLevels(ctx: HouseholdContext, months: string[], today: str
       };
 
       for (const row of rowsByAccount.get(account.id) ?? []) {
-        walker.flushBefore(localDateKey(row.tradeDate), (index) => {
+        walker.flushBefore(businessDateKey(row.tradeDate), (index) => {
           const totals = computeTotals(boundaries[index]!.dayKey);
           costSnapshots[index] = totals.cost;
           marketSnapshots[index] = totals.market;
@@ -761,7 +753,7 @@ async function computeLevels(ctx: HouseholdContext, months: string[], today: str
     const valuationsByAsset = new Map<string, Array<{ dayKey: string; value: number }>>();
     for (const row of valuations) {
       const series = valuationsByAsset.get(row.propertyAssetId) ?? [];
-      series.push({ dayKey: localDateKey(row.valuationDate), value: toNumber(row.marketValue) });
+      series.push({ dayKey: businessDateKey(row.valuationDate), value: toNumber(row.marketValue) });
       valuationsByAsset.set(row.propertyAssetId, series);
     }
     // The asset's current marketValue is the authoritative present value and
@@ -774,7 +766,7 @@ async function computeLevels(ctx: HouseholdContext, months: string[], today: str
       const anchorDate = asset.latestValuationDate ?? asset.updatedAt;
       if (!anchorDate) continue;
       const series = valuationsByAsset.get(asset.id) ?? [];
-      series.push({ dayKey: localDateKey(anchorDate), value: currentMv });
+      series.push({ dayKey: businessDateKey(anchorDate), value: currentMv });
       // Stable sort: on a tie with a valuation row the appended terminal value
       // (pushed last) wins in lastValueOnOrBefore.
       series.sort((a, b) => a.dayKey.localeCompare(b.dayKey));
@@ -790,10 +782,10 @@ async function computeLevels(ctx: HouseholdContext, months: string[], today: str
         let market = 0;
         for (const asset of assets) {
           if (asset.accountId !== account.id) continue;
-          const startKey = localDateKey(asset.purchaseDate ?? asset.createdAt);
+          const startKey = businessDateKey(asset.purchaseDate ?? asset.createdAt);
           if (startKey > boundaryKey) continue;
           if (asset.status === "sold" || asset.status === "disposed") {
-            const endKey = localDateKey(asset.latestValuationDate ?? asset.updatedAt);
+            const endKey = businessDateKey(asset.latestValuationDate ?? asset.updatedAt);
             if (boundaryKey >= endKey) continue;
           }
           cost += toNumber(asset.cost);
@@ -851,7 +843,7 @@ async function computeLevels(ctx: HouseholdContext, months: string[], today: str
         const walker = makeBoundaryWalker(boundaries);
         let cashValue = 0;
         for (const entry of entriesByAccount.get(account.id) ?? []) {
-          const dayKey = localDateKey(entry.tradeDate);
+          const dayKey = businessDateKey(entry.tradeDate);
           if (dayKey > today) continue;
           walker.flushBefore(dayKey, (index) => { snapshots[index] = cashValue; });
           cashValue += insuranceCashValueDelta(entry);
@@ -897,7 +889,7 @@ async function computeLevels(ctx: HouseholdContext, months: string[], today: str
       for (const row of accepted) {
         const outstanding = Math.max(0, toNumber(row.cumulativeRemain) - toNumber(row.cumulativeOverpaid));
         const series = creditLiabilitySeries.get(row.accountId) ?? [];
-        series.push({ dayKey: localDateKey(row.periodEnd), value: outstanding });
+        series.push({ dayKey: businessDateKey(row.periodEnd), value: outstanding });
         creditLiabilitySeries.set(row.accountId, series);
       }
     }

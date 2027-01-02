@@ -1,4 +1,5 @@
 "use client";
+import { accountHintProps } from "@/components/AccountDisplay";
 import { ModalLayer } from "@/components/ModalLayer";
 
 import { createPortal } from "react-dom";
@@ -20,6 +21,7 @@ import {
   accountKindOptionsForEdit,
   accountRecordLockErrorKey,
   isDepositAccount,
+  isCreditCardCurrencyChild,
 } from "@/lib/account-kind-utils";
 import {
   accountInstitutionTypeIsAllowed,
@@ -30,7 +32,8 @@ import {
   isStockInvestmentAccount,
 } from "@/lib/account-institution-rules";
 import { FIXED_ASSET_TYPES, isFixedAssetAccountLike } from "@/lib/fixed-asset";
-import { accountNumberTail } from "@/lib/account-display";
+import { accountOptionRow, isSettingsAccountSource, primaryCardRows } from "@/lib/account-display";
+import { readAccountDisplaySettings } from "@/lib/client/account-display-settings";
 import { EQUAL_PAYMENT_REPAYMENT_METHOD,
   EQUAL_PRINCIPAL_REPAYMENT_METHOD,
   INSTALLMENT_REPAYMENT_METHOD,
@@ -38,7 +41,7 @@ import { EQUAL_PAYMENT_REPAYMENT_METHOD,
 } from "@/lib/loan-repayment";
 import { isCollateralLoanType, isHomeLoanType, type LoanTypeValue } from "@/lib/loan-type";
 import { CurrencySmartSelect } from "@/components/CurrencySmartSelect";
-import { SmartSelect } from "@/components/SmartSelect";
+import { SmartSelect, type SmartSelectOption } from "@/components/SmartSelect";
 import { AccountEditDialog } from "@/components/accounts/AccountEditDialog";
 import { formatAmountDraft } from "@/lib/format";
 
@@ -101,6 +104,7 @@ type LoanEditAction = (formData: FormData) => Promise<
 type AccountTypeQuickEditProps = {
   account: AccountQuickEditValue;
   accountLabel?: string;
+  accountTitle?: string;
   openSignal?: number;
   showTrigger?: boolean;
   loanDetails?: LoanQuickEditValue | null;
@@ -119,7 +123,7 @@ function institutionMatches(kind: AccountKindValue, productType: string, institu
   return accountInstitutionTypeIsAllowed(kind, productType, institution.type);
 }
 
-export function AccountTypeQuickEdit({ account, accountLabel, openSignal = 0, showTrigger = true, loanDetails, loanEditAction }: AccountTypeQuickEditProps) {
+export function AccountTypeQuickEdit({ account, accountLabel, accountTitle, openSignal = 0, showTrigger = true, loanDetails, loanEditAction }: AccountTypeQuickEditProps) {
   const { t } = useI18n();
   const router = useRouter();
   const [open, setOpen] = useState(false);
@@ -130,9 +134,9 @@ export function AccountTypeQuickEdit({ account, accountLabel, openSignal = 0, sh
   const [groups, setGroups] = useState<Group[]>([]);
   const [institutions, setInstitutions] = useState<Institution[]>([]);
   const [counterparties, setCounterparties] = useState<Counterparty[]>([]);
-  const [cashAccounts, setCashAccounts] = useState<Array<{ id: string; name: string }>>([]);
+  const [cashAccounts, setCashAccounts] = useState<SmartSelectOption[]>([]);
   // 附属卡主卡候选（非附属卡的信用卡，带机构用于筛选）。
-  const [creditAccounts, setCreditAccounts] = useState<Array<{ id: string; name: string; institutionId: string | null }>>([]);
+  const [creditAccounts, setCreditAccounts] = useState<SmartSelectOption[]>([]);
   const [loanCategories, setLoanCategories] = useState<LoanCategoryOption[]>([]);
   const [form, setForm] = useState<Record<string, string>>({});
   const [loanForm, setLoanForm] = useState<Record<string, string>>({});
@@ -154,8 +158,7 @@ export function AccountTypeQuickEdit({ account, accountLabel, openSignal = 0, sh
   const isSupplementaryCard = isCredit && (form.cardRole === "supplementary" || form.creditBillMode === "supplementary");
   // 主卡候选必须先按当前机构过滤：机构未选时下拉为空，避免跨机构挂卡。
   const primaryCardOptions = !form.institutionId ? [] : creditAccounts
-    .filter((item) => String(item.institutionId ?? "") === form.institutionId)
-    .map((item) => ({ id: item.id, label: item.name }));
+    .filter((item) => String(item.institutionId ?? "") === form.institutionId);
   const supportsInstitution = kind !== "settlement" && allowedInstitutionTypesForAccount(kind, productType).length > 0;
   const supportsLastFour = isCredit || kind === "bank_debit";
   const showCostBasis = isInvestment && supportsCostBasisMethod(productType);
@@ -173,6 +176,7 @@ export function AccountTypeQuickEdit({ account, accountLabel, openSignal = 0, sh
   const loanDetailsIsCollateralLoan = loanDetails ? isCollateralLoanType(loanDetails.loanType) : false;
   // 负债侧编辑贷款账户：只允许改还款资金账户，其余账户属性与贷款计划只读。
   const loanAccountEditLocked = Boolean(loanDetails);
+  const postingAccount = cashAccounts.find(option => option.id === loanForm.cashAccountId);
 
   const resetForm = useCallback(() => {
     const nextKind = normalizedKind(account);
@@ -246,23 +250,14 @@ export function AccountTypeQuickEdit({ account, accountLabel, openSignal = 0, sh
       setGroups(data.groups as Group[]);
       setInstitutions(data.institutions as Institution[]);
       setCounterparties((data.counterparties ?? []) as Counterparty[]);
-      const cachedAccounts = data.accounts as Array<{ id: string; name: string; kind?: string; creditBillMode?: string | null; cardRole?: string | null; numberMasked?: string | null; institutionId?: string | null; isActive?: boolean; isPlaceholder?: boolean; recordCount?: number }>;
+      const cachedAccounts = data.accounts.filter(isSettingsAccountSource);
+      const settings = readAccountDisplaySettings();
       const cachedAccount = cachedAccounts.find((item) => item.id === account.id);
       if (typeof cachedAccount?.recordCount === "number") setRecordCount(cachedAccount.recordCount);
       setCashAccounts(cachedAccounts
-        .filter((item) => item.isActive !== false && item.isPlaceholder !== true && !["loan", "settlement", "investment", "fixed_asset"].includes(item.kind ?? ""))
-        .map((item) => ({ id: item.id, name: item.name })));
-      setCreditAccounts(cachedAccounts
-        .filter((item) => item.kind === "bank_credit" && item.id !== account.id && item.creditBillMode !== "supplementary" && item.cardRole !== "supplementary")
-        .map((item) => {
-          // 卡号只显示后四位；名称里已经写着就不再重复。
-          const tail = accountNumberTail(item.numberMasked);
-          return {
-            id: item.id,
-            name: tail && !item.name.includes(tail) ? `${item.name} · ${tail}` : item.name,
-            institutionId: item.institutionId ?? null,
-          };
-        }));
+        .filter((item) => !isCreditCardCurrencyChild(item) && item.isActive !== false && item.isPlaceholder !== true && !["loan", "settlement", "investment", "fixed_asset"].includes(item.kind ?? ""))
+        .map((item) => ({ id: item.id, ...accountOptionRow(item, settings) })));
+      setCreditAccounts(primaryCardRows(cachedAccounts, settings, account.id));
     }
   }, [account.id, loanDetails, resetForm]);
 
@@ -441,7 +436,7 @@ export function AccountTypeQuickEdit({ account, accountLabel, openSignal = 0, sh
         <span
           className="page-title cursor-pointer"
           onDoubleClick={() => { void openEditor(); }}
-          title={`${accountLabel || account.name} · ${t("accountTypeQuickEdit.openInSettingsHint")}`}
+          title={`${accountTitle || accountLabel || account.name} · ${t("accountTypeQuickEdit.openInSettingsHint")}`}
         >{accountLabel || account.name}</span>
       ) : null}
       {open && typeof document !== "undefined" ? createPortal(
@@ -537,14 +532,20 @@ export function AccountTypeQuickEdit({ account, accountLabel, openSignal = 0, sh
                   <Field label={t("liabilityShell.rateAdjust.annualRateLabel")}><input value={loanForm.annualRate ?? ""} disabled={loanAccountEditLocked} onChange={(event) => setLoanField("annualRate", event.target.value)} className={inputClass} inputMode="decimal" /></Field>
                   <Field label={t("regularInvest.repaymentIntervalMonths")}><input value={loanForm.repaymentIntervalMonths ?? ""} disabled={loanAccountEditLocked} onChange={(event) => setLoanField("repaymentIntervalMonths", event.target.value)} className={inputClass} inputMode="numeric" /></Field>
                   {loanDetailsUsesLpr ? <Field label={t("liabilityTx.mortgageLprDiscount")}><input value={loanForm.mortgageLprDiscount ?? ""} disabled={loanAccountEditLocked} onChange={(event) => setLoanField("mortgageLprDiscount", event.target.value)} className={inputClass} inputMode="decimal" /></Field> : null}
-                  {loanDetailsIsCollateralLoan ? <Field label={t("liabilityTx.accountLabel.postingAccount")}><select value={loanForm.cashAccountId ?? ""} disabled={loanAccountEditLocked} onChange={(event) => setLoanField("cashAccountId", event.target.value)} className={inputClass}><option value="">{t("txForm.selectPlaceholder")}</option>{cashAccounts.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></Field> : null}
+                  {loanDetailsIsCollateralLoan ? (
+                    <Field label={t("liabilityTx.accountLabel.postingAccount")}>
+                      <input readOnly className={inputClass} value={postingAccount?.listLabel ?? ""}
+                        {...accountHintProps(postingAccount?.title)}
+                        placeholder={t("txForm.selectPlaceholder")} />
+                    </Field>
+                  ) : null}
                 </div>
                 {!loanDetailsIsHomeLoan ? <label className={`mt-3 flex items-center gap-2 text-xs text-slate-600 ${loanAccountEditLocked ? "cursor-not-allowed opacity-70" : ""}`}><input type="checkbox" checked={loanForm.autoDebit === "true"} disabled={loanAccountEditLocked} onChange={(event) => setLoanField("autoDebit", event.target.checked ? "true" : "false")} className="h-3.5 w-3.5 accent-blue-600" />{t("liabilityTx.autoDebitLabel")}</label> : null}
                 {loanDetailsIsHomeLoan || loanForm.autoDebit === "true" ? (
                   <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
                     {loanDetailsIsHomeLoan ? null : <Field label={t("liabilityTx.firstBillDate")}><DateStepper value={loanForm.firstBillDate ?? ""} disabled={loanAccountEditLocked} onChange={(value) => setLoanField("firstBillDate", value)} className={`!h-8 ${inputClass}`} /></Field>}
                     <Field label={t("liabilityTx.autoDebitDate")}><DateStepper value={loanForm.autoDebitFirstDate ?? ""} disabled={loanAccountEditLocked} onChange={(value) => setLoanField("autoDebitFirstDate", value)} className={`!h-8 ${inputClass}`} /></Field>
-                    <Field label={t("liabilityTx.autoDebitAccount")}><select value={loanDetailsIsCollateralLoan ? loanForm.autoDebitCashAccountId ?? "" : loanForm.cashAccountId ?? ""} onChange={(event) => setLoanField(loanDetailsIsCollateralLoan ? "autoDebitCashAccountId" : "cashAccountId", event.target.value)} className={inputClass}><option value="">{t("txForm.selectPlaceholder")}</option>{cashAccounts.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></Field>
+                    <Field label={t("liabilityTx.autoDebitAccount")}><SmartSelect mode="single" value={loanDetailsIsCollateralLoan ? loanForm.autoDebitCashAccountId ?? "" : loanForm.cashAccountId ?? ""} onChange={(id) => setLoanField(loanDetailsIsCollateralLoan ? "autoDebitCashAccountId" : "cashAccountId", id)} options={cashAccounts} placeholder={t("txForm.selectPlaceholder")} searchable /></Field>
                   </div>
                 ) : (
                   <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">

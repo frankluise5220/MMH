@@ -133,6 +133,7 @@ export type ReminderItem = {
    * `renderNotificationAccountName`。
    */
   fundingAccountName?: string | null;
+  fundingAccountHoverTitle?: string | null;
   /**
    * 出账类提醒（定投/贷款/转账/保费/固定支出）在付款账户当前余额不足时置 true
    * —— 面板要用不同颜色标示，否则用户只看到"要扣款"却不知道扣不动。
@@ -204,6 +205,7 @@ export type ExecutionReceiptAccountGroup = {
    * 与列表页、明细表、下拉框同名。账户已删时退回流水上的名称快照，不是 `Account.name`。
    */
   accountName: string;
+  accountHoverTitle?: string;
   count: number;
   amount: number;
 };

@@ -31,11 +31,11 @@ async function main() {
   });
   const db = new Database(':memory:');
   db.exec(`CREATE TABLE transactions(id TEXT PRIMARY KEY, householdId TEXT, accountId TEXT, toAccountId TEXT,
-    type TEXT, createdAt TEXT, updatedAt TEXT, deletedAt TEXT, date TEXT, amount INTEGER);
+    type TEXT, createdAt TEXT, updatedAt TEXT, deletedAt TEXT, date TEXT, amount INTEGER, dayOrder INTEGER DEFAULT 0);
     CREATE INDEX sender ON transactions(householdId, accountId);
     CREATE INDEX receiver ON transactions(householdId, toAccountId);`);
   const insert = db.prepare(`INSERT INTO transactions VALUES (?, ?, ?, NULL, 'expense',
-    '2027-01-01 18:00:00', '2027-01-01 18:00:00', NULL, '2026-12-31', -18000)`);
+    '2027-01-01 18:00:00', '2027-01-01 18:00:00', NULL, '2026-12-31', -180000, 0)`);
   for (let i = 1; i <= 4; i++) insert.run(String(i), 'home', 'a');
   function tag(ids) {
     const query = detailVersionQuery(ids, 'home', true);
@@ -54,7 +54,7 @@ async function main() {
       const status = req.headers['if-none-match'] === etag ? 304 : 200;
       responses.push(status);
       res.writeHead(status, { ETag: etag, 'Cache-Control': 'private, max-age=0, must-revalidate', 'Content-Type': 'application/json' });
-      const entries = db.prepare(`SELECT * FROM transactions WHERE householdId='home' AND accountId='a'`).all();
+      const entries = db.prepare(`SELECT * FROM transactions WHERE householdId='home' AND accountId='a' ORDER BY dayOrder DESC, id DESC`).all();
       res.end(status === 304 ? undefined : JSON.stringify({ ok: true, data: { entries, totalCount: entries.length } }));
     } else if (req.url === '/app.js') {
       res.writeHead(200, { 'Content-Type': 'text/javascript' });
@@ -70,13 +70,18 @@ async function main() {
     await once(server, 'listening');
     const page = await browser.newPage();
     page.setDefaultTimeout(6000);
-    for (let step = 0; step <= 4; step++) {
+    for (let step = 0; step <= 5; step++) {
       if (step > 0 && step <= 3) {
         const receiver = tag(['b']);
         db.prepare(`UPDATE transactions SET type='transfer', toAccountId='b', updatedAt=? WHERE id=?`)
           .run(step === 3 ? '2027-01-01 18:00:00' : '2027-01-01 10:52:20', String(step));
         assert.notEqual(tag(['b']), receiver);
         assert.deepEqual(legacy.get(), before);
+      }
+      if (step === 4) {
+        const prior = tag(['a']);
+        db.prepare("UPDATE transactions SET dayOrder=1000 WHERE id='1'").run();
+        assert.notEqual(tag(['a']), prior, 'Reordering must invalidate the detail version on timestamp ties');
       }
       if (step === 0) await page.goto(`http://127.0.0.1:${server.address().port}/`);
       else await page.reload();
@@ -85,9 +90,11 @@ async function main() {
         const label = id <= Math.min(step, 3) ? '\u8f6c\u8d26' : '\u652f\u51fa';
         await row.getByText(label, { exact: true }).first().waitFor();
       }
+      const firstId = await page.locator('[data-advanced-row-key]').first().getAttribute('data-advanced-row-key');
+      assert.equal(firstId, step >= 4 ? '1' : '4');
     }
-    assert.deepEqual(responses, [200, 200, 200, 200, 304]);
-    console.log('Detail edit and reload: 3 transfers, 1 expense, unchanged response revalidated');
+    assert.deepEqual(responses, [200, 200, 200, 200, 200, 304]);
+    console.log('Detail edit and reload: 3 transfers, 1 expense, day order, unchanged response revalidated');
   } finally {
     await browser.close();
     server.close();

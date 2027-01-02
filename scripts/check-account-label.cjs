@@ -24,6 +24,23 @@ const SRC = path.join(ROOT, "src");
 
 const RULES = [
   {
+    re: /\.includes\(\s*(?:\w+\.)?(?:accountLast4|last4Tail|last4|metaTail|tail|cardTail|explicitCardTail)\s*\)/g,
+    hint: "Use accountLabelHasTail or supplementalAccountTail for whole digit runs.",
+  },
+  {
+    re: /\b(?:account\.)?name\.includes\(institutionName\b/g,
+    viewOnly: true,
+    hint: "Use accountOptionRow or accountOptionFromParts for institution and account labels.",
+  },
+  {
+    re: /\blabel:\s*\w+\.selectorLabel\b/g,
+    hint: "Use accountOptionRow or accountDropdownFields to preserve the complete account identity.",
+  },
+  {
+    re: /\$\{(?:\w+\.)?institution(?:Name|ShortName)?\}\s*·\s*\$\{(?:account\.name|accountName)\}/gi,
+    hint: "Use getAccountDisplay instead of joining account fields in the view.",
+  },
+  {
     re: /formatAccountDisplayName\s*\(/g,
     hint: "改用 accountTableCell(...) 或 buildAccountDisplayOption(...)；只吃两个字符串的旧函数不读设置、不产 hover",
   },
@@ -73,9 +90,6 @@ const ALLOW = new Set([path.join(SRC, "lib", "account-display.ts")]);
  */
 const WARN_ONLY = new Set([
   path.join(SRC, "lib", "account-import-match.ts"),
-  path.join(SRC, "components", "layout", "AIPanel.tsx"),
-  path.join(SRC, "components", "NotificationBell.tsx"),
-  path.join(SRC, "components", "FundScheduledTasksPanel.tsx"),
 ]);
 
 function walk(dir, out = []) {
@@ -102,6 +116,7 @@ for (const abs of walk(SRC)) {
   if (ALLOW.has(abs)) continue;
   const source = fs.readFileSync(abs, "utf8");
   for (const rule of RULES) {
+    if (rule.viewOnly && !abs.endsWith(".tsx")) continue;
     rule.re.lastIndex = 0;
     let match;
     while ((match = rule.re.exec(source))) {

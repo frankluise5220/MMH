@@ -22,7 +22,7 @@ import { CATEGORY_BATCH_REPLACE_SMART_SELECT_BEHAVIOR } from "@/components/categ
 import { useDerivedLayerZIndex } from "@/components/ModalLayer";
 import type { ReimbursementFormEntry } from "@/components/ReimbursementFormModal";
 import { callReconcileEntries } from "@/lib/api/entry-reconcile";
-import { callDeleteEntries, deleteEntriesWithLinkedPrompt, getDeleteRefreshAccountIds, getDeleteRefreshEntryIds } from "@/lib/api/entries-delete";
+import { callDeleteEntries, deleteEntriesWithLinkedPrompt, deleteRefreshScope } from "@/lib/api/entries-delete";
 import {
   beginEntryConversion,
   createEntryConversionRequestId,
@@ -468,10 +468,9 @@ export function BasicDetailBatchDeleteButton({ recordLabel }: { recordLabel?: st
       }
       setDeleteMessage(data.message ?? t("fundShell.deletedCount", { count: entryIds.length }));
       clear();
-      const refreshEntryIds = getDeleteRefreshEntryIds(data, entryIds);
-      const deleteAccountIds = getDeleteRefreshAccountIds(data);
-      recordRecentAccounts(deleteAccountIds);
-      dispatchFinanceDataChanged({ reason: "entry-batch-delete", accountIds: deleteAccountIds, deletedEntryIds: refreshEntryIds, entryIds: refreshEntryIds });
+      const scope = deleteRefreshScope(data, entryIds);
+      recordRecentAccounts(scope.accountIds);
+      dispatchFinanceDataChanged({ reason: "entry-batch-delete", ...scope });
     } catch {
       setDeleteMessage(t("stockPanel.error.batchDeleteFailed"));
     } finally {
@@ -1199,15 +1198,9 @@ export function BasicDetailConvertWatcher() {
         }));
         return;
       }
-      const refreshEntryIds = getDeleteRefreshEntryIds(data, entryIds);
-      const accountIds = getDeleteRefreshAccountIds(data);
-      recordRecentAccounts(accountIds);
-      dispatchFinanceDataChanged({
-        reason: "entry-convert",
-        accountIds,
-        deletedEntryIds: refreshEntryIds,
-        entryIds: refreshEntryIds,
-      });
+      const scope = deleteRefreshScope(data, entryIds);
+      recordRecentAccounts(scope.accountIds);
+      dispatchFinanceDataChanged({ reason: "entry-convert", ...scope });
       const depositWarning = (data.depositGeneratedRecordCount ?? 0) > 0
         ? ` ${t("entriesDelete.depositGeneratedWarning", { count: data.depositGeneratedRecordCount ?? 0 })}`
         : "";

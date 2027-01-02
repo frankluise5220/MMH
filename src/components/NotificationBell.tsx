@@ -1,5 +1,6 @@
 "use client";
 
+import { AccountDisplay } from "@/components/AccountDisplay";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
@@ -992,9 +993,10 @@ function ReceiptBreakdown({ groups }: { groups: ExecutionReceiptGroup[] }) {
                   key={account.accountId ?? account.accountName}
                   className="flex items-baseline justify-between gap-2 text-[10px] text-slate-400"
                 >
-                  <span className="truncate" title={account.accountName || undefined}>
-                    {account.accountName || t("notification.receipt.unknownAccount")}
-                  </span>
+                  <AccountDisplay mode="table" display={{
+                    label: account.accountName || t("notification.receipt.unknownAccount"),
+                    title: account.accountHoverTitle || account.accountName,
+                  }} />
                   <span className="shrink-0 tabular-nums">{account.count}</span>
                 </li>
               ))}
@@ -1091,7 +1093,7 @@ function ReminderRow({ item, onMarkRead }: { item: ReminderItem; onMarkRead: () 
               className="inline-flex shrink-0 items-center gap-0.5 text-[9px] font-semibold text-rose-600"
               title={
                 item.fundingAccountName
-                  ? t("notification.reminder.blockedHint", { account: item.fundingAccountName })
+                  ? t("notification.reminder.blockedHint", { account: item.fundingAccountHoverTitle || item.fundingAccountName })
                   : t("notification.reminder.blocked")
               }
             >
@@ -1103,7 +1105,7 @@ function ReminderRow({ item, onMarkRead }: { item: ReminderItem; onMarkRead: () 
               className="inline-flex shrink-0 items-center gap-0.5 text-[9px] font-semibold text-orange-600"
               title={
                 item.fundingAccountName
-                  ? t("notification.reminder.insufficientHint", { account: item.fundingAccountName })
+                  ? t("notification.reminder.insufficientHint", { account: item.fundingAccountHoverTitle || item.fundingAccountName })
                   : undefined
               }
             >

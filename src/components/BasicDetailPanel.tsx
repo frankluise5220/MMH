@@ -2,7 +2,11 @@
 
 import { canRefreshCurrentRoute, replaceCurrentRouteUrl } from "@/lib/client/route-url-sync";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import {
+  expandedGuideRectStyle, firstVisibleGuideRect, guideRectFromBoxStyle, guideTooltipOffsetStyle,
+  visibleGuideRect, type GuideBoxStyle, type GuideRect,
+} from "./GuideHotspot";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import { TRANSACTION_SOURCE_MONEY_INCOME } from "@/lib/transaction-semantics";
@@ -261,15 +265,6 @@ function findEntryIndexForDate(rows: DetailEntry[], dateYmd: string, accountId: 
   return index >= 0 ? index : dayKeys.length - 1;
 }
 
-type GuideRect = {
-  left: number;
-  top: number;
-  right: number;
-  bottom: number;
-  width: number;
-  height: number;
-};
-
 type GuidePoint = {
   x: number;
   y: number;
@@ -292,37 +287,6 @@ type GuideMetrics = {
   bodyRow: GuideRect | null;
   bodyRowFocus: GuideRect | null;
 };
-
-type GuideBoxStyle = CSSProperties & {
-  left: number;
-  top: number;
-  width: number;
-  height: number;
-};
-
-const GUIDE_TOOLTIP_WIDTH = 268;
-const GUIDE_TOOLTIP_GAP = 8;
-
-function visibleGuideRect(element: Element | null, rootRect: DOMRect): GuideRect | null {
-  if (!(element instanceof HTMLElement)) return null;
-  const rect = element.getBoundingClientRect();
-  const left = Math.max(0, rect.left - rootRect.left);
-  const top = Math.max(0, rect.top - rootRect.top);
-  const right = Math.min(rootRect.width, rect.right - rootRect.left);
-  const bottom = Math.min(rootRect.height, rect.bottom - rootRect.top);
-  const width = right - left;
-  const height = bottom - top;
-  if (width < 3 || height < 3) return null;
-  return { left, top, right, bottom, width, height };
-}
-
-function firstVisibleGuideRect(root: HTMLElement, rootRect: DOMRect, selector: string): GuideRect | null {
-  for (const element of Array.from(root.querySelectorAll(selector))) {
-    const rect = visibleGuideRect(element, rootRect);
-    if (rect) return rect;
-  }
-  return null;
-}
 
 function unionGuideRects(rects: Array<GuideRect | null | undefined>): GuideRect | null {
   const visibleRects = rects.filter((rect): rect is GuideRect => !!rect);
@@ -347,42 +311,7 @@ function guideCenter(rect: GuideRect | null): GuidePoint | null {
   return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
 }
 
-function expandedGuideRectStyle(rect: GuideRect, padding = 4): GuideBoxStyle {
-  const left = Math.max(0, rect.left - padding);
-  const top = Math.max(0, rect.top - padding);
-  return {
-    left,
-    top,
-    width: rect.width + (rect.left - left) + padding,
-    height: rect.height + (rect.top - top) + padding,
-  };
-}
-
-function clampGuidePosition(value: number, min: number, max: number) {
-  return Math.min(Math.max(value, min), Math.max(min, max));
-}
-
-function guideRectFromBoxStyle(style: GuideBoxStyle): GuideRect {
-  return {
-    left: style.left,
-    top: style.top,
-    right: style.left + style.width,
-    bottom: style.top + style.height,
-    width: style.width,
-    height: style.height,
-  };
-}
-
-function guideTooltipOffsetStyle(hotspotRect: GuideRect, guideWidth: number, guideHeight: number): CSSProperties {
-  const width = Math.min(GUIDE_TOOLTIP_WIDTH, Math.max(180, guideWidth - 24));
-  const absoluteLeft = clampGuidePosition(hotspotRect.left + hotspotRect.width / 2 - width / 2, 12, guideWidth - width - 12);
-  const openAbove = hotspotRect.bottom + 120 > guideHeight && hotspotRect.top > 120;
-  return openAbove
-    ? { left: absoluteLeft - hotspotRect.left, bottom: hotspotRect.height + GUIDE_TOOLTIP_GAP, width }
-    : { left: absoluteLeft - hotspotRect.left, top: hotspotRect.height + GUIDE_TOOLTIP_GAP, width };
-}
-
-function GuideHotspot({
+function PanelGuideHotspot({
   rect,
   guideWidth,
   guideHeight,
@@ -1823,12 +1752,23 @@ export function BasicDetailPanel({
       const partialCache = hideMoneyIncome
         || hideBalanceReconcile
         || hasResultSetFilter(activeFilters ?? null);
+      // 改账户后这一行还在不在本视图的账户范围里：仍在（全部收支里把某笔记录的
+      // 记账账户 A 改成 C，行还留在这份明细里）→ 只换一个账户名，就地补丁即可；
+      // 不在（单账户视图里换出去 / 换进来）→ 行会进出视图，必须重取。
+      const inViewAccountScope = (id: string) => (isAllCashDetailScope(accountId)
+        ? (scopeAccountIds?.includes(id) ?? false)
+        : id === accountId);
+      const accountScope = detail.accountScope;
+      const accountChangeKeepsRow = accountScope != null
+        && accountScope.before.some(inViewAccountScope)
+        && accountScope.after.some(inViewAccountScope);
       const editPlan = detail.editFields?.length
         ? planEntryEditRefresh(detail.editFields, {
             activeFilterKeys,
             hasDateRange: Boolean(hasDetailDateRange),
             showsRunningBalance: showsRunningBalanceHere,
             partialCache,
+            accountChangeKeepsRow,
           })
         : null;
       // ② 按影响域算出要作废的缓存 key：受影响账户 + 被它们影响的「全部收支」共享缓存。
@@ -1886,8 +1826,8 @@ export function BasicDetailPanel({
           }
         }
         // editPlan 已经把「筛选是否被改到的字段命中」算进 refetch，这里不再一刀切；
-        // 唯一还要现场判的是「这一行还属不属于当前视图」——转账换对方账户时，
-        // 正看着原对方账户的那一侧必须重取，否则会留着一条已经转走的行。
+        // 唯一还要现场判的是「这一行还属不属于当前视图」——换账户 / 转账换对方账户时，
+        // 正看着旧账户的那一侧必须重取，否则会留着一条已经转走的行。
         if (!rowLeftThisAccount) {
           // 这一行已经不属于的账户：它们的整份缓存里不该再有这条，丢掉让下次重取。
           // 当前视图照旧用补丁后的行，不触发任何重取。
@@ -2615,55 +2555,55 @@ export function BasicDetailPanel({
         {guideOverlayOpen && guidePortalHost ? createPortal((
           <div className="pointer-events-none fixed inset-0 z-[80] hidden overflow-hidden desktop:block" aria-live="polite">
             <div className="absolute inset-0 bg-slate-900/[0.02]" />
-            <GuideHotspot
+            <PanelGuideHotspot
               rect={guideMetrics?.entryButton ?? null}
               guideWidth={guideWidth}
               guideHeight={guideHeight}
               title={t("basicDetail.guide.entry.title")}
             >
               {t("basicDetail.guide.entry.text")}
-            </GuideHotspot>
-            <GuideHotspot
+            </PanelGuideHotspot>
+            <PanelGuideHotspot
               rect={guideMetrics?.toolbarTools ?? null}
               guideWidth={guideWidth}
               guideHeight={guideHeight}
               title={t("basicDetail.guide.importExport.title")}
             >
               {t("basicDetail.guide.importExport.text")}
-            </GuideHotspot>
-            <GuideHotspot
+            </PanelGuideHotspot>
+            <PanelGuideHotspot
               rect={headerTargetRect}
               guideWidth={guideWidth}
               guideHeight={guideHeight}
               title={t("basicDetail.guide.headerSort.title")}
             >
               {t("basicDetail.guide.headerSort.text")}
-            </GuideHotspot>
-            <GuideHotspot
+            </PanelGuideHotspot>
+            <PanelGuideHotspot
               rect={guideMetrics?.rowControls ?? null}
               guideWidth={guideWidth}
               guideHeight={guideHeight}
               title={t("basicDetail.guide.dragSelect.title")}
             >
               {t("basicDetail.guide.dragSelect.text")}
-            </GuideHotspot>
-            <GuideHotspot
+            </PanelGuideHotspot>
+            <PanelGuideHotspot
               rect={guideMetrics?.bodyRowFocus ?? null}
               guideWidth={guideWidth}
               guideHeight={guideHeight}
               title={t("basicDetail.guide.doubleClickEdit.title")}
             >
               {t("basicDetail.guide.doubleClickEdit.text")}
-            </GuideHotspot>
-            <GuideHotspot
+            </PanelGuideHotspot>
+            <PanelGuideHotspot
               rect={guideMetrics?.rowActions ?? null}
               guideWidth={guideWidth}
               guideHeight={guideHeight}
               title={t("basicDetail.guide.rowActions.title")}
             >
               {t("basicDetail.guide.rowActions.text")}
-            </GuideHotspot>
-            <GuideHotspot
+            </PanelGuideHotspot>
+            <PanelGuideHotspot
               rect={guideMetrics?.resizeHandle ?? null}
               guideWidth={guideWidth}
               guideHeight={guideHeight}
@@ -2671,8 +2611,8 @@ export function BasicDetailPanel({
               title={t("basicDetail.guide.resizeColumn.title")}
             >
               {t("basicDetail.guide.resizeColumn.text")}
-            </GuideHotspot>
-            <GuideHotspot
+            </PanelGuideHotspot>
+            <PanelGuideHotspot
               rect={guideMetrics?.columnSettings ?? null}
               guideWidth={guideWidth}
               guideHeight={guideHeight}
@@ -2680,7 +2620,7 @@ export function BasicDetailPanel({
               title={t("basicDetail.guide.columnSettings.title")}
             >
               {t("basicDetail.guide.columnSettings.text")}
-            </GuideHotspot>
+            </PanelGuideHotspot>
 
             <button
               type="button"

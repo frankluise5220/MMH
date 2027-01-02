@@ -1,4 +1,5 @@
 "use client";
+import { useNestedAccountOptions, type NestedFieldData } from "@/lib/client/use-nested-account-options";
 import { ModalLayer } from "@/components/ModalLayer";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
@@ -67,7 +68,6 @@ type Entry = {
   fundArrivalDate?: string | null;
 };
 
-type NestedFieldData = Record<string, Array<{ id: string; name: string; type?: string }>>;
 type DepositProductOption = {
   id: string;
   name: string;
@@ -363,12 +363,7 @@ export function DepositFormModal({
   const [nestedEntityType, setNestedEntityType] = useState<"cash-account" | "deposit-account" | null>(null);
   // Local copy of nested option data so newly created institutions/groups persist
   // across account-dialog instances within this modal.
-  const [localNestedFieldData, setLocalNestedFieldData] = useState<NestedFieldData | undefined>(nestedFieldData);
-
-  // Keep local nested option data in sync when the server-provided prop changes.
-  useEffect(() => {
-    if (nestedFieldData) setLocalNestedFieldData(nestedFieldData);
-  }, [nestedFieldData]);
+  const { localNestedFieldData, handleNestedOptionCreated } = useNestedAccountOptions(nestedFieldData);
 
   const {
     ownerFilterLabel: cashOwnerFilterLabel,
@@ -1868,23 +1863,6 @@ export function DepositFormModal({
     setOpen(false);
     if (mode === "create") reset();
   });
-  // Called when a nested institution/group is created inside an account dialog.
-  // Keep the shared nested option data fresh so subsequent account dialogs can
-  // select the newly created entity.
-  function handleNestedOptionCreated(id: string, name: string, extra?: { kind?: string; type?: string }) {
-    setLocalNestedFieldData((prev) => {
-      const base = prev ?? nestedFieldData ?? {};
-      if (extra?.type !== undefined) {
-        const existing = base.institutionId ?? [];
-        if (existing.some((item) => item.id === id)) return base;
-        return { ...base, institutionId: [...existing, { id, name, type: extra.type }] };
-      }
-      const existing = base.groupId ?? [];
-      if (existing.some((item) => item.id === id)) return base;
-      return { ...base, groupId: [...existing, { id, name }] };
-    });
-  }
-
   if (!open && !embedded) return null;
   const cashOwnerCycleButton = localCashSSOpts?.some((option) => option.isHeader) ? (
     <button

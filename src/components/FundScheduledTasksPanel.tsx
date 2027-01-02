@@ -167,12 +167,14 @@ export function FundScheduledTaskCreateButton({ onCreate }: { onCreate: () => vo
 
 export function FundScheduledTasksPanel({
   accountId,
+  accountOptions,
   fundCode,
   preloadedPlans,
   onEdit,
   reloadToken,
 }: {
   accountId: string;
+  accountOptions?: Array<{ id: string; label: string; listLabel?: string; title?: string }>;
   fundCode: string;
   preloadedPlans?: RelatedScheduledTask[];
   onEdit?: (plan: RelatedScheduledTask) => void;
@@ -290,13 +292,13 @@ export function FundScheduledTasksPanel({
             {tasks.map((plan) => {
               const status = plan.status || "";
               const busy = busyTaskId === plan.id;
+              const option = accountOptions?.find(item => item.id === (plan.accountId || accountId));
+              const label = option?.listLabel || option?.label || plan.accountName || "-";
+              const accountHoverTitle = option?.title || [plan.accountInstitutionName, label].filter(Boolean).join(" · ");
               return (
                 <tr key={plan.id} className="hover:bg-slate-50">
-                  <td className="border-b border-slate-100 px-1.5 py-1.5 font-medium text-slate-800" title={plan.accountName || ""}>
-                    <div className="max-w-[150px] truncate">{plan.accountName || "-"}</div>
-                    {plan.accountInstitutionName ? (
-                      <div className="mt-0.5 max-w-[150px] truncate text-[11px] text-slate-400" title={plan.accountInstitutionName}>{plan.accountInstitutionName}</div>
-                    ) : null}
+                  <td className="border-b border-slate-100 px-1.5 py-1.5 font-medium text-slate-800" title={accountHoverTitle}>
+                    <div className="max-w-[150px] truncate">{label}</div>
                   </td>
                   <td className="border-b border-slate-100 px-1.5 py-1.5 text-right tabular-nums text-slate-700">{toNumber(plan.amount).toFixed(2)}</td>
                   <td className="border-b border-slate-100 px-1.5 py-1.5 text-slate-500">{formatInterval(plan, t)}</td>

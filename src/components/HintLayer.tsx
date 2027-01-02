@@ -323,6 +323,58 @@ export function HintLayer() {
 
   useEffect(() => setMounted(true), []);
 
+  // A touch hold reveals the same identity as hover without activating the row.
+  useEffect(() => {
+    const key = "account-touch";
+    let timer: number | undefined;
+    let dismiss: number | undefined;
+    let held: HTMLElement | null = null;
+    let origin: { x: number; y: number } | null = null;
+    const cancel = () => {
+      window.clearTimeout(timer);
+      origin = null;
+    };
+    const move = (event: PointerEvent) => {
+      if (origin && Math.hypot(event.clientX - origin.x, event.clientY - origin.y) > 8) cancel();
+    };
+    const start = (event: PointerEvent) => {
+      cancel();
+      held = null;
+      hideHints(key);
+      if (event.pointerType !== "touch" || !event.isPrimary || !(event.target instanceof Element)) return;
+      const anchor = event.target.closest<HTMLElement>("[data-account-hint]");
+      const label = anchor?.dataset.accountHint;
+      if (!anchor || !label) return;
+      origin = { x: event.clientX, y: event.clientY };
+      timer = window.setTimeout(() => {
+        if (!anchor.isConnected) return;
+        held = anchor;
+        publishHint({ key, anchor, items: [{ label, wrap: true }], placement: "top" });
+        window.clearTimeout(dismiss);
+        dismiss = window.setTimeout(() => hideHints(key), 4000);
+      }, 500);
+    };
+    const suppress = (event: MouseEvent) => {
+      if (!held || !(event.target instanceof Node) || !held.contains(event.target)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.type === "click") held = null;
+    };
+    const controller = new AbortController();
+    const options = { capture: true, signal: controller.signal };
+    document.addEventListener("pointerdown", start, options);
+    document.addEventListener("pointermove", move, options);
+    for (const type of ["pointerup", "pointercancel", "scroll"]) document.addEventListener(type, cancel, options);
+    document.addEventListener("click", suppress, options);
+    document.addEventListener("contextmenu", suppress, options);
+    return () => {
+      controller.abort();
+      cancel();
+      window.clearTimeout(dismiss);
+      hideHints(key);
+    };
+  }, []);
+
   // 任何位移 / 尺寸变化 / 失焦 / Esc 都立即收起：提示的位置一旦不准，就是错误信息。
   useEffect(() => {
     const hide = () => hideHints();

@@ -1,3 +1,4 @@
+import { isInvestmentCashIn } from "@/lib/invest/cash-direction";
 import { FundSubtype, TransactionType } from "@prisma/client";
 
 import { prisma } from "@/lib/db/prisma";
@@ -42,10 +43,6 @@ function linkSummary(
       new Set(validRows.map((row) => entryBusinessTypeLabel(row.businessType, instrumentKind ?? null))),
     ),
   };
-}
-
-function isCashInAction(action: FundSubtype | string | null | undefined) {
-  return action === FundSubtype.redeem || action === FundSubtype.switch_out || action === FundSubtype.dividend_cash;
 }
 
 function accountLabel(account?: { name?: string | null; Institution?: { shortName?: string | null; name?: string | null } | null } | null) {
@@ -167,7 +164,7 @@ export async function loadDepositTransactionDetailLike(params: {
 
   return rows.map((row) => {
     const subtype = row.fundSubtype ?? FundSubtype.buy;
-    const isCashIn = isCashInAction(subtype);
+    const isCashIn = isInvestmentCashIn(subtype);
     const principal = Math.abs(toNumber(row.amount));
     const arrivalAmount = row.fundArrivalAmount == null ? null : Math.abs(toNumber(row.fundArrivalAmount));
     const principalAmount =
@@ -276,7 +273,7 @@ export async function loadWealthTransactionEntryLike(params: {
   const unitBuckets = new Map<string, { principal: number; units: number; cycleHasUnits: boolean }>();
   const remainingUnitsByTransactionId = new Map<string, number | null>();
   for (const row of rows) {
-    const isCashIn = isCashInAction(row.action);
+    const isCashIn = isInvestmentCashIn(row.action);
     const isDividend = row.action === FundSubtype.dividend_cash;
     const isDividendReinvest = row.action === FundSubtype.dividend_reinvest;
     const key = `${row.accountId}:${row.wealthProductId ?? row.productName ?? `wealth:${row.id}`}`;
@@ -323,7 +320,7 @@ export async function loadWealthTransactionEntryLike(params: {
   const cashDateById = new Map(linkedCashEntries.map((entry) => [entry.id, entry.date]));
 
   const projectedRows = rows.map((row) => {
-    const isCashIn = isCashInAction(row.action);
+    const isCashIn = isInvestmentCashIn(row.action);
     const isDividend = row.action === FundSubtype.dividend_cash;
     const isDividendReinvest = row.action === FundSubtype.dividend_reinvest;
     const isOpening = row.source === "opening";
@@ -473,7 +470,7 @@ export async function loadBondTransactionEntryLike(params: {
 
   return rows
     .map((row) => {
-      const isCashIn = isCashInAction(row.action);
+      const isCashIn = isInvestmentCashIn(row.action);
       const isDividend = row.action === FundSubtype.dividend_cash;
       const grossAmount = Math.abs(toNumber(row.grossAmount));
       const arrivalAmount = row.arrivalAmount == null ? null : Math.abs(toNumber(row.arrivalAmount));
@@ -562,7 +559,7 @@ export async function loadPreciousMetalTransactionEntryLike(params: {
   });
 
   return rows.map((row) => {
-    const isCashIn = isCashInAction(row.action);
+    const isCashIn = isInvestmentCashIn(row.action);
     const amount = Math.abs(toNumber(row.amount));
     return {
       id: row.cashEntryId ?? row.id,

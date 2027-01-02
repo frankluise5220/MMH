@@ -1,3 +1,4 @@
+import { accountLabelHasTail } from "@/lib/account-display";
 import { parseFlexibleDateToYmd } from "@/lib/date-utils";
 import {
   stripTemplateRows,
@@ -310,7 +311,7 @@ function cardAccountHint(institutionName: string | undefined, defaultAccountName
   if (bankName) return `${bankName}信用卡(${cardTail})`;
   const defaultName = defaultAccountName.trim();
   if (!defaultName) return `信用卡(${cardTail})`;
-  if (defaultName.includes(cardTail)) return defaultName;
+  if (accountLabelHasTail(defaultName, cardTail)) return defaultName;
   return `${defaultName}(${cardTail})`;
 }
 
@@ -484,7 +485,7 @@ export function parseStatementTemplateRows(
       : explicitCardTail;
     const accountValue = legacyCardAccountMode
       ? cardAccountHint(knownInstitutionName, defaultAccountName, cardLast4)
-      : explicitCardTail && rawAccountValue && !rawAccountValue.includes(explicitCardTail)
+      : explicitCardTail && rawAccountValue && !accountLabelHasTail(rawAccountValue, explicitCardTail)
         // 卡号末四位填了就以尾号为准：拼成「账户名(尾号)」交给匹配器按尾号收口，
         // 账户名写得笼统或重名时也不会落错卡。
         ? `${rawAccountValue}(${explicitCardTail})`

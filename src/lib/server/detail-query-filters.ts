@@ -355,10 +355,10 @@ export function buildDetailFilterSql(
         break;
       }
       case "account":
-        // 表头漏斗的候选值是展示名（含机构前缀），因此列与名两种值都要能命中。
+        // Match the same side as the account column, including incoming transfers.
         predicates.push(Prisma.sql`(
-          CAST(c."accountId" AS TEXT) IN (${Prisma.join(values)})
-          OR COALESCE(c."accountName", '') IN (${Prisma.join(values)})
+          CAST(CASE WHEN ${selectedSideIsTo} THEN c."toAccountId" ELSE c."accountId" END AS TEXT) IN (${Prisma.join(values)})
+          OR COALESCE(CASE WHEN ${selectedSideIsTo} THEN c."toAccountName" ELSE c."accountName" END, '') IN (${Prisma.join(values)})
         )`);
         break;
       case "counterpartyInstitution": {

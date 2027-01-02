@@ -19,11 +19,11 @@ type AccountRow = ReturnType<typeof reimbursementAccountRows>[number];
 type EntryActions = Pick<ReimbursementActions, "getEntryOptions" | "createTransaction">;
 
 async function loadEntryForm(actions: EntryActions, advanceAccountId: string) {
-  const [data, { TransactionFormModal, settingsAccountToOption, buildCategoryOptionsFromSettings }] = await Promise.all([
+  const [data, { TransactionFormModal, settingsAccountOptions, buildCategoryOptionsFromSettings }] = await Promise.all([
     actions.getEntryOptions(advanceAccountId), import("./TransactionFormModal"),
   ]);
   const owners = data.counterparties.filter(owner => isSettlementCounterpartyType(owner.type));
-  const accounts = data.accounts.map(settingsAccountToOption);
+  const accounts = settingsAccountOptions(data.accounts);
   const accountIds = accounts.filter(account => account.kind === "settlement").map(account => account.id);
   if (!owners.length || !accountIds.length) return null;
   return {

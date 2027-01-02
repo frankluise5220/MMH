@@ -3,9 +3,7 @@ import { AccountKind, FundSubtype, Prisma, RegularInvestStatus } from "@prisma/c
 import { prisma } from "@/lib/db/prisma";
 import {
   accountRenderSettings,
-  buildAccountDisplayOption,
-  DEFAULT_CREDIT_CARD_LABEL_TEMPLATE,
-  type AccountDisplaySource,
+  accountTableCell,
   type AccountLabelField,
   type AccountRenderSettings,
 } from "@/lib/account-display";
@@ -254,10 +252,11 @@ const NOTIFICATION_ACCOUNT_SELECT = {
   name: true,
   kind: true,
   numberMasked: true,
+  currency: true,
   groupId: true,
   investProductType: true,
   Institution: { select: { name: true, shortName: true } },
-  AccountGroup: { select: { name: true } },
+  AccountGroup: { select: { id: true, name: true } },
   Counterparty: { select: { name: true, shortName: true } },
 } as const;
 
@@ -275,21 +274,7 @@ function renderNotificationAccountName(
   settings: AccountRenderSettings,
   fallback = "",
 ) {
-  if (!account) return fallback;
-  const source: AccountDisplaySource = {
-    id: account.id,
-    name: account.name,
-    kind: account.kind,
-    numberMasked: account.numberMasked,
-    groupId: account.groupId,
-    investProductType: account.investProductType,
-    Institution: account.Institution,
-    // 渲染器只需要所有人的名字；`AccountDisplaySource` 要求 id，补空串即可（总览页同样写法）。
-    AccountGroup: account.AccountGroup ? { id: "", name: account.AccountGroup.name } : null,
-    Counterparty: account.Counterparty,
-  };
-  const label = buildAccountDisplayOption(source, DEFAULT_CREDIT_CARD_LABEL_TEMPLATE, settings).label;
-  return label || fallback;
+  return account ? accountTableCell(account, settings) : { label: fallback, title: fallback };
 }
 
 export async function loadNotificationFeed(params: {
@@ -424,6 +409,7 @@ export async function loadNotificationFeed(params: {
     // 信用卡的"余额"不是可用现金口径（getMaintainedAccountBalances 对信用卡直接给 0），
     // 拿它判断余额不足会天天误报，所以信用卡付款账户不报警。关联了货基的电子钱包同理：
     // 它的余额固定为 0，钱在货基份额里（2026-11-18 用户裁定）。
+    const fundingDisplay = renderNotificationAccountName(fundingAccount, accountDisplaySettings);
     const balance = fundingAccount ? fundingBalances.get(fundingAccount.id) : undefined;
     const blocked = balanceBlocks.has(plan.id);
     const insufficient =
@@ -443,8 +429,8 @@ export async function loadNotificationFeed(params: {
       planId: plan.id,
       manualConfirm: isManualConfirmReminderKind(kind),
       // 账户名按"账户显示格式"渲染，不直接把 Account.name 端上去。
-      fundingAccountName:
-        renderNotificationAccountName(fundingAccount, accountDisplaySettings, fundingAccount?.name ?? "") || null,
+      fundingAccountName: fundingDisplay.label || null,
+      fundingAccountHoverTitle: fundingDisplay.title || null,
       insufficient,
       blocked,
     };
@@ -542,13 +528,13 @@ export async function loadNotificationFeed(params: {
       const accountId = row.accountId ?? null;
       // 同一个账户必须在面板里和别处同名 —— 所以这里渲染的是账户**当前**的显示格式，
       // 而不是流水上记账时的名称快照（账户改名后快照就旧了）。
-      const accountName = renderNotificationAccountName(
+      const { label: accountName, title: accountHoverTitle } = renderNotificationAccountName(
         accountId ? accountById.get(accountId) : undefined,
         accountDisplaySettings,
         row.accountName?.trim() ?? "",
       );
       const accountKey = accountId ?? `name:${accountName}`;
-      const bucket = acc.accounts.get(accountKey) ?? { accountId, accountName, count: 0, amount: 0 };
+      const bucket = acc.accounts.get(accountKey) ?? { accountId, accountName, accountHoverTitle, count: 0, amount: 0 };
       bucket.count += 1;
       bucket.amount += rowAmount;
       acc.accounts.set(accountKey, bucket);

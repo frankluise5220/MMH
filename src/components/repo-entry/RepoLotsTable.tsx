@@ -1,5 +1,6 @@
 "use client";
 
+import { numberRangeFields } from "../detail-columns";
 import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { Pencil, Trash2 } from "lucide-react";
 
@@ -281,10 +282,7 @@ export function RepoLotsTable({
       minWidth: 80,
       align: "right",
       className: "tabular-nums",
-      filterKind: "numberRange",
-      filterText: (row) => (row.occupiedDays == null ? null : String(row.occupiedDays)),
-      filterNumber: (row) => row.occupiedDays,
-      sortValue: (row) => row.occupiedDays,
+      ...numberRangeFields((row: RepoLotRow) => row.occupiedDays, "signed", { emptySort: null }),
       render: (row) =>
         row.occupiedDays == null ? <span className="text-slate-300">-</span> : <span className="text-slate-700">{row.occupiedDays}</span>,
     },
@@ -295,12 +293,9 @@ export function RepoLotsTable({
       minWidth: 96,
       align: "right",
       className: "tabular-nums",
-      filterKind: "numberRange",
       // 本金列恒显示借出时的本金（lentPrincipal）：回款后未回款余额归零，但用户
       // 读这张表要的是「这笔当时借出多少」，不是「现在还剩多少没回」。
-      filterText: (row) => String(row.lentPrincipal ?? row.principal),
-      filterNumber: (row) => row.lentPrincipal ?? row.principal,
-      sortValue: (row) => row.lentPrincipal ?? row.principal,
+      ...numberRangeFields((row: RepoLotRow) => row.lentPrincipal ?? row.principal),
       render: (row) => <span className="text-slate-800">{formatCurrencyMoney(row.lentPrincipal ?? row.principal, currency)}</span>,
     },
     {
@@ -312,10 +307,7 @@ export function RepoLotsTable({
       minWidth: 78,
       align: "right",
       className: "tabular-nums",
-      filterKind: "numberRange",
-      filterText: (row) => (row.annualRate == null ? null : String(row.annualRate)),
-      filterNumber: (row) => row.annualRate,
-      sortValue: (row) => row.annualRate,
+      ...numberRangeFields((row: RepoLotRow) => row.annualRate, "signed", { emptySort: null }),
       render: (row) =>
         row.annualRate == null ? <span className="text-slate-300">-</span> : <span className="text-slate-700">{row.annualRate.toFixed(3)}%</span>,
     },
@@ -326,10 +318,7 @@ export function RepoLotsTable({
       minWidth: 88,
       align: "right",
       className: "tabular-nums",
-      filterKind: "numberRange",
-      filterText: (row) => (row.feeRatePercent == null ? null : String(row.feeRatePercent)),
-      filterNumber: (row) => row.feeRatePercent,
-      sortValue: (row) => row.feeRatePercent,
+      ...numberRangeFields((row: RepoLotRow) => row.feeRatePercent, "signed", { emptySort: null }),
       render: (row) =>
         row.feeRatePercent == null ? (
           <span className="text-slate-300">-</span>
@@ -344,10 +333,7 @@ export function RepoLotsTable({
       minWidth: 80,
       align: "right",
       className: "tabular-nums",
-      filterKind: "numberRange",
-      filterText: (row) => (row.fee == null ? null : String(row.fee)),
-      filterNumber: (row) => row.fee,
-      sortValue: (row) => row.fee,
+      ...numberRangeFields((row: RepoLotRow) => row.fee, "signed", { emptySort: null }),
       render: (row) => (row.fee == null ? <span className="text-slate-300">-</span> : <span className="text-slate-500">{formatMoney(row.fee)}</span>),
     },
     {
@@ -357,10 +343,7 @@ export function RepoLotsTable({
       minWidth: 92,
       align: "right",
       className: "tabular-nums",
-      filterKind: "numberRange",
-      filterText: (row) => (row.expectedInterest == null ? null : String(row.expectedInterest)),
-      filterNumber: (row) => row.expectedInterest,
-      sortValue: (row) => row.expectedInterest,
+      ...numberRangeFields((row: RepoLotRow) => row.expectedInterest, "signed", { emptySort: null }),
       render: (row) =>
         row.expectedInterest == null ? (
           <span className="text-slate-300">-</span>
@@ -375,10 +358,7 @@ export function RepoLotsTable({
       minWidth: 92,
       align: "right",
       className: "tabular-nums",
-      filterKind: "numberRange",
-      filterText: (row) => (row.actualInterest == null ? null : String(row.actualInterest)),
-      filterNumber: (row) => row.actualInterest,
-      sortValue: (row) => row.actualInterest,
+      ...numberRangeFields((row: RepoLotRow) => row.actualInterest, "signed", { emptySort: null }),
       render: (row) =>
         row.actualInterest == null ? (
           <span className="text-slate-300">-</span>
@@ -393,10 +373,7 @@ export function RepoLotsTable({
       minWidth: 92,
       align: "right",
       className: "tabular-nums",
-      filterKind: "numberRange",
-      filterText: (row) => String(row.realizedProfit),
-      filterNumber: (row) => row.realizedProfit,
-      sortValue: (row) => row.realizedProfit,
+      ...numberRangeFields((row: RepoLotRow) => row.realizedProfit),
       render: (row) => (
         <span className={`tabular-nums ${pnlClassFromRedUp(row.realizedProfit, isRedUp, "soft")}`}>
           {formatMoney(row.realizedProfit)}

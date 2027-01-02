@@ -1,5 +1,6 @@
 "use client";
 
+import { toggleSelection } from "@/lib/filter-selection";
 import { replaceCurrentRouteUrl } from "@/lib/client/route-url-sync";
 import { ModalLayer } from "@/components/ModalLayer";
 import { FOLDER_TAB_STRIP, FolderTabRuler, folderTabClass, folderTabNeighbors } from "@/app/login/FolderTabs";
@@ -1873,9 +1874,7 @@ export function RegularInvestClient({
   }, [onlyOverdue, overduePlans.length]);
 
   const toggleGroupCollapsed = (collapseKey: string) => {
-    setCollapsedGroupKeys((prev) => prev.includes(collapseKey)
-      ? prev.filter((key) => key !== collapseKey)
-      : [...prev, collapseKey]);
+    setCollapsedGroupKeys((prev) => toggleSelection(prev, collapseKey));
   };
 
   /** 点「待执行 N」徽标过滤/恢复列表；被详情面板选中但不在结果里的计划顺手收起。 */

@@ -1,4 +1,5 @@
 "use client";
+import { useNestedAccountOptions, type NestedFieldData } from "@/lib/client/use-nested-account-options";
 import { ModalLayer } from "@/components/ModalLayer";
 
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
@@ -14,7 +15,7 @@ import { SmartSelect, type SmartSelectOption } from "./SmartSelect";
 import { useAccountSSFilter } from "./accountSSFilter";
 import { NestedAddModal } from "./EntityCreateForm";
 import { kindLabel } from "@/lib/account-kinds";
-import { buildAccountDisplayOption } from "@/lib/account-display";
+import { accountOptionRow } from "@/lib/account-display";
 import { formatAmountDraft, formatMoneyLoose as formatMoney } from "@/lib/format";
 import { dispatchFinanceDataChanged } from "@/lib/client/refresh";
 import { runBackgroundCommit } from "@/lib/client/background-commit";
@@ -76,7 +77,6 @@ type Entry = {
   fundArrivalDate?: string | null;
 };
 
-type NestedFieldData = Record<string, Array<{ id: string; name: string; type?: string }>>;
 
 type InsuranceProductOption = {
   id: string;
@@ -139,6 +139,7 @@ type InsuranceSubmitOptions = {
 };
 
 type InternalAccountRow = {
+  currency?: string | null;
   id: string;
   name: string;
   kind?: string | null;
@@ -439,12 +440,7 @@ export function InsuranceFormModal({
   const [nestedEntityType, setNestedEntityType] = useState<"cash-account" | "family-member" | null>(null);
   // Local copy of nested option data so newly created institutions/groups persist
   // across account-dialog instances within this modal.
-  const [localNestedFieldData, setLocalNestedFieldData] = useState<NestedFieldData | undefined>(nestedFieldData);
-
-  // Keep local nested option data in sync when the server-provided prop changes.
-  useEffect(() => {
-    if (nestedFieldData) setLocalNestedFieldData(nestedFieldData);
-  }, [nestedFieldData]);
+  const { localNestedFieldData, handleNestedOptionCreated } = useNestedAccountOptions(nestedFieldData);
 
   const selectedInsuranceProduct = useMemo(
     () => insuranceProductOptions.find((item) => item.id === insuranceProductId) ?? null,
@@ -847,10 +843,12 @@ export function InsuranceFormModal({
           }));
         setFamilyMemberOptions(nextFamilyMembers);
         setInstitutionOptions(nextInstitutions);
+        const displaySettings = readAccountDisplaySettings();
         setAccountMetaById(() => {
           const nextMeta: Record<string, AccountMeta> = {};
           for (const item of accounts) {
-            const display = buildAccountDisplayOption({
+            const display = accountOptionRow({
+              currency: item.currency,
               id: item.id,
               name: item.name,
               kind: item.kind ?? "other",
@@ -869,11 +867,11 @@ export function InsuranceFormModal({
                     name: item.AccountGroup.name ?? null,
                   }
                 : null,
-            }, undefined, readAccountDisplaySettings());
+            }, displaySettings);
             nextMeta[item.id] = {
               id: item.id,
               name: item.name,
-              label: display.selectorLabel || display.label,
+              ...display,
               kind: item.kind,
               groupId: item.groupId ?? item.AccountGroup?.id ?? null,
               groupName: item.AccountGroup?.name ?? null,
@@ -1107,23 +1105,6 @@ export function InsuranceFormModal({
     }
 
     await submitInsurance({ createPremiumPlan: false, backfillPastRecords: false });
-  }
-
-  // Called when a nested institution/group is created inside an account dialog.
-  // Keep the shared nested option data fresh so subsequent account dialogs can
-  // select the newly created entity.
-  function handleNestedOptionCreated(id: string, name: string, extra?: { kind?: string; type?: string }) {
-    setLocalNestedFieldData((prev) => {
-      const base = prev ?? nestedFieldData ?? {};
-      if (extra?.type !== undefined) {
-        const existing = base.institutionId ?? [];
-        if (existing.some((item) => item.id === id)) return base;
-        return { ...base, institutionId: [...existing, { id, name, type: extra.type }] };
-      }
-      const existing = base.groupId ?? [];
-      if (existing.some((item) => item.id === id)) return base;
-      return { ...base, groupId: [...existing, { id, name }] };
-    });
   }
 
   if ((!open && !embedded) || (!embedded && typeof document === "undefined")) return null;

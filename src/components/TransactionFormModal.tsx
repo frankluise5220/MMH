@@ -18,10 +18,10 @@ import { GuideHotspot, firstVisibleGuideRect, type GuideRect } from "./GuideHots
 import { SmartSelect, SmartSelectOption } from "./SmartSelect";
 import { UnifiedEntryLauncher } from "./UnifiedEntryLauncher";
 import { useAccountSSFilter } from "./accountSSFilter";
-import { isSettlementCounterpartyType, kindLabel } from "@/lib/account-kinds";
+import { isSettlementCounterpartyType } from "@/lib/account-kinds";
 import { restrictAccountsByType } from "@/lib/client/account-dropdown-filter";
 import { creditCardSelectionId, isCreditCardAggregateAccount, isCreditCardCurrencyChild, getCashTargetOperation, isAdvanceFundingAccount, isDepositAccount, isDepositPostingCategoryAllowed,  isFxAccount, isFxAccountKind, isIncomeExpenseOptionSourceAccount, isLoanOrSettlementAccountKind, isTransferOptionSourceAccount, supportsMultiCurrencyHierarchy } from "@/lib/account-kind-utils";
-import { buildAccountDisplayOption, buildGroupedAccountOptions, counterpartyQualifiedAccountName, formatAccountHoverTitle } from "@/lib/account-display";
+import { buildAccountDisplayOption, buildGroupedAccountOptions, counterpartyQualifiedAccountName, accountOptionFromParts, accountDropdownFields } from "@/lib/account-display";
 import { institutionFullName } from "@/lib/institution-display";
 import { recordRecentAccounts, sortByAccountUsage, useAccountUsage } from "@/lib/client/recentAccounts";
 import { useResetEntryModalReconciledReadOnlyOnClose } from "@/lib/client/entryModalLock";
@@ -30,6 +30,7 @@ import { runDetailMutation } from "@/lib/client/detail-mutation";
 import { runBackgroundCommit, type BackgroundCommitStep } from "@/lib/client/background-commit";
 import {
   classifyTransactionEditImpact,
+  isPostingAccountOnlyBalanceChange,
   isTransferCounterpartyOnlyBalanceChange,
   transactionEditAccountScopeUnchanged,
   transactionEditTransferCounterpartyChanged,
@@ -63,7 +64,7 @@ import {
   summarizeCreditCardInstallments,
   type CreditCardInstallmentRateType,
 } from "@/lib/credit/installment";
-import { formatAmountDraft, formatMoney } from "@/lib/format";
+import { formatAmountDraft, formatMoney, formatLocalizedMoney } from "@/lib/format";
 import { filterIncomeExpenseInstitutions, INCOME_EXPENSE_INSTITUTION_TYPES } from "@/lib/institution-rules";
 import { buildCategoryParentOptions, buildCategoryTreeOptions } from "@/components/categorySmartSelect";
 import {
@@ -86,8 +87,13 @@ type LiabilityTransferMode = "borrow_in" | "repay_out" | "lend_out" | "collect_i
 
 type AccountOption = {
   id: string;
+  /** 账户本名（与 TxRecord.accountName 同口径）；`label` 是下拉展示标签。 */
+  name?: string;
   label: string;
   icon?: string;
+  accountLast4?: string;
+  listLabel?: string;
+  searchAliases?: string[];
   subLabel?: string;
   kind?: string | null;
   investProductType?: string | null;
@@ -212,10 +218,7 @@ function formatFxRate(value: number) {
 
 function formatFxQuoteAmount(value: number, locale: string) {
   if (!Number.isFinite(value) || value <= 0) return "";
-  return value.toLocaleString(locale, {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
+  return formatLocalizedMoney(value, locale);
 }
 
 /** 券包是次要输入（默认不改写、不抢焦点），用弱化底色与实付金额区分。 */
@@ -368,12 +371,31 @@ export function buildCategoryOptionsFromSettings(categories: SettingsCategory[],
     }));
 }
 
-export function settingsAccountToOption(account: SettingsAccountRecord): AccountOption {
-  const display = buildAccountDisplayOption(account as Parameters<typeof buildAccountDisplayOption>[0], undefined, readAccountDisplaySettings());
+function prepareAccountOptions(accounts: SettingsAccountRecord[]) {
+  const settings = readAccountDisplaySettings();
+  const groupBy = getAccountDropdownGroupByPreference();
+  const prepared = accounts.map(account => {
+    const display = buildAccountDisplayOption({ ...account, kind: account.kind ?? "other" }, undefined, settings);
+    const option: AccountOption = { id: account.id, ...accountDropdownFields(display), ...settingsAccountMetadata(account) };
+    return { account, display, option };
+  });
+  const options = prepared.map(row => row.option);
+  const byId = new Map(options.map(option => [option.id, option]));
+  function grouped(filter: (account: SettingsAccountRecord) => boolean) {
+    const displays = prepared.filter(row => filter(row.account)).map(row => row.display);
+    return buildGroupedAccountOptions(displays, groupBy).map(option =>
+      option.isHeader || option.isGroup ? option : { ...option, ...byId.get(option.id) },
+    );
+  }
+  return { options, grouped };
+}
+
+export function settingsAccountOptions(accounts: SettingsAccountRecord[]) {
+  return prepareAccountOptions(accounts).options;
+}
+
+function settingsAccountMetadata(account: SettingsAccountRecord) {
   return {
-    id: account.id,
-    label: display.selectorLabel || display.label,
-    subLabel: display.subLabel,
     kind: account.kind ?? null,
     investProductType: account.investProductType ?? null,
     liabilityDirection: account.liabilityDirection ?? null,
@@ -385,23 +407,13 @@ export function settingsAccountToOption(account: SettingsAccountRecord): Account
     // 归到一组的依据；缺了它们会退化成按单账户分组、「被还款项目」永远不出现。
     institutionName: account.Institution?.shortName?.trim() || account.Institution?.name || null,
     counterpartyName: account.Counterparty?.shortName?.trim() || account.Counterparty?.name || null,
-    title: display.hoverTitle || undefined,
-    ownerName: account.AccountGroup?.name?.trim() || display.groupName || null,
+    ownerName: account.AccountGroup?.name?.trim() || null,
     currency: account.currency ?? null,
     billingDay: account.billingDay ?? null,
     isAggregate: account.isAggregate === true,
     accountParentId: account.parentId ?? null,
     allowForeignCurrency: account.allowForeignCurrency !== false,
   };
-}
-
-function buildGroupedOptionsFromSettingsAccounts(accounts: SettingsAccountRecord[]): SmartSelectOption[] {
-  const displayOptions = accounts.map((account) => buildAccountDisplayOption(account as Parameters<typeof buildAccountDisplayOption>[0], undefined, readAccountDisplaySettings()));
-  const metaById = new Map(accounts.map((account) => [account.id, settingsAccountToOption(account)]));
-  // 分组维度跟随「设置 → 显示 → 账户下拉分组」（owner / 分组标签 / 机构），默认按所有人。
-  return buildGroupedAccountOptions(displayOptions, getAccountDropdownGroupByPreference()).map((option) => (
-    option.isHeader || option.isGroup ? option : { ...option, ...metaById.get(option.id) }
-  ));
 }
 
 type TagOption = {
@@ -969,7 +981,7 @@ export function TransactionFormModal({
       if (cancelled || !data) return;
       const rawAccounts = (data.accounts as SettingsAccountRecord[])
         .filter((account) => account.isPlaceholder !== true && account.isActive !== false);
-      const allOptions = rawAccounts.map(settingsAccountToOption);
+      const { options: allOptions, grouped } = prepareAccountOptions(rawAccounts);
       const allowedKinds = new Set(
         [...accounts, ...accountList]
           .map((account) => account.kind)
@@ -993,15 +1005,11 @@ export function TransactionFormModal({
         const selectedOnly = prev.filter((option) => fixedAssetAccountId === option.id && !nextFixedAssetAccountOptions.some((next) => next.id === option.id));
         return mergeSmartSelectOptions(nextFixedAssetAccountOptions, selectedOnly);
       });
-      const groupedAll = buildGroupedOptionsFromSettingsAccounts(rawAccounts.filter((account) => isTransferOptionSourceAccount(account)));
-      const groupedAccount = buildGroupedOptionsFromSettingsAccounts(
-        rawAccounts.filter((account) =>
-          isIncomeExpenseOptionSourceAccount(account) && (!allowedKinds.size || allowedKinds.has(account.kind ?? "")),
-        ),
+      const groupedAll = grouped(isTransferOptionSourceAccount);
+      const groupedAccount = grouped(account =>
+        isIncomeExpenseOptionSourceAccount(account) && (!allowedKinds.size || allowedKinds.has(account.kind ?? "")),
       );
-      const groupedFixedAsset = buildGroupedOptionsFromSettingsAccounts(
-        rawAccounts.filter(isFixedAssetAccountLike),
-      );
+      const groupedFixedAsset = grouped(isFixedAssetAccountLike);
       setLocalAccountSSOpts(groupedAccount);
       setLocalTransferAccountSSOpts(groupedAll);
       setLocalFixedAssetAccountSSOpts(groupedFixedAsset);
@@ -1181,28 +1189,13 @@ export function TransactionFormModal({
   const repayObjectOptions = useMemo(
     () => repayTargetGroups.map((group) => {
       const multi = group.accounts.length > 1;
-      const unique = (values: Array<string | null | undefined>) =>
-        Array.from(new Set(values.map((value) => (value ?? "").trim()).filter(Boolean)));
-      const visibleSubLabel = (account: AccountOption) =>
-        unique([account.ownerName, account.subLabel])
-          .filter((part) => !(account.label ?? "").includes(part))
-          .join("·") || undefined;
-      // 单笔与普通账户下拉同口径：行内「机构·账户」+ 所有人/类型，悬浮只补行内没有的；
-      // 多笔合并成一个对象时，行内放账户名，类型和所有人进悬浮。
-      const title = multi
-        ? unique([
-            ...group.accounts.map((account) => account.subLabel),
-            ...group.accounts.map((account) => account.ownerName),
-          ]).join("·")
-        : unique([group.accounts[0].title])
-            .filter((part) =>
-              !(group.accounts[0].label ?? "").includes(part)
-              && !(visibleSubLabel(group.accounts[0]) ?? "").includes(part))
-            .join("·");
+      const title = group.accounts.map(account => account.title || account.label).join("\n");
       return {
         id: group.key,
         label: group.label,
-        subLabel: multi ? group.accounts.map((account) => account.label).join("、") : visibleSubLabel(group.accounts[0]),
+        subLabel: multi ? group.accounts.map((account) => account.label).join("、") : group.accounts[0].subLabel,
+        accountLast4: multi ? undefined : group.accounts[0].accountLast4,
+        searchAliases: group.accounts.flatMap(account => account.searchAliases ?? []),
         title: title || undefined,
       };
     }),
@@ -1217,9 +1210,9 @@ export function TransactionFormModal({
       ? selectedRepayGroup.accounts.map((account) => ({
           id: account.id,
           label: account.label,
-          subLabel: Array.from(new Set([account.ownerName, account.subLabel].map((part) => (part ?? "").trim()).filter(Boolean)))
-            .filter((part) => !(account.label ?? "").includes(part))
-            .join("·") || undefined,
+          subLabel: account.subLabel,
+          accountLast4: account.accountLast4,
+          searchAliases: account.searchAliases,
           title: account.title,
         }))
       : []),
@@ -2964,12 +2957,25 @@ export function TransactionFormModal({
       : classifyTransactionEditImpact(beforeImpact, afterImpact).balance;
     const balanceAccountIds = beforeImpact && isTransferCounterpartyOnlyBalanceChange(beforeImpact, afterImpact)
       ? compactIds([original?.toAccountId, toAccountId])
+      : beforeImpact && isPostingAccountOnlyBalanceChange(beforeImpact, afterImpact)
+        ? compactIds([beforeImpact.accountId, afterImpact.accountId])
+        : undefined;
+    // 编辑前后的账户集合：明细页据此判断这一行还在不在当前视图的账户范围内
+    // （还在就只需就地换账户名，不必重取整份明细）。
+    const accountScope = beforeImpact
+      ? {
+          before: compactIds([beforeImpact.accountId, beforeImpact.toAccountId]),
+          after: compactIds([afterImpact.accountId, afterImpact.toAccountId]),
+        }
       : undefined;
 
     return {
       reason: "transaction-save",
       accountIds: accountIds.length > 0 ? accountIds : undefined,
       balanceAccountIds: balanceAccountIds?.length ? balanceAccountIds : undefined,
+      accountScope: accountScope && accountScope.before.length > 0 && accountScope.after.length > 0
+        ? accountScope
+        : undefined,
       entryIds: editEntryId ? [editEntryId] : undefined,
       balanceChanged,
     };
@@ -3025,46 +3031,41 @@ export function TransactionFormModal({
         ? { fromAccountId, toAccountId }
         : { accountId },
     );
+    const impactBefore = {
+      date: original.date,
+      postedAt: original.postedAt,
+      type: original.type,
+      amount: original.amountStored,
+      accountId: original.type === "transfer" || original.type === "fx"
+        ? original.fromAccountId ?? original.accountId
+        : original.accountId,
+      toAccountId: original.type === "advance" ? original.advanceAccountId : original.toAccountId,
+    };
+    const impactAfter = {
+      date: dateInputToUtcDate(date),
+      postedAt: dateInputToUtcDate(postedAt || date),
+      type: txType,
+      amount: currentAmount,
+      accountId: txType === "transfer" || txType === "fx" ? fromAccountId : accountId,
+      toAccountId: txType === "advance" ? advanceAccountId : toAccountId,
+    };
     const safeTransferCounterpartyEdit = transferCounterpartyChanged
-      && isTransferCounterpartyOnlyBalanceChange(
-        {
-          date: original.date,
-          postedAt: original.postedAt,
-          type: original.type,
-          amount: original.amountStored,
-          accountId: original.fromAccountId ?? original.accountId,
-          toAccountId: original.toAccountId,
-        },
-        {
-          date: dateInputToUtcDate(date),
-          postedAt: dateInputToUtcDate(postedAt || date),
-          type: txType,
-          amount: currentAmount,
-          accountId: fromAccountId,
-          toAccountId,
-        },
-      );
-    if (!accountsUnchanged && !safeTransferCounterpartyEdit) return null;
+      && isTransferCounterpartyOnlyBalanceChange(impactBefore, impactAfter);
+    // 只换本行记账账户（支出 / 收入 / 代付换资金账户，或转账 A→B 改成 C→B）：
+    // 与只换转账对方账户对称，行还在原地，只是「账户」那一列换了值，可以在本行
+    // 就地补丁；明细页按当前视图范围决定是就地换账户名还是重取。
+    const safePostingAccountEdit = !accountsUnchanged
+      && isPostingAccountOnlyBalanceChange(impactBefore, impactAfter);
+    if (!accountsUnchanged && !safeTransferCounterpartyEdit && !safePostingAccountEdit) return null;
     if (txType === "advance" && (original.advanceAccountId ?? "") !== advanceAccountId) return null;
+    // 多币种信用卡父卡只是选择入口，服务端按入账币种落到子卡，行上的 accountId
+    // 不能直接补成父卡 ID，交给落库后的服务端结果。
+    if (safePostingAccountEdit) {
+      const targetAccountId = txType === "transfer" ? fromAccountId : accountId;
+      if (accountMetaById.get(targetAccountId)?.isAggregate === true) return null;
+    }
 
-    const editImpact = classifyTransactionEditImpact(
-      {
-        date: original.date,
-        postedAt: original.postedAt,
-        type: original.type,
-        amount: original.amountStored,
-        accountId: original.type === "transfer" ? original.fromAccountId : original.accountId,
-        toAccountId: original.toAccountId,
-      },
-      {
-        date: dateInputToUtcDate(date),
-        postedAt: dateInputToUtcDate(postedAt || date),
-        type: txType,
-        amount: currentAmount,
-        accountId: txType === "transfer" ? fromAccountId : accountId,
-        toAccountId,
-      },
-    );
+    const editImpact = classifyTransactionEditImpact(impactBefore, impactAfter);
 
     const patch: Record<string, unknown> = {
       date: dateInputToUtcDate(date)?.toISOString() ?? null,
@@ -3097,6 +3098,15 @@ export function TransactionFormModal({
         ?? accountList.find((option) => option.id === toAccountId);
       patch.toAccountId = toAccountId || null;
       patch.toAccountName = selectedToAccount?.label ?? null;
+    }
+    if (safePostingAccountEdit) {
+      const nextAccountId = txType === "transfer" ? fromAccountId : accountId;
+      const selectedAccount = (txType === "transfer" ? transferAccountList : accountList)
+        .find((option) => option.id === nextAccountId)
+        ?? accountList.find((option) => option.id === nextAccountId)
+        ?? transferAccountList.find((option) => option.id === nextAccountId);
+      patch.accountId = nextAccountId || null;
+      patch.accountName = selectedAccount?.name ?? selectedAccount?.label ?? null;
     }
     if (txType === "expense") {
       const voucher = Math.abs(parseMoneyDraft(voucherAmount));
@@ -3137,7 +3147,7 @@ export function TransactionFormModal({
           todayKey: todayDateBusinessYmd(),
         }
       : undefined;
-    if (editImpact.balance && !balanceContext && !safeTransferCounterpartyEdit) {
+    if (editImpact.balance && !balanceContext && !safeTransferCounterpartyEdit && !safePostingAccountEdit) {
       patch.runningBalance = null;
     }
     // 这次编辑到底动了哪些维度：交给明细页用同一张表判断要不要重取，
@@ -3151,6 +3161,7 @@ export function TransactionFormModal({
       changedFields.push("postedAt");
     }
     if (transferCounterpartyChanged) changedFields.push("transferCounterparty");
+    if (safePostingAccountEdit) changedFields.push("account");
     if (["expense", "income", "advance"].includes(txType)
       && String(original.categoryId ?? "") !== String(categoryId ?? "")) changedFields.push("category");
     if (["expense", "income", "transfer"].includes(txType)
@@ -3993,7 +4004,7 @@ export function TransactionFormModal({
                             mode="single"
                             value={advanceAccountId}
                             onChange={(id: string) => { advanceAccountPinnedRef.current = Boolean(id); setAdvanceAccountId(id); }}
-                            options={advanceAccountOptions.map((option) => ({ id: option.id, label: option.label, subLabel: option.subLabel }))}
+                            options={advanceAccountOptions}
                             placeholder={initialAdvance ? t("txForm.selectPlaceholder") : advanceAccountPlaceholder}
                             onCreateClick={initialAdvance ? undefined : () => { void openAccountCreate("advance"); }}
                             createLabel={t("txForm.addAdvanceAccount")}
@@ -4121,7 +4132,7 @@ export function TransactionFormModal({
                             subLabel: [
                               lot.startDate ?? "",
                               lot.maturityDate ?? "",
-                              lot.remainingAmount.toLocaleString(language, { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+                              formatLocalizedMoney(lot.remainingAmount, language),
                             ].filter(Boolean).join(" · "),
                           }))}
                           placeholder={depositLotsLoading ? t("common.loading") : t("txForm.selectPlaceholder")}
@@ -4966,7 +4977,7 @@ export function TransactionFormModal({
                           options={depositLotOptions.map((lot) => ({
                             id: lot.id,
                             label: (lot.fundName ?? "").trim() || (lot.productName ?? "").trim() || t("sidebar.deposit.unnamed"),
-                            subLabel: [lot.startDate ?? "", lot.maturityDate ?? "", lot.remainingAmount.toLocaleString(language, { minimumFractionDigits: 2, maximumFractionDigits: 2 })].filter(Boolean).join(" · "),
+                            subLabel: [lot.startDate ?? "", lot.maturityDate ?? "", formatLocalizedMoney(lot.remainingAmount, language)].filter(Boolean).join(" · "),
                           }))}
                           placeholder={depositLotsLoading ? t("common.loading") : t("txForm.selectPlaceholder")}
                           behavior={{ ...accountSelectBehavior, clearable: false }}
@@ -5244,19 +5255,15 @@ export function TransactionFormModal({
         hiddenFields={accountCreateTarget === "advance" ? ["counterpartyId"] : undefined}
         onCreated={(id, name, extra) => {
           const kind = extra?.kind || "bank_debit";
-          const institutionLabel = extra?.institutionShortName?.trim() || extra?.institutionName;
           const groupId = extra?.groupId?.trim();
           const groupName = extra?.groupName?.trim();
-          const label = institutionLabel ? `${institutionLabel}·${name}` : name;
-          const subLabel = kindLabel(kind);
           // 往来对象要跟着新建的账户一起进本地候选：下拉标签靠它补「钱手·往来款」，
           // 否则刚建的往来款账户既搜不到对象名，也认不出归属。
           const createdCounterpartyId = (extra?.counterpartyId ?? "").trim();
           const createdCounterpartyName = (extra?.counterpartyName ?? "").trim();
           const option = {
             id,
-            label,
-            subLabel,
+            ...accountOptionFromParts({ ...extra, name, kind, groupName }, readAccountDisplaySettings()),
             kind,
             currency: extra?.currency,
             counterpartyId: createdCounterpartyId,
@@ -5315,18 +5322,9 @@ export function TransactionFormModal({
           const kind = "investment";
           const groupId = extra?.groupId?.trim();
           const groupName = extra?.groupName?.trim();
-          // 显示口径与既有账户下拉一致：所有人 · 投资（不再单独显示「固定资产账户」）。
-          const kindText = t("account.kind.investment");
           const option = {
             id,
-            label: name,
-            subLabel: [groupName, kindText].filter(Boolean).join(" · "),
-            // 悬浮只补行里看不到的：所有人/类型都在 subLabel 里，传进去让它自我去重。
-            title: formatAccountHoverTitle({
-              groupName: groupName ?? "",
-              label: name,
-              subLabel: [groupName, kindText].filter(Boolean).join(" · "),
-            }),
+            ...accountOptionFromParts({ ...extra, name, kind, groupName, investProductType: "property" }, readAccountDisplaySettings()),
             kind,
             investProductType: "property",
             currency: extra?.currency,

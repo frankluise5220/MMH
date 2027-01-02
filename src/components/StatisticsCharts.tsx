@@ -6,7 +6,8 @@ import {
   PieChart, Pie, Cell,
   ComposedChart,
 } from "recharts";
-import { formatMoney } from "@/lib/format";
+import { formatMoney, formatSignedMoney } from "@/lib/format";
+import { MoneyChartTooltip } from "./MoneyChartTooltip";
 import { pnlClassFromRedUp } from "@/lib/client/colors";
 import { useI18n } from "@/lib/i18n";
 import AssetFlowStatisticsTable, { type AssetFlowPoint } from "@/components/AssetFlowStatisticsTable";
@@ -76,22 +77,6 @@ type Props = {
   assetFlowPoints?: AssetFlowPoint[];
 };
 
-function CustomTooltip({ active, payload, label }: any) {
-  if (!active || !payload?.length) return null;
-  return (
-    <div className="bg-white border border-slate-200 rounded-lg shadow-lg p-3 text-xs">
-      <div className="font-medium text-slate-700 mb-1">{label}</div>
-      {payload.map((p: any, i: number) => (
-        <div key={i} className="flex items-center gap-2">
-          <span className="w-2 h-2 rounded-full" style={{ background: p.color }} />
-          <span className="text-slate-500">{p.name}:</span>
-          <span className="tabular-nums font-medium">{formatMoney(p.value)}</span>
-        </div>
-      ))}
-    </div>
-  );
-}
-
 function renderPieLabel({ name, percent }: { name?: string; percent?: number }) {
   if (!name || !percent || percent < 0.05) return "";
   return `${name} ${(percent * 100).toFixed(1)}%`;
@@ -122,7 +107,7 @@ function NamedSlicePie({
                   <Pie data={items} dataKey="value" nameKey="name" cx="50%" cy="50%" innerRadius={45} outerRadius={80} paddingAngle={2} label={renderPieLabel} labelLine={false}>
                     {items.map((item, i) => <Cell key={item.id ?? `${item.name}-${i}`} fill={PIE_COLORS[i % PIE_COLORS.length]} />)}
                   </Pie>
-                  <Tooltip content={<CustomTooltip />} />
+                  <Tooltip content={<MoneyChartTooltip />} />
                 </PieChart>
               </ResponsiveContainer>
             </div>
@@ -189,7 +174,7 @@ export default function StatisticsCharts({
           <div key={c.kind} className="bg-white border border-slate-200 rounded-xl p-4">
             <div className="text-[11px] text-slate-500 mb-1">{c.label}</div>
             <div className={`text-lg font-bold tabular-nums ${c.cls}`}>
-              {c.value >= 0 && c.kind !== "expense" ? "+" : ""}{formatMoney(c.value)}
+              {c.kind === "expense" ? formatMoney(c.value) : formatSignedMoney(c.value, "nonnegative")}
             </div>
           </div>
         ))}
@@ -212,7 +197,7 @@ export default function StatisticsCharts({
                 <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
                 <XAxis dataKey="month" tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} />
                 <YAxis tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} tickFormatter={compactTick} />
-                <Tooltip content={<CustomTooltip />} />
+                <Tooltip content={<MoneyChartTooltip />} />
                 <Legend wrapperStyle={{ fontSize: 11 }} />
                 <Bar dataKey="income" name={t("stats.income")} fill={incomeChartColor} radius={[3, 3, 0, 0]} barSize={16} />
                 <Bar dataKey="expense" name={t("stats.expense")} fill={expenseChartColor} radius={[3, 3, 0, 0]} barSize={16} />
@@ -242,7 +227,7 @@ export default function StatisticsCharts({
                       <Pie data={incomeCats} dataKey="value" nameKey="name" cx="50%" cy="50%" innerRadius={45} outerRadius={80} paddingAngle={2} label={renderPieLabel} labelLine={false}>
                         {incomeCats.map((_, i) => <Cell key={i} fill={PIE_COLORS[i % PIE_COLORS.length]} />)}
                       </Pie>
-                      <Tooltip content={<CustomTooltip />} />
+                      <Tooltip content={<MoneyChartTooltip />} />
                     </PieChart>
                   </ResponsiveContainer>
                 </div>
@@ -276,7 +261,7 @@ export default function StatisticsCharts({
                       <Pie data={expenseCats} dataKey="value" nameKey="name" cx="50%" cy="50%" innerRadius={45} outerRadius={80} paddingAngle={2} label={renderPieLabel} labelLine={false}>
                         {expenseCats.map((_, i) => <Cell key={i} fill={PIE_COLORS[i % PIE_COLORS.length]} />)}
                       </Pie>
-                      <Tooltip content={<CustomTooltip />} />
+                      <Tooltip content={<MoneyChartTooltip />} />
                     </PieChart>
                   </ResponsiveContainer>
                 </div>
@@ -344,7 +329,7 @@ export default function StatisticsCharts({
                         <Pie data={incomeTagGroups} dataKey="value" nameKey="name" cx="50%" cy="50%" innerRadius={45} outerRadius={80} paddingAngle={2} label={renderPieLabel} labelLine={false}>
                           {incomeTagGroups.map((t) => <Cell key={t.id} fill={t.color} />)}
                         </Pie>
-                        <Tooltip content={<CustomTooltip />} />
+                        <Tooltip content={<MoneyChartTooltip />} />
                       </PieChart>
                     </ResponsiveContainer>
                   </div>
@@ -378,7 +363,7 @@ export default function StatisticsCharts({
                         <Pie data={expenseTagGroups} dataKey="value" nameKey="name" cx="50%" cy="50%" innerRadius={45} outerRadius={80} paddingAngle={2} label={renderPieLabel} labelLine={false}>
                           {expenseTagGroups.map((t) => <Cell key={t.id} fill={t.color} />)}
                         </Pie>
-                        <Tooltip content={<CustomTooltip />} />
+                        <Tooltip content={<MoneyChartTooltip />} />
                       </PieChart>
                     </ResponsiveContainer>
                   </div>
@@ -435,7 +420,7 @@ export default function StatisticsCharts({
                     </td>
                     <td className="px-3 py-2 border-b border-slate-100 text-right text-xs tabular-nums text-slate-600">{formatMoney(Math.abs(e.amount))}</td>
                     <td className={`px-3 py-2 border-b border-slate-100 text-right text-xs tabular-nums font-medium ${e.profit >= 0 ? pnlClsText : lossClsText}`}>
-                      {e.profit >= 0 ? "+" : ""}{formatMoney(e.profit)}
+                      {formatSignedMoney(e.profit, "nonnegative")}
                     </td>
                     <td className={`px-3 py-2 border-b border-slate-100 text-right text-xs tabular-nums ${e.profit >= 0 ? pnlClsText : lossClsText}`}>
                       {e.profitRate !== 0 ? `${(e.profitRate * 100).toFixed(2)}%` : "-"}
@@ -447,7 +432,7 @@ export default function StatisticsCharts({
                 <tr>
                   <td className="px-4 py-2 border-t border-slate-200 text-xs font-semibold text-slate-700" colSpan={4}>{t("common.total")}</td>
                   <td className={`px-3 py-2 border-t border-slate-200 text-right text-xs tabular-nums font-semibold ${pnlCls(totalPnlListProfit)}`}>
-                    {(totalPnlListProfit >= 0 ? "+" : "") + formatMoney(totalPnlListProfit)}
+                    {formatSignedMoney(totalPnlListProfit, "nonnegative")}
                   </td>
                   <td className="px-3 py-2 border-t border-slate-200"></td>
                 </tr>
@@ -471,7 +456,7 @@ export default function StatisticsCharts({
                   </span>
                   <span className="flex shrink-0 items-center gap-1.5">
                     <span className={`text-sm tabular-nums font-medium ${e.profit >= 0 ? pnlClsText : lossClsText}`}>
-                      {e.profit >= 0 ? "+" : ""}{formatMoney(e.profit)}
+                      {formatSignedMoney(e.profit, "nonnegative")}
                     </span>
                     <span className={`text-xs tabular-nums ${e.profit >= 0 ? pnlClsText : lossClsText}`}>
                       {e.profitRate !== 0 ? `${(e.profitRate * 100).toFixed(2)}%` : "-"}
@@ -483,7 +468,7 @@ export default function StatisticsCharts({
             <div className="flex items-center justify-between bg-slate-50 px-3 py-2.5">
               <span className="text-xs font-semibold text-slate-700">{t("common.total")}</span>
               <span className={`text-sm tabular-nums font-semibold ${pnlCls(totalPnlListProfit)}`}>
-                {(totalPnlListProfit >= 0 ? "+" : "") + formatMoney(totalPnlListProfit)}
+                {formatSignedMoney(totalPnlListProfit, "nonnegative")}
               </span>
             </div>
           </div>}

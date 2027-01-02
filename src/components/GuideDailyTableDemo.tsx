@@ -1,6 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { moveEntryToTarget } from "@/lib/entry-reorder";
+import { GuideHotspot, firstVisibleGuideRect, visibleGuideRect, type GuideRect } from "./GuideHotspot";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Pencil, RotateCcw, Trash2, X } from "lucide-react";
 import {
@@ -76,86 +78,6 @@ function dayDistance(a: string, b: string): number {
   return Math.abs(left - right);
 }
 
-function reorderRows(
-  rows: DemoRow[],
-  sourceId: string,
-  targetId: string,
-  position: AdvancedDataTableDropPosition,
-): DemoRow[] {
-  if (sourceId === targetId) return rows;
-  const sourceIndex = rows.findIndex((row) => row.id === sourceId);
-  if (sourceIndex < 0 || !rows.some((row) => row.id === targetId)) return rows;
-  const next = [...rows];
-  const [moved] = next.splice(sourceIndex, 1);
-  if (!moved) return rows;
-  const targetIndex = next.findIndex((row) => row.id === targetId);
-  if (targetIndex < 0) return rows;
-  next.splice(position === "before" ? targetIndex : targetIndex + 1, 0, moved);
-  return next;
-}
-
-type GuideRect = { left: number; top: number; right: number; bottom: number; width: number; height: number };
-type GuideBoxStyle = CSSProperties & { left: number; top: number; width: number; height: number };
-
-const GUIDE_TOOLTIP_WIDTH = 268;
-const GUIDE_TOOLTIP_GAP = 8;
-
-function visibleGuideRect(element: Element | null, viewport: { width: number; height: number }): GuideRect | null {
-  if (!(element instanceof HTMLElement)) return null;
-  const rect = element.getBoundingClientRect();
-  const left = Math.max(0, rect.left);
-  const top = Math.max(0, rect.top);
-  const right = Math.min(viewport.width, rect.right);
-  const bottom = Math.min(viewport.height, rect.bottom);
-  const width = right - left;
-  const height = bottom - top;
-  if (width < 3 || height < 3) return null;
-  return { left, top, right, bottom, width, height };
-}
-
-function firstVisibleGuideRect(root: ParentNode, viewport: { width: number; height: number }, selector: string): GuideRect | null {
-  for (const element of Array.from(root.querySelectorAll(selector))) {
-    const rect = visibleGuideRect(element, viewport);
-    if (rect) return rect;
-  }
-  return null;
-}
-
-function expandedGuideRectStyle(rect: GuideRect, padding = 4): GuideBoxStyle {
-  const left = Math.max(0, rect.left - padding);
-  const top = Math.max(0, rect.top - padding);
-  return {
-    left,
-    top,
-    width: rect.width + (rect.left - left) + padding,
-    height: rect.height + (rect.top - top) + padding,
-  };
-}
-
-function guideRectFromBoxStyle(style: GuideBoxStyle): GuideRect {
-  return {
-    left: style.left,
-    top: style.top,
-    right: style.left + style.width,
-    bottom: style.top + style.height,
-    width: style.width,
-    height: style.height,
-  };
-}
-
-function clampGuidePosition(value: number, min: number, max: number) {
-  return Math.min(Math.max(value, min), Math.max(min, max));
-}
-
-function guideTooltipOffsetStyle(hotspotRect: GuideRect, guideWidth: number, guideHeight: number): CSSProperties {
-  const width = Math.min(GUIDE_TOOLTIP_WIDTH, Math.max(180, guideWidth - 24));
-  const absoluteLeft = clampGuidePosition(hotspotRect.left + hotspotRect.width / 2 - width / 2, 12, guideWidth - width - 12);
-  const openAbove = hotspotRect.bottom + 120 > guideHeight && hotspotRect.top > 120;
-  return openAbove
-    ? { left: absoluteLeft - hotspotRect.left, bottom: hotspotRect.height + GUIDE_TOOLTIP_GAP, width }
-    : { left: absoluteLeft - hotspotRect.left, top: hotspotRect.height + GUIDE_TOOLTIP_GAP, width };
-}
-
 const BATCH_CATEGORY_TYPES = ["expense", "income", "advance", "transfer", "investment"] as const;
 
 type BatchCatalog = {
@@ -214,69 +136,6 @@ type GuideHotspotRects = {
   resizeHandle: GuideRect | null;
   columnSettings: GuideRect | null;
 };
-
-/**
- * 操作部位上的彩色提示框 + 问号徽标：框本身不拦截点击（pointer-events-none），
- * 只有右上角问号可点/可悬浮，鼠标移上或点一下显示该处功能说明。
- */
-function GuideHotspot({
-  rect,
-  guideWidth,
-  guideHeight,
-  tone = "blue",
-  title,
-  text,
-}: {
-  rect: GuideRect | null;
-  guideWidth: number;
-  guideHeight: number;
-  tone?: "blue" | "emerald";
-  title: string;
-  text: string;
-}) {
-  const { t } = useI18n();
-  const [pinned, setPinned] = useState(false);
-  if (!rect) return null;
-  const hotspotStyle = expandedGuideRectStyle(rect);
-  const hotspotRect = guideRectFromBoxStyle(hotspotStyle);
-  const tooltipStyle = guideTooltipOffsetStyle(hotspotRect, guideWidth, guideHeight);
-  const toneClass = tone === "emerald"
-    ? "border-emerald-500/55 bg-emerald-200/25 shadow-[0_0_0_1px_rgba(16,185,129,0.24)]"
-    : "border-blue-500/55 bg-blue-200/25 shadow-[0_0_0_1px_rgba(59,130,246,0.24)]";
-  const badgeClass = tone === "emerald"
-    ? "border-emerald-300 bg-white text-emerald-700 hover:bg-emerald-50"
-    : "border-blue-300 bg-white text-blue-700 hover:bg-blue-50";
-  const tooltipToneClass = tone === "emerald" ? "border-emerald-500/45 text-emerald-950" : "border-blue-500/45 text-blue-950";
-
-  return (
-    <div
-      data-guide-hotspot={title}
-      className={`group pointer-events-none absolute z-20 rounded-md border transition-colors ${toneClass}`}
-      style={hotspotStyle}
-    >
-      <button
-        type="button"
-        aria-label={`${title}：${text}`}
-        title={t("basicDetail.guideHoverHint")}
-        onClick={() => setPinned((value) => !value)}
-        className={`pointer-events-auto absolute -right-2 -top-2 flex h-4 min-w-4 cursor-help items-center justify-center rounded border px-1 text-[10px] font-semibold leading-none shadow-sm ${badgeClass}`}
-      >
-        ?
-      </button>
-      <div
-        className={`pointer-events-none absolute z-30 box-border rounded-lg border bg-white/95 px-3 py-2 text-xs shadow-lg shadow-slate-900/10 backdrop-blur-sm transition-opacity duration-150 ${tooltipToneClass} ${
-          pinned
-            ? "visible opacity-100"
-            : "invisible opacity-0 group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100"
-        }`}
-        style={tooltipStyle}
-      >
-        <div className="font-semibold">{title}</div>
-        <div className="mt-0.5 whitespace-normal break-words leading-5 text-slate-700">{text}</div>
-      </div>
-    </div>
-  );
-}
 
 /**
  * 向导第四步「日常记账」的演示表：展示的是账簿里**真实写入**的示例流水
@@ -844,7 +703,7 @@ export function GuideDailyTableDemo({ active = true, onInteracted }: { active?: 
 
   const handleRowReorder = useCallback(
     (source: DemoRow, target: DemoRow, _sourceIndex: number, _targetIndex: number, position: AdvancedDataTableDropPosition) => {
-      setRows((prev) => reorderRows(prev, source.id, target.id, position));
+      setRows((prev) => moveEntryToTarget(prev, source.id, target.id, position));
       notifyInteracted();
     },
     [notifyInteracted],

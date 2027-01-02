@@ -1,13 +1,15 @@
 "use client";
+import { toggleSelection } from "@/lib/filter-selection";
+import { AccountKindIcon } from "@/components/accounts/AccountKindIcon";
 import { ModalLayer } from "@/components/ModalLayer";
 
 import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { Power, PowerOff, CreditCard, Wallet, Building2, Landmark, PiggyBank, Banknote, Layers, Trash2, X, CornerDownRight, Plus, Pencil, SlidersHorizontal, Check, ChevronDown, ChevronRight, ChevronsUpDown, ChevronsDownUp, Info } from "lucide-react";
+import { Power, PowerOff, Layers, Trash2, X, CornerDownRight, Plus, Pencil, SlidersHorizontal, Check, ChevronDown, ChevronRight, ChevronsUpDown, ChevronsDownUp, Info } from "lucide-react";
 import { TransparentSideNavButtons } from "@/components/TransparentSideNavButtons";
 import type { AccountKind } from "@prisma/client";
 import { PRODUCT_TYPES, supportsCostBasisMethod } from "@/lib/investment-config";
-import { institutionTypeLabel, isSettlementCounterpartyType, kindIconName, kindColor, kindOrder } from "@/lib/account-kinds";
+import { institutionTypeLabel, isSettlementCounterpartyType, kindColor, kindOrder } from "@/lib/account-kinds";
 import { AdvancedDataTable, type AdvancedDataTableColumn, type AdvancedDataTableSortState } from "@/components/AdvancedDataTable";
 import { EntityCreateForm } from "@/components/EntityCreateForm";
 import { CalcInput } from "@/components/CalcInput";
@@ -29,12 +31,12 @@ import type { CreditBillingDayRuleView } from "@/lib/credit/billing-day-rules";
 import { SettingsActionButton, SettingsInfoHint, SettingsPageHeader, useHideSettingDescriptions } from "@/components/settings/SettingsPageScaffold";
 import { SwipeActionRow, type SwipeActionItem } from "@/components/SwipeActionRow";
 import SettingsSwitch from "@/components/settings/SettingsSwitch";
-import { accountNumberTail, buildAccountDisplayOption } from "@/lib/account-display";
+import { accountNumberTail, supplementalAccountTail, resolveAccountCurrencyText, accountTableCell, accountManagementLabel, primaryCardRows } from "@/lib/account-display";
 import { institutionFullName } from "@/lib/institution-display";
 import { accountOwnerNameById, buildAccountOwnerOptions } from "@/lib/account-owner-options";
-import { getCreditCardLabelTemplatePreference } from "@/lib/client/appPreferences";
+import { AccountDisplay } from "@/components/AccountDisplay";
 import { fetchInternalAccountBalances } from "@/lib/client/account-balances-fetch";
-import { readAccountDisplaySettings } from "@/lib/client/account-display-settings";
+import { useAccountDisplaySettings } from "@/lib/client/account-display-settings";
 import {
   fetchSettingsAccountData,
   getCachedSettingsAccountData,
@@ -48,9 +50,10 @@ import {
   accountRecordLockErrorKey,
   getInvestmentAccountView,
   isDepositAccount,
+  normalizeUserFacingAccountKind,
   supportsMultiCurrencyHierarchy,
 } from "@/lib/account-kind-utils";
-import { FIXED_ASSET_TYPES, isFixedAssetAccountLike } from "@/lib/fixed-asset";
+import { FIXED_ASSET_TYPES } from "@/lib/fixed-asset";
 import { supportsTradingCalendarForAccount, TRADING_CALENDARS } from "@/lib/fund/trading-calendar";
 import { useI18n } from "@/lib/i18n";
 import { CredentialPasswordField } from "@/components/CredentialPasswordField";
@@ -62,9 +65,7 @@ import { getColorSchemeFromCookie, pnlColor, type ColorScheme } from "@/lib/clie
 import { formatDateDisplay } from "@/lib/date-utils";
 import { withoutBasePath } from "@/lib/base-path";
 import {
-  accountInstitutionTypeIsAllowed,
   accountRequiresInstitution,
-  allowedInstitutionTypesForAccount,
   isStockAccountInstitutionType,
   isStockInvestmentAccount,
 } from "@/lib/account-institution-rules";
@@ -104,24 +105,6 @@ function EditSection({ title, className, children }: { title: string; className?
       {children}
     </section>
   );
-}
-
-/** 多选切换：保持点击顺序（与 AccountScopeFilter 的选择语义一致）。 */
-function toggleFilterId(list: string[], id: string) {
-  return list.includes(id) ? list.filter((item) => item !== id) : [...list, id];
-}
-
-/* ---- Render icon from kindIconName ---- */
-function kindIcon(k: string) {
-  const map: Record<string, React.ReactNode> = {
-    "credit-card": <CreditCard className="w-3.5 h-3.5" />,
-    "landmark": <Landmark className="w-3.5 h-3.5" />,
-    "wallet": <Wallet className="w-3.5 h-3.5" />,
-    "banknote": <Banknote className="w-3.5 h-3.5" />,
-    "piggy-bank": <PiggyBank className="w-3.5 h-3.5" />,
-    "building-2": <Building2 className="w-3.5 h-3.5" />,
-  };
-  return map[kindIconName(k)] || <Building2 className="w-3.5 h-3.5" />;
 }
 
 type Group = { id: string; name: string; sortOrder: number; institutionId?: string | null };
@@ -246,37 +229,6 @@ type DeletedRecord = {
 const investmentProductTypeOptions = PRODUCT_TYPES
   .filter((value) => value !== "deposit")
   .map((value) => ({ value, labelKey: `investment.product.${value}` }));
-
-function normalizedAccountKind(account: Pick<Account, "kind" | "investProductType">): string {
-  if (isFixedAssetAccountLike(account)) return "fixed_asset";
-  return isDepositAccount(account) ? "deposit" : account.kind;
-}
-
-/** 多币种归属校验错误码 → 本地化文案 key（后端 error 是英文，直接展示体验差）。 */
-function accountParentErrorKey(code: string | undefined) {
-  switch (code) {
-    case "ACCOUNT_PARENT_NOT_FOUND": return "settings.accounts.parentError.notFound";
-    case "ACCOUNT_PARENT_NOT_AGGREGATE": return "settings.accounts.parentError.notAggregate";
-    case "ACCOUNT_PARENT_IS_AGGREGATE": return "settings.accounts.parentError.isAggregate";
-    case "ACCOUNT_PARENT_SELF": return "settings.accounts.parentError.self";
-    case "ACCOUNT_PARENT_CURRENCY_CONFLICT": return "settings.accounts.parentError.currencyConflict";
-    case "ACCOUNT_PARENT_KIND_MISMATCH": return "settings.accounts.parentError.kindMismatch";
-    case "ACCOUNT_HIERARCHY_KIND_NOT_ALLOWED": return "settings.accounts.parentError.kindNotAllowed";
-    case "ACCOUNT_PARENT_KIND_NOT_ALLOWED": return "settings.accounts.parentError.kindNotAllowed";
-    case "ACCOUNT_FOREIGN_CURRENCY_IN_USE": return "settings.accounts.parentError.foreignCurrencyInUse";
-    default: return "";
-  }
-}
-
-function accountInstitutionTypeMatches(kind: string, investProductType: string | null | undefined, type: string | null | undefined) {
-  return accountInstitutionTypeIsAllowed(kind, investProductType, type, { includeLegacyLiabilityInstitution: true });
-}
-
-function allowedInstitutionTypesForEdit(kind: string | null | undefined, investProductType: string | null | undefined) {
-  return allowedInstitutionTypesForAccount(kind, investProductType, { includeLegacyLiabilityInstitution: true });
-}
-
-const SETTINGS_ACCOUNT_KIND_OPTIONS = kindOrder.filter((kind) => kind !== "loan" && kind !== "settlement");
 
 function getAccountDetailHref(account: Account) {
   const query = new URLSearchParams();
@@ -562,24 +514,22 @@ export default function SettingsAccountsPage() {
     return counts;
   }, [accounts]);
 
-  const accountDisplayOption = (account: Account) => buildAccountDisplayOption(
-    {
-      id: account.id,
-      name: account.name,
-      kind: account.kind,
-      numberMasked: account.numberMasked,
-      groupId: account.groupId,
-      investProductType: account.investProductType,
-      Institution: account.Institution,
-      AccountGroup: account.AccountGroup,
-      Counterparty: account.Counterparty,
-    },
-    getCreditCardLabelTemplatePreference(), readAccountDisplaySettings());
-
+  const displaySettings = useAccountDisplaySettings();
+  const displayById = useMemo(() => new Map(accounts.map(account => {
+    const table = accountTableCell(account, displaySettings);
+    const title = [
+      table.title,
+      account.parentId ? tf("settings.accounts.hierarchyParentHint", { name: accountNameById.get(account.parentId) ?? "-", currency: account.currency }) : "",
+      account.note ? t("settings.accounts.notePrefix") + account.note : "",
+    ].filter(Boolean).join(" · ");
+    return [account.id, { table, management: accountManagementLabel(account, title) }];
+  })), [accounts, accountNameById, displaySettings, tf, t]);
+  const accountDisplayOption = (account: Account) => displayById.get(account.id)!.table;
+  const managementDisplay = (account: Account) => displayById.get(account.id)!.management;
   const accountDisplayName = (account: Account) => accountDisplayOption(account).label;
   // 多币种账户不显示「人民币」，统一显示「多币种」；币种子户仍按各自币种显示。
   const accountIsMultiCurrency = (account: Account) => isMultiCurrencyAccount({
-    kind: normalizedAccountKind(account),
+    kind: normalizeUserFacingAccountKind(account),
     parentId: account.parentId,
     isAggregate: account.isAggregate,
     allowForeignCurrency: account.allowForeignCurrency,
@@ -602,7 +552,7 @@ export default function SettingsAccountsPage() {
       account.AccountGroup?.name,
       account.Institution?.name,
       account.Institution?.shortName,
-      accountKindLabel(normalizedAccountKind(account)),
+      accountKindLabel(normalizeUserFacingAccountKind(account)),
       investmentLabel(account.investProductType),
       fixedAssetTypeLabel(account.fixedAssetType),
     ].map(normalizeSearchText).join(" ");
@@ -612,7 +562,11 @@ export default function SettingsAccountsPage() {
   const statisticsAccounts: StatisticsAccountItem[] = accounts.map((account) => ({
     id: account.id,
     name: account.name,
-    kind: normalizedAccountKind(account),
+    kind: normalizeUserFacingAccountKind(account),
+    currency: account.currency,
+    numberMasked: account.numberMasked,
+    investProductType: account.investProductType,
+    Counterparty: account.Counterparty,
     label: accountDisplayName(account),
     isPlaceholder: account.isPlaceholder,
     groupId: account.groupId ?? undefined,
@@ -620,6 +574,7 @@ export default function SettingsAccountsPage() {
       ? {
           id: account.Institution.id || account.institutionId || undefined,
           name: account.Institution.name || account.Institution.shortName || "",
+          shortName: account.Institution.shortName,
         }
       : null,
   }));
@@ -640,14 +595,14 @@ export default function SettingsAccountsPage() {
   const ownerNameByGroupId = useMemo(() => accountOwnerNameById(ownerOptions), [ownerOptions]);
   const statisticsUsers: StatisticsUserItem[] = ownerOptions;
   const accountKindFilterOptions = useMemo(() => kindOrder.filter((kind) =>
-    accounts.some((account) => normalizedAccountKind(account) === kind),
+    accounts.some((account) => normalizeUserFacingAccountKind(account) === kind),
   ), [accounts]);
 
   // ---- Account merge: allow merging exactly 2 accounts with the same type,
   // same owner, and same institution (currency and, for investment/loan
   // accounts, product type / liability direction must also match). ----
   const toggleMergeSelected = useCallback((id: string) => {
-    setMergeSelectedIds((prev) => prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id].slice(-2));
+    setMergeSelectedIds((prev) => toggleSelection(prev, id).slice(-2));
   }, []);
 
   const mergeCheck = useMemo(() => {
@@ -656,11 +611,11 @@ export default function SettingsAccountsPage() {
       .map((id) => accounts.find((account) => account.id === id))
       .filter((account): account is Account => Boolean(account));
     if (!first || !second) return { ok: false, reason: t("settings.accounts.merge.needTwo") };
-    if (normalizedAccountKind(first) !== normalizedAccountKind(second)) {
+    if (normalizeUserFacingAccountKind(first) !== normalizeUserFacingAccountKind(second)) {
       return { ok: false, reason: t("settings.accounts.merge.hint.type") };
     }
     if (
-      normalizedAccountKind(first) === "investment" &&
+      normalizeUserFacingAccountKind(first) === "investment" &&
       (first.investProductType ?? "") !== (second.investProductType ?? "")
     ) {
       return { ok: false, reason: t("settings.accounts.merge.hint.investType") };
@@ -725,14 +680,14 @@ export default function SettingsAccountsPage() {
       if (!scope.institutionIds.includes(institutionKey)) return false;
     }
     if (scope.accountIds.length > 0 && !scope.accountIds.includes(a.id)) return false;
-    if (selectedAccountKinds.length > 0 && !selectedAccountKinds.includes(normalizedAccountKind(a))) return false;
+    if (selectedAccountKinds.length > 0 && !selectedAccountKinds.includes(normalizeUserFacingAccountKind(a))) return false;
     if (hideInactiveAccounts && !a.isActive) return false;
     if (!accountMatchesNameQuery(a, accountNameQuery)) return false;
     return true;
     // accountMatchesNameQuery 每渲染重建（依赖 accountDisplayName/preferences 读取），其输入
     // accountNameQuery 已在 deps 中；刻意不列入依赖以保持 rows 引用稳定（ADT 回写循环防护）。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [accounts, scope, selectedAccountKinds, hideInactiveAccounts, accountNameQuery]);
+  }), [accounts, scope, selectedAccountKinds, hideInactiveAccounts, accountNameQuery, displayById]);
 
   /**
    * 账户列表分组渲染（2026-11-13）：ADT 没有行分组能力，组头以「伪账户行」插在每组前面
@@ -770,7 +725,7 @@ export default function SettingsAccountsPage() {
         }
         case "institution": {
           const institutionId = account.Institution?.id ?? account.institutionId ?? CASH_INSTITUTION_ID;
-          const isSettlement = normalizedAccountKind(account) === "settlement";
+          const isSettlement = normalizeUserFacingAccountKind(account) === "settlement";
           const label = isSettlement
             ? account.Counterparty?.shortName?.trim() || account.Counterparty?.name || ""
             : institutionFullName(account.Institution);
@@ -784,7 +739,7 @@ export default function SettingsAccountsPage() {
           break;
         }
         case "kind": {
-          const kind = normalizedAccountKind(account);
+          const kind = normalizeUserFacingAccountKind(account);
           const order = kindOrder.indexOf(kind);
           push(`kind:${kind}`, accountKindLabel(kind), order < 0 ? 9999 : order, account);
           break;
@@ -932,7 +887,7 @@ export default function SettingsAccountsPage() {
   const mobileKindTabs = useMemo(() => {
     const counts = new Map<string, number>();
     for (const account of filteredAccounts) {
-      const kind = normalizedAccountKind(account);
+      const kind = normalizeUserFacingAccountKind(account);
       counts.set(kind, (counts.get(kind) ?? 0) + 1);
     }
     return [
@@ -953,7 +908,7 @@ export default function SettingsAccountsPage() {
   const mobileAccounts = useMemo(
     () => (mobileKindTab === "all"
       ? filteredAccounts
-      : filteredAccounts.filter((account) => normalizedAccountKind(account) === mobileKindTab)),
+      : filteredAccounts.filter((account) => normalizeUserFacingAccountKind(account) === mobileKindTab)),
     [filteredAccounts, mobileKindTab],
   );
 
@@ -961,7 +916,7 @@ export default function SettingsAccountsPage() {
     if (mobileKindTab !== "all") return [{ kind: mobileKindTab, items: mobileAccounts }];
     const buckets = new Map<string, Account[]>();
     for (const account of mobileAccounts) {
-      const kind = normalizedAccountKind(account);
+      const kind = normalizeUserFacingAccountKind(account);
       const bucket = buckets.get(kind);
       if (bucket) bucket.push(account);
       else buckets.set(kind, [account]);
@@ -1187,10 +1142,7 @@ export default function SettingsAccountsPage() {
       hideable: true,
       // 名称列只显示账户名，排序也只按账户名；机构有独立列，不拼进名称。
       sortValue: (a) => a.name,
-      cellTitle: (a) => [
-        a.parentId ? tf("settings.accounts.hierarchyParentHint", { name: accountNameById.get(a.parentId) ?? "-", currency: a.currency }) : "",
-        a.note ? `${a.name} · ${t("settings.accounts.notePrefix")}${a.note}` : a.name,
-      ].filter(Boolean).join(" · "),
+      cellTitle: (a) => isGroupSummaryRow(a) ? a.name : managementDisplay(a).title,
       render: (a) => {
         if (isGroupSummaryRow(a)) {
           const summary = a.groupSummary;
@@ -1223,7 +1175,7 @@ export default function SettingsAccountsPage() {
             {parentName ? <CornerDownRight className="h-3 w-3 shrink-0 text-slate-300" aria-hidden="true" /> : null}
             {a.isPlaceholder || a.isAggregate ? (
               // 聚合父账户没有可编辑的自身资料，保持纯文本。
-              <span className="truncate text-sm font-medium text-slate-800">{a.name}</span>
+              <AccountDisplay mode="management" display={managementDisplay(a)} className="text-sm font-medium text-slate-800" />
             ) : (
               // 账户管理里点账户名 = 打开编辑窗；跳账户视图改由右侧「记录」列承担（2026-11-18）。
               <button
@@ -1234,7 +1186,7 @@ export default function SettingsAccountsPage() {
                 }}
                 className="min-w-0 max-w-full truncate rounded text-left text-sm font-medium text-slate-800 hover:text-blue-600 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-200"
               >
-                {a.name}
+                <AccountDisplay mode="management" display={managementDisplay(a)} className="block" />
               </button>
             )}
             {a.isAggregate && (
@@ -1312,21 +1264,21 @@ export default function SettingsAccountsPage() {
       minWidth: 140,
       hideable: true,
       sortValue: (a) => {
-        const index = kindOrder.indexOf(normalizedAccountKind(a));
+        const index = kindOrder.indexOf(normalizeUserFacingAccountKind(a));
         return String(index < 0 ? 99 : index).padStart(2, "0");
       },
       filterText: (a) => {
-        const normalizedKind = normalizedAccountKind(a);
+        const normalizedKind = normalizeUserFacingAccountKind(a);
         if (normalizedKind === "investment") return `${accountKindLabel(normalizedKind)} ${investmentLabel(a.investProductType)}`;
         if (normalizedKind === "fixed_asset") return `${accountKindLabel(normalizedKind)} ${fixedAssetTypeLabel(a.fixedAssetType)}`;
         return accountKindLabel(normalizedKind);
       },
       render: (a) => {
-        const normalizedKind = normalizedAccountKind(a);
+        const normalizedKind = normalizeUserFacingAccountKind(a);
         return (
           <div className="flex min-w-0 items-center gap-1.5">
             <span className={`inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-semibold ${kindColor(normalizedKind)}`}>
-              <span className="shrink-0">{kindIcon(normalizedKind)}</span>
+              <span className="shrink-0"><AccountKindIcon kind={normalizedKind} /></span>
               <span className="truncate">{accountKindLabel(normalizedKind)}</span>
             </span>
             {/* 类型徽章已经带色，副标签再上色就是「一行四五种颜色」——
@@ -1369,11 +1321,11 @@ export default function SettingsAccountsPage() {
       truncate: true,
       hideable: true,
       sortValue: (a) => institutionFullName(a.Institution) || a.Counterparty?.shortName?.trim() || a.Counterparty?.name || "",
-      filterText: (a) => (normalizedAccountKind(a) === "settlement"
+      filterText: (a) => (normalizeUserFacingAccountKind(a) === "settlement"
         ? a.Counterparty?.shortName?.trim() || a.Counterparty?.name || null
         : institutionFullName(a.Institution) || null),
       render: (a) => {
-        if (normalizedAccountKind(a) === "settlement") {
+        if (normalizeUserFacingAccountKind(a) === "settlement") {
           const label = a.Counterparty?.shortName?.trim() || a.Counterparty?.name || "";
           return label ? <span className="text-slate-700">{label}</span> : <span className="text-slate-300">-</span>;
         }
@@ -1389,12 +1341,12 @@ export default function SettingsAccountsPage() {
       width: 76,
       minWidth: 60,
       hideable: true,
-      sortValue: (a) => (normalizedAccountKind(a) === "settlement" ? (a.Counterparty?.isReimbursable === true ? 0 : 1) : 2),
-      filterText: (a) => (normalizedAccountKind(a) === "settlement"
+      sortValue: (a) => (normalizeUserFacingAccountKind(a) === "settlement" ? (a.Counterparty?.isReimbursable === true ? 0 : 1) : 2),
+      filterText: (a) => (normalizeUserFacingAccountKind(a) === "settlement"
         ? (a.Counterparty?.isReimbursable === true ? t("settings.counterparties.reimbursableYes") : t("settings.counterparties.reimbursableNo"))
         : null),
       render: (a) => {
-        if (normalizedAccountKind(a) !== "settlement") return <span className="text-slate-300">-</span>;
+        if (normalizeUserFacingAccountKind(a) !== "settlement") return <span className="text-slate-300">-</span>;
         const yes = a.Counterparty?.isReimbursable === true;
         return (
           <span className={`whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] font-medium ${yes ? "bg-emerald-50 text-emerald-600" : "bg-slate-100 text-slate-400"}`}>
@@ -1747,13 +1699,13 @@ export default function SettingsAccountsPage() {
                 <div key={group.kind} data-kind-group={group.kind} className="space-y-2">
                   {mobileKindTab === "all" ? (
                     <div className="flex items-center gap-1.5 px-0.5 text-[11px] font-medium text-slate-500">
-                      <span className={`flex h-5 w-5 items-center justify-center rounded border ${kindColor(group.kind)}`}>{kindIcon(group.kind)}</span>
+                      <span className={`flex h-5 w-5 items-center justify-center rounded border ${kindColor(group.kind)}`}><AccountKindIcon kind={group.kind} /></span>
                       <span>{accountKindLabel(group.kind)}</span>
                       <span className="tabular-nums text-slate-400">{group.items.length}</span>
                     </div>
                   ) : null}
                   {group.items.map((a) => {
-                    const kind = normalizedAccountKind(a);
+                    const kind = normalizeUserFacingAccountKind(a);
                     const display = accountDisplayOption(a);
                     const isSubAccount = Boolean(a.parentId);
                     const parentName = isSubAccount ? accountNameById.get(a.parentId ?? "") ?? "" : "";
@@ -1761,11 +1713,10 @@ export default function SettingsAccountsPage() {
                     // 名称里已经写出来的字段不再重复一遍：显示格式常含币种/尾号，子账户名也常以父账户名开头。
                     // 本位币也不显示（满屏 CNY 只是噪音），只有外币、尾号、子账户数、停用态才占副行。
                     const metaParts: string[] = [];
-                    if (!a.isAggregate && a.currency !== baseCurrency && !display.label.includes(a.currency)) {
-                      metaParts.push(a.currency);
-                    }
-                    const metaTail = accountNumberTail(a.numberMasked);
-                    if (metaTail && !display.label.includes(metaTail)) metaParts.push(metaTail);
+                    const currencyText = !a.isAggregate && resolveAccountCurrencyText(display.label, a.currency, baseCurrency);
+                    if (currencyText) metaParts.push(currencyText);
+                    const metaTail = supplementalAccountTail(display.label, a.numberMasked);
+                    if (metaTail) metaParts.push(metaTail);
                     if (childCount > 0) metaParts.push(t("settings.accounts.hierarchyChildCount", { count: childCount }));
                     if (parentName && !display.label.includes(parentName)) {
                       metaParts.push(`${t("settings.accounts.colHierarchy")} ${parentName}`);
@@ -1817,15 +1768,10 @@ export default function SettingsAccountsPage() {
                   >
                     <div className="flex items-center gap-2.5 px-3 py-2.5">
                       <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border ${kindColor(kind)}`}>
-                        {kindIcon(kind)}
+                        <AccountKindIcon kind={kind} />
                       </span>
                       <div className="min-w-0 flex-1">
-                        <div
-                          className="truncate text-[15px] font-semibold leading-5 text-slate-900"
-                          title={display.tableHoverTitle || undefined}
-                        >
-                          {display.label}
-                        </div>
+                        <AccountDisplay mode="table" display={display} className="block text-[15px] font-semibold leading-5 text-slate-900" />
                         {metaParts.length > 0 ? (
                           <div className="mt-0.5 truncate text-xs leading-4 text-slate-500 tabular-nums">
                             {metaParts.join(" · ")}
@@ -1898,7 +1844,7 @@ export default function SettingsAccountsPage() {
                         <FilterChip
                           key={user.id}
                           active={scope.userIds.includes(user.id)}
-                          onClick={() => setScope({ ...scope, userIds: toggleFilterId(scope.userIds, user.id) })}
+                          onClick={() => setScope({ ...scope, userIds: toggleSelection(scope.userIds, user.id) })}
                         >
                           {user.name}
                         </FilterChip>
@@ -1922,7 +1868,7 @@ export default function SettingsAccountsPage() {
                         <FilterChip
                           key={institution.id}
                           active={scope.institutionIds.includes(institution.id)}
-                          onClick={() => setScope({ ...scope, institutionIds: toggleFilterId(scope.institutionIds, institution.id) })}
+                          onClick={() => setScope({ ...scope, institutionIds: toggleSelection(scope.institutionIds, institution.id) })}
                         >
                           {institution.name}
                         </FilterChip>
@@ -2068,7 +2014,7 @@ export default function SettingsAccountsPage() {
                 emptyLabel={t("table.empty")}
                 renderOptionLeading={(kind) => (
                   <span className={`inline-flex shrink-0 items-center gap-1.5 rounded border px-1.5 py-0.5 font-semibold ${kindColor(kind)}`}>
-                    {kindIcon(kind)}
+                    <AccountKindIcon kind={kind} />
                   </span>
                 )}
               />
@@ -2164,16 +2110,7 @@ export default function SettingsAccountsPage() {
           institutionId: institutions,
           // 附属卡主卡：同账簿内非附属卡的信用卡，带上 institutionId 供表单按当前机构筛选；
           // 附属卡不能再挂附属卡。
-          primaryCardId: accounts
-            .filter((account) => account.kind === "bank_credit" && account.creditBillMode !== "supplementary" && account.cardRole !== "supplementary")
-            .map((account) => {
-              const tail = accountNumberTail(account.numberMasked);
-              return {
-                id: account.id,
-                name: tail && !account.name.includes(tail) ? `${account.name} · ${tail}` : account.name,
-                institutionId: account.institutionId,
-              };
-            }),
+          primaryCardId: primaryCardRows(accounts, displaySettings),
           // 往来款账户的「往来对象」下拉：只允许 person/organization（merchant 是常用商户，不当往来款对象）
           counterpartyId: counterparties
             .filter((counterparty) => isSettlementCounterpartyType(counterparty.type))
@@ -2307,7 +2244,7 @@ export default function SettingsAccountsPage() {
                         onChange={() => setMergeKeepId(account.id)}
                         className="h-3.5 w-3.5 accent-blue-600"
                       />
-                      <span className="min-w-0 flex-1 truncate text-sm text-slate-800">{accountDisplayName(account)}</span>
+                      <AccountDisplay mode="table" display={accountDisplayOption(account)} className="flex-1 text-sm text-slate-800" />
                       <span className={`shrink-0 text-[10px] px-1.5 py-0.5 rounded-full border ${isKeep ? "border-blue-200 bg-blue-50 text-blue-600" : "border-slate-200 bg-slate-50 text-slate-500"}`}>
                         {isKeep ? t("settings.accounts.merge.keepLabel") : t("settings.accounts.merge.mergedLabel")}
                       </span>

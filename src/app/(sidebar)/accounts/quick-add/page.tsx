@@ -1,5 +1,6 @@
 "use client";
 
+import { toggleSelection } from "@/lib/filter-selection";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { CheckCircle2, Loader2 } from "lucide-react";
@@ -129,11 +130,11 @@ export default function QuickAddAccountsPage() {
   }, [accounts, institutions, last4, selectedBanks, selectedKinds, t]);
 
   function toggleBank(bankName: string) {
-    setSelectedBanks((prev) => prev.includes(bankName) ? prev.filter((item) => item !== bankName) : [...prev, bankName]);
+    setSelectedBanks((prev) => toggleSelection(prev, bankName));
   }
 
   function toggleKind(kind: AccountKindValue) {
-    setSelectedKinds((prev) => prev.includes(kind) ? prev.filter((item) => item !== kind) : [...prev, kind]);
+    setSelectedKinds((prev) => toggleSelection(prev, kind));
   }
 
   async function ensureInstitution(bankName: string) {

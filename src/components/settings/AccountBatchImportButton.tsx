@@ -1,4 +1,5 @@
 "use client";
+import { numberRangeFields } from "../detail-columns";
 import { ModalLayer } from "@/components/ModalLayer";
 
 import { createPortal } from "react-dom";
@@ -1806,10 +1807,7 @@ function PreviewTable({
       width: 56,
       minWidth: 48,
       align: "right",
-      filterKind: "numberRange",
-      filterText: (row) => String(row.sourceRow),
-      filterNumber: (row) => row.sourceRow,
-      sortValue: (row) => row.sourceRow,
+      ...numberRangeFields((row: ImportAccountRow) => row.sourceRow),
       render: (row) => <span className="tabular-nums text-slate-500">{row.sourceRow}</span>,
     },
     ...columns.map((field): AdvancedDataTableColumn<ImportAccountRow> => {

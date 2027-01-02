@@ -1,5 +1,6 @@
 "use client";
 
+import { useNestedAccountOptions } from "@/lib/client/use-nested-account-options";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 /** 记账弹窗整窗外壳：宽度/标题栏/表单/FT 页签卡片/固定页脚/高度锁定统一由它负责。 */
@@ -10,7 +11,8 @@ import { CalcInput } from "@/components/CalcInput";
 import { ClearableNoteField } from "@/components/ClearableNoteField";
 import { DateStepper } from "@/components/DateStepper";
 import { SmartSelect, type SmartSelectOption } from "@/components/SmartSelect";
-import { formatAccountHoverTitle } from "@/lib/account-display";
+import { accountOptionFromParts } from "@/lib/account-display";
+import { readAccountDisplaySettings } from "@/lib/client/account-display-settings";
 import { dispatchFinanceDataChanged } from "@/lib/client/refresh";
 import { runBackgroundCommit } from "@/lib/client/background-commit";
 import { showToast } from "@/lib/client/confirm-dialog";
@@ -188,7 +190,7 @@ export function PropertyFormModal({
   /** 下拉里「新建固定资产账户」建出来的账户，立即并入选项并选中（父级列表刷新前也能用）。 */
   const [createdPropertyAccountOptions, setCreatedPropertyAccountOptions] = useState<SmartSelectOption[]>([]);
   const [propertyAccountCreateOpen, setPropertyAccountCreateOpen] = useState(false);
-  const [localNestedFieldData, setLocalNestedFieldData] = useState(nestedFieldData ?? {});
+  const { localNestedFieldData, handleNestedOptionCreated } = useNestedAccountOptions(nestedFieldData);
   const [cashAccountId, setCashAccountId] = useState(defaultCashAccountId);
   const [propertyAssetId, setPropertyAssetId] = useState("");
   /**
@@ -1258,27 +1260,14 @@ export function PropertyFormModal({
           "costBasisMethod",
         ]}
         extraFields={{ kind: "investment", investProductType: "property" }}
-        onNestedCreated={(id, name, extra) => {
-          setLocalNestedFieldData((prev) => {
-            const fieldKey = extra?.type !== undefined ? "institutionId" : "groupId";
-            const existing = prev[fieldKey] ?? [];
-            if (existing.some((item) => item.id === id)) return prev;
-            return {
-              ...prev,
-              [fieldKey]: [...existing, extra?.type !== undefined ? { id, name, type: extra.type } : { id, name }],
-            };
-          });
-        }}
+        onNestedCreated={handleNestedOptionCreated}
         onCreated={(id, name, extra) => {
           // 与其它弹窗的账户下拉同一显示口径：所有人 · 投资。
           const groupId = extra?.groupId?.trim() ?? "";
           const groupName = extra?.groupName?.trim() ?? "";
-          const subLabel = [groupName, t("account.kind.investment")].filter(Boolean).join(" · ");
           const option: SmartSelectOption = {
             id,
-            label: name,
-            subLabel,
-            title: formatAccountHoverTitle({ groupName, label: name, subLabel }),
+            ...accountOptionFromParts({ ...extra, name, groupName, kind: "investment", investProductType: "property" }, readAccountDisplaySettings()),
             parentId: groupId ? `group:${groupId}` : undefined,
           };
           setCreatedPropertyAccountOptions((prev) => {

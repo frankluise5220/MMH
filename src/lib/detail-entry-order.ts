@@ -1,3 +1,5 @@
+import { isInvestmentCashIn } from "@/lib/invest/cash-direction";
+import { businessDateKey } from "@/lib/date-utils";
 import { isSyntheticBalanceAnchor } from "@/lib/balance-reconcile";
 
 type DetailEntryLike = {
@@ -28,15 +30,6 @@ function toValidDate(value: Date | string | number | null | undefined) {
   return null;
 }
 
-// 名称沿用历史，口径是 UTC：DB 日历日字段都存 UTC 零点，用本地 getter 会随
-// 进程/浏览器时区漂移（容器 TZ=UTC 与北京时间的 8 小时差就是本 bug 来源）。
-function localDateKey(date: Date) {
-  const y = date.getUTCFullYear();
-  const m = String(date.getUTCMonth() + 1).padStart(2, "0");
-  const d = String(date.getUTCDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
-
 /**
  * 投资业务行的「资金腿」：钱进入收款账户（当前明细账户）的到账日。
  *
@@ -47,7 +40,7 @@ function localDateKey(date: Date) {
 function investmentCashInDate(entry: DetailEntryLike, accountId?: string | null) {
   if (entry.type !== "investment" || !accountId || entry.toAccountId !== accountId) return null;
   const subtype = String(entry.fundSubtype ?? "");
-  const isCashReceipt = subtype === "redeem" || subtype === "dividend_cash" || subtype === "switch_out";
+  const isCashReceipt = isInvestmentCashIn(subtype);
   const isBuyFailedRefund = subtype === "buy_failed" && String(entry.source ?? "") === "regular_invest_refund";
   if (!isCashReceipt && !isBuyFailedRefund) return null;
   return toValidDate(entry.fundArrivalDate) ?? toValidDate(entry.date) ?? new Date(0);
@@ -105,8 +98,8 @@ export function compareDetailEntriesDescBy(
 ) {
   const aDate = displayDateOf(a);
   const bDate = displayDateOf(b);
-  const aDay = localDateKey(aDate);
-  const bDay = localDateKey(bDate);
+  const aDay = businessDateKey(aDate);
+  const bDay = businessDateKey(bDate);
   const byDay = bDay.localeCompare(aDay, "en");
   if (byDay !== 0) return byDay;
 

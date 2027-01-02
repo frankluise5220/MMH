@@ -1,7 +1,7 @@
 import { projectAccountRows } from "../src/lib/client/detail-account-projection";
 import assert from "node:assert/strict";
 import { loadAllDetailEntries } from "../src/lib/client/detail-all-entries";
-import { patchDetailAllRowVariants, ensureDetailAll, subscribeDetailAll, invalidateDetailAll, peekDetailAll, detailAllCacheExpired, expandDetailAllCacheKeys, isRetainedSharedKey, isScopeDetailCacheKey, pinDetailAll } from "../src/lib/client/detail-all-store";
+import { patchDetailAllRowVariants, ensureDetailAll, subscribeDetailAll, invalidateDetailAll, dropDetailAllCache, peekDetailAll, detailAllCacheExpired, expandDetailAllCacheKeys, isRetainedSharedKey, isScopeDetailCacheKey, pinDetailAll } from "../src/lib/client/detail-all-store";
 
 const accountKey = "cache-invalidation-account";
 const filteredKey = `${accountKey}:f:${JSON.stringify({ type: ["investment"] })}`;
@@ -160,6 +160,50 @@ async function verifyProjectionSelection() {
   }
 }
 
-void verifySharedRows().then(verifyProjectionSelection).then(() => {
+// 在途任务里的删行：首屏 / 已取回的块是删除之前查的，整份到齐不能把已删行带回来
+// （全部收支视图转换交易后，原转账复活且再删报「未找到匹配的记录」）。
+async function verifyInFlightDeletion() {
+  const key = "in-flight-delete-account";
+  const rows = [
+    { id: "keep-1", type: "income", date: "2026-01-01", amount: 100, accountId: key, updatedAt: "2026-01-01T00:00:00.000Z" },
+    { id: "deleted-row", type: "transfer", date: "2026-01-02", amount: -50, accountId: key, updatedAt: "2026-01-01T00:00:00.000Z" },
+  ];
+  const originalFetch = globalThis.fetch;
+  let releaseFetch: (() => void) | null = null;
+  let started = false;
+  globalThis.fetch = async () => {
+    started = true;
+    await new Promise<void>((resolve) => { releaseFetch = resolve; });
+    return Response.json({ ok: true, data: { accountId: key, entries: rows, totalCount: rows.length } });
+  };
+  try {
+    const snapshots: Array<{ ids: string[]; totalCount: number; done: boolean }> = [];
+    const finished = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("In-flight detail snapshot timeout")), 3000);
+      const stop = subscribeDetailAll<{ id: string }>(key, (snapshot) => {
+        snapshots.push({ ids: snapshot.entries.map((entry) => entry.id), totalCount: snapshot.totalCount, done: snapshot.done });
+        if (!snapshot.done && !snapshot.failed) return;
+        clearTimeout(timer);
+        stop();
+        resolve();
+      });
+      ensureDetailAll({ key, accountId: key });
+    });
+    while (!started) await new Promise((resolve) => setTimeout(resolve, 0));
+    dropDetailAllCache([key], { deletedEntryIds: ["deleted-row"], entryIds: ["deleted-row"], includeVariants: true });
+    assert.ok(releaseFetch, "Fetch is still pending");
+    (releaseFetch as () => void)();
+    await finished;
+    const last = snapshots.at(-1);
+    assert.deepEqual(last?.ids, ["keep-1"], "Deleted row must not come back when the in-flight load finishes");
+    assert.equal(last?.totalCount, 1, "Total count must drop with the deleted row");
+    assert.deepEqual(peekDetailAll<{ id: string }>(key)?.entries.map((entry) => entry.id), ["keep-1"]);
+  } finally {
+    globalThis.fetch = originalFetch;
+    invalidateDetailAll();
+  }
+}
+
+void verifySharedRows().then(verifyProjectionSelection).then(verifyInFlightDeletion).then(() => {
   console.log("Detail cache: scope, projection, version, ordering and invalidation passed");
 }).catch((error) => { console.error(error); process.exitCode = 1; });

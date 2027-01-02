@@ -1,3 +1,4 @@
+import { isInvestmentCashIn } from "@/lib/invest/cash-direction";
 import { prisma } from "@/lib/db/prisma";
 import { getLatestFundNavMap } from "@/lib/fund/navCache";
 import { getFundProfileNameMap } from "@/lib/fund/fundProfile";
@@ -371,9 +372,7 @@ async function loadFundPositionInputs(
   });
 
   const rawEntries: any[] = fundTransactions.flatMap((entry) => {
-        const cashReceipt = entry.fundSubtype === FundSubtype.redeem ||
-          entry.fundSubtype === FundSubtype.switch_out ||
-          entry.fundSubtype === FundSubtype.dividend_cash;
+        const cashReceipt = isInvestmentCashIn(entry.fundSubtype);
         const amount = entry.fundSubtype === FundSubtype.buy || entry.fundSubtype === FundSubtype.switch_in
           ? -Math.abs(toNum(entry.grossAmount))
           : Math.abs(toNum(entry.arrivalAmount ?? entry.grossAmount));

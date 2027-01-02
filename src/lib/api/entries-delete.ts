@@ -94,18 +94,12 @@ export async function callDeleteEntries(body: EntriesDeleteRequest): Promise<Ent
   return res.json();
 }
 
-export function getDeleteRefreshEntryIds(data: EntriesDeleteResponse, fallbackEntryIds: string[]) {
-  if (!data.ok) return fallbackEntryIds;
-  const ids = data.removedEntryIds?.length
-    ? data.removedEntryIds
-    : data.deletedEntryIds?.length
-      ? data.deletedEntryIds
-      : fallbackEntryIds;
-  return Array.from(new Set(ids.filter(Boolean)));
-}
-
-export function getDeleteRefreshAccountIds(data: EntriesDeleteResponse) {
-  return data.ok ? Array.from(new Set((data.accountIds ?? []).filter(Boolean))) : [];
+// Only a successful delete can invalidate rows. Linked removals take priority over requested IDs.
+export function deleteRefreshScope(data: Extract<EntriesDeleteResponse, { ok: true }>, requested: string[]) {
+  const removed = data.removedEntryIds?.length ? data.removedEntryIds
+    : data.deletedEntryIds?.length ? data.deletedEntryIds : requested;
+  const entryIds = Array.from(new Set(removed.filter(Boolean)));
+  return { accountIds: Array.from(new Set((data.accountIds ?? []).filter(Boolean))), entryIds, deletedEntryIds: entryIds };
 }
 
 function describeBusinessImpacts(impacts: EntryBusinessDeleteImpact[] = [], t: I18nT, labelOverride?: string) {

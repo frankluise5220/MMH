@@ -1,4 +1,5 @@
 "use client";
+import { dateRangeFields, numberRangeFields } from "./detail-columns";
 import { ModalLayer } from "@/components/ModalLayer";
 
 import {
@@ -20,10 +21,7 @@ import { ImportPreviewHeader } from "@/components/ImportPreviewHeader";
 import { evaluateCalcInputExpression } from "@/components/CalcInput";
 import { SmartSelect } from "@/components/SmartSelect";
 import {
-  buildAccountDisplayOption,
   buildGroupedAccountOptions,
-  formatAccountTableLabel,
-  formatAccountTableTitle,
   type AccountDisplayOption,
 } from "@/lib/account-display";
 import { dispatchFinanceDataChanged } from "@/lib/client/refresh";
@@ -31,7 +29,7 @@ import { recordRecentAccounts } from "@/lib/client/recentAccounts";
 import { decodeTextFile } from "@/lib/text/decode-text-file";
 import { fetchSettingsBootstrap } from "@/lib/client/settingsCache";
 import { addTradingDaysUtc, parseFlexibleDateToYmd } from "@/lib/date-utils";
-import { formatAmountDraft } from "@/lib/format";
+import { formatAmountDraft, formatOptionalNumber } from "@/lib/format";
 import { NAV_BACKFILL_DELAYS_MS, mergeNavBackfillRows, shouldBackfillNav } from "@/lib/fund/previewNavMerge";
 import { calculateConfirmedBuyUnits } from "@/lib/fund/refund-link";
 import { normalizeFundUnitsDecimals, roundFundUnits } from "@/lib/fund/unit-precision-core";
@@ -44,9 +42,8 @@ import {
 import { useI18n } from "@/lib/i18n";
 import { guardPartialImportSelection } from "@/lib/client/import-selection-guard";
 import { parseStatementCsv } from "@/lib/statement/statement-sheet-reader";
-import { readAccountDisplaySettings } from "@/lib/client/account-display-settings";
+import { useImportAccountDisplays } from "@/lib/client/import-account-display";
 import { getAccountDropdownGroupByPreference } from "@/lib/client/appPreferences";
-import { restrictAccountsByType } from "@/lib/client/account-dropdown-filter";
 
 /** 净值回填轮询间隔与上限：3s 一次、最多 8 次（~24s）覆盖服务端 20s 后台抓取预算。 */
 const NAV_BACKFILL_RETRY_MS = NAV_BACKFILL_DELAYS_MS[0];
@@ -653,10 +650,6 @@ function fundRowsToItems(
     });
 }
 
-function formatOptionalNumber(value: number | null | undefined, digits = 2) {
-  return typeof value === "number" && Number.isFinite(value) ? value.toFixed(digits) : "-";
-}
-
 function extractImportDatePart(value: string | null | undefined) {
   const normalized = normalizeDateCell(String(value ?? ""));
   const match = normalized.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T].*)?$/);
@@ -730,24 +723,6 @@ function isFundImportAccount(account: FundPreviewAccount, wealthMode = false) {
   return account.kind === "investment" && (!account.investProductType || account.investProductType === "fund" || account.investProductType === "money");
 }
 
-function buildPreviewAccountDisplayOption(account: FundPreviewAccount): AccountDisplayOption {
-  return buildAccountDisplayOption({
-    ...account,
-    Institution: account.Institution
-      ? {
-          name: account.Institution.name ?? null,
-          shortName: account.Institution.shortName ?? null,
-        }
-      : null,
-    AccountGroup: account.AccountGroup
-      ? {
-          id: account.AccountGroup.id,
-          name: account.AccountGroup.name ?? null,
-        }
-      : null,
-  }, undefined, readAccountDisplaySettings());
-}
-
 export function FundImportPreviewDialog({ open, file, context, tabs = null, sourceLabel = "", hidden = false, onClose, onImported }: Props) {
   const { t } = useI18n();
   const requestContext = useMemo(() => normalizeFundImportContext(context), [context]);
@@ -808,24 +783,11 @@ export function FundImportPreviewDialog({ open, file, context, tabs = null, sour
     [previewItems],
   );
   const accountById = useMemo(() => new Map(bookAccounts.map((account) => [account.id, account] as const)), [bookAccounts]);
-  const accountDisplayById = useMemo(
-    () => new Map(bookAccounts.map((account) => {
-      const display = buildPreviewAccountDisplayOption(account);
-      return [display.id, display] as const;
-    })),
-    [bookAccounts],
-  );
-  const cashAccountDisplayOptions = useMemo<AccountDisplayOption[]>(
-    () => restrictAccountsByType(bookAccounts, isFundCashLikeAccount)
-      .map(buildPreviewAccountDisplayOption)
-      .sort((a, b) => a.selectorLabel.localeCompare(b.selectorLabel, "zh-Hans-CN")),
-    [bookAccounts],
-  );
+  const { byId: accountDisplayById, select } = useImportAccountDisplays(bookAccounts);
+  const cashAccountDisplayOptions = useMemo<AccountDisplayOption[]>(() => select(isFundCashLikeAccount), [select]);
   const fundAccountDisplayOptions = useMemo<AccountDisplayOption[]>(
-    () => restrictAccountsByType(bookAccounts, (account) => isFundImportAccount(account, wealthMode))
-      .map(buildPreviewAccountDisplayOption)
-      .sort((a, b) => a.selectorLabel.localeCompare(b.selectorLabel, "zh-Hans-CN")),
-    [bookAccounts, wealthMode],
+    () => select((account) => isFundImportAccount(account, wealthMode)),
+    [select, wealthMode],
   );
   const cashAccountDisplayById = useMemo(() => new Map(cashAccountDisplayOptions.map((account) => [account.id, account])), [cashAccountDisplayOptions]);
   const fundAccountDisplayById = useMemo(() => new Map(fundAccountDisplayOptions.map((account) => [account.id, account])), [fundAccountDisplayOptions]);
@@ -913,12 +875,12 @@ export function FundImportPreviewDialog({ open, file, context, tabs = null, sour
 
   const previewAccountLabel = useCallback((accountId: string | null | undefined, fallback: string) => {
     const display = accountId ? accountDisplayById.get(accountId) : undefined;
-    return display ? formatAccountTableLabel(display, fallback, readAccountDisplaySettings()) : fallback.trim() || "-";
+    return display ? display.listLabel : fallback.trim() || "-";
   }, [accountDisplayById]);
 
   const previewAccountTitle = useCallback((accountId: string | null | undefined, fallback: string) => {
     const display = accountId ? accountDisplayById.get(accountId) : undefined;
-    return display ? formatAccountTableTitle(display, fallback, readAccountDisplaySettings()) : fallback.trim();
+    return display ? display.tableHoverTitle : fallback.trim();
   }, [accountDisplayById]);
 
   const previewReplaceFields = useMemo<BatchReplaceFieldConfig<FundPreviewBatchEditField>[]>(
@@ -1843,7 +1805,7 @@ export function FundImportPreviewDialog({ open, file, context, tabs = null, sour
         );
       },
     },
-    { key: "date", label: t("batchImport.template.fund.label.date"), width: 112, minWidth: 92, filterKind: "dateRange", filterText: (row) => row.date || "-", sortValue: (row) => row.date || "", render: (row) => renderTextEditCell(row, "date", row.date, "tabular-nums text-slate-700") },
+    { key: "date", label: t("batchImport.template.fund.label.date"), width: 112, minWidth: 92, ...dateRangeFields((row: FundPreviewTableRow) => row.date, { emptyFilter: "-" }), render: (row) => renderTextEditCell(row, "date", row.date, "tabular-nums text-slate-700") },
     { key: "fundSubtype", label: fundPreviewLabel("batchImport.template.fund.label.fundSubtype"), width: 116, minWidth: 92, filterText: (row) => getFundImportSubtypeLabel(row.fundSubtype, row.source, t), render: renderSubtypeCell },
     {
       key: "cashAccount",
@@ -1863,13 +1825,13 @@ export function FundImportPreviewDialog({ open, file, context, tabs = null, sour
     },
     { key: "fundCode", label: fundPreviewLabel("batchImport.template.fund.label.fundCode"), width: 140, minWidth: 76, filterText: (row) => row.fundCode || "-", render: (row) => renderTextEditCell(row, "fundCode", row.fundCode, "tabular-nums text-slate-700") },
     { key: "fundName", label: fundPreviewLabel("batchImport.template.fund.label.fundName"), width: 220, minWidth: 150, hideable: true, filterText: (row) => row.fundName || "-", render: (row) => <span className="truncate text-slate-700" title={row.fundName || ""}>{row.fundName || "-"}</span> },
-    { key: "amount", label: t("batchImport.template.fund.label.amount"), width: 116, minWidth: 90, align: "right", filterKind: "numberRange", filterText: (row) => formatOptionalNumber(row.amount, 2), filterNumber: (row) => row.amount, sortValue: (row) => row.amount, render: (row) => renderNumberEditCell(row, "amount", row.amount, 2) },
+    { key: "amount", label: t("batchImport.template.fund.label.amount"), width: 116, minWidth: 90, align: "right", ...numberRangeFields((row: FundPreviewTableRow) => row.amount, "signed", { digits: 2, emptySort: null }), render: (row) => renderNumberEditCell(row, "amount", row.amount, 2) },
     { key: "feeRate", label: t("batchImport.template.fund.label.feeRate"), width: 96, minWidth: 78, hideable: true, align: "right", filterKind: "numberRange", filterText: (row) => row.feeRate != null ? row.feeRate.toFixed(4) : "-", filterNumber: (row) => row.feeRate, sortValue: (row) => row.feeRate ?? 0, render: (row) => renderNumberEditCell(row, "feeRate", row.feeRate, 4, "feeRate", "%") },
-    { key: "fee", label: t("batchImport.template.fund.label.fee"), width: 96, minWidth: 76, hideable: true, align: "right", filterKind: "numberRange", filterText: (row) => formatOptionalNumber(row.fee, 2), filterNumber: (row) => row.fee, sortValue: (row) => row.fee ?? 0, render: (row) => renderNumberEditCell(row, "fee", row.fee, 2, "fee") },
-    { key: "nav", label: fundPreviewLabel("batchImport.template.fund.label.nav"), width: 96, minWidth: 78, hideable: true, align: "right", filterKind: "numberRange", filterText: (row) => formatOptionalNumber(row.nav, 4), filterNumber: (row) => row.nav, sortValue: (row) => row.nav ?? 0, render: (row) => renderNumberEditCell(row, "nav", row.nav, 4, "nav") },
-    { key: "units", label: t("batchImport.template.fund.label.units"), width: 116, minWidth: 90, hideable: true, align: "right", filterKind: "numberRange", filterText: (row) => formatOptionalNumber(row.units, 2), filterNumber: (row) => row.units, sortValue: (row) => row.units ?? 0, render: (row) => renderNumberEditCell(row, "units", row.units, 2, "units") },
-    { key: "confirmDate", label: fundPreviewLabel("batchImport.template.fund.label.confirmDate"), width: 112, minWidth: 92, hideable: true, filterKind: "dateRange", filterText: (row) => row.confirmDate || "-", sortValue: (row) => row.confirmDate || "", render: (row) => renderTextEditCell(row, "confirmDate", row.confirmDate, "tabular-nums text-slate-700") },
-    { key: "arrivalDate", label: t("batchImport.template.fund.label.arrivalDate"), width: 112, minWidth: 92, hideable: true, filterKind: "dateRange", filterText: (row) => row.arrivalDate || "-", sortValue: (row) => row.arrivalDate || "", render: (row) => renderTextEditCell(row, "arrivalDate", row.arrivalDate, "tabular-nums text-slate-700") },
+    { key: "fee", label: t("batchImport.template.fund.label.fee"), width: 96, minWidth: 76, hideable: true, align: "right", ...numberRangeFields((row: FundPreviewTableRow) => row.fee, "signed", { digits: 2 }), render: (row) => renderNumberEditCell(row, "fee", row.fee, 2, "fee") },
+    { key: "nav", label: fundPreviewLabel("batchImport.template.fund.label.nav"), width: 96, minWidth: 78, hideable: true, align: "right", ...numberRangeFields((row: FundPreviewTableRow) => row.nav, "signed", { digits: 4 }), render: (row) => renderNumberEditCell(row, "nav", row.nav, 4, "nav") },
+    { key: "units", label: t("batchImport.template.fund.label.units"), width: 116, minWidth: 90, hideable: true, align: "right", ...numberRangeFields((row: FundPreviewTableRow) => row.units, "signed", { digits: 2 }), render: (row) => renderNumberEditCell(row, "units", row.units, 2, "units") },
+    { key: "confirmDate", label: fundPreviewLabel("batchImport.template.fund.label.confirmDate"), width: 112, minWidth: 92, hideable: true, ...dateRangeFields((row: FundPreviewTableRow) => row.confirmDate, { emptyFilter: "-" }), render: (row) => renderTextEditCell(row, "confirmDate", row.confirmDate, "tabular-nums text-slate-700") },
+    { key: "arrivalDate", label: t("batchImport.template.fund.label.arrivalDate"), width: 112, minWidth: 92, hideable: true, ...dateRangeFields((row: FundPreviewTableRow) => row.arrivalDate, { emptyFilter: "-" }), render: (row) => renderTextEditCell(row, "arrivalDate", row.arrivalDate, "tabular-nums text-slate-700") },
     { key: "remark", label: t("batchImport.template.fund.label.remark"), width: 220, minWidth: 150, hideable: true, filterText: (row) => row.remark || "-", render: (row) => renderTextEditCell(row, "remark", row.remark) },
     { key: "tags", label: t("detail.column.tags"), width: 150, minWidth: 110, hideable: true, filterText: (row) => row.tags || "-", render: (row) => renderTextEditCell(row, "tags", row.tags) },
   ], [cashAccountDisplayById, cashAccountOptions, draftValue, editingCell, fundAccountDisplayById, fundAccountOptions, fundPreviewLabel, importing, patchUploadItem, previewAccountLabel, previewAccountTitle, t, uploading]);

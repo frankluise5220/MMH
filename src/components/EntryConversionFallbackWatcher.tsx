@@ -2,7 +2,7 @@
 
 import { useEffect } from "react";
 
-import { callDeleteEntries, getDeleteRefreshAccountIds, getDeleteRefreshEntryIds } from "@/lib/api/entries-delete";
+import { callDeleteEntries, deleteRefreshScope } from "@/lib/api/entries-delete";
 import { ENTRY_CONVERSION_SUCCESS_EVENTS, takeEntryConversion } from "@/lib/client/entry-conversion";
 import { recordRecentAccounts } from "@/lib/client/recentAccounts";
 import { dispatchFinanceDataChanged } from "@/lib/client/refresh";
@@ -36,15 +36,9 @@ export function EntryConversionFallbackWatcher() {
               linkedAction: hasLinkedBusiness ? "deleteBusiness" : undefined,
             });
             if (!data.ok) return;
-            const refreshEntryIds = getDeleteRefreshEntryIds(data, entryIds);
-            const accountIds = getDeleteRefreshAccountIds(data);
-            recordRecentAccounts(accountIds);
-            dispatchFinanceDataChanged({
-              reason: "entry-convert",
-              accountIds,
-              deletedEntryIds: refreshEntryIds,
-              entryIds: refreshEntryIds,
-            });
+            const scope = deleteRefreshScope(data, entryIds);
+            recordRecentAccounts(scope.accountIds);
+            dispatchFinanceDataChanged({ reason: "entry-convert", ...scope });
           } catch {
             // 静默：删除失败不遮挡其它提示，原记录仍在列表里。
           }

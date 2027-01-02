@@ -1,3 +1,4 @@
+import { parseDateOrTimestamp } from "@/lib/date-utils";
 import { TransactionType } from "@prisma/client";
 import { NextRequest, NextResponse } from "next/server";
 
@@ -21,15 +22,6 @@ function corsHeaders() {
 
 export async function OPTIONS() {
   return new NextResponse(null, { status: 204, headers: corsHeaders() });
-}
-
-function parseDateOnly(value: unknown) {
-  const raw = String(value ?? "").trim();
-  if (!raw) return null;
-  const date = /^\d{4}-\d{2}-\d{2}$/.test(raw)
-    ? new Date(`${raw}T00:00:00.000Z`)
-    : new Date(raw);
-  return Number.isNaN(date.getTime()) ? null : date;
 }
 
 function parseAmount(value: unknown) {
@@ -81,7 +73,7 @@ export async function POST(req: NextRequest) {
 
     const stockAccountId = String(body.stockAccountId ?? body.accountId ?? "").trim();
     const bankAccountName = normalizeAccountName(body.bankAccount ?? body.bankAccountName ?? body.fromAccountName ?? body.toAccountName);
-    const tradeDate = parseDateOnly(body.tradeDate ?? body.date);
+    const tradeDate = parseDateOrTimestamp(body.tradeDate ?? body.date);
     const amount = parseAmount(body.amount ?? body.grossAmount ?? body.netAmount);
     const amountAbs = Math.abs(amount);
     const note = String(body.note ?? "").trim();

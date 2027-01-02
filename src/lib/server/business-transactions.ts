@@ -1,3 +1,4 @@
+import { isInvestmentCashIn } from "@/lib/invest/cash-direction";
 import { FundSubtype, Prisma, TransactionType } from "@prisma/client";
 
 import { prisma } from "@/lib/db/prisma";
@@ -16,16 +17,12 @@ function normalSubtype(value: unknown): FundSubtype {
   return Object.values(FundSubtype).includes(value as FundSubtype) ? (value as FundSubtype) : FundSubtype.buy;
 }
 
-function isCashInSubtype(subtype: FundSubtype) {
-  return subtype === FundSubtype.redeem || subtype === FundSubtype.switch_out || subtype === FundSubtype.dividend_cash;
-}
-
 function businessAccountIdOf(entry: { accountId: string; toAccountId?: string | null }, subtype: FundSubtype) {
-  return isCashInSubtype(subtype) ? entry.accountId : entry.toAccountId ?? entry.accountId;
+  return isInvestmentCashIn(subtype) ? entry.accountId : entry.toAccountId ?? entry.accountId;
 }
 
 function fallbackCashAccountIdOf(entry: { accountId: string; toAccountId?: string | null }, subtype: FundSubtype) {
-  if (isCashInSubtype(subtype)) return entry.toAccountId ?? null;
+  if (isInvestmentCashIn(subtype)) return entry.toAccountId ?? null;
   return entry.toAccountId ? entry.accountId : null;
 }
 
@@ -91,7 +88,7 @@ export async function syncIndependentBusinessTransactionFromTxRecord(
   const cashEntryId = cashEntry?.id ?? entry.id;
   const absAmount = Math.abs(toNumber(entry.amount));
   const arrivalAmount = entry.fundArrivalAmount == null ? null : Math.abs(toNumber(entry.fundArrivalAmount));
-  const principalAmount = isCashInSubtype(subtype) && subtype !== FundSubtype.dividend_cash
+  const principalAmount = isInvestmentCashIn(subtype) && subtype !== FundSubtype.dividend_cash
     ? Math.max(0, (arrivalAmount ?? absAmount) - toNumber(entry.depositInterest) + toNumber(entry.fundFee))
     : absAmount;
   const depositPrincipalAmount = businessType === "deposit"
@@ -205,7 +202,7 @@ export async function syncIndependentBusinessTransactionFromTxRecord(
     });
     targetId = row.id;
   } else if (businessType === "deposit") {
-    const isDepositCashIn = isCashInSubtype(subtype);
+    const isDepositCashIn = isInvestmentCashIn(subtype);
     const maturityDate = isDepositCashIn ? null : entry.fundArrivalDate;
     const depositArrivalDate = isDepositCashIn ? entry.fundArrivalDate : null;
     const row = await client.depositTransaction.upsert({

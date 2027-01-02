@@ -12,12 +12,12 @@ const expected = 11080.83;
 const account = { id: 'a', kind: 'bank_debit', currency: 'CNY', householdId: 'home', isActive: true,
   balance: stale, balanceRecomputedAt: new Date(), isAggregate: false, parentId: null };
 const base = { accountId: 'a', date, createdAt: date, deletedAt: null, source: 'statement_import' };
-const transfers = [1, 2, 3].map(i => ({ ...base, id: String(i), type: 'transfer', amount: -18000, toAccountId: 'b' }));
+const transfers = [1, 2, 3].map(i => ({ ...base, id: String(i), type: 'transfer', amount: -180000, toAccountId: 'b' }));
 // The period net is -48919.17 and the all-time net is -175949.89.
 // Only the calibrated balance and subsequent settled entries give 11080.83.
 const db = new Database(':memory:');
 db.exec(`CREATE TABLE transactions (id TEXT PRIMARY KEY, householdId, deletedAt, date, postedAt, createdAt, updatedAt,
-  dayOrder, type, amount, accountId, accountName, toAccountId, categoryName, categoryId, counterpartyInstitutionName,
+  dayOrder, type, amount, accountId, accountName, toAccountId, toAccountName, categoryName, categoryId, counterpartyInstitutionName,
   note, currency, toNote, source, principalAmount, voucherAmount, fundProductType, fundSubtype, fundArrivalDate,
   fundArrivalAmount, depositInterest, reconciledBalance);
   CREATE INDEX sender ON transactions(householdId,accountId);
@@ -28,7 +28,7 @@ db.exec(`CREATE TABLE transactions (id TEXT PRIMARY KEY, householdId, deletedAt,
 const add = db.prepare('INSERT INTO transactions (id,householdId,accountId,date,type,amount,reconciledBalance,source,toAccountId,toNote) VALUES (?,?,?,?,?,?,?,?,?,?)');
 const target = value => `balance_reconcile_target:${value.toFixed(2)}`;
 add.run('locked','home','a','2025-11-30','expense',-127030.72,null,'balance_reconcile',null,target(60000));
-add.run('income','home','a','2025-12-01','income',5080.83,null,null,null,null);
+add.run('income','home','a','2025-12-01','income',491080.83,null,null,null,null);
 for (const row of transfers) add.run(row.id,'home','a','2025-12-02',row.type,row.amount,null,row.source,'b',null);
 add.run('future','home','a','2099-01-01','income',500,null,'manual',null,null);
 add.run('future-lock','home','a','2099-01-02','income',100,null,'balance_reconcile',null,target(999999));
@@ -107,7 +107,7 @@ async function main() {
   const extended = await queryDetailPage({ ...pageArgs, dateRange:{ from:'', to:'2099-01-02' } });
   assert.equal(extended.pageIds[0], 'future-lock');
   assert.equal(extended.ledgerClosingBalance, expected);
-  for (let i=0;i<1000;i++) add.run('other'+i,'home','b','2025-12-03','income',99,null,'manual',null);
+  for (let i=0;i<1000;i++) add.run('other'+i,'home','b','2025-12-03','income',99,null,'manual',null,null);
   assert.deepEqual(await queryDetailPage(history), past);
   assert.equal((await queryDetailPage({ ...pageArgs,page:99 })).ledgerClosingBalance, expected);
   assert.equal(await loadDetailCashBalanceUpdate({ ...ctx, householdId:'other' },account,expected),undefined);

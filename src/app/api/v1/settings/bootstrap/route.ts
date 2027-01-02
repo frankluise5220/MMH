@@ -1,10 +1,10 @@
 import { NextResponse } from "next/server";
-import { AccountKind } from "@prisma/client";
 import { prisma } from "@/lib/db/prisma";
 import { normalizeDefaultCategoryHierarchyForHousehold } from "@/lib/default-categories";
 import { getHouseholdScope } from "@/lib/server/household-scope";
 import { loadCommonData } from "@/lib/server/cached-data";
-import { buildAccountDisplayOption, type AccountLabelField, type AccountRenderSettings, accountRenderSettings } from "@/lib/account-display";
+import { withAccountDisplayFields } from "@/lib/server/account-display-fields";
+import { accountRenderSettings } from "@/lib/account-display";
 import { getServerAccountLabelFields } from "@/lib/server/account-label-fields";
 import { getHouseholdBaseCurrency } from "@/lib/server/fx-rates";
 import {
@@ -16,41 +16,6 @@ import {
 import { loadAccountRecordCounts } from "@/lib/server/account-record-counts";
 
 export const runtime = "nodejs";
-
-function normalizeReturnedAccountKind<T extends { kind: AccountKind; investProductType?: string | null }>(account: T): T {
-  if (account.kind === AccountKind.investment && account.investProductType === "deposit") {
-    return { ...account, kind: AccountKind.deposit };
-  }
-  return account;
-}
-
-function withAccountDisplayFields<T extends {
-  id: string;
-  name: string;
-  kind: AccountKind;
-  numberMasked?: string | null;
-  groupId?: string | null;
-  investProductType?: string | null;
-  Institution?: { name: string | null; shortName?: string | null } | null;
-  AccountGroup?: { id: string; name: string | null } | null;
-}>(account: T, settings?: AccountRenderSettings | null) {
-  const normalized = normalizeReturnedAccountKind(account);
-  const display = buildAccountDisplayOption(normalized, undefined, settings ?? undefined);
-  return {
-    ...normalized,
-    label: display.selectorLabel || display.label,
-    // Table cells render `listLabel`, which follows the configured display
-    // fields (owner and account kind included).
-    listLabel: display.listLabel,
-    selectorLabel: display.selectorLabel,
-    selectorCoreLabel: display.selectorCoreLabel,
-    fullLabel: display.fullLabel,
-    hoverTitle: display.hoverTitle,
-    // 表格单元格按 listLabel 渲染，悬浮只补行里看不到的信息（所有人/类型/机构/币种）。
-    tableHoverTitle: display.tableHoverTitle,
-    displaySubLabel: display.subLabel,
-  };
-}
 
 /**
  * GET /api/v1/settings/bootstrap
@@ -76,6 +41,7 @@ export async function GET() {
       prisma.insuranceProduct.findMany({ where: hidFilter, select: INSURANCE_PRODUCT_LINK_SELECT }),
     ]);
 
+    const displaySettings = accountRenderSettings(accountLabelFields, baseCurrency);
     // Per-account record counts (active + soft-deleted) shown in the settings list.
     const recordCounts = await loadAccountRecordCounts(accounts.map((account) => account.id));
 
@@ -85,7 +51,7 @@ export async function GET() {
       accounts: accounts.map((account) => {
         const counts = recordCounts.get(account.id);
         return {
-          ...withAccountDisplayFields(account, accountRenderSettings(accountLabelFields, baseCurrency)),
+          ...withAccountDisplayFields(account, displaySettings),
           recordCount: counts?.recordCount ?? 0,
           deletedRecordCount: counts?.deletedRecordCount ?? 0,
         };

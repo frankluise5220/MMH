@@ -209,6 +209,7 @@ export type AdvancedDataTableColumn<T> = {
    * 不影响表格单元格与表头。
    */
   menuClassName?: string;
+  filterOptionKey?: (row: T) => string | null | undefined;
   filterText?: (row: T) => string | null | undefined;
   /** 枚举列一行对应多个独立筛选值时使用（例如交易标签）。 */
   filterValues?: (row: T) => string[];
@@ -1171,7 +1172,7 @@ function sortFilterValue(a: string, b: string) {
 function rowMatchesColumnFilter<T>(row: T, column: AdvancedDataTableColumn<T>, values: string[] | undefined) {
   if (!column.filterText || (values?.length ?? 0) === 0) return true;
   if (column.filterMatch) return column.filterMatch(row, values ?? []);
-  const rawValue = column.filterText(row);
+  const rawValue = column.filterOptionKey?.(row) ?? column.filterText(row);
   if (rawValue == null) return false;
   const value = rawValue.trim() || "-";
   if (column.filterKind === "dateRange") {
@@ -2188,6 +2189,7 @@ export function AdvancedDataTable<T>({
       columnKey: null as string | null,
       options: [] as string[],
       counts: undefined as Record<string, number> | undefined,
+      labels: undefined as Record<string, string> | undefined,
       titles: undefined as Record<string, string> | undefined,
       searchText: undefined as Record<string, string> | undefined,
     };
@@ -2208,14 +2210,16 @@ export function AdvancedDataTable<T>({
       : optionRows;
     const values = new Set<string>();
     const counts: Record<string, number> = {};
+    const labels: Record<string, string> = Object.create(null);
     const titles: Record<string, string> = {};
     const searchTextParts: Record<string, Set<string>> = {};
     for (const row of baseRows) {
       const rawValues = column.filterValues
         ? column.filterValues(row)
-        : [column.filterText(row) ?? ""];
+        : [column.filterOptionKey?.(row) ?? column.filterText(row) ?? ""];
       for (const rawValue of rawValues) {
         const value = rawValue.trim() || "-";
+        if (column.filterOptionKey && !values.has(value)) labels[value] = column.filterText(row)?.trim() || "-";
         values.add(value);
         counts[value] = (counts[value] ?? 0) + 1;
         const title = column.filterTitle?.(row)?.trim();
@@ -2232,7 +2236,8 @@ export function AdvancedDataTable<T>({
     }
     return {
       columnKey: column.key,
-      options: Array.from(values).sort(sortFilterValue),
+      options: Array.from(values).sort((a, b) => sortFilterValue(labels[a] ?? a, labels[b] ?? b)),
+      labels,
       counts,
       titles,
       searchText: Object.fromEntries(
@@ -4103,6 +4108,8 @@ export function AdvancedDataTable<T>({
   return (
     <div
       ref={tableRootRef}
+      // 整张表的根：弹窗遮罩的「滚轮透传」靠它认出指针底下是不是一张表（见 EntryModalShell）。
+      data-advanced-table-root=""
       className={fillHeight ? "flex h-full min-h-0 flex-col" : "min-h-0"}
       // 行操作按钮的比例变量挂在整张表上：行内按钮无论画在 rowActions 还是普通列里，
       // 都按同一个「行内容高 × 0.85」显示。
@@ -4494,6 +4501,7 @@ export function AdvancedDataTable<T>({
                             label={labelText(column.label, column.key)}
                             options={effectiveFilterMeta.columnKey === column.key ? effectiveFilterMeta.options : []}
                             optionCounts={effectiveFilterMeta.columnKey === column.key ? effectiveFilterMeta.counts : undefined}
+                            optionLabels={effectiveFilterMeta.columnKey === column.key ? effectiveFilterMeta.labels : undefined}
                             optionTitles={effectiveFilterMeta.columnKey === column.key ? effectiveFilterMeta.titles : undefined}
                             optionSearchText={effectiveFilterMeta.columnKey === column.key ? effectiveFilterMeta.searchText : undefined}
                             selectedValues={filters[column.key] ?? []}
@@ -4696,7 +4704,7 @@ export function AdvancedDataTable<T>({
                     const contentText = plainTextOf(cellContent).trim();
                     // 写死规则：hover 只有比可见文字多出信息时才挂 title，
                     // 否则（例如 filterText 顺手兜底成 title）悬浮只是把同一句话再说一遍。
-                    const titleText = rawTitle && rawTitle.trim() !== contentText
+                    const titleText = rawTitle && (column.filterOptionKey || rawTitle.trim() !== contentText)
                       ? rawTitle
                       : null;
                     const cellHintKey = `advanced-table-cell:${key}:${column.key}`;
@@ -4709,6 +4717,7 @@ export function AdvancedDataTable<T>({
                     const wrappedContent = column.truncate ? (
                       <div
                         className="min-w-0 truncate"
+                        data-account-hint={column.filterOptionKey ? rawTitle : undefined}
                         onPointerEnter={clippedHintText ? (event) => {
                           if (event.pointerType === "touch") return;
                           if (!titleText && !isCellTextClipped(event.currentTarget)) return;

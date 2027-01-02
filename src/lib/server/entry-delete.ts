@@ -1,3 +1,4 @@
+import { isInvestmentCashIn } from "@/lib/invest/cash-direction";
 import { Prisma, ReimbursementStatus, TransactionType, type TxRecord } from "@prisma/client";
 
 import { prisma } from "@/lib/db/prisma";
@@ -155,9 +156,7 @@ function collectInvestmentRecalcTargets(
 
 function businessAccountSnapshotOf(txRecord: TxRecord) {
   const isReceiptLike =
-    txRecord.fundSubtype === "redeem" ||
-    txRecord.fundSubtype === "switch_out" ||
-    txRecord.fundSubtype === "dividend_cash" ||
+    isInvestmentCashIn(txRecord.fundSubtype) ||
     txRecord.source === "regular_invest_refund";
   const id = isReceiptLike ? txRecord.accountId : txRecord.toAccountId ?? txRecord.accountId;
   const name = isReceiptLike ? txRecord.accountName : txRecord.toAccountName ?? txRecord.accountName;

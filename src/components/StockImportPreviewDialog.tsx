@@ -1,4 +1,5 @@
 "use client";
+import { dateRangeFields, numberRangeFields } from "./detail-columns";
 import { ModalLayer } from "@/components/ModalLayer";
 
 import {
@@ -17,7 +18,6 @@ import { BatchReplacePopoverButton, type BatchReplaceFieldConfig } from "@/compo
 import { evaluateCalcInputExpression } from "@/components/CalcInput";
 import { SmartSelect } from "@/components/SmartSelect";
 import {
-  buildAccountDisplayOption,
   buildGroupedAccountOptions,
   type AccountDisplayOption,
 } from "@/lib/account-display";
@@ -25,12 +25,11 @@ import { dispatchFinanceDataChanged } from "@/lib/client/refresh";
 import { guardPartialImportSelection } from "@/lib/client/import-selection-guard";
 import { fetchSettingsBootstrap } from "@/lib/client/settingsCache";
 import { addTradingDaysUtc } from "@/lib/date-utils";
-import { formatAmountDraft } from "@/lib/format";
+import { formatAmountDraft, formatOptionalNumber } from "@/lib/format";
 import { formatStockQuantity, stockQuantityDecimals } from "@/lib/stock/market";
 import { useI18n } from "@/lib/i18n";
-import { readAccountDisplaySettings } from "@/lib/client/account-display-settings";
+import { useImportAccountDisplays } from "@/lib/client/import-account-display";
 import { getAccountDropdownGroupByPreference } from "@/lib/client/appPreferences";
-import { restrictAccountsByType } from "@/lib/client/account-dropdown-filter";
 
 export type StockImportUploadItem = {
   rawText?: string;
@@ -153,10 +152,6 @@ function formatText(t: TranslateFn, key: string, values?: Record<string, string 
     text = text.split(`{${name}}`).join(String(value));
   }
   return text;
-}
-
-function formatOptionalNumber(value: number | null | undefined, digits = 2) {
-  return typeof value === "number" && Number.isFinite(value) ? value.toFixed(digits) : "-";
 }
 
 function stockIssueMessage(issue: StockImportPreviewIssue, t: TranslateFn) {
@@ -360,26 +355,8 @@ export function StockImportPreviewDialog({ open, items, context, onClose, onImpo
       : "";
     return `${preview}${more}`;
   }, [allWarningIssues, t]);
-  const stockAccountDisplayOptions = useMemo<AccountDisplayOption[]>(
-    () => restrictAccountsByType(bookAccounts, isStockAccount)
-      .map((account) => buildAccountDisplayOption({
-        ...account,
-        Institution: account.Institution
-          ? {
-              name: account.Institution.name ?? null,
-              shortName: account.Institution.shortName ?? null,
-            }
-          : null,
-        AccountGroup: account.AccountGroup
-          ? {
-              id: account.AccountGroup.id,
-              name: account.AccountGroup.name ?? null,
-            }
-          : null,
-      }, undefined, readAccountDisplaySettings()))
-      .sort((a, b) => a.selectorLabel.localeCompare(b.selectorLabel, "zh-Hans-CN")),
-    [bookAccounts],
-  );
+  const { select } = useImportAccountDisplays(bookAccounts);
+  const stockAccountDisplayOptions = useMemo<AccountDisplayOption[]>(() => select(isStockAccount), [select]);
   const stockAccountDisplayById = useMemo(
     () => new Map(stockAccountDisplayOptions.map((account) => [account.id, account])),
     [stockAccountDisplayOptions],
@@ -402,26 +379,7 @@ export function StockImportPreviewDialog({ open, items, context, onClose, onImpo
     })),
     [stockAccountOptions],
   );
-  const bankAccountDisplayOptions = useMemo<AccountDisplayOption[]>(
-    () => restrictAccountsByType(bookAccounts, isCashLikeAccount)
-      .map((account) => buildAccountDisplayOption({
-        ...account,
-        Institution: account.Institution
-          ? {
-              name: account.Institution.name ?? null,
-              shortName: account.Institution.shortName ?? null,
-            }
-          : null,
-        AccountGroup: account.AccountGroup
-          ? {
-              id: account.AccountGroup.id,
-              name: account.AccountGroup.name ?? null,
-            }
-          : null,
-      }, undefined, readAccountDisplaySettings()))
-      .sort((a, b) => a.selectorLabel.localeCompare(b.selectorLabel, "zh-Hans-CN")),
-    [bookAccounts],
-  );
+  const bankAccountDisplayOptions = useMemo<AccountDisplayOption[]>(() => select(isCashLikeAccount), [select]);
   const bankAccountDisplayById = useMemo(
     () => new Map(bankAccountDisplayOptions.map((account) => [account.id, account])),
     [bankAccountDisplayOptions],
@@ -1024,7 +982,7 @@ export function StockImportPreviewDialog({ open, items, context, onClose, onImpo
   }
 
   function renderStockAccountCell(row: StockPreviewTableRow) {
-    const display = stockAccountDisplayById.get(row.stockAccountId ?? "")?.selectorLabel
+    const display = stockAccountDisplayById.get(row.stockAccountId ?? "")?.listLabel
       ?? row.stockAccountName
       ?? row.stockAccount
       ?? "";
@@ -1109,7 +1067,7 @@ export function StockImportPreviewDialog({ open, items, context, onClose, onImpo
         title={row.bankAccountId ? bankAccountDisplayById.get(row.bankAccountId)?.hoverTitle ?? row.bankAccount : editTitle("bankAccount")}
         {...editableCellProps(row, "bankAccount")}
       >
-        {row.bankAccount || "-"}
+        {bankAccountDisplayById.get(row.bankAccountId ?? "")?.listLabel || row.bankAccount || "-"}
       </span>
     );
   }
@@ -1137,25 +1095,25 @@ export function StockImportPreviewDialog({ open, items, context, onClose, onImpo
       },
     },
     { key: "stockAccount", label: t("viewImport.stockAccount"), width: 180, minWidth: 130, filterText: (row) => row.stockAccountName || row.stockAccount || "-", render: renderStockAccountCell },
-    { key: "tradeDate", label: t("detail.column.date"), width: 112, minWidth: 92, filterKind: "dateRange", filterText: (row) => row.tradeDate || "-", sortValue: (row) => row.tradeDate || "", render: (row) => renderTextCell(row, "tradeDate", row.tradeDate, "tabular-nums text-slate-700") },
-    { key: "settleDate", label: t("stockTx.settleDateLabel"), width: 112, minWidth: 92, filterKind: "dateRange", filterText: (row) => row.settleDate || "-", sortValue: (row) => row.settleDate || "", render: (row) => renderTextCell(row, "settleDate", row.settleDate, "tabular-nums text-slate-700") },
+    { key: "tradeDate", label: t("detail.column.date"), width: 112, minWidth: 92, ...dateRangeFields((row: StockPreviewTableRow) => row.tradeDate, { emptyFilter: "-" }), render: (row) => renderTextCell(row, "tradeDate", row.tradeDate, "tabular-nums text-slate-700") },
+    { key: "settleDate", label: t("stockTx.settleDateLabel"), width: 112, minWidth: 92, ...dateRangeFields((row: StockPreviewTableRow) => row.settleDate, { emptyFilter: "-" }), render: (row) => renderTextCell(row, "settleDate", row.settleDate, "tabular-nums text-slate-700") },
     { key: "action", label: t("depositShell.colAction"), width: 116, minWidth: 92, filterText: (row) => stockActionLabel(row.action, t), render: renderActionCell },
     { key: "market", label: t("reports.stock.market"), width: 112, minWidth: 86, filterText: (row) => stockImportMarketLabel(stockImportMarketDisplayValue(row.market, row.exchange), t), render: renderMarketCell },
     { key: "stockCode", label: t("stockTx.stockCodeLabel"), width: 96, minWidth: 76, filterText: (row) => row.stockCode || "-", render: (row) => renderTextCell(row, "stockCode", row.stockCode, "tabular-nums text-slate-700") },
     { key: "stockName", label: t("stockTx.stockNameLabel"), width: 200, minWidth: 140, filterText: (row) => row.stockName || "-", render: (row) => <span className="truncate text-slate-700" title={row.stockName || ""}>{row.stockName || "-"}</span> },
     { key: "quantity", label: t("stockHoldingReport.colQuantity"), width: 116, minWidth: 92, align: "right", filterKind: "numberRange", filterText: (row) => formatStockQuantity(row.quantity, row.market, row.stockCode), filterNumber: (row) => row.quantity, sortValue: (row) => row.quantity ?? 0, render: (row) => renderNumberCell(row, "quantity", row.quantity, stockQuantityDecimals(row.market, row.stockCode)) },
-    { key: "price", label: t("stockPanel.colPrice"), width: 96, minWidth: 78, align: "right", filterKind: "numberRange", filterText: (row) => formatOptionalNumber(row.price, 4), filterNumber: (row) => row.price, sortValue: (row) => row.price ?? 0, render: (row) => renderNumberCell(row, "price", row.price, 4, "price") },
-    { key: "grossAmount", label: t("stockPanel.colGrossAmount"), width: 116, minWidth: 92, align: "right", filterKind: "numberRange", filterText: (row) => formatOptionalNumber(row.grossAmount, 2), filterNumber: (row) => row.grossAmount, sortValue: (row) => row.grossAmount ?? 0, render: (row) => renderNumberCell(row, "grossAmount", row.grossAmount, 2, "grossAmount", !isBuySellAction(row.action)) },
-    { key: "netAmount", label: t("stockTx.netAmountLabel"), width: 116, minWidth: 92, align: "right", filterKind: "numberRange", filterText: (row) => formatOptionalNumber(row.netAmount, 2), filterNumber: (row) => row.netAmount, sortValue: (row) => row.netAmount ?? 0, render: (row) => renderNumberCell(row, "netAmount", row.netAmount, 2, "netAmount") },
+    { key: "price", label: t("stockPanel.colPrice"), width: 96, minWidth: 78, align: "right", ...numberRangeFields((row: StockPreviewTableRow) => row.price, "signed", { digits: 4 }), render: (row) => renderNumberCell(row, "price", row.price, 4, "price") },
+    { key: "grossAmount", label: t("stockPanel.colGrossAmount"), width: 116, minWidth: 92, align: "right", ...numberRangeFields((row: StockPreviewTableRow) => row.grossAmount, "signed", { digits: 2 }), render: (row) => renderNumberCell(row, "grossAmount", row.grossAmount, 2, "grossAmount", !isBuySellAction(row.action)) },
+    { key: "netAmount", label: t("stockTx.netAmountLabel"), width: 116, minWidth: 92, align: "right", ...numberRangeFields((row: StockPreviewTableRow) => row.netAmount, "signed", { digits: 2 }), render: (row) => renderNumberCell(row, "netAmount", row.netAmount, 2, "netAmount") },
     { key: "bankAccount", label: t("viewImport.bankAccount"), width: 180, minWidth: 130, filterText: (row) => row.bankAccount || "-", render: renderBankAccountCell },
-    { key: "totalFee", label: t("stockPanel.colFee"), width: 96, minWidth: 78, align: "right", filterKind: "numberRange", filterText: (row) => formatOptionalNumber(row.totalFee, 2), filterNumber: (row) => row.totalFee, sortValue: (row) => row.totalFee ?? 0, render: (row) => renderNumberCell(row, "fee", row.totalFee, 2, "totalFee") },
-    { key: "commission", label: t("stockFee.feeType.commission"), width: 92, minWidth: 74, align: "right", filterKind: "numberRange", filterText: (row) => formatOptionalNumber(row.commission, 2), filterNumber: (row) => row.commission, sortValue: (row) => row.commission ?? 0, render: (row) => renderNumberCell(row, "commission", row.commission, 2, "commission") },
-    { key: "stampTax", label: t("stockFee.feeType.stamp_tax"), width: 92, minWidth: 74, align: "right", filterKind: "numberRange", filterText: (row) => formatOptionalNumber(row.stampTax, 2), filterNumber: (row) => row.stampTax, sortValue: (row) => row.stampTax ?? 0, render: (row) => renderNumberCell(row, "stampTax", row.stampTax, 2, "stampTax") },
-    { key: "transferFee", label: t("stockFee.feeType.transfer_fee"), width: 92, minWidth: 74, align: "right", filterKind: "numberRange", filterText: (row) => formatOptionalNumber(row.transferFee, 2), filterNumber: (row) => row.transferFee, sortValue: (row) => row.transferFee ?? 0, render: (row) => renderNumberCell(row, "transferFee", row.transferFee, 2, "transferFee") },
-    { key: "exchangeFee", label: t("stockFee.feeType.exchange_fee"), width: 92, minWidth: 74, align: "right", filterKind: "numberRange", filterText: (row) => formatOptionalNumber(row.exchangeFee, 2), filterNumber: (row) => row.exchangeFee, sortValue: (row) => row.exchangeFee ?? 0, render: (row) => renderNumberCell(row, "exchangeFee", row.exchangeFee, 2, "exchangeFee") },
-    { key: "regulatoryFee", label: t("stockFee.feeType.regulatory_fee"), width: 92, minWidth: 74, align: "right", filterKind: "numberRange", filterText: (row) => formatOptionalNumber(row.regulatoryFee, 2), filterNumber: (row) => row.regulatoryFee, sortValue: (row) => row.regulatoryFee ?? 0, render: (row) => renderNumberCell(row, "regulatoryFee", row.regulatoryFee, 2, "regulatoryFee") },
-    { key: "otherFee", label: t("stockFee.feeType.other"), width: 92, minWidth: 74, align: "right", filterKind: "numberRange", filterText: (row) => formatOptionalNumber(row.otherFee, 2), filterNumber: (row) => row.otherFee, sortValue: (row) => row.otherFee ?? 0, render: (row) => renderNumberCell(row, "otherFee", row.otherFee, 2, "otherFee") },
-    { key: "cashAmount", label: t("viewImport.stockPreview.cashAmount"), width: 116, minWidth: 92, align: "right", filterKind: "numberRange", filterText: (row) => formatOptionalNumber(row.cashAmount, 2), filterNumber: (row) => row.cashAmount, sortValue: (row) => row.cashAmount ?? 0, render: (row) => renderNumberCell(row, "netAmount", row.cashAmount, 2, "cashAmount", false) },
+    { key: "totalFee", label: t("stockPanel.colFee"), width: 96, minWidth: 78, align: "right", ...numberRangeFields((row: StockPreviewTableRow) => row.totalFee, "signed", { digits: 2 }), render: (row) => renderNumberCell(row, "fee", row.totalFee, 2, "totalFee") },
+    { key: "commission", label: t("stockFee.feeType.commission"), width: 92, minWidth: 74, align: "right", ...numberRangeFields((row: StockPreviewTableRow) => row.commission, "signed", { digits: 2 }), render: (row) => renderNumberCell(row, "commission", row.commission, 2, "commission") },
+    { key: "stampTax", label: t("stockFee.feeType.stamp_tax"), width: 92, minWidth: 74, align: "right", ...numberRangeFields((row: StockPreviewTableRow) => row.stampTax, "signed", { digits: 2 }), render: (row) => renderNumberCell(row, "stampTax", row.stampTax, 2, "stampTax") },
+    { key: "transferFee", label: t("stockFee.feeType.transfer_fee"), width: 92, minWidth: 74, align: "right", ...numberRangeFields((row: StockPreviewTableRow) => row.transferFee, "signed", { digits: 2 }), render: (row) => renderNumberCell(row, "transferFee", row.transferFee, 2, "transferFee") },
+    { key: "exchangeFee", label: t("stockFee.feeType.exchange_fee"), width: 92, minWidth: 74, align: "right", ...numberRangeFields((row: StockPreviewTableRow) => row.exchangeFee, "signed", { digits: 2 }), render: (row) => renderNumberCell(row, "exchangeFee", row.exchangeFee, 2, "exchangeFee") },
+    { key: "regulatoryFee", label: t("stockFee.feeType.regulatory_fee"), width: 92, minWidth: 74, align: "right", ...numberRangeFields((row: StockPreviewTableRow) => row.regulatoryFee, "signed", { digits: 2 }), render: (row) => renderNumberCell(row, "regulatoryFee", row.regulatoryFee, 2, "regulatoryFee") },
+    { key: "otherFee", label: t("stockFee.feeType.other"), width: 92, minWidth: 74, align: "right", ...numberRangeFields((row: StockPreviewTableRow) => row.otherFee, "signed", { digits: 2 }), render: (row) => renderNumberCell(row, "otherFee", row.otherFee, 2, "otherFee") },
+    { key: "cashAmount", label: t("viewImport.stockPreview.cashAmount"), width: 116, minWidth: 92, align: "right", ...numberRangeFields((row: StockPreviewTableRow) => row.cashAmount, "signed", { digits: 2 }), render: (row) => renderNumberCell(row, "netAmount", row.cashAmount, 2, "cashAmount", false) },
     { key: "note", label: t("detail.column.remark"), width: 220, minWidth: 150, filterText: (row) => row.note || "-", render: (row) => renderTextCell(row, "note", row.note) },
     { key: "tags", label: t("detail.column.tags"), width: 150, minWidth: 110, filterText: (row) => row.tags || "-", render: (row) => renderTextCell(row, "tags", row.tags) },
   ], [bankAccountDisplayById, bankAccountOptions, draftValue, editingCell, importing, patchUploadItem, stockAccountDisplayById, stockAccountOptions, t, uploading]);

@@ -1,5 +1,6 @@
 "use server";
 
+import { isInvestmentCashIn } from "@/lib/invest/cash-direction";
 import { randomUUID } from "node:crypto";
 
 import { prisma } from "@/lib/db/prisma";
@@ -2728,8 +2729,7 @@ export async function editInvestment(formData: FormData) {
     // Buy: cash account -> fund account; redeem / cash dividend / buy_failed refund: fund account -> cash account.
     // Migrated independent fund rows keep the fund subtype on FundTransaction while TxRecord fund fields are cleared.
     const oldFundSubtype = existingFundTransactionForRecalc?.fundSubtype ?? txRecord.fundSubtype;
-    const isOldRedeemOrRefund = oldFundSubtype === "redeem" || oldFundSubtype === "switch_out"
-      || oldFundSubtype === "dividend_cash"
+    const isOldRedeemOrRefund = isInvestmentCashIn(oldFundSubtype)
       || (oldFundSubtype === "buy_failed" && txRecord.source === "regular_invest_refund");
     const oldInvestmentAccId = existingFundTransactionForRecalc?.fundAccountId ?? ((isOldRedeemOrRefund ? txRecord.accountId : txRecord.toAccountId) ?? "");
     const oldCashAccId = existingFundTransactionForRecalc?.cashAccountId ?? ((isOldRedeemOrRefund ? txRecord.toAccountId : txRecord.accountId) ?? "");

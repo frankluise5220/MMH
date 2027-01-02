@@ -1,5 +1,6 @@
 "use client";
 
+import { numberRangeFields } from "./detail-columns";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { ArrowDownLeft, ArrowUpRight, Library, List, Pencil, Shield, Trash2 } from "lucide-react";
@@ -1277,10 +1278,7 @@ export function InsuranceShell({
         align: "right",
         // 金额表头筛选改为「范围」（最小~最大）：用渲染的带符号原值比较，
         // 与列里显示的金额一致（赎回为正、缴费为负）。
-        filterKind: "numberRange",
-        filterText: (entry) => String(entry.amount),
-        filterNumber: (entry) => entry.amount,
-        sortValue: (entry) => entry.amount,
+        ...numberRangeFields((entry: InsuranceEntry) => entry.amount),
         render: (entry) => (
           <span className={`font-semibold tabular-nums ${amountClass(entry.amount)}`}>
             {formatMoney(entry.amount)}

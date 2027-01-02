@@ -42,12 +42,7 @@ export function getReportEntryDate(entry: ReportEntryDateInput): Date {
  * 名称沿用历史（曾用本地 getter），服务端容器 TZ=UTC 时本地口径会把
  * 北京时间凌晨的记录归错日/月，所以这里必须用 UTC getter。
  */
-export function localDateKey(date: Date): string {
-  const y = date.getUTCFullYear();
-  const m = String(date.getUTCMonth() + 1).padStart(2, "0");
-  const d = String(date.getUTCDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
+export { businessDateKey as localDateKey } from "@/lib/date-utils";
 
 export function isReportEntryDateWithin(
   entry: ReportEntryDateInput,

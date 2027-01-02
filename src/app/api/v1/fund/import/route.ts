@@ -1,3 +1,4 @@
+import { isInvestmentCashIn } from "@/lib/invest/cash-direction";
 import { NextResponse } from "next/server";
 import { AccountKind, FundCashFlowKind, FundProductType, FundSubtype, Prisma, TransactionType } from "@prisma/client";
 import { prisma } from "@/lib/db/prisma";
@@ -1131,9 +1132,7 @@ async function enrichImportItem(
     if (!arrivalDate && confirmDate && (
       subtype === "buy" ||
       (subtype === "buy_failed" && source === "regular_invest_refund") ||
-      subtype === "redeem" ||
-      subtype === "switch_out" ||
-      subtype === "dividend_cash"
+      isInvestmentCashIn(subtype)
     )) {
       arrivalDate = addImportTradingDays(confirmDate, arrivalDays, fundAccountMeta.tradingCalendar);
     }
@@ -1298,7 +1297,7 @@ async function createWealthTransactionFromImport(
   const productType = item.fundProductType === "advisor" ? "advisor" : "wealth";
   const isWriteOff = subtype === FundSubtype.write_off;
   const isDividend = subtype === FundSubtype.dividend_cash;
-  const isCashIn = subtype === FundSubtype.redeem || subtype === FundSubtype.switch_out || isDividend;
+  const isCashIn = isInvestmentCashIn(subtype);
   const amountAbs = Math.abs(item.amount);
 
   const cashAccount = !isWriteOff && item.cashAccountId
@@ -1455,7 +1454,7 @@ async function createFundTransaction(tx: Prisma.TransactionClient, householdId: 
 
   const confirmDate = item.confirmDate ? toUtcDate(item.confirmDate) : null;
   const arrivalDate = item.arrivalDate ? toUtcDate(item.arrivalDate) : (
-    item.confirmDate && (subtype === "buy" || isBuyFailedRefund || subtype === "redeem" || subtype === "switch_out" || subtype === "dividend_cash")
+    item.confirmDate && (subtype === "buy" || isBuyFailedRefund || isInvestmentCashIn(subtype))
       ? toUtcDate(addTradingDaysUtc(item.confirmDate, item.arrivalDays ?? 2, fundAccount.tradingCalendar))
       : null
   );

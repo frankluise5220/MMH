@@ -1,5 +1,6 @@
 "use client";
 
+import { applyConfirmedEntryOrder, rebaseRunningBalancesAfterSameDayReorder, startOfDayRunningBalanceSeed } from "@/lib/entry-reorder";
 import { loadAccountProjection } from "@/lib/client/detail-account-projection";
 import { isAbortError, loadAllDetailEntries } from "@/lib/client/detail-all-entries";
 import { ALL_CASH_DETAIL_SCOPE_ID } from "@/lib/all-cash-entries";
@@ -45,7 +46,10 @@ export type DetailAllSnapshot<T> = {
 
 type Listener<T> = (snapshot: DetailAllSnapshot<T>) => void;
 
+type SavedOrder = { accountId: string; day: string; ids: readonly string[]; withBalances: boolean };
+
 type Job<T> = {
+  pendingOrders?: Map<string, SavedOrder>;
   owner?: string;
   failed?: boolean;
   key: string;
@@ -59,6 +63,11 @@ type Job<T> = {
   range?: string;
   /** 加载时的服务端列筛选，避免「收益」开关前后复用同一份缓存。 */
   filtersKey?: string;
+  /**
+   * 任务在途期间被删掉的行。已取回的首屏 / 分块是删除之前查的，整份到齐时会把
+   * 这些行又带回界面（转换交易后原记录复活、再点删除报未找到）。块落地时按它过滤。
+   */
+  hiddenIds?: Set<string>;
 };
 
 const TTL_MS = 10 * 60 * 1000;
@@ -127,6 +136,28 @@ function visibleRows<T>(job: Job<T>): { entries: T[]; totalCount: number } {
     return { entries: job.entries, totalCount: job.totalCount };
   }
   return { entries: stale.entries as T[], totalCount: stale.totalCount };
+}
+
+/**
+ * 剔除在途任务记下的已删行。
+ *
+ * 返回剔除后的行与被剔除的条数（调用方据此修正总数）。首屏与已取回的块是删除之前
+ * 查的，不剔除的话整份到齐后会把删掉的行又写回表格。
+ */
+function filterHiddenEntries<T extends RunningBalanceEntry>(job: Job<T>, entries: T[]) {
+  const hidden = job.hiddenIds;
+  if (!hidden || hidden.size === 0) return { entries, removed: 0 };
+  let removed = 0;
+  const kept: T[] = [];
+  for (const entry of entries) {
+    const id = String((entry as { id?: unknown } | null)?.id ?? "");
+    if (id && hidden.has(id)) {
+      removed += 1;
+      continue;
+    }
+    kept.push(entry);
+  }
+  return removed === 0 ? { entries, removed: 0 } : { entries: kept, removed };
 }
 
 /**
@@ -474,8 +505,11 @@ export function ensureDetailAll<T extends RunningBalanceEntry>(options: {
     isCurrent,
     onChunk: (entries: T[], totalCount: number) => {
       if (!isCurrent()) return;
-      job.entries = entries;
-      job.totalCount = totalCount;
+      const filtered = filterHiddenEntries(job, entries);
+      job.entries = applyPendingOrders(job, filtered.entries);
+      job.totalCount = filtered.removed > 0 && Number.isFinite(totalCount)
+        ? Math.max(job.entries.length, totalCount - filtered.removed)
+        : totalCount;
       emit(options.key, job);
     },
     onProgress: (loadedCount: number) => {
@@ -493,9 +527,15 @@ export function ensureDetailAll<T extends RunningBalanceEntry>(options: {
         notifyCacheAvailabilityChanged();
         return;
       }
-      job.entries = result.entries;
-      job.totalCount = Number.isFinite(result.totalCount) ? result.totalCount : result.entries.length;
+      const filtered = filterHiddenEntries(job, result.entries);
+      job.entries = applyPendingOrders(job, filtered.entries);
+      // 被删的行在整份到齐时剔除后，服务端总数是否还含它取决于最后一块查于删除前
+      // 还是之后，无从判断；整份已到齐，行数本身就是最准的计数。
+      job.totalCount = filtered.removed > 0
+        ? job.entries.length
+        : (Number.isFinite(result.totalCount) ? result.totalCount : job.entries.length);
       job.loadedCount = job.entries.length;
+      job.pendingOrders = undefined;
       job.done = true;
       job.finishedAt = Date.now();
       emit(options.key, job);
@@ -517,12 +557,6 @@ export function ensureDetailAll<T extends RunningBalanceEntry>(options: {
   return { entries: visible.entries, totalCount: visible.totalCount, loadedCount: 0, done: false, range: job.range };
 }
 
-/**
- * 丢掉已完成的缓存，但**不动在途任务**。
- *
- * 删行时用它：在途任务拉的是服务端最新数据（已删的行不会回来），让它跑完即可；
- * 而已经落地的整份结果会带着被删的行，必须作废，否则下次切「全部」又显示出来。
- */
 /**
  * 只改行文本后，把当前页返回的行按 id 覆盖缓存中的对应行。
  *
@@ -687,6 +721,57 @@ function affectedKeysOf(roots: readonly string[], includeVariants: boolean) {
   );
 }
 
+function applySavedOrder<T extends RunningBalanceEntry>(key: string, entries: T[], order: SavedOrder): T[] {
+  const { accountId, day, ids, withBalances } = order;
+  const ordered = applyConfirmedEntryOrder(entries, ids);
+  if (!withBalances) return ordered;
+  const affected = new Set(ids);
+  if (key === accountId) {
+    if (ordered === entries) return ordered;
+    // A partially loaded day may be missing movements that determine its starting balance.
+    for (const entry of entries) affected.delete(entry.id);
+    if (affected.size) return ordered;
+    const seed = startOfDayRunningBalanceSeed(entries, accountId, day);
+    return rebaseRunningBalancesAfterSameDayReorder(ordered, accountId, day, seed);
+  }
+  // A filtered view can only copy balances from the full account, never sum a subset.
+  const root = jobs.get(accountId);
+  if (!root?.done) return ordered;
+  const balances = new Map<string, number>();
+  for (const row of root.entries) {
+    if (affected.has(row.id) && row.runningBalance != null) balances.set(row.id, row.runningBalance);
+  }
+  let next = ordered;
+  ordered.forEach((row, index) => {
+    const runningBalance = balances.get(row.id);
+    if (runningBalance == null || runningBalance === row.runningBalance) return;
+    if (next === ordered) next = ordered.slice();
+    next[index] = { ...row, runningBalance };
+  });
+  return next;
+}
+
+function applyPendingOrders<T extends RunningBalanceEntry>(job: Job<T>, entries: T[]) {
+  if (!job.pendingOrders) return entries;
+  for (const order of job.pendingOrders.values()) entries = applySavedOrder(job.key, entries, order);
+  return entries;
+}
+
+// Reapply the latest confirmed order for each day when older in-flight chunks arrive.
+export function patchDetailOrderAfterSave(accountId: string, ids: readonly string[], day: string, showRunningBalance: boolean) {
+  if (!accountId || !ids.length) return;
+  const order = { accountId, ids, day, withBalances: showRunningBalance && accountId !== ALL_CASH_DETAIL_SCOPE_ID };
+  for (const key of affectedKeysOf([accountId], true)) {
+    const job = jobs.get(key);
+    if (job) {
+      if (!job.done) (job.pendingOrders ??= new Map()).set(day, order);
+      job.entries = applySavedOrder(key, job.entries, order);
+    }
+    const stale = staleSnapshots.get(key);
+    if (stale?.entries.length) stale.entries = applySavedOrder(key, stale.entries, order);
+  }
+}
+
 export function patchDetailAllRowVariants(
   roots: readonly string[] | undefined,
   patches: Parameters<typeof patchDetailAllRowFields>[1],
@@ -695,14 +780,41 @@ export function patchDetailAllRowVariants(
   for (const key of keys) patchDetailAllRowFields(key, patches);
 }
 
+/**
+ * 丢掉已完成的缓存；在途任务不中止，但删行事件会记下被删的 id 让它在块落地时过滤。
+ *
+ * 不能假定在途任务拉到的都是删除之后的数据：首屏与已取回的块是删除之前查的，
+ * 整份到齐会把删掉的行又带回界面（转换交易后原记录复活、再点删除报未找到）。
+ * 已经落地的整份结果同样会带着被删的行，必须作废，否则下次切「全部」又显示出来。
+ */
 export function dropDetailAllCache(keys?: readonly string[], options?: CacheChangeOptions) {
   // 不传 keys = 影响域未知的全局事件，按全部作废；传了就只动这些账户视图，
   // 别因为 A 账户记了一笔就把 B 账户几万行的整份缓存也丢掉。
   const affected = keys?.length ? affectedKeysOf(keys, options?.includeVariants === true) : null;
+  const deleted = options?.deletedEntryIds ?? [];
   let changed = false;
   [...jobs.entries()].forEach(([key, job]) => {
     if (affected && !affected.has(key)) return;
-    if (!job.done) return;
+    if (!job.done) {
+      if (deleted.length === 0) return;
+      const hidden = job.hiddenIds ?? (job.hiddenIds = new Set<string>());
+      let added = false;
+      for (const id of deleted) {
+        if (hidden.has(id)) continue;
+        hidden.add(id);
+        added = true;
+      }
+      if (!added) return;
+      const filtered = filterHiddenEntries(job, job.entries);
+      if (filtered.removed > 0) {
+        job.entries = applyPendingOrders(job, filtered.entries);
+        if (Number.isFinite(job.totalCount)) {
+          job.totalCount = Math.max(job.entries.length, job.totalCount - filtered.removed);
+        }
+        emit(key, job);
+      }
+      return;
+    }
     rememberStale(job);
     jobs.delete(key);
     changed = true;

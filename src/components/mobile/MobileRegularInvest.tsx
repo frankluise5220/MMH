@@ -1,5 +1,6 @@
 "use client";
 
+import { toggleSelection } from "@/lib/filter-selection";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CalendarClock, ChevronDown, ChevronRight, Pause, Play, Repeat2 } from "lucide-react";
 import { formatMoneyYuan } from "@/lib/format";
@@ -82,7 +83,7 @@ export function MobileRegularInvest({ plans }: { plans: MobilePlan[] }) {
   }
   function toggleGroup(label: string) {
     setCollapsedGroups((prev) => {
-      const next = prev.includes(label) ? prev.filter((value) => value !== label) : [...prev, label];
+      const next = toggleSelection(prev, label);
       try {
         window.localStorage.setItem(collapsedStorageKey(groupMode), JSON.stringify(next));
       } catch {

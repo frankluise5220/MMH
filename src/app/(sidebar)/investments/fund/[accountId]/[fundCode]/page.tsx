@@ -1,3 +1,4 @@
+import { isInvestmentCashIn } from "@/lib/invest/cash-direction";
 import { AccountKind, FundProductType } from "@prisma/client";
 import { notFound } from "next/navigation";
 import { cookies } from "next/headers";
@@ -117,7 +118,7 @@ export default async function MobileFundDetailPage({
     0,
   );
   const redeemAmount = sortedAsc.reduce(
-    (sum, entry) => (entry.fundSubtype === "redeem" || entry.fundSubtype === "switch_out" || entry.fundSubtype === "dividend_cash")
+    (sum, entry) => (isInvestmentCashIn(entry.fundSubtype))
       ? sum + Math.abs(toNumber(entry.arrivalAmount ?? entry.grossAmount))
       : sum,
     0,

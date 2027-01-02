@@ -265,6 +265,7 @@ function buildOrderingCtesSql(args: {
     t."accountId",
     t."accountName",
     t."toAccountId",
+    t."toAccountName",
     t."categoryName",
     t."categoryId",
     t."counterpartyInstitutionName",

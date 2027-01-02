@@ -1,3 +1,4 @@
+import { isInvestmentCashIn } from "@/lib/invest/cash-direction";
 import { AccountKind, FundCashFlowKind, FundProductType, FundSubtype, TransactionType } from "@prisma/client";
 
 import { prisma } from "@/lib/db/prisma";
@@ -21,10 +22,6 @@ type InvestmentStatisticSourceEntry = InvestmentStatisticEntryLike & {
   tagIds: string[];
   tags: Array<{ tagId: string; id: string; name: string; color: string | null }>;
 };
-
-function isCashInAction(action: FundSubtype | string | null | undefined) {
-  return action === FundSubtype.redeem || action === FundSubtype.switch_out || action === FundSubtype.dividend_cash;
-}
 
 function isRefundFlow(kind: FundCashFlowKind | string | null | undefined) {
   return kind === FundCashFlowKind.refund_in || kind === "refund_in";
@@ -178,7 +175,7 @@ export async function loadFundStatisticSourceEntries(
     ) ?? null;
     // 报表按「资金到账日」归期（2026-10-17）：赎回 / 转换转出 / 现金分红用业务行
     // 的到账日；部分历史行的现金腿 date 记的还是申请日。
-    const mainDate = isCashInAction(row.fundSubtype) && row.arrivalDate
+    const mainDate = isInvestmentCashIn(row.fundSubtype) && row.arrivalDate
       ? row.arrivalDate
       : primaryCashEntry?.date ?? primaryFlow?.flowDate ?? row.applyDate;
     const mainEntryId = primaryCashEntry?.id ?? row.cashEntryId ?? primaryFlow?.txRecordId ?? row.id;
@@ -523,15 +520,15 @@ export async function loadWealthStatisticSourceEntries(
     if (isOpeningOrBalanceAdjustment(row) || excluded.has(row.id) || excluded.has(entryId)) return [];
     const cashEntry = row.cashEntryId ? cashEntryById.get(row.cashEntryId) ?? null : null;
     // 同上：理财赎回的到账日优先于现金腿 date。
-    const statisticDate = isCashInAction(row.action) && row.arrivalDate
+    const statisticDate = isInvestmentCashIn(row.action) && row.arrivalDate
       ? row.arrivalDate
       : cashEntry?.date ?? row.tradeDate;
     const statisticMs = statisticDate.getTime();
     if (statisticMs < startMs || statisticMs >= endMs) return [];
-    if (!isCashInAction(row.action) && row.realizedProfit == null && row.interest == null && row.fee == null) return [];
+    if (!isInvestmentCashIn(row.action) && row.realizedProfit == null && row.interest == null && row.fee == null) return [];
     if (tagIds.length > 0 && !cashEntry?.EntryTag.some((tag) => tagIds.includes(tag.tagId))) return [];
 
-    const isCashIn = isCashInAction(row.action);
+    const isCashIn = isInvestmentCashIn(row.action);
     const isDividend = row.action === FundSubtype.dividend_cash;
     const grossAmount = absNumber(row.grossAmount);
     const arrivalAmount = row.arrivalAmount == null ? null : absNumber(row.arrivalAmount);

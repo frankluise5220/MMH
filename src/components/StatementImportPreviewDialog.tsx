@@ -1,4 +1,8 @@
 "use client";
+import { dateRangeFields, previewFlowFields } from "./detail-columns";
+import { statementCalendarPrefix } from "@/lib/date-utils";
+import { buildStatementAccountDisplays, importAccountReplaceOptions } from "@/lib/client/import-account-display";
+import { amountPatchForPreviewItem, flowAmountPatchForPreviewItem, normalizeTransferFlow, previewTransferDirection } from "@/lib/statement/preview-flow";
 import { ModalLayer } from "@/components/ModalLayer";
 
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
@@ -68,7 +72,7 @@ import {
 } from "@/lib/statement/credit-card-summary";
 import { systemCategoryLabel } from "@/lib/system-category-labels";
 import { useI18n } from "@/lib/i18n";
-import { readAccountDisplaySettings, useAccountDisplaySettings } from "@/lib/client/account-display-settings";
+import { useAccountDisplaySettings } from "@/lib/client/account-display-settings";
 import { guardStatementDuplicateImport } from "@/lib/client/statement-import-duplicates";
 import { getAccountDropdownGroupByPreference } from "@/lib/client/appPreferences";
 
@@ -288,9 +292,7 @@ function normalizeDateOnlyText(value?: string | null) {
   if (!raw) return "";
   const compact = raw.match(/^(\d{4})(\d{2})(\d{2})$/);
   if (compact) return `${compact[1]}-${compact[2]}-${compact[3]}`;
-  const match = raw.match(/^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})(?:日)?/);
-  if (!match) return raw.slice(0, 10);
-  return `${match[1]}-${match[2].padStart(2, "0")}-${match[3].padStart(2, "0")}`;
+  return statementCalendarPrefix(raw) ?? raw.slice(0, 10);
 }
 
 function typeLabel(t: (key: string) => string, type: StatementImportPreviewItem["type"]) {
@@ -298,82 +300,6 @@ function typeLabel(t: (key: string) => string, type: StatementImportPreviewItem[
   if (type === "transfer") return t("transaction.type.transfer");
   if (type === "investment") return t("transaction.type.investment");
   return t("transaction.type.expense");
-}
-
-function previewTransferDirection(item: StatementImportPreviewItem): "in" | "out" {
-  const inflow = Math.abs(Number(item.inflow ?? 0)) || 0;
-  const outflow = Math.abs(Number(item.outflow ?? 0)) || 0;
-  const text = [item.rawText, item.remark, item.fromAccount, item.toAccount].filter(Boolean).join(" ");
-  if (
-    item.type === "transfer" &&
-    outflow <= 0 &&
-    /银联入账|银联转账|还款|自动扣款|自动还款|repayment|payment|autopay/i.test(text)
-  ) {
-    return "in";
-  }
-  if (item.transferDirection === "in" || item.transferDirection === "out") return item.transferDirection;
-  return inflow > 0 && outflow <= 0 ? "in" : "out";
-}
-
-function normalizeTransferFlow(item: StatementImportPreviewItem): StatementImportPreviewItem {
-  if (item.type !== "transfer") return item;
-  const inflow = Math.abs(Number(item.inflow ?? 0)) || 0;
-  const outflow = Math.abs(Number(item.outflow ?? 0)) || 0;
-  const amount = Math.abs(Number(item.amount ?? 0)) || inflow || outflow;
-  const direction = previewTransferDirection(item);
-  return {
-    ...item,
-    amount,
-    transferDirection: direction,
-    inflow: direction === "in" ? inflow || amount || undefined : undefined,
-    outflow: direction === "out" ? outflow || amount || undefined : undefined,
-  };
-}
-
-function amountPatchForItem(item: StatementImportPreviewItem, nextAmount: number): Partial<StatementImportPreviewItem> {
-  const amount = Math.abs(Number(nextAmount) || 0);
-  if (item.type === "transfer") {
-    return previewTransferDirection(item) === "in"
-      ? { amount, inflow: amount, outflow: undefined, transferDirection: "in" }
-      : { amount, inflow: undefined, outflow: amount, transferDirection: "out" };
-  }
-  const isAccountInflow = item.type === "income" || (Number(item.inflow ?? 0) > 0 && Number(item.outflow ?? 0) <= 0);
-  return isAccountInflow
-    ? { amount, inflow: amount, outflow: undefined }
-    : { amount, inflow: undefined, outflow: amount };
-}
-
-function flowAmountPatchForItem(item: StatementImportPreviewItem, side: "inflow" | "outflow", nextAmount: number): Partial<StatementImportPreviewItem> {
-  const amount = Math.abs(Number(nextAmount) || 0);
-  if (item.type === "transfer") {
-    return side === "inflow"
-      ? { amount, inflow: amount, outflow: undefined, transferDirection: "in" }
-      : { amount, inflow: undefined, outflow: amount, transferDirection: "out" };
-  }
-  return side === "inflow"
-    ? { type: "income", amount, inflow: amount, outflow: undefined }
-    : { type: "expense", amount, inflow: undefined, outflow: amount };
-}
-
-function buildBookAccountDisplayOption(
-  account: BookAccount,
-  settings: AccountRenderSettings = readAccountDisplaySettings(),
-): AccountDisplayOption {
-  return buildAccountDisplayOption({
-    ...account,
-    Institution: account.Institution
-      ? {
-          name: account.Institution.name ?? null,
-          shortName: account.Institution.shortName ?? null,
-        }
-      : null,
-    AccountGroup: account.AccountGroup
-      ? {
-          id: account.AccountGroup.id,
-          name: account.AccountGroup.name ?? null,
-        }
-      : null,
-  }, undefined, settings);
 }
 
 /** 「所有人」= 家庭成员 = AccountGroup；这些是占位分组，不参与所有人推断。 */
@@ -847,19 +773,9 @@ export function StatementImportPreviewDialog({
   // 大多已经停用，挡掉它们只会让这些行落到「新建账户」，凭空多出一张同名卡。
   // matcher 里用「启用优先」兜住歧义（有启用候选时只在启用账户里定案），
   // 所以这里可以放心把全部账户交给它；下拉同样列全，排序把启用账户放前面。
-  const accountDisplayOptions = useMemo(
-    () => bookAccounts
-      .map((account) => ({ account, option: buildBookAccountDisplayOption(account, accountDisplaySettings) }))
-      .sort((a, b) => {
-        const activeDiff = Number(b.account.isActive !== false) - Number(a.account.isActive !== false);
-        return activeDiff !== 0 ? activeDiff : a.option.selectorLabel.localeCompare(b.option.selectorLabel, "zh-Hans-CN");
-      })
-      .map((entry) => entry.option),
+  const { options: accountDisplayOptions, byId: accountDisplayById } = useMemo(
+    () => buildStatementAccountDisplays(bookAccounts, accountDisplaySettings),
     [accountDisplaySettings, bookAccounts],
-  );
-  const accountDisplayById = useMemo(
-    () => new Map(accountDisplayOptions.map((account) => [account.id, account])),
-    [accountDisplayOptions],
   );
   // 「同名不同所有人」的账户（如两个「朝朝宝」）不应该让用户逐行去选：导入来源本身
   // 往往已经说明了所有人——发起导入的账户视图，或流水文件名。
@@ -1753,8 +1669,8 @@ export function StatementImportPreviewDialog({
         }
         changed++;
         return field === "amount"
-          ? recomputeRow(row, amountPatchForItem(row.item, computed))
-          : recomputeRow(row, flowAmountPatchForItem(row.item, field, computed));
+          ? recomputeRow(row, amountPatchForPreviewItem(row.item, computed))
+          : recomputeRow(row, flowAmountPatchForPreviewItem(row.item, field, computed));
       }
       if (field === "type") {
         // 微信账单里「没有交易对象」的行不能批量改成转账（同单行编辑口径），直接计入跳过。
@@ -1841,13 +1757,9 @@ export function StatementImportPreviewDialog({
   const previewAccountReplaceOptions = useMemo<BatchReplaceOption[]>(
     () => [
       { value: "", label: t("batchImport.unselected") },
-      ...accountDisplayOptions.map((account) => ({
-        value: account.id,
-        label: formatAccountTableLabel(account, "", accountDisplaySettings),
-        title: formatAccountTableTitle(account, "", accountDisplaySettings),
-      })),
+      ...importAccountReplaceOptions(accountDisplayOptions),
     ],
-    [accountDisplayOptions, accountDisplaySettings, t],
+    [accountDisplayOptions, t],
   );
 
   const previewReplaceFields = useMemo<BatchReplaceFieldConfig<PreviewEditField>[]>(
@@ -1931,7 +1843,7 @@ export function StatementImportPreviewDialog({
         onClick={stopPreviewCellEvent}
         onDoubleClick={stopPreviewCellEvent}
         onFocus={(event) => event.currentTarget.select()}
-        onChange={(event) => updatePreviewRow(row.key, amountPatchForItem(row.item, Number(event.target.value) || 0))}
+        onChange={(event) => updatePreviewRow(row.key, amountPatchForPreviewItem(row.item, Number(event.target.value) || 0))}
         onBlur={() => setEditingPreviewCell(null)}
         className="h-8 w-24 rounded-md border border-blue-200 bg-white px-2 text-right text-xs tabular-nums outline-none"
       />
@@ -1996,9 +1908,7 @@ export function StatementImportPreviewDialog({
       label: t(IMPORT_PREVIEW_FIELD_LABEL_KEYS.date),
       width: 100,
       minWidth: 84,
-      filterKind: "dateRange",
-      filterText: (row) => row.item.date?.trim() || t("batchImport.emptyValue"),
-      sortValue: (row) => row.item.date || "",
+      ...dateRangeFields((row: ImportPreviewRow) => row.item.date, { trimFilter: true, emptyFilter: t("batchImport.emptyValue") }),
       render: (row) => (
         <div className="whitespace-nowrap tabular-nums text-slate-700" {...editableCellProps(row.key, "date")}>
           {editingPreviewCell?.rowKey === row.key && editingPreviewCell.field === "date" ? (
@@ -2024,9 +1934,7 @@ export function StatementImportPreviewDialog({
       width: 110,
       minWidth: 96,
       hideable: true,
-      filterKind: "dateRange",
-      filterText: (row) => normalizeDateOnlyText(row.item.postedDate) || t("batchImport.emptyValue"),
-      sortValue: (row) => normalizeDateOnlyText(row.item.postedDate) || "",
+      ...dateRangeFields((row: ImportPreviewRow) => normalizeDateOnlyText(row.item.postedDate), { emptyFilter: t("batchImport.emptyValue") }),
       render: (row) => (
         <div className="whitespace-nowrap tabular-nums text-slate-500" {...editableCellProps(row.key, "postedDate")}>
           {editingPreviewCell?.rowKey === row.key && editingPreviewCell.field === "postedDate" ? (
@@ -2199,10 +2107,7 @@ export function StatementImportPreviewDialog({
       minWidth: 74,
       truncate: true,
       align: "right",
-      filterKind: "numberRange",
-      filterText: (row) => importPreviewFlowAmountTextFor(row.item, "inflow"),
-      filterNumber: (row) => row.item.inflow ?? (row.item.type === "income" ? row.item.amount : 0),
-      sortValue: (row) => row.item.inflow ?? (row.item.type === "income" ? row.item.amount : 0),
+      ...previewFlowFields<ImportPreviewRow>("inflow"),
       render: (row) => (
         <div className="text-right" {...editableCellProps(row.key, "amount")}>
           {editingPreviewCell?.rowKey === row.key && editingPreviewCell.field === "amount" && amountEditorSide(row.item) === "inflow" ? (
@@ -2222,10 +2127,7 @@ export function StatementImportPreviewDialog({
       minWidth: 74,
       truncate: true,
       align: "right",
-      filterKind: "numberRange",
-      filterText: (row) => importPreviewFlowAmountTextFor(row.item, "outflow"),
-      filterNumber: (row) => row.item.outflow ?? (row.item.type === "expense" && !row.item.inflow ? row.item.amount : 0),
-      sortValue: (row) => row.item.outflow ?? (row.item.type === "expense" && !row.item.inflow ? row.item.amount : 0),
+      ...previewFlowFields<ImportPreviewRow>("outflow"),
       render: (row) => (
         <div className="text-right" {...editableCellProps(row.key, "amount")}>
           {editingPreviewCell?.rowKey === row.key && editingPreviewCell.field === "amount" && amountEditorSide(row.item) === "outflow" ? (

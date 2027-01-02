@@ -5,7 +5,8 @@ import { Shield, Building2, UserRound, ArrowDownLeft, ArrowUpRight } from "lucid
 import { prisma } from "@/lib/db/prisma";
 import { getHouseholdBaseCurrency } from "@/lib/server/fx-rates";
 import { getHouseholdScope } from "@/lib/server/household-scope";
-import { buildAccountDisplayOption, normalizeCreditCardLabelTemplate, accountRenderSettings } from "@/lib/account-display";
+import { AccountDisplay, accountHintProps } from "@/components/AccountDisplay";
+import { accountTableCell, accountRenderSettings } from "@/lib/account-display";
 import { formatMoney } from "@/lib/format";
 import { toNumber } from "@/lib/date-utils";
 import { amountToneClass as amountClass } from "@/lib/client/colors";
@@ -86,11 +87,7 @@ export default async function InsurancePage() {
   const baseCurrency = await getHouseholdBaseCurrency(householdScope.householdId);
   const cookieStore = await cookies();
   const accountLabelFields = accountLabelFieldsFromCookieValue(cookieStore.get(ACCOUNT_LABEL_FIELDS_COOKIE)?.value);
-  const creditCardLabelMode = cookieStore.get("mmh_credit_card_label_mode")?.value === "full_name" ? "full_name" : "short_last4";
-  const creditCardLabelTemplate = normalizeCreditCardLabelTemplate(
-    cookieStore.get("mmh_credit_card_label_template")?.value,
-    creditCardLabelMode,
-  );
+  const displaySettings = accountRenderSettings(accountLabelFields, baseCurrency);
 
   const products = await prisma.insuranceProduct.findMany({
     where: hidFilter,
@@ -126,19 +123,14 @@ export default async function InsurancePage() {
   const accountById = new Map(products.map((product) => [product.Account.id, product.Account]));
   const lapsedStatusLabel = t("insuranceShell.status.lapsed");
 
+  const displayByAccountId = new Map<string, ReturnType<typeof accountTableCell>>();
   const rows: InsuranceRow[] = products.map((product) => {
     const account = accountById.get(product.accountId) ?? product.Account;
-    const display = buildAccountDisplayOption({
-      id: account.id,
-      name: account.name,
-      kind: account.kind,
-      numberMasked: account.numberMasked,
-      currency: account.currency,
-      groupId: account.groupId,
-      investProductType: account.investProductType,
-      Institution: account.Institution,
-      AccountGroup: account.AccountGroup,
-    }, creditCardLabelTemplate, accountRenderSettings(accountLabelFields, baseCurrency));
+    let display = displayByAccountId.get(account.id);
+    if (!display) {
+      display = accountTableCell(account, displaySettings);
+      displayByAccountId.set(account.id, display);
+    }
 
     const relatedEntries = entries.filter((entry) => entry.insuranceProductId === product.id);
     const balance = relatedEntries.reduce((sum, entry) => sum + insuranceCashValueDelta(entry), 0);
@@ -200,7 +192,7 @@ export default async function InsurancePage() {
       insuredPersonName: product.InsuredPerson?.name?.trim() || product.InsuredUser?.name?.trim() || "",
       accountId: account.id,
       accountLabel: display.label,
-      accountHoverTitle: display.hoverTitle,
+      accountHoverTitle: display.title,
       buyCount: premiumCount,
       redeemCount: refundCount,
       entries: relatedEntries,
@@ -279,10 +271,10 @@ export default async function InsurancePage() {
                         <Link
                           key={row.id}
                           href={`/?accountId=${row.accountId}&view=insurance`}
-                          title={row.accountHoverTitle}
+                          {...accountHintProps(row.accountHoverTitle)}
                           className="flex items-center justify-between rounded-md px-2 py-1.5 text-xs text-slate-700 hover:bg-slate-50"
                         >
-                          <span className="min-w-0 flex-1 truncate" title={row.accountHoverTitle}>{row.accountLabel || row.name}</span>
+                          <AccountDisplay mode="table" className="flex-1" display={{ label: row.accountLabel || row.name, title: row.accountHoverTitle }} />
                           <span className={`tabular-nums font-medium ${metricClass(row.metricMode, row.cashValue ?? 0)}`}>
                             {row.cashValue != null ? formatMoney(row.cashValue) : "-"}
                           </span>

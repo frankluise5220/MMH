@@ -3,7 +3,7 @@
 import { RefreshCw } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { dispatchFinanceDataChanged } from "@/lib/client/refresh";
-import { formatCurrencyMoney } from "@/lib/format";
+import { formatCurrencyMoney, formatLocalizedMoney } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { todayDateLocalYmd } from "@/lib/date-utils";
 
@@ -38,13 +38,6 @@ function formatRate(value: number | null) {
   return value && Number.isFinite(value)
     ? value.toFixed(8).replace(/0+$/, "").replace(/\.$/, "")
     : "";
-}
-
-function formatQuoteAmount(value: number, language: string) {
-  return value.toLocaleString(language, {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
 }
 
 function getTodayText() {
@@ -92,7 +85,7 @@ export function AccountFxRateInline({
     if (!rate) return "";
     return t("fxRate.quote", {
       from: sourceCurrency,
-      amount: formatQuoteAmount(rate * 100, language),
+      amount: formatLocalizedMoney(rate * 100, language),
       to: targetCurrency,
     });
   }, [language, rate, sourceCurrency, t, targetCurrency]);

@@ -16,6 +16,7 @@ import {
   Wallet,
 } from "lucide-react";
 
+import { AccountDisplay, accountHintProps } from "@/components/AccountDisplay";
 import { formatCurrencyMoney } from "@/lib/format";
 import { pnlClassFromRedUp } from "@/lib/client/colors";
 import {
@@ -130,9 +131,7 @@ export function MobileAccounts({
       return [{
         ...leader,
         name: label,
-        hoverTitle: [leader.groupName, label, members.map((member) => member.name).filter(Boolean).join(" / ")]
-          .filter(Boolean)
-          .join(" · "),
+        hoverTitle: members.map(member => member.hoverTitle || member.name).filter(Boolean).join("\n"),
         creditBillGroupAccountIds: members.map((member) => member.id),
       }];
     });
@@ -267,12 +266,12 @@ export function MobileAccounts({
                       <Link
                         key={account.id}
                         href={`/accounts/${encodeURIComponent(account.id)}`}
-                        title={account.hoverTitle}
+                        {...accountHintProps(account.hoverTitle)}
                         className="flex min-h-16 items-center gap-3 px-3 py-2.5"
                       >
                         <AccountKindIcon kind={account.kind} compact />
                         <span className="min-w-0 flex-1">
-                          <span className="block truncate text-sm font-medium text-slate-900">{account.name}</span>
+                          <AccountDisplay mode="table" className="block text-sm font-medium text-slate-900" display={{ label: account.name, title: account.hoverTitle }} />
                           <span className="mt-0.5 block truncate text-xs text-slate-500">{account.groupName}</span>
                         </span>
                         <span className={`shrink-0 text-sm font-semibold tabular-nums ${moneyClass(account.kind, account.balance, isRedUp)}`}>{formatCurrencyMoney(account.kind === "bank_credit" ? -account.balance : account.balance, account.kind === "bank_credit" ? baseCurrency : account.currency)}</span>

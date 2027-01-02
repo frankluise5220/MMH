@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { StockTransactionAction } from "@prisma/client";
 import { ENTRY_ORIGIN_EXCEL_IMPORT, ENTRY_ORIGIN_MANUAL, TRANSACTION_SOURCE_MANUAL } from "@/lib/transaction-semantics";
 import { normalizeCurrency } from "@/lib/currency";
-import { formatDateUtc, toNumber } from "@/lib/date-utils";
+import { parseDateOrTimestamp, formatDateUtc, toNumber } from "@/lib/date-utils";
 import { prisma } from "@/lib/db/prisma";
 import { logger } from "@/lib/logger";
 import { recalcAndSaveAccountBalance } from "@/lib/server/account-balance";
@@ -41,15 +41,6 @@ export async function OPTIONS() {
  */
 function quantityIntegerViolation(market: string | null | undefined, quantity: number | null | undefined) {
   return stockQuantityDecimals(market) === 0 && quantity != null && !Number.isInteger(quantity);
-}
-
-function parseDateOnly(value: unknown) {
-  const raw = String(value ?? "").trim();
-  if (!raw) return null;
-  const date = /^\d{4}-\d{2}-\d{2}$/.test(raw)
-    ? new Date(`${raw}T00:00:00.000Z`)
-    : new Date(raw);
-  return Number.isNaN(date.getTime()) ? null : date;
 }
 
 function parseNonNegativeNumber(value: unknown) {
@@ -267,8 +258,8 @@ export async function POST(req: NextRequest) {
     const ensuredCashAccount = cashAccountIdRaw || isOpeningEntry ? null : await ensureBrokerageCashAccountForStockAccount(prisma, stockAccount);
     const cashAccountId = cashAccountIdRaw || ensuredCashAccount?.id || "";
     const cashAccount = await findCashAccount(cashAccountId || null, householdId);
-    const tradeDate = parseDateOnly(body.tradeDate);
-    const settleDate = parseDateOnly(body.settleDate);
+    const tradeDate = parseDateOrTimestamp(body.tradeDate);
+    const settleDate = parseDateOrTimestamp(body.settleDate);
     if (!tradeDate) return NextResponse.json({ ok: false, code: "INVALID_TRADE_DATE", error: "Trade date is invalid" }, { status: 400, headers: corsHeaders() });
 
     const quantity = parseOptionalNonNegativeNumber(body.quantity);
@@ -517,11 +508,11 @@ export async function PATCH(req: NextRequest) {
     const isOpeningEntry = effectiveSource === "opening";
     const cashAccountIdRaw = String(body.cashAccountId ?? existing.cashAccountId ?? "").trim();
     const cashAccount = await findCashAccount(cashAccountIdRaw || null, householdId, stockAccountId);
-    const tradeDate = parseDateOnly(body.tradeDate ?? formatDateUtc(existing.tradeDate));
+    const tradeDate = parseDateOrTimestamp(body.tradeDate ?? formatDateUtc(existing.tradeDate));
     const settleDateRaw = body.settleDate !== undefined
       ? body.settleDate
       : existing.settleDate ? formatDateUtc(existing.settleDate) : null;
-    const settleDate = parseDateOnly(settleDateRaw);
+    const settleDate = parseDateOrTimestamp(settleDateRaw);
     if (!tradeDate) return NextResponse.json({ ok: false, code: "INVALID_TRADE_DATE", error: "Trade date is invalid" }, { status: 400, headers: corsHeaders() });
 
     const readNumber = (key: string): number | null => {

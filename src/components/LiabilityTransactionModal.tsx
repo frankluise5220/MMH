@@ -13,7 +13,7 @@ import { SmartSelect, type SmartSelectOption } from "./SmartSelect";
 import { useAccountSSFilter } from "./accountSSFilter";
 import { buildCategoryTreeOptions, type CategorySource } from "./categorySmartSelect";
 import { institutionTypeLabel, isSettlementCounterpartyType, isInstitutionTypeOf, LOAN_DIALOG_INSTITUTION_TYPE_VALUES } from "@/lib/account-kinds";
-import { buildAccountDisplayOption, formatAccountHoverTitle } from "@/lib/account-display";
+import { accountOptionRow, accountOptionFromParts } from "@/lib/account-display";
 import { institutionFullName } from "@/lib/institution-display";
 import { recordRecentAccounts, sortByAccountUsage, useAccountUsage } from "@/lib/client/recentAccounts";
 import { useCloseOnNavigation } from "@/lib/client/useCloseOnNavigation";
@@ -26,7 +26,7 @@ import { runBackgroundCommit } from "@/lib/client/background-commit";
 import { isEntryConversionRequest } from "@/lib/client/entry-conversion";
 import { showConfirmDialog, showToast } from "@/lib/client/confirm-dialog";
 import { formatDateUtc as formatDateInput, parseDateInputToUtc as dateInputToUtcDate } from "@/lib/date-utils";
-import { formatAmountDraft } from "@/lib/format";
+import { formatAmountDraft, formatLocalizedMoney } from "@/lib/format";
 import {
   fetchSettingsAccountData,
   SETTINGS_DATA_CHANGED_EVENT,
@@ -63,7 +63,7 @@ import {
   shouldPreferLoanScheduledPlan,
 } from "@/lib/scheduled-task";
 import { useI18n } from "@/lib/i18n";
-import { readAccountDisplaySettings } from "@/lib/client/account-display-settings";
+import { readAccountDisplaySettings, type AccountDisplaySettings } from "@/lib/client/account-display-settings";
 import { restrictAccountsByType } from "@/lib/client/account-dropdown-filter";
 
 type LiabilityMode = "borrow_in" | "repay_out" | "prepay_out" | "lend_out" | "collect_in";
@@ -84,6 +84,8 @@ type AccountOption = {
   id: string;
   label: string;
   subLabel?: string;
+  title?: string;
+  accountLast4?: string;
   kind?: string | null;
   institutionId?: string | null;
   counterpartyId?: string | null;
@@ -231,10 +233,6 @@ function roundMoneyValue(value: number) {
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
-function formatMoneyPreview(value: number, language: string) {
-  return value.toLocaleString(language, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-}
-
 function isValidDateInput(value: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const [year, month, day] = value.split("-").map(Number);
@@ -288,19 +286,12 @@ function accountMatchesLoanType(account: AccountOption, loanType: LoanTypeValue)
   return accountOptionLoanType(account) === loanType;
 }
 
-function settingsAccountToLiabilityOption(account: SettingsAccountRecord, t: (key: string, params?: Record<string, string | number>) => string): AccountOption {
-  const display = buildAccountDisplayOption(account as Parameters<typeof buildAccountDisplayOption>[0], undefined, readAccountDisplaySettings());
-  const counterpartyName = account.Counterparty?.shortName?.trim() || account.Counterparty?.name?.trim() || "";
+function settingsAccountToLiabilityOption(account: SettingsAccountRecord, settings: AccountDisplaySettings): AccountOption {
   const institutionType = account.Institution?.type ?? null;
   const isInstitutionLoan = Boolean(account.kind === "loan" && !account.counterpartyId);
-  // 口径（2026-09-13）：挂在往来对象上的贷款账户不再显示「往来款」。
-  const isCounterpartyLoan = account.kind === "loan" && !!account.counterpartyId;
   return {
     id: account.id,
-    label: display.selectorLabel || display.label,
-    subLabel: isCounterpartyLoan
-      ? (counterpartyName ? t("liabilityTx.subLabel.counterpartyLoan", { name: counterpartyName }) : display.subLabel)
-      : counterpartyName ? t("liabilityTx.subLabel.settlement", { name: counterpartyName }) : display.subLabel,
+    ...accountOptionRow({ ...account, kind: account.kind ?? "other" }, settings),
     kind: account.kind ?? null,
     institutionId: account.institutionId ?? null,
     counterpartyId: account.counterpartyId ?? null,
@@ -545,7 +536,7 @@ export function LiabilityTransactionModal({
   const [cashAccountNestedOpen, setCashAccountNestedOpen] = useState(false);
   const [localCashAccountList, setLocalCashAccountList] = useState<SmartSelectOption[]>([]);
   const cashOptions: SmartSelectOption[] = useMemo(
-    () => cashAccounts.map((item) => ({ id: item.id, label: item.label, subLabel: item.subLabel, kind: item.kind })),
+    () => cashAccounts,
     [cashAccounts],
   );
   const {
@@ -895,7 +886,8 @@ export function LiabilityTransactionModal({
         ),
         (account) => account.kind === "loan" || account.kind === "settlement",
       );
-      setLocalLiabilityAccounts(liabilityRows.map((account) => settingsAccountToLiabilityOption(account, t)));
+      const settings = readAccountDisplaySettings();
+      setLocalLiabilityAccounts(liabilityRows.map(account => settingsAccountToLiabilityOption(account, settings)));
       const nextNested: NestedFieldData = {
         groupId: (data.groups ?? []).map((group) => ({ id: group.id, name: group.name })),
         institutionId: (data.institutions ?? []).map((institution) => ({
@@ -2405,8 +2397,7 @@ export function LiabilityTransactionModal({
       .filter((account) => {
         if (loanType) return accountMatchesLoanType(account, loanType);
         return true;
-      })
-      .map((account) => ({ id: account.id, label: account.label, subLabel: account.subLabel })),
+      }),
     [localLiabilityAccounts, mode, loanType],
   );
   const repayableLoanAccountOptions: SmartSelectOption[] = useMemo(
@@ -2419,11 +2410,10 @@ export function LiabilityTransactionModal({
       if (!account || account.kind !== "loan") return [];
       const balance = Math.abs(row.balance);
         return {
-          id: account.id,
-          label: account.label,
+          ...account,
           subLabel: [
             account.subLabel,
-            t("liabilityTx.repayableBalanceSubLabel", { date, amount: formatMoneyPreview(balance, language) }),
+            t("liabilityTx.repayableBalanceSubLabel", { date, amount: formatLocalizedMoney(balance, language) }),
           ].filter(Boolean).join(" · "),
         };
     }),
@@ -2461,8 +2451,7 @@ export function LiabilityTransactionModal({
               : t("liabilityTx.direction.unspecified")
           : "";
         return {
-          id: account.id,
-          label: account.label,
+          ...account,
           subLabel: [directionLabel, account.subLabel].filter(Boolean).join(" · "),
         };
       }),
@@ -2882,17 +2871,9 @@ export function LiabilityTransactionModal({
         // 并归入对应所有人分组，选中态标题用统一的 hover 口径。
         const groupId = extra?.groupId?.trim() ?? "";
         const groupName = extra?.groupName?.trim() ?? "";
-        const kindText = t("account.kind.investment");
         const option: SmartSelectOption = {
           id,
-          label: name,
-          subLabel: [groupName, kindText].filter(Boolean).join(" · "),
-          // 悬浮只补行里看不到的：所有人/类型都在 subLabel 里，传进去让它自我去重。
-          title: formatAccountHoverTitle({
-            groupName,
-            label: name,
-            subLabel: [groupName, kindText].filter(Boolean).join(" · "),
-          }),
+          ...accountOptionFromParts({ ...extra, name, groupName, kind: "investment", investProductType: "property" }, readAccountDisplaySettings()),
           parentId: groupId ? `group:${groupId}` : undefined,
         };
         setFixedAssetAccountList((prev) => (prev.some((item) => item.id === id) ? prev : [...prev, option]));
@@ -3088,9 +3069,9 @@ export function LiabilityTransactionModal({
         </span>
         <span className="tabular-nums">
           {t("liabilityTx.scheduleSummary", {
-            principal: formatMoneyPreview(loanSchedulePreview.totalPrincipal, language),
-            interest: formatMoneyPreview(loanSchedulePreview.totalInterest, language),
-            total: formatMoneyPreview(loanSchedulePreview.totalPayment, language),
+            principal: formatLocalizedMoney(loanSchedulePreview.totalPrincipal, language),
+            interest: formatLocalizedMoney(loanSchedulePreview.totalInterest, language),
+            total: formatLocalizedMoney(loanSchedulePreview.totalPayment, language),
           })}
         </span>
       </div>
@@ -3118,9 +3099,9 @@ export function LiabilityTransactionModal({
                     : row.date}
                 </td>
                 <td className="px-2 py-1 text-slate-600">{row.date}</td>
-                <td className="px-2 py-1 text-right text-slate-700">{formatMoneyPreview(row.principal, language)}</td>
-                <td className="px-2 py-1 text-right text-slate-700">{formatMoneyPreview(row.interest, language)}</td>
-                <td className="px-2 py-1 text-right font-medium text-slate-800">{formatMoneyPreview(row.payment, language)}</td>
+                <td className="px-2 py-1 text-right text-slate-700">{formatLocalizedMoney(row.principal, language)}</td>
+                <td className="px-2 py-1 text-right text-slate-700">{formatLocalizedMoney(row.interest, language)}</td>
+                <td className="px-2 py-1 text-right font-medium text-slate-800">{formatLocalizedMoney(row.payment, language)}</td>
               </tr>
             ))}
           </tbody>
@@ -3317,7 +3298,7 @@ export function LiabilityTransactionModal({
                                       repaymentMethod === EQUAL_PRINCIPAL_REPAYMENT_METHOD
                                         ? "liabilityTx.opening.firstPeriodPayment"
                                         : "liabilityTx.opening.periodPayment",
-                                      { amount: formatMoneyPreview(loanSchedulePreview.rows[0]?.payment ?? 0, language) },
+                                      { amount: formatLocalizedMoney(loanSchedulePreview.rows[0]?.payment ?? 0, language) },
                                     )}
                                   </div>
                                 ) : null}
@@ -3474,7 +3455,7 @@ export function LiabilityTransactionModal({
                           <div className="text-xs leading-5 text-blue-800">
                             <span className="font-medium">{t("liabilityTx.currentUnpaidPeriodLabel", { due: selectedRepayableLoanRow?.currentDueDate ?? "" })}</span>
                             <span className="block text-[11px] text-blue-600">
-                              {t("liabilityTx.currentUnpaidPeriodHint", { period: selectedRepaymentUnpaidPeriod ?? 0, due: selectedRepayableLoanRow?.currentDueDate ?? "", amount: formatMoneyPreview((selectedRepayableLoanRow?.currentPrincipal ?? 0) + (selectedRepayableLoanRow?.currentInterest ?? 0), language) })}
+                              {t("liabilityTx.currentUnpaidPeriodHint", { period: selectedRepaymentUnpaidPeriod ?? 0, due: selectedRepayableLoanRow?.currentDueDate ?? "", amount: formatLocalizedMoney((selectedRepayableLoanRow?.currentPrincipal ?? 0) + (selectedRepayableLoanRow?.currentInterest ?? 0), language) })}
                             </span>
                           </div>
                         </div>

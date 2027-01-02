@@ -495,6 +495,7 @@ export async function computeOverviewCore(
   const monthIncome = currentMonth?.income ?? 0;
   const monthExpense = currentMonth?.expense ?? 0;
 
+  const displaySettings = accountRenderSettings(accountLabelFields, fx.baseCurrency);
   const dailyRows = dailyAccounts.map((account) => {
     const display = buildAccountDisplayOption(
       {
@@ -509,7 +510,7 @@ export async function computeOverviewCore(
         AccountGroup: account.AccountGroup ? { id: "", name: account.AccountGroup.name } : null,
       },
       creditCardLabelTemplate,
-      accountRenderSettings(accountLabelFields, fx.baseCurrency),
+      displaySettings,
     );
 
     const accountCurrency = currencyOf(account);
@@ -604,13 +605,14 @@ export async function computeOverviewCore(
         id: storageAccount.id,
         name: storageAccount.name,
         kind: storageAccount.kind,
+        currency: storageAccount.currency,
         numberMasked: storageAccount.numberMasked,
         groupId: storageAccount.groupId,
         Institution: storageAccount.Institution,
         AccountGroup: storageAccount.AccountGroup ? { id: "", name: storageAccount.AccountGroup.name } : null,
       },
       creditCardLabelTemplate,
-      accountRenderSettings(accountLabelFields, fx.baseCurrency),
+      displaySettings,
     );
     const institutionName = display.institutionName;
     const consolidatedInstitutionName =
@@ -732,7 +734,7 @@ export async function computeOverviewCore(
         AccountGroup: account.AccountGroup ? { id: "", name: account.AccountGroup.name } : null,
       },
       creditCardLabelTemplate,
-      accountRenderSettings(accountLabelFields, fx.baseCurrency),
+      displaySettings,
     );
     const accountCurrency = currencyOf(account);
     const balance = balanceByAccountId.get(account.id) ?? 0;
@@ -837,7 +839,7 @@ export async function computeOverviewCore(
           AccountGroup: account.AccountGroup ? { id: "", name: account.AccountGroup.name } : null,
         },
         creditCardLabelTemplate,
-        accountRenderSettings(accountLabelFields, fx.baseCurrency),
+        displaySettings,
       );
       return {
         accountId: account.id,
@@ -887,7 +889,7 @@ export async function computeOverviewCore(
           AccountGroup: account.AccountGroup ? { id: "", name: account.AccountGroup.name } : null,
         },
         creditCardLabelTemplate,
-        accountRenderSettings(accountLabelFields, fx.baseCurrency),
+        displaySettings,
       );
       return {
         accountId: account.id,

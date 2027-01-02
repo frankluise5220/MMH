@@ -5,7 +5,9 @@ import { runDetailMutation } from "../src/lib/client/detail-mutation";
 import { DETAIL_ROW_OPTIMISTIC_PATCH_EVENT } from "../src/lib/client/refresh";
 import {
   classifyTransactionEditImpact,
+  isPostingAccountOnlyBalanceChange,
   isTransferCounterpartyOnlyBalanceChange,
+  isTransferSourceOnlyBalanceChange,
   transactionEditAccountScopeUnchanged,
   transactionEditTransferCounterpartyChanged,
 } from "../src/lib/transaction-edit-impact";
@@ -13,7 +15,7 @@ import { planEntryEditRefresh } from "../src/lib/entry-edit-refresh";
 
 import {
   beginOptimisticDetailRowPatch, dropDetailAllCache, ensureDetailAll, finishOptimisticDetailRowPatch,
-  peekDetailAll, pendingDetailEdit, subscribeDetailAll,
+  patchDetailOrderAfterSave, peekDetailAll, pendingDetailEdit, subscribeDetailAll,
 } from "../src/lib/client/detail-all-store";
 import { applyDetailRowEdit, foldRunningBalancesInDescOrder, rollbackDetailRowEdit, type RunningBalanceEntry } from "../src/lib/detail-running-balance";
 
@@ -236,7 +238,36 @@ function listenForMutationEvents() {
   return events;
 }
 
+async function verifySavedOrder() {
+  const day = "2026-01-01";
+  const accountId = scope.accountId;
+  const filtered = accountId + ":f:sample";
+  const rows = [10, 20].map((amount, index) => ({
+    accountId, date: day, type: "income", amount, id: index ? "b" : "a",
+    runningBalance: index ? 20 : 30, dayOrder: index ? 1000 : 2000,
+  }));
+  const other = "unrelated";
+  await seedCache(other, rows);
+  const unrelated = cached(other);
+  await seedCache(accountId, rows);
+  await seedCache(filtered, [rows[1]]);
+  const before = cached();
+  patchDetailOrderAfterSave(accountId, [], day, true);
+  assert.equal(cached(), before);
+  patchDetailOrderAfterSave(accountId, ["b", "a"], day, true);
+  assert.deepEqual(cached().map(row => [row.id, row.dayOrder, row.runningBalance]), [["b", 2000, 30], ["a", 1000, 10]]);
+  assert.equal(cached(filtered)[0].runningBalance, 30);
+  assert.equal(cached(other), unrelated);
+  dropDetailAllCache([accountId, filtered, other]);
+  const loading = seedCache(accountId, rows);
+  patchDetailOrderAfterSave(accountId, ["b", "a"], day, true);
+  await loading;
+  assert.deepEqual(cached().map(row => row.id), ["b", "a"]);
+  dropDetailAllCache([accountId]);
+}
+
 async function main() {
+  await verifySavedOrder();
   await verifyBalanceReadback();
   verifyDateOrder();
   await verifyWindowEdits();
@@ -501,6 +532,179 @@ async function main() {
   const accountEditPlan = planEntryEditRefresh(["account"]);
   assert.equal(accountEditPlan.refetch, "scopes", "换账户是结构变化，必须重取");
   assert.equal(accountEditPlan.patchRow, false);
+
+  // 全部收支里把转账的转出账户 A 改成 C（转入方 B 不变）：行还留在本视图里，
+  // 只有「账户」那一列换了值 —— 只补这一行，不能把几万行的整份明细重拉一遍。
+  const accountKeepsRowPlan = planEntryEditRefresh(["account"], { accountChangeKeepsRow: true });
+  assert.equal(accountKeepsRowPlan.refetch, "none", "行还在本视图里：换账户不必重取任何一行");
+  assert.equal(accountKeepsRowPlan.patchRow, true, "换账户要就地补丁本行");
+  assert.equal(accountKeepsRowPlan.recalcRunningBalance, false, "没有余额列时不必重算余额链");
+  assert.equal(accountKeepsRowPlan.windowCountMayChange, false, "行还在窗口里：表头「共 N 条」不变");
+  assert.equal(accountKeepsRowPlan.resultSetMayChange, false, "无账户/关联账户筛选：结果集不变");
+  assert.equal(
+    planEntryEditRefresh(["account"], { accountChangeKeepsRow: true, activeFilterKeys: ["account"] }).refetch,
+    "scopes",
+    "正在按账户筛选：换账户可能让行进出结果集",
+  );
+  assert.equal(
+    planEntryEditRefresh(["account"], { accountChangeKeepsRow: true, activeFilterKeys: ["related"] }).refetch,
+    "scopes",
+    "正在按关联账户筛选：换账户可能让行进出结果集",
+  );
+  assert.equal(
+    isTransferSourceOnlyBalanceChange(
+      {
+        date: "2026-11-30T00:00:00.000Z",
+        postedAt: "2026-11-30T00:00:00.000Z",
+        type: "transfer",
+        amount: -4500,
+        accountId: "old-source",
+        toAccountId: "destination",
+      },
+      {
+        date: "2026-11-30T00:00:00.000Z",
+        postedAt: "2026-11-30T00:00:00.000Z",
+        type: "transfer",
+        amount: -4500,
+        accountId: "new-source",
+        toAccountId: "destination",
+      },
+    ),
+    true,
+    "A source-only transfer edit may patch the row and recalculate only the two source balances",
+  );
+  assert.equal(
+    isTransferSourceOnlyBalanceChange(
+      {
+        date: "2026-11-30T00:00:00.000Z",
+        postedAt: "2026-11-30T00:00:00.000Z",
+        type: "transfer",
+        amount: -4500,
+        accountId: "old-source",
+        toAccountId: "destination",
+      },
+      {
+        date: "2026-11-30T00:00:00.000Z",
+        postedAt: "2026-11-30T00:00:00.000Z",
+        type: "transfer",
+        amount: -4500,
+        accountId: "new-source",
+        toAccountId: "other-destination",
+      },
+    ),
+    false,
+    "Changing both transfer accounts is not a source-only edit",
+  );
+  assert.equal(
+    isTransferSourceOnlyBalanceChange(
+      {
+        date: "2026-11-30T00:00:00.000Z",
+        postedAt: "2026-11-30T00:00:00.000Z",
+        type: "transfer",
+        amount: -4500,
+        accountId: "old-source",
+        toAccountId: "destination",
+      },
+      {
+        date: "2026-11-30T00:00:00.000Z",
+        postedAt: "2026-11-30T00:00:00.000Z",
+        type: "transfer",
+        amount: -4600,
+        accountId: "new-source",
+        toAccountId: "destination",
+      },
+    ),
+    false,
+    "A simultaneous amount change keeps the full transfer balance recalculation scope",
+  );
+  assert.equal(
+    isPostingAccountOnlyBalanceChange(
+      {
+        date: "2026-11-30T00:00:00.000Z",
+        postedAt: "2026-11-30T00:00:00.000Z",
+        type: "expense",
+        amount: -120,
+        accountId: "old-cash",
+        toAccountId: null,
+      },
+      {
+        date: "2026-11-30T00:00:00.000Z",
+        postedAt: "2026-11-30T00:00:00.000Z",
+        type: "expense",
+        amount: -120,
+        accountId: "new-cash",
+        toAccountId: null,
+      },
+    ),
+    true,
+    "An expense posting-account-only edit may patch the row and recalculate only the two account balances",
+  );
+  assert.equal(
+    isPostingAccountOnlyBalanceChange(
+      {
+        date: "2026-11-30T00:00:00.000Z",
+        postedAt: "2026-11-30T00:00:00.000Z",
+        type: "income",
+        amount: 500,
+        accountId: "old-cash",
+        toAccountId: null,
+      },
+      {
+        date: "2026-11-30T00:00:00.000Z",
+        postedAt: "2026-11-30T00:00:00.000Z",
+        type: "income",
+        amount: 500,
+        accountId: "new-cash",
+        toAccountId: null,
+      },
+    ),
+    true,
+    "An income posting-account-only edit is the same fast path",
+  );
+  assert.equal(
+    isPostingAccountOnlyBalanceChange(
+      {
+        date: "2026-11-30T00:00:00.000Z",
+        postedAt: "2026-11-30T00:00:00.000Z",
+        type: "expense",
+        amount: -120,
+        accountId: "old-cash",
+        toAccountId: null,
+      },
+      {
+        date: "2026-11-30T00:00:00.000Z",
+        postedAt: "2026-11-30T00:00:00.000Z",
+        type: "expense",
+        amount: -121,
+        accountId: "new-cash",
+        toAccountId: null,
+      },
+    ),
+    false,
+    "A simultaneous amount change keeps the full account change scope",
+  );
+  assert.equal(
+    isPostingAccountOnlyBalanceChange(
+      {
+        date: "2026-11-30T00:00:00.000Z",
+        postedAt: "2026-11-30T00:00:00.000Z",
+        type: "expense",
+        amount: -120,
+        accountId: "old-cash",
+        toAccountId: null,
+      },
+      {
+        date: "2026-11-30T00:00:00.000Z",
+        postedAt: "2026-11-30T00:00:00.000Z",
+        type: "expense",
+        amount: -120,
+        accountId: "old-cash",
+        toAccountId: "other",
+      },
+    ),
+    false,
+    "Changing the counterparty account is not a posting-account-only edit",
+  );
 
   const reconcilePlan = planEntryEditRefresh(["reconcile"]);
   assert.equal(reconcilePlan.refetch, "none");

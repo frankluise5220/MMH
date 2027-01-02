@@ -11,7 +11,7 @@ import {
   YAxis,
 } from "recharts";
 
-import { formatMoney } from "@/lib/format";
+import { MoneyChartTooltip } from "./MoneyChartTooltip";
 import { useI18n } from "@/lib/i18n";
 
 export type MonthlyCashFlowItem = {
@@ -20,22 +20,6 @@ export type MonthlyCashFlowItem = {
   income: number;
   expense: number;
 };
-
-function CashFlowTooltip({ active, payload, label }: any) {
-  if (!active || !payload?.length) return null;
-  return (
-    <div className="rounded-lg border border-slate-200 bg-white p-3 text-xs shadow-lg">
-      <div className="mb-1 font-medium text-slate-700">{label}</div>
-      {payload.map((item: any, index: number) => (
-        <div key={`${item.name}-${index}`} className="flex items-center gap-2">
-          <span className="h-2 w-2 rounded-full" style={{ background: item.color }} />
-          <span className="text-slate-500">{item.name}:</span>
-          <span className="font-medium tabular-nums">{formatMoney(Number(item.value ?? 0))}</span>
-        </div>
-      ))}
-    </div>
-  );
-}
 
 /**
  * 近 12 个月收支柱形图。桌面与移动端共用：
@@ -96,7 +80,7 @@ export function MonthlyCashFlowChart({
           width={52}
           tickFormatter={compactTick}
         />
-        <Tooltip content={<CashFlowTooltip />} />
+        <Tooltip content={<MoneyChartTooltip />} />
         <Legend wrapperStyle={{ fontSize: 11 }} />
         {/* barGap 收窄同月「支出/收入」两根柱的缝；柱子放到接近类目带宽，
             月份与月份之间才不会留出一条宽白带（Recharts 会按带宽自动收缩）。 */}

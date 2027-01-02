@@ -8,7 +8,8 @@
  * 交给外层 `InvestmentFormModal` 的统一底栏按钮调用。
  */
 import { useEffect, useMemo, useState } from "react";
-import { formatAccountHoverTitle } from "@/lib/account-display";
+import { accountOptionFromParts } from "@/lib/account-display";
+import { readAccountDisplaySettings } from "@/lib/client/account-display-settings";
 import { todayDateLocalYmd } from "@/lib/date-utils";
 import { METAL_QUANTITY_DECIMALS } from "@/lib/fund/unit-precision-core";
 import { useI18n } from "@/lib/i18n";
@@ -290,12 +291,9 @@ export function MetalExtractFields({
           extraFields={{ kind: "investment", investProductType: "property", fixedAssetType: "collectible" }}
           onCreated={(id, name, extra) => {
             const groupName = extra?.groupName?.trim() ?? "";
-            const subLabel = [groupName, t("account.kind.investment")].filter(Boolean).join(" · ");
             const option: SmartSelectOption = {
               id,
-              label: name,
-              subLabel,
-              title: formatAccountHoverTitle({ groupName, label: name, subLabel }),
+              ...accountOptionFromParts({ ...extra, name, groupName, kind: "investment", investProductType: "property" }, readAccountDisplaySettings()),
               kind: "investment",
               investProductType: "property",
             };

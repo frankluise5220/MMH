@@ -150,10 +150,18 @@ async function verifyRoutes() {
     assert.deepEqual(where, { householdId: 'test', baseCurrency: 'USD', quoteCurrency: 'CNY' });
     return { rate: 7, rateDate: new Date(0), source: 'test' };
   } };
+  const historyGroups = [];
+  prisma.txRecord.groupBy = async ({ by, where }) => {
+    const [field] = by;
+    assert.deepEqual(where, { householdId: 'test', [field]: { in: ['a'] }, deletedAt: null });
+    historyGroups.push(field);
+    return [];
+  };
   const response = await balances(new Request('http://localhost/api/v1/accounts/balances?ids=a,a'));
   assert.equal(response.status, 200);
   const payload = await response.json();
   assert.deepEqual(payload.data.map(row => row.id), ['a', 'parent']);
+  assert.deepEqual(historyGroups.sort(), ['accountId', 'toAccountId']);
   assert.equal(payload.data[1].convertedBalance, 65);
   assert.deepEqual(payload.netWorthById, { parent: 65 });
   assert.equal(reads, 1);

@@ -119,6 +119,12 @@ export type EntryEditRefreshContext = {
    * 子集里缺行，逐笔余额链在本地推不出来 —— 有余额列的视图必须重取。
    */
   partialCache?: boolean;
+  /**
+   * 改账户时这一行是否仍留在当前视图的行集里（由明细页按当前视图的账户范围判定）。
+   * 仍在 → 行位置、窗口总数、成员都不变，只换一个账户名，可以就地补丁；
+   * 不在 → 行会离开 / 进入当前视图，必须按影响域重取。
+   */
+  accountChangeKeepsRow?: boolean;
 };
 
 export type EntryEditRefreshPlan = {
@@ -236,7 +242,18 @@ export function planEntryEditRefresh(
   );
   const plan: EntryEditRefreshPlan = { ...BASE_PLAN };
   for (const field of fields) {
-    const effect = FIELD_EFFECTS[field];
+    // 换账户但行还留在当前视图里（全部收支里把某笔记录的记账账户 A 改成 C）：
+    // 行位置、窗口总数、结果集成员都不变，只有「账户」那一列换了值，就地补丁即可 ——
+    // 绝不能按结构变化把几万行的整份明细重拉一遍。各账户余额由 LiveAccountBalance
+    // 按事件里的 balanceAccountIds 自己刷，与本表无关。
+    const accountStays = field === "account" && context.accountChangeKeepsRow === true;
+    const effect: Partial<EntryEditRefreshPlan> | undefined = accountStays
+      ? {
+          invalidateOpeningBalance: true,
+          dropForeignScopes: true,
+          refetch: "none",
+        }
+      : FIELD_EFFECTS[field];
     if (effect) {
       plan.patchRow = effect.patchRow ?? plan.patchRow;
       plan.recalcRunningBalance = plan.recalcRunningBalance || effect.recalcRunningBalance === true;

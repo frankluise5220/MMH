@@ -37,7 +37,7 @@ import {
   normalizeWeightUnit,
   resolveAssetDepreciation,
 } from "@/lib/fixed-asset-depreciation";
-import { formatDateUtc, toNumber } from "@/lib/date-utils";
+import { parseDateOrTimestamp, formatDateUtc, toNumber } from "@/lib/date-utils";
 import { prisma } from "@/lib/db/prisma";
 import { ensurePropertyTransactionCashFlow } from "@/lib/property/cashFlow";
 import { findUnsettledCollateralLoanAccounts } from "@/lib/server/collateral-mortgage";
@@ -92,15 +92,6 @@ function corsHeaders() {
 
 export async function OPTIONS() {
   return new NextResponse(null, { status: 204, headers: corsHeaders() });
-}
-
-function parseDateOnly(value: unknown) {
-  const raw = String(value ?? "").trim();
-  if (!raw) return null;
-  const date = /^\d{4}-\d{2}-\d{2}$/.test(raw)
-    ? new Date(`${raw}T00:00:00.000Z`)
-    : new Date(raw);
-  return Number.isNaN(date.getTime()) ? null : date;
 }
 
 function parseNonNegativeNumber(value: unknown) {
@@ -393,8 +384,8 @@ export async function POST(req: NextRequest) {
     const cashAccountId = String(body.cashAccountId ?? "").trim() || null;
     const cashAccount = await findCashAccount(cashAccountId, householdId);
     const action = normalizePropertyAction(body.action);
-    const tradeDate = parseDateOnly(body.tradeDate);
-    const settlementDate = parseDateOnly(body.settlementDate);
+    const tradeDate = parseDateOrTimestamp(body.tradeDate);
+    const settlementDate = parseDateOrTimestamp(body.settlementDate);
     if (!tradeDate) return NextResponse.json({ ok: false, code: "INVALID_TRADE_DATE", error: "交易日期无效" }, { status: 400, headers: corsHeaders() });
 
     const amount = parseNonNegativeNumber(body.amount);
@@ -466,7 +457,7 @@ export async function POST(req: NextRequest) {
             attributes: parseAttributes(body.attributes),
             currency: propertyAccount.currency ?? cashAccount?.currency ?? "CNY",
             purchaseDate: tradeDate,
-            productionDate: parseDateOnly(body.productionDate),
+            productionDate: parseDateOrTimestamp(body.productionDate),
             weight: decimalString(parseOptionalNonNegativeNumber(body.weight)),
             weightUnit: body.weightUnit == null ? null : normalizeWeightUnit(body.weightUnit),
             purchasePrice: decimalString(amount),
@@ -732,7 +723,7 @@ export async function PUT(req: NextRequest) {
     if (!name) {
       return NextResponse.json({ ok: false, code: "INVALID_NAME", error: "Asset name is required" }, { status: 400, headers: corsHeaders() });
     }
-    const purchaseDate = parseDateOnly(body?.purchaseDate);
+    const purchaseDate = parseDateOrTimestamp(body?.purchaseDate);
     const purchasePrice = parseOptionalNonNegativeNumber(body?.purchasePrice);
     const nextStatus = String(body?.status ?? "").trim() || "active";
     // 抵押中的资产不允许被编辑成终态（否则 `status=sold` 就绕过了
@@ -763,7 +754,7 @@ export async function PUT(req: NextRequest) {
       // 折旧与扩展属性只在请求里出现过才写：老的局部提交（只改名称/地址）不该把
       // 生产日期、重量、折旧口径清空。
       const extended: Prisma.PropertyAssetUpdateInput = {};
-      if (body && "productionDate" in body) extended.productionDate = parseDateOnly(body.productionDate);
+      if (body && "productionDate" in body) extended.productionDate = parseDateOrTimestamp(body.productionDate);
       if (body && "weight" in body) {
         const weight = parseOptionalNonNegativeNumber(body.weight);
         extended.weight = weight == null ? null : String(weight);

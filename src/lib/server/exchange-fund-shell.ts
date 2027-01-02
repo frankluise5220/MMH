@@ -1,3 +1,4 @@
+import { buildAccountTableCells, type AccountRenderSettings, resolveAccountTableLabel, type AccountTableLabelLookup } from "@/lib/account-display";
 import { ExchangeFundAction } from "@prisma/client";
 
 import { prisma } from "@/lib/db/prisma";
@@ -10,7 +11,7 @@ import { exchangeFundVariantLabel } from "@/lib/exchange-fund/market";
  *
  * 与股票视图（`computePositionDisplay`）同构：持仓来自 `exchange_fund_holdings`
  * （由 `recalcExchangeFundPositions` 重放交易写出），交易明细来自
- * `exchange_fund_transactions`；现金侧流水挂在 TxRecord 上，这里只取账户名用于展示。
+ * `exchange_fund_transactions`；现金侧流水挂在 TxRecord 上，展示由账户公共规则生成。
  */
 
 export type ExchangeFundShellHolding = {
@@ -42,7 +43,8 @@ export type ExchangeFundShellEntry = {
   variant: string;
   variantLabel: string;
   cashAccountId: string | null;
-  cashAccountName: string | null;
+  cashAccountLabel: string;
+  cashAccountTitle: string;
   quantity: number | null;
   price: number | null;
   grossAmount: number;
@@ -91,6 +93,8 @@ function totalFee(row: {
 export async function loadExchangeFundShellData(params: {
   householdId: string;
   accountId: string;
+  accountTableLabelLookup: AccountTableLabelLookup;
+  displaySettings: AccountRenderSettings;
   limit?: number;
 }): Promise<ExchangeFundShellData> {
   const { householdId, accountId } = params;
@@ -112,13 +116,20 @@ export async function loadExchangeFundShellData(params: {
   const cashAccountIds = Array.from(
     new Set(transactionRows.map((row) => row.cashAccountId).filter((id): id is string => Boolean(id))),
   );
-  const cashAccounts = cashAccountIds.length
-    ? await prisma.account.findMany({
-        where: { id: { in: cashAccountIds } },
-        select: { id: true, name: true },
-      })
-    : [];
-  const cashAccountNameById = new Map(cashAccounts.map((account) => [account.id, account.name]));
+  const cashCells = new Map(cashAccountIds.map(id => [id, resolveAccountTableLabel(id, null, params.accountTableLabelLookup)]));
+  const missingIds = cashAccountIds.filter(id => !cashCells.get(id)?.label);
+  if (missingIds.length) {
+    const missing = await prisma.account.findMany({
+      where: { householdId, id: { in: missingIds } },
+      select: {
+        id: true, name: true, kind: true, numberMasked: true, currency: true, investProductType: true,
+        Institution: { select: { name: true, shortName: true } },
+        AccountGroup: { select: { id: true, name: true } },
+      },
+    });
+    const cells = buildAccountTableCells(new Map(missing.map(account => [account.id, account])), params.displaySettings);
+    for (const [id, cell] of cells) cashCells.set(id, cell);
+  }
 
   const holdings: ExchangeFundShellHolding[] = holdingRows.map((row) => {
     const quantity = toNumber(row.quantity);
@@ -173,7 +184,8 @@ export async function loadExchangeFundShellData(params: {
     variant: row.variant,
     variantLabel: exchangeFundVariantLabel(row.variant),
     cashAccountId: row.cashAccountId,
-    cashAccountName: row.cashAccountId ? cashAccountNameById.get(row.cashAccountId) ?? null : null,
+    cashAccountLabel: cashCells.get(row.cashAccountId ?? "")?.label ?? "",
+    cashAccountTitle: cashCells.get(row.cashAccountId ?? "")?.title ?? "",
     quantity: row.quantity == null ? null : toNumber(row.quantity),
     price: row.price == null ? null : toNumber(row.price),
     grossAmount: toNumber(row.grossAmount),

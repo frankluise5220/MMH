@@ -105,15 +105,19 @@ function importPreviewFlowAmountKind(item: ImportPreviewFlowItem): ImportPreview
   return item.type ?? "";
 }
 
-export function importPreviewFlowAmountTextFor(item: ImportPreviewFlowItem, direction: "inflow" | "outflow"): string {
+export function importPreviewFlowValue(item: ImportPreviewFlowItem, direction: "inflow" | "outflow"): number | null {
   const directAmount = positiveAmount(direction === "inflow" ? item.inflow : item.outflow);
-  if (directAmount > 0) return directAmount.toFixed(2);
+  if (directAmount > 0) return directAmount;
 
   const kind = importPreviewFlowAmountKind(item);
   if ((direction === "inflow" && kind === "income") || (direction === "outflow" && kind === "expense")) {
-    return positiveAmount(item.amount).toFixed(2);
+    return positiveAmount(item.amount);
   }
-  return "-";
+  return null;
+}
+
+export function importPreviewFlowAmountTextFor(item: ImportPreviewFlowItem, direction: "inflow" | "outflow"): string {
+  return importPreviewFlowValue(item, direction)?.toFixed(2) ?? "-";
 }
 
 export function importPreviewFlowAmountColorFor(

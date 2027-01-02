@@ -1,11 +1,12 @@
 "use client";
 
+import { dateRangeFields, numberRangeFields } from "./detail-columns";
 import { replaceCurrentRouteUrl } from "@/lib/client/route-url-sync";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pencil, RefreshCcw, SlidersHorizontal, Trash2 } from "lucide-react";
 
-import { formatCurrencyMoney, formatPercent } from "@/lib/format";
+import { formatCompactDate, formatCurrencyMoney, formatPercent } from "@/lib/format";
 import { formatStockQuantity, stockQuantityExportValue } from "@/lib/stock/market";
 import { pnlClassFromRedUp } from "@/lib/client/colors";
 import { showBlockingLoading } from "@/lib/client/blocking-loading";
@@ -24,7 +25,7 @@ import {
   type RepoOccupiedDaysMode,
 } from "@/lib/client/appPreferences";
 import { recordRecentAccounts } from "@/lib/client/recentAccounts";
-import { callDeleteEntries, getDeleteRefreshAccountIds, getDeleteRefreshEntryIds } from "@/lib/api/entries-delete";
+import { callDeleteEntries, deleteRefreshScope } from "@/lib/api/entries-delete";
 import { useI18n } from "@/lib/i18n";
 import { useDetailPagination } from "@/lib/client/use-detail-pagination";
 import { useEntryReconcileState } from "@/lib/client/use-entry-reconcile-state";
@@ -173,11 +174,6 @@ function pnlClass(value: number, isRedUp: boolean) {
 
 function positionKey(position: StockPosition) {
   return position.securityId || `${position.market ?? ""}:${position.stockCode}`;
-}
-
-function compactNavDate(value: string | null | undefined) {
-  const date = String(value ?? "").slice(0, 10);
-  return /^\d{4}-\d{2}-\d{2}$/.test(date) ? `${date.slice(5, 7)}.${date.slice(8, 10)}` : String(value ?? "");
 }
 
 const ACTION_LABEL_KEYS: Record<string, string> = {
@@ -890,11 +886,8 @@ export function StockHoldingsPanel({
         window.alert(result.error);
         return;
       }
-      dispatchFinanceDataChanged({
-        reason: "repo-lot-delete",
-        accountIds: getDeleteRefreshAccountIds(result),
-        entryIds: getDeleteRefreshEntryIds(result, [entryId]),
-      });
+      const { accountIds, entryIds } = deleteRefreshScope(result, [entryId]);
+      dispatchFinanceDataChanged({ reason: "repo-lot-delete", accountIds, entryIds });
       await loadRepoOverview();
     } catch (error) {
       window.alert(error instanceof Error ? error.message : String(error));
@@ -1156,10 +1149,7 @@ export function StockHoldingsPanel({
       minWidth: 72,
       align: "right",
       className: "tabular-nums",
-      filterKind: "numberRange",
-      filterText: (p) => String(p.units),
-      filterNumber: (p) => p.units,
-      sortValue: (p) => p.units,
+      ...numberRangeFields((p: StockPosition) => p.units),
       render: (p) => <span className="text-slate-700">{formatStockQuantity(p.units, p.market, p.stockCode)}</span>,
     },
     {
@@ -1169,10 +1159,7 @@ export function StockHoldingsPanel({
       minWidth: 72,
       align: "right",
       className: "tabular-nums",
-      filterKind: "numberRange",
-      filterText: (p) => String(p.avgCost),
-      filterNumber: (p) => p.avgCost,
-      sortValue: (p) => p.avgCost,
+      ...numberRangeFields((p: StockPosition) => p.avgCost),
       render: (p) => <span className="text-slate-700">{p.avgCost.toFixed(4)}</span>,
     },
     {
@@ -1182,10 +1169,7 @@ export function StockHoldingsPanel({
       minWidth: 88,
       align: "right",
       className: "tabular-nums",
-      filterKind: "numberRange",
-      filterText: (p) => String(p.cost),
-      filterNumber: (p) => p.cost,
-      sortValue: (p) => p.cost,
+      ...numberRangeFields((p: StockPosition) => p.cost),
       render: (p) => <span className={pnlClass(p.cost, isRedUp)}>{formatCurrencyMoney(p.cost, currency)}</span>,
     },
     {
@@ -1202,7 +1186,7 @@ export function StockHoldingsPanel({
       render: (p) => (
         <span className="text-slate-700">
           {p.nav == null ? <span className="text-slate-300">-</span> : p.nav.toFixed(4)}
-          {p.navDate ? <span className="ml-0.5 whitespace-nowrap text-slate-400">({compactNavDate(p.navDate)})</span> : null}
+          {p.navDate ? <span className="ml-0.5 whitespace-nowrap text-slate-400">({formatCompactDate(p.navDate)})</span> : null}
         </span>
       ),
     },
@@ -1213,10 +1197,7 @@ export function StockHoldingsPanel({
       minWidth: 88,
       align: "right",
       className: "tabular-nums",
-      filterKind: "numberRange",
-      filterText: (p) => String(p.marketValue),
-      filterNumber: (p) => p.marketValue,
-      sortValue: (p) => p.marketValue,
+      ...numberRangeFields((p: StockPosition) => p.marketValue),
       render: (p) => <span className={pnlClass(p.marketValue, isRedUp)}>{formatCurrencyMoney(p.marketValue, currency)}</span>,
     },
     {
@@ -1226,10 +1207,7 @@ export function StockHoldingsPanel({
       minWidth: 88,
       align: "right",
       className: "tabular-nums",
-      filterKind: "numberRange",
-      filterText: (p) => String(p.floatingPnL),
-      filterNumber: (p) => p.floatingPnL,
-      sortValue: (p) => p.floatingPnL,
+      ...numberRangeFields((p: StockPosition) => p.floatingPnL),
       render: (p) => <span className={pnlClass(p.floatingPnL, isRedUp)}>{formatCurrencyMoney(p.floatingPnL, currency)}</span>,
     },
     {
@@ -1239,10 +1217,7 @@ export function StockHoldingsPanel({
       minWidth: 64,
       align: "right",
       className: "tabular-nums",
-      filterKind: "numberRange",
-      filterText: (p) => String(p.floatingPnLRate),
-      filterNumber: (p) => p.floatingPnLRate,
-      sortValue: (p) => p.floatingPnLRate,
+      ...numberRangeFields((p: StockPosition) => p.floatingPnLRate),
       render: (p) => <span className={pnlClass(p.floatingPnLRate, isRedUp)}>{(p.floatingPnLRate * 100).toFixed(2)}%</span>,
     },
     {
@@ -1252,10 +1227,7 @@ export function StockHoldingsPanel({
       minWidth: 88,
       align: "right",
       className: "tabular-nums",
-      filterKind: "numberRange",
-      filterText: (p) => String(p.historicalProfit ?? 0),
-      filterNumber: (p) => p.historicalProfit ?? 0,
-      sortValue: (p) => p.historicalProfit ?? 0,
+      ...numberRangeFields((p: StockPosition) => p.historicalProfit ?? 0),
       render: (p) => (
         <span className={pnlClass(p.historicalProfit ?? 0, isRedUp)}>
           {formatCurrencyMoney(p.historicalProfit ?? 0, currency)}
@@ -1427,9 +1399,7 @@ export function StockHoldingsPanel({
         label: t("detail.column.date"),
         width: 112,
         minWidth: 96,
-        filterKind: "dateRange",
-        filterText: (tx) => tx.tradeDate || "",
-        sortValue: (tx) => tx.tradeDate || null,
+        ...dateRangeFields((tx: StockTransaction) => tx.tradeDate, { emptySort: null }),
         render: (tx) => <span className="tabular-nums text-slate-600">{tx.tradeDate}</span>,
       },
       {
@@ -1439,9 +1409,7 @@ export function StockHoldingsPanel({
         minWidth: 96,
         hideable: true,
         defaultHidden: true,
-        filterKind: "dateRange",
-        filterText: (tx) => tx.settleDate || "",
-        sortValue: (tx) => tx.settleDate || null,
+        ...dateRangeFields((tx: StockTransaction) => tx.settleDate, { emptySort: null }),
         render: (tx) => <span className="tabular-nums text-slate-600">{tx.settleDate || <span className="text-slate-300">-</span>}</span>,
       },
       {

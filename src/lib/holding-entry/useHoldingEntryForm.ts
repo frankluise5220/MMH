@@ -8,6 +8,7 @@
  * 持仓来源、领域字段复位）通过选项注入，此处不出现具体品种词汇。
  */
 
+import { useNestedAccountOptions } from "@/lib/client/use-nested-account-options";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SmartSelectOption } from "@/components/SmartSelect";
 import { useAccountSSFilter } from "@/components/accountSSFilter";
@@ -202,7 +203,7 @@ export function useHoldingEntryForm(options: UseHoldingEntryFormOptions) {
   const [localCashSSOpts, setLocalCashSSOpts] = useState(cashAccountSSOptions);
   const [localInvestSSOpts, setLocalInvestSSOpts] = useState(investmentAccountSSOptions);
   const [nestedEntityType, setNestedEntityType] = useState<string | null>(null);
-  const [localNestedFieldData, setLocalNestedFieldData] = useState<HoldingEntryNestedFieldData | undefined>(nestedFieldData);
+  const { localNestedFieldData, handleNestedOptionCreated } = useNestedAccountOptions(nestedFieldData);
 
   /** 领域回调走 ref，避免调用方内联函数导致依赖抖动。 */
   const domainResetRef = useRef(options.onDomainReset);
@@ -218,9 +219,6 @@ export function useHoldingEntryForm(options: UseHoldingEntryFormOptions) {
   const mapEditDetailRef = useRef(options.mapEditDetail);
   mapEditDetailRef.current = options.mapEditDetail;
 
-  useEffect(() => {
-    if (nestedFieldData) setLocalNestedFieldData(nestedFieldData);
-  }, [nestedFieldData]);
   // 「不限账户种类」开关：打开后账户下拉解除种类/机构过滤（SS 下拉的锁形开关控制）。
   const [unrestrictedAccounts, setUnrestrictedAccounts] = useState(false);
 
@@ -928,20 +926,6 @@ export function useHoldingEntryForm(options: UseHoldingEntryFormOptions) {
     setCashAccountId(redeemCashOptions[0]?.id ?? "");
   }, [cashAccountId, isDividendReinvest, isHoldingAction, redeemCashOptions]);
 
-  /** 账户弹窗里新建了分组/机构后，保持嵌套选项是最新的。 */
-  function handleNestedOptionCreated(id: string, name: string, extra?: { kind?: string; type?: string }) {
-    setLocalNestedFieldData((prev) => {
-      const base = prev ?? nestedFieldData ?? {};
-      if (extra?.type !== undefined) {
-        const existing = base.institutionId ?? [];
-        if (existing.some((item) => item.id === id)) return base;
-        return { ...base, institutionId: [...existing, { id, name, type: extra.type }] };
-      }
-      const existing = base.groupId ?? [];
-      if (existing.some((item) => item.id === id)) return base;
-      return { ...base, groupId: [...existing, { id, name }] };
-    });
-  }
   return {
     // 开合与草稿
     open, setOpen,

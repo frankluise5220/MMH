@@ -1,3 +1,4 @@
+import { isInvestmentCashIn } from "@/lib/invest/cash-direction";
 import { redirect } from "next/navigation";
 // 名字不能叫 dynamic：本文件底部导出了路由段配置 `export const dynamic`。
 import nextDynamic from "next/dynamic";
@@ -110,13 +111,12 @@ import { compareDetailEntriesAsc, compareDetailEntriesDescBy, getDetailEntryDisp
 import { detailFilterScopeKey, loadDetailFilterState } from "@/lib/server/detail-filter-state";
 import { rowWithLinkedInvestmentDisplayDate } from "@/lib/entry-reorder";
 import { loadEntryLinkedInvestmentDisplay } from "@/lib/server/entry-business-display";
-import { SIDEBAR_CREDIT_CARD_LABEL_TEMPLATE,
-  accountSearchAliases,
+import {
+  accountDropdownFields,
   buildAccountDisplayOption,
   buildFlatAccountOptions,
-  normalizeCreditCardLabelTemplate,
   resolveAccountTableLabel,
-  stripVisibleHoverParts, accountRenderSettings } from "@/lib/account-display";
+  accountRenderSettings } from "@/lib/account-display";
 import { getInvestmentAccountView, isCashLedgerAccount, isDepositAccount, isIncomeExpensePostingAccount, isIncomeExpenseOptionSourceAccount, isInsuranceCashAccount, isLoanOrSettlementAccountKind, isPureInvestmentAccount, isTransferOptionSourceAccount } from "@/lib/account-kind-utils";
 import { ALL_CASH_DETAIL_SCOPE_ID, cashLedgerAccountIdsOf, cashLedgerFlowAccountId } from "@/lib/all-cash-entries";
 import { normalizeLoanType, resolveLoanTypeValue } from "@/lib/loan-type";
@@ -568,11 +568,6 @@ export default async function Home({
 
   // Read the up/down color scheme.
   const colorScheme = (cookieStore.get("colorScheme")?.value ?? "red_up_green_down") as "red_up_green_down" | "green_up_red_down";
-  const creditCardLabelMode = cookieStore.get("mmh_credit_card_label_mode")?.value === "full_name" ? "full_name" : "short_last4";
-  const creditCardLabelTemplate = normalizeCreditCardLabelTemplate(
-    cookieStore.get("mmh_credit_card_label_template")?.value,
-    creditCardLabelMode,
-  );
   const creditBillHideZeroPref = cookieStore.get("mmh_credit_hide_zero_bills")?.value;
   const creditBillHideSettledPref = cookieStore.get("mmh_credit_hide_settled_bills")?.value;
   const hideZeroBills =
@@ -1268,35 +1263,19 @@ export default async function Home({
   // 本页是服务端组件，只能从 cookie 镜像里读，不能在渲染中碰客户端偏好模块。
   const accountDropdownGroupBy = await getServerAccountDropdownGroupBy();
 
-  const accountOptions = accounts
-    .map((a) => {
-    const display = buildAccountDisplayOption({
-      id: a.id,
-      name: a.name,
-      kind: a.kind,
-      numberMasked: a.numberMasked,
-      groupId: a.groupId,
-      investProductType: a.investProductType,
-      currency: a.currency,
-      Institution: a.Institution,
-      AccountGroup: a.AccountGroup,
-      Counterparty: a.Counterparty,
-    }, creditCardLabelTemplate, accountRenderSettings(accountLabelFields, baseCurrency));
+  const displaySettings = accountRenderSettings(accountLabelFields, baseCurrency);
+  const accountOptions = accounts.map((a) => {
+    const display = buildAccountDisplayOption(a, undefined, displaySettings);
     return {
       id: a.id,
       name: a.name,
       kind: a.kind,
       numberMasked: a.numberMasked,
-      label: display.selectorLabel,
+      ...accountDropdownFields(display),
       // 导出/导入模板用的账户身份串（所有人·机构·尾号/名称·类型）：模板示例行与
       // 明细导出共用这一份写法，同名账户回导时才能唯一匹配。
       exportLabel: exportAccountLabel(a),
-      // Table cells render `listLabel`, which follows the configured display
-      // fields (owner and account kind included); `label`/`selectorLabel` stay
-      // the dropdown labels so pickers keep their existing shape.
-      listLabel: display.listLabel,
       fullLabel: display.fullLabel,
-      title: display.hoverTitle,
       hoverTitle: display.hoverTitle,
       tableHoverTitle: display.tableHoverTitle,
       groupId: display.groupId,
@@ -1319,7 +1298,6 @@ export default async function Home({
       fixedAssetType: a.fixedAssetType ?? null,
       liabilityDirection: a.liabilityDirection ?? null,
       billingDay: a.billingDay ?? null,
-      subLabel: display.subLabel,
       currency: a.currency ?? "CNY",
       // 多币种父账户不能记账：落账候选一律靠这个字段过滤掉（见 isIncomeExpensePostingAccount /
       // isTransferDropdownAccount）。
@@ -1334,21 +1312,32 @@ export default async function Home({
 
   // Build hierarchical SmartSelect options: grouped by AccountGroup (isHeader),
   // ungrouped accounts shown flat with institution as subLabel
-  type SSOpt = { id: string; label: string; subLabel?: string; title?: string; isHeader?: boolean; isGroup?: boolean; parentId?: string; accountParentId?: string | null; kind?: string | null; investProductType?: string | null; liabilityDirection?: string | null; institutionId?: string | null; institutionName?: string | null; institutionType?: string | null; counterpartyId?: string | null; counterpartyName?: string | null; isSettlementAccount?: boolean | null; isConsumerLoan?: boolean | null; billingDay?: number | null; currency?: string | null; isAggregate?: boolean | null; linkedFundCode?: string | null; allowForeignCurrency?: boolean | null; searchAliases?: string[] };
-  const joinSSSubLabel = (parts: Array<string | null | undefined>) => {
-    const result: string[] = [];
-    const seen = new Set<string>();
-    for (const part of parts) {
-      const text = part?.trim();
-      if (!text || seen.has(text)) continue;
-      seen.add(text);
-      result.push(text);
-    }
-    return result.join(" · ");
-  };
+  type SSOpt = { listLabel?: string; accountLast4?: string; id: string; label: string; subLabel?: string; title?: string; isHeader?: boolean; isGroup?: boolean; parentId?: string; accountParentId?: string | null; kind?: string | null; investProductType?: string | null; liabilityDirection?: string | null; institutionId?: string | null; institutionName?: string | null; institutionType?: string | null; counterpartyId?: string | null; counterpartyName?: string | null; isSettlementAccount?: boolean | null; isConsumerLoan?: boolean | null; billingDay?: number | null; currency?: string | null; isAggregate?: boolean | null; linkedFundCode?: string | null; allowForeignCurrency?: boolean | null; searchAliases?: string[] };
   function buildAccountSSOptions(filter?: (a: typeof accountOptions[number]) => boolean, sourceAccounts?: typeof accountOptions): SSOpt[] {
     const baseAccounts = sourceAccounts ?? accountOptions;
     const filtered = filter && restrictAccountTypes ? baseAccounts.filter(filter) : baseAccounts;
+
+    const optionFor = (a: typeof accountOptions[number], parentId?: string): SSOpt => ({
+      id: a.id,
+      ...accountDropdownFields(a),
+      parentId,
+      kind: a.kind,
+      investProductType: a.investProductType ?? null,
+      liabilityDirection: a.liabilityDirection,
+      institutionId: a.institutionId || null,
+      institutionName: a.institutionName || null,
+      institutionType: a.institutionType || null,
+      counterpartyId: a.counterpartyId || null,
+      counterpartyName: a.counterpartyName || null,
+      isSettlementAccount: a.isSettlementAccount,
+      isConsumerLoan: a.isConsumerLoan,
+      billingDay: a.billingDay,
+      currency: a.currency,
+      isAggregate: a.isAggregate,
+      accountParentId: a.accountParentId,
+      linkedFundCode: a.linkedFundCode,
+      allowForeignCurrency: a.allowForeignCurrency,
+    });
 
     // 2026-11-13：分组维度可切换（设置 → 显示 → 账户下拉分组）。owner 保持历史行为，
     // 另外两档按自定义分组标签 / 机构切节，未设置该维度的账户排到列表尾部（无表头）。
@@ -1361,33 +1350,7 @@ export default async function Home({
         .sort((x, y) => x.localeCompare(y, "zh-Hans-CN"));
       const items: SSOpt[] = [...filtered]
         .sort((x, y) => (headerOf(x) + x.label).localeCompare(headerOf(y) + y.label, "zh-Hans-CN"))
-        .map(a => ({
-          id: a.id,
-          label: a.label,
-          subLabel: joinSSSubLabel(
-            [a.groupName, a.subLabel].filter(part => !!part && !a.label.includes(part)),
-          ),
-          title: stripVisibleHoverParts(a.hoverTitle, [a.groupName]),
-          parentId: headerOf(a) ? `${headerPrefix}${headerOf(a)}` : undefined,
-          kind: a.kind,
-          investProductType: a.investProductType ?? null,
-          liabilityDirection: a.liabilityDirection ?? null,
-          institutionId: a.institutionId || null,
-          // 合并还款按「往来对象」分组时，机构名是贷款账户唯一可读的对象名。
-          institutionName: a.institutionName || null,
-          institutionType: a.institutionType || null,
-          counterpartyId: a.counterpartyId || null,
-          counterpartyName: a.counterpartyName || null,
-          isSettlementAccount: a.isSettlementAccount ?? null,
-          isConsumerLoan: a.isConsumerLoan ?? null,
-          billingDay: a.billingDay ?? null,
-          currency: a.currency ?? null,
-          isAggregate: a.isAggregate === true,
-          accountParentId: a.accountParentId ?? null,
-          linkedFundCode: a.linkedFundCode ?? null,
-          allowForeignCurrency: a.allowForeignCurrency !== false,
-          searchAliases: accountSearchAliases(a),
-        }));
+        .map(a => optionFor(a, headerOf(a) ? `${headerPrefix}${headerOf(a)}` : undefined));
       return [
         ...headerLabels.map(label => ({ id: `${headerPrefix}${label}`, label, isHeader: true })),
         ...items,
@@ -1408,149 +1371,21 @@ export default async function Home({
     const excludedGroupIds = new Set(groups.filter(g => g.name === "未指定").map(g => g.id));
     const groupedItems: SSOpt[] = grouped
       .filter(a => !excludedGroupIds.has(a.groupId))
-      .map(a => ({
-        id: a.id,
-        label: a.label,
-        // 主标签里已经出现的元素（所有人/类型/币种）不再重复到右侧，
-        // 与 ADT 表格同一口径（2026-10-18）。
-        subLabel: joinSSSubLabel(
-          [a.groupName, a.subLabel].filter(part => !!part && !a.label.includes(part)),
-        ),
-        // 悬浮只补行里看不到的：右侧已经显示的元素不再重复。
-        title: stripVisibleHoverParts(a.hoverTitle, [a.groupName]),
-        parentId: `group:${a.groupId}`,
-        kind: a.kind,
-        investProductType: a.investProductType ?? null,
-        liabilityDirection: a.liabilityDirection ?? null,
-        institutionId: a.institutionId || null,
-        institutionName: a.institutionName || null,
-        institutionType: a.institutionType || null,
-        counterpartyId: a.counterpartyId || null,
-        counterpartyName: a.counterpartyName || null,
-        isSettlementAccount: a.isSettlementAccount ?? null,
-        isConsumerLoan: a.isConsumerLoan ?? null,
-        billingDay: a.billingDay ?? null,
-        currency: a.currency ?? null,
-        isAggregate: a.isAggregate === true,
-        accountParentId: a.accountParentId ?? null,
-        linkedFundCode: a.linkedFundCode ?? null,
-        allowForeignCurrency: a.allowForeignCurrency !== false,
-        searchAliases: accountSearchAliases(a),
-      }));
-
-    // Build ungrouped account entries (no parentId)
-    const ungroupedItems: SSOpt[] = ungrouped.map(a => ({
-      id: a.id,
-      label: a.label,
-      subLabel: joinSSSubLabel(
-        [a.groupName, a.subLabel].filter(part => !!part && !a.label.includes(part)),
-      ),
-      title: stripVisibleHoverParts(a.hoverTitle, [a.groupName]),
-      kind: a.kind,
-      investProductType: a.investProductType ?? null,
-      liabilityDirection: a.liabilityDirection ?? null,
-      institutionId: a.institutionId || null,
-      institutionName: a.institutionName || null,
-      institutionType: a.institutionType || null,
-      counterpartyId: a.counterpartyId || null,
-      counterpartyName: a.counterpartyName || null,
-      isSettlementAccount: a.isSettlementAccount ?? null,
-      isConsumerLoan: a.isConsumerLoan ?? null,
-      billingDay: a.billingDay ?? null,
-      currency: a.currency ?? null,
-      isAggregate: a.isAggregate === true,
-      accountParentId: a.accountParentId ?? null,
-      linkedFundCode: a.linkedFundCode ?? null,
-      allowForeignCurrency: a.allowForeignCurrency !== false,
-      searchAliases: accountSearchAliases(a),
-    }));
-
+      .map(a => optionFor(a, `group:${a.groupId}`));
+    const ungroupedItems = ungrouped.map(a => optionFor(a));
     return [...groupHeaders, ...groupedItems, ...ungroupedItems];
   }
 
-  const spendingAccountOptions = accounts
-    .filter(isIncomeExpenseOptionSourceAccount)
-    .map((a) => {
-      const display = buildAccountDisplayOption({
-        id: a.id,
-        name: a.name,
-        kind: a.kind,
-        numberMasked: a.numberMasked,
-        groupId: a.groupId,
-        investProductType: a.investProductType,
-        // 币种只在非本位币时出现在标签里（2026-10-18）；本位币由 baseCurrency 判定。
-        currency: a.currency,
-        Institution: a.Institution,
-        AccountGroup: a.AccountGroup,
-        Counterparty: a.Counterparty,
-      }, creditCardLabelTemplate, accountRenderSettings(accountLabelFields, baseCurrency));
-      return {
-        id: a.id,
-        name: a.name,
-        kind: a.kind,
-        label: display.selectorLabel,
-        // Table cells render `listLabel`; see the note on `accountOptions`.
-        listLabel: display.listLabel,
-        title: display.hoverTitle,
-        hoverTitle: display.hoverTitle,
-        groupId: display.groupId,
-        groupName: display.groupName,
-        institutionId: a.institutionId ?? "",
-        institutionType: a.Institution?.type ?? "",
-        counterpartyId: a.counterpartyId ?? "",
-        counterpartyName: a.Counterparty?.shortName?.trim() || a.Counterparty?.name?.trim() || "",
-        investProductType: a.investProductType,
-        liabilityDirection: a.liabilityDirection ?? null,
-        billingDay: a.billingDay ?? null,
-        subLabel: display.subLabel,
-        currency: a.currency ?? "CNY",
-        isAggregate: a.isAggregate === true,
-        accountParentId: a.parentId ?? null,
-        allowForeignCurrency: a.allowForeignCurrency !== false,
-      };
-    });
-  const investmentAccountOptions = accounts
-    // 父账户（聚合账户）不能作为投资/存款落账账户，明细只能记在币种子账户上。
-    .filter((a) => a.isAggregate !== true && (isPureInvestmentAccount(a) || isDepositAccount(a)))
-    .map((a) => {
-      const display = buildAccountDisplayOption({
-        id: a.id,
-        name: a.name,
-        kind: a.kind,
-        numberMasked: a.numberMasked,
-        groupId: a.groupId,
-        investProductType: a.investProductType,
-        // 币种只在非本位币时出现在标签里（2026-10-18）；本位币由 baseCurrency 判定。
-        currency: a.currency,
-        Institution: a.Institution,
-        AccountGroup: a.AccountGroup,
-      }, creditCardLabelTemplate, accountRenderSettings(accountLabelFields, baseCurrency));
-      return {
-        id: a.id,
-        name: a.name,
-        kind: a.kind,
-        label: display.selectorLabel,
-        // Table cells render `listLabel`; see the note on `accountOptions`.
-        listLabel: display.listLabel,
-        title: display.hoverTitle,
-        hoverTitle: display.hoverTitle,
-        groupId: display.groupId,
-        groupName: display.groupName,
-        institutionId: a.institutionId ?? "",
-        institutionType: a.Institution?.type ?? "",
-        investProductType: a.investProductType,
-        subLabel: display.subLabel,
-        currency: a.currency ?? "CNY",
-        isAggregate: a.isAggregate === true,
-      };
-    });
+  const spendingAccountOptions = accountOptions.filter(isIncomeExpenseOptionSourceAccount);
+  const investmentAccountOptions = accountOptions.filter(a =>
+    !a.isAggregate && (isPureInvestmentAccount(a) || isDepositAccount(a)),
+  );
   // Account-name table cells render `listLabel`, which follows the configured
   // 「系统设置 - 显示 - 账户显示格式」fields (owner / kind included when picked).
   // `label` is the dropdown (selector) label and intentionally drops owner/kind,
   // so using it here silently un-configured every table column.
   const accountLabelById = new Map(accountOptions.map((a) => [a.id, a.listLabel]));
-  // Hover titles for account-name table cells: only the fields the cell label
-  // does not already show (owner / account kind); falls back to the full label.
+  // Hover keeps the full identity, including fields already in the label.
   const accountTitleById = new Map(accountOptions.map((a) => [a.id, a.tableHoverTitle]));
   // 客户端组件（保险等）会在浏览器里重新拉明细并重拼账户标签，RSC 边界不能传 Map，
   // 所以再导出一份可序列化的映射，保证服务端首屏与客户端刷新结果一致。
@@ -1679,12 +1514,11 @@ export default async function Home({
       isConsumerLoan: a.isConsumerLoan ?? null,
       label: a.label,
       exportLabel: a.exportLabel,
-      // 所有人已经在下拉右侧 subLabel 里显示，悬浮只补没显示的（2026-10-18）。
-      title: stripVisibleHoverParts(a.hoverTitle, [a.groupName]),
-      hoverTitle: stripVisibleHoverParts(a.hoverTitle, [a.groupName]),
-      subLabel: joinSSSubLabel(
-        [a.groupName, a.subLabel].filter(part => !!part && !a.label.includes(part)),
-      ),
+      title: a.hoverTitle,
+      hoverTitle: a.hoverTitle,
+      subLabel: a.subLabel,
+      accountLast4: a.accountLast4,
+      listLabel: a.listLabel,
       currency: a.currency,
     }));
   // 保险记账用的资金账户列表（资金账户 + 信用卡 + 往来款，2026-12-18 用户口径）。
@@ -1702,11 +1536,11 @@ export default async function Home({
       isSettlementAccount: a.isSettlementAccount ?? null,
       isConsumerLoan: a.isConsumerLoan ?? null,
       label: a.label,
-      title: stripVisibleHoverParts(a.hoverTitle, [a.groupName]),
-      hoverTitle: stripVisibleHoverParts(a.hoverTitle, [a.groupName]),
-      subLabel: joinSSSubLabel(
-        [a.groupName, a.subLabel].filter(part => !!part && !a.label.includes(part)),
-      ),
+      title: a.hoverTitle,
+      hoverTitle: a.hoverTitle,
+      subLabel: a.subLabel,
+      accountLast4: a.accountLast4,
+      listLabel: a.listLabel,
       currency: a.currency,
     }));
   const liabilityTransferAccountList = accountOptions
@@ -1723,12 +1557,11 @@ export default async function Home({
       isSettlementAccount: a.isSettlementAccount ?? null,
       isConsumerLoan: a.isConsumerLoan ?? null,
       label: a.label,
-      // 所有人已经在下拉右侧 subLabel 里显示，悬浮只补没显示的（2026-10-18）。
-      title: stripVisibleHoverParts(a.hoverTitle, [a.groupName]),
-      hoverTitle: stripVisibleHoverParts(a.hoverTitle, [a.groupName]),
-      subLabel: joinSSSubLabel(
-        [a.groupName, a.subLabel].filter(part => !!part && !a.label.includes(part)),
-      ),
+      title: a.hoverTitle,
+      hoverTitle: a.hoverTitle,
+      subLabel: a.subLabel,
+      accountLast4: a.accountLast4,
+      listLabel: a.listLabel,
       currency: a.currency,
     }));
   const investmentAccountList = accountOptions
@@ -1742,23 +1575,26 @@ export default async function Home({
       institutionType: a.institutionType || null,
       investProductType: a.investProductType ?? null,
       label: a.label,
-      // 所有人已经在下拉右侧 subLabel 里显示，悬浮只补没显示的（2026-10-18）。
-      title: stripVisibleHoverParts(a.hoverTitle, [a.groupName]),
-      hoverTitle: stripVisibleHoverParts(a.hoverTitle, [a.groupName]),
-      subLabel: joinSSSubLabel(
-        [a.groupName, a.subLabel].filter(part => !!part && !a.label.includes(part)),
-      ),
+      title: a.hoverTitle,
+      hoverTitle: a.hoverTitle,
+      subLabel: a.subLabel,
+      accountLast4: a.accountLast4,
+      listLabel: a.listLabel,
       currency: a.currency,
     }));
   // 场内基金弹窗用的两个下拉：只放场内基金账户 + 资金账户。
   // 不走 buildAccountSSOptions —— 关掉「按类型筛选账户」时它会忽略过滤条件，把所有账户都列出来。
   const exchangeFundAccountSelectOptions: SmartSelectOption[] = exchangeFundAccountOptions.map((account) => ({
     id: account.id,
+    title: account.title,
+    accountLast4: account.accountLast4,
     label: account.label ?? account.name,
     subLabel: account.subLabel,
   }));
   const exchangeFundCashAccountSelectOptions: SmartSelectOption[] = cashAccountList.map((account) => ({
     id: account.id,
+    title: account.title,
+    accountLast4: account.accountLast4,
     label: account.label,
     subLabel: account.subLabel,
     currency: account.currency,
@@ -1857,25 +1693,11 @@ export default async function Home({
     if (view === "liability") return isLiabilityLoanLauncherContext ? t("account.kind.loan") : t("sidebar.section.settlements");
     if (view === "investproperty") return t("txForm.fixedAssetToggle");
     if (selectedAccount) {
-      const display = buildAccountDisplayOption({
-        id: selectedAccount.id,
-        name: selectedAccount.name,
-        kind: selectedAccount.kind,
-        numberMasked: selectedAccount.numberMasked,
-        groupId: selectedAccount.groupId,
-        investProductType: selectedAccount.investProductType,
-        currency: selectedAccount.currency,
-        Institution: selectedAccount.Institution,
-        AccountGroup: selectedAccount.AccountGroup,
-        Counterparty: selectedAccount.Counterparty,
-      }, selectedAccount.kind === AccountKind.bank_credit ? SIDEBAR_CREDIT_CARD_LABEL_TEMPLATE : creditCardLabelTemplate, accountRenderSettings(accountLabelFields, baseCurrency));
-      const accountLabel = display.label;
-      // 视图上方的账户标签与资金账户同口径：所有人一律排在最前面。
-      // 此前纯投资账户提前 return，只剩账户名，少了所有人（2026-11-28 统一）。
+      const accountLabel = accountLabelById.get(selectedAccount.id)
+        ?? buildAccountDisplayOption(selectedAccount, undefined, displaySettings).listLabel;
       if (isDepositAccount(selectedAccount)) return `${t("entry.kind.deposit")} / ${accountLabel}`;
       if (selectedAccount.kind === AccountKind.insurance) return `${t("entry.kind.insurance")} / ${accountLabel}`;
-      const group = isLoanOrSettlementAccountKind(selectedAccount.kind) ? "" : (selectedAccount.AccountGroup?.name ?? "").trim();
-      return [group, accountLabel].filter(Boolean).join(" / ");
+      return accountLabel;
     }
     return "";
   })();
@@ -1924,26 +1746,7 @@ export default async function Home({
   const liabilityDisplaySummaryValue = Array.from(visibleLiabilityIds).reduce(
     (sum, id) => sum + (convertedAccountValueById.get(id) ?? 0), 0,
   );
-  // 负债/贷款账户名同样按「账户显示格式」渲染（机构全称手工拼接会忽略设置）。
-  const liabilityAccountLabelById = new Map(
-    liabilityAccounts.map((account) => [
-      account.id,
-      accountLabelById.get(account.id)
-        || buildAccountDisplayOption(
-          {
-            id: account.id,
-            name: account.name,
-            kind: account.kind,
-            numberMasked: account.numberMasked,
-            groupId: account.groupId,
-            Institution: account.Institution,
-            AccountGroup: account.AccountGroup ? { id: "", name: account.AccountGroup.name } : null,
-          },
-          undefined,
-          accountRenderSettings(accountLabelFields, baseCurrency),
-        ).listLabel,
-    ]),
-  );
+  const liabilityOptionById = new Map(accountOptions.map(option => [option.id, accountDropdownFields(option)]));
   const liabilityDirectionByAccountId = new Map(
     liabilityAccounts.map((account) => [account.id, account.liabilityDirection ?? null]),
   );
@@ -2132,7 +1935,7 @@ export default async function Home({
     : null;
   // 场内基金：持仓表 + 交易明细都来自独立的 exchange_fund_* 表。
   const investexchangeData = view === "investexchange" && accountId
-    ? await loadExchangeFundShellData({ householdId, accountId })
+    ? await loadExchangeFundShellData({ householdId, accountId, accountTableLabelLookup, displaySettings })
     : null;
   let investpropertyData: Awaited<ReturnType<typeof loadFixedAssetPositionDisplay>> | null = null;
   let investpropertyEntries: Awaited<ReturnType<typeof loadFixedAssetTransactionEntries>> = [];
@@ -2232,9 +2035,7 @@ export default async function Home({
     const linkedFundForDisplay = isBuyRefundCashLeg ? null : linkedFund;
     const linkedWealthAction = linkedWealth?.action ?? null;
     const linkedWealthIsCashIn =
-      linkedWealthAction === FundSubtype.redeem ||
-      linkedWealthAction === FundSubtype.switch_out ||
-      linkedWealthAction === FundSubtype.dividend_cash;
+      isInvestmentCashIn(linkedWealthAction);
     const linkedWealthGrossAmount = linkedWealth ? Math.abs(toNumber(linkedWealth.grossAmount)) : null;
     const linkedWealthArrivalAmount = linkedWealth?.arrivalAmount != null ? Math.abs(toNumber(linkedWealth.arrivalAmount)) : null;
     const linkedWealthAmount = linkedWealth && linkedWealthGrossAmount != null
@@ -3214,8 +3015,7 @@ export default async function Home({
   const liabilitySettlementDialogAccounts = liabilityAccounts.filter((account) => !!account.counterpartyId).map((account) => ({
     id: account.id,
     kind: account.kind,
-    label: liabilityAccountLabelById.get(account.id) ?? account.name,
-    subLabel: account.Counterparty?.name ? t("txForm.counterparty") : account.Institution?.name ? t("liabilities.institutionDeal") : t("account.kind.loan"),
+    ...(liabilityOptionById.get(account.id) ?? { label: account.name }),
     institutionId: account.institutionId ?? null,
     counterpartyId: account.counterpartyId ?? null,
     institutionType: account.Institution?.type ?? account.Counterparty?.type ?? null,
@@ -3231,8 +3031,7 @@ export default async function Home({
   ).map((account) => ({
     id: account.id,
     kind: account.kind,
-    label: liabilityAccountLabelById.get(account.id) ?? account.name,
-    subLabel: account.Institution?.name ? t("liabilities.institutionDeal") : t("account.kind.loan"),
+    ...(liabilityOptionById.get(account.id) ?? { label: account.name }),
     institutionId: account.institutionId ?? null,
     counterpartyId: account.counterpartyId ?? null,
     institutionType: account.Institution?.type ?? account.Counterparty?.type ?? null,
@@ -3266,6 +3065,7 @@ export default async function Home({
               ) : selectedAccountEditData ? (
                 <AccountTypeQuickEdit
                   account={selectedAccountEditData}
+                  accountTitle={accountTitleById.get(selectedAccountEditData.id)}
                   accountLabel={selectedAccountLabel || selectedAccountEditData.name}
                 />
               ) : (

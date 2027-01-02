@@ -1,5 +1,6 @@
 "use client";
 
+import { toggleSelection } from "@/lib/filter-selection";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -599,9 +600,7 @@ export default function DisplaySettingsPage() {
   function toggleAccountLabelField(field: AccountLabelField) {
     // 账户名称是必显示字段：点它不能把字段摘掉（归一化也会补回来）。
     if (isRequiredAccountLabelField(field)) return;
-    const next = accountLabelFields.includes(field)
-      ? accountLabelFields.filter((item) => item !== field)
-      : [...accountLabelFields, field];
+    const next = toggleSelection(accountLabelFields, field);
     void saveAccountLabelFields(next);
   }
 

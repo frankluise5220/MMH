@@ -4,7 +4,8 @@ import { cookies } from "next/headers";
 import Link from "next/link";
 
 import { LiabilitiesGuideClient } from "@/components/LiabilitiesGuideClient";
-import { accountNumberTail, buildAccountDisplayOption, normalizeCreditCardLabelTemplate, accountRenderSettings } from "@/lib/account-display";
+import { AccountDisplay, accountHintProps } from "@/components/AccountDisplay";
+import { supplementalAccountTail, accountDropdownFields, buildAccountDisplayOption, accountRenderSettings } from "@/lib/account-display";
 import { buildAccountOwnerOptions } from "@/lib/account-owner-options";
 import { LENDER_INSTITUTION_TYPE_VALUES, institutionTypeLabel, isInstitutionTypeOf, isSettlementCounterpartyType } from "@/lib/account-kinds";
 import { institutionFullName } from "@/lib/institution-display";
@@ -69,18 +70,6 @@ type SmartSelectOptionLike = {
   currency?: string | null;
 };
 
-function joinSubLabel(parts: Array<string | null | undefined>) {
-  const result: string[] = [];
-  const seen = new Set<string>();
-  for (const part of parts) {
-    const text = part?.trim();
-    if (!text || seen.has(text)) continue;
-    seen.add(text);
-    result.push(text);
-  }
-  return result.join(" · ");
-}
-
 export default async function LiabilitiesPage({
   searchParams,
 }: {
@@ -91,14 +80,8 @@ export default async function LiabilitiesPage({
   const t = await getServerT();
   const cookieStore = await cookies();
   const accountLabelFields = accountLabelFieldsFromCookieValue(cookieStore.get(ACCOUNT_LABEL_FIELDS_COOKIE)?.value);
-  const creditCardLabelMode = cookieStore.get("mmh_credit_card_label_mode")?.value === "full_name" ? "full_name" : "short_last4";
-  const creditCardLabelTemplate = normalizeCreditCardLabelTemplate(
-    cookieStore.get("mmh_credit_card_label_template")?.value,
-    creditCardLabelMode,
-  );
   const householdScope = await getHouseholdScope();
   const { hidFilter } = householdScope;
-  // hover 只补「行里看不到」的币种，判据需要本位币（见 resolveAccountCurrencyText）。
   const [allAccounts, counterparties, institutions, groups] = await Promise.all([
     prisma.account.findMany({
       where: { isActive: true, isPlaceholder: { not: true }, ...hidFilter },
@@ -128,29 +111,16 @@ export default async function LiabilitiesPage({
     loadAccountDisplayBalances(householdScope, accounts),
   ]);
   const { baseCurrency } = fx;
+  const displaySettings = accountRenderSettings(accountLabelFields, baseCurrency);
   const accountOptions = allAccounts.map((account) => {
-    const display = buildAccountDisplayOption({
-      id: account.id,
-      name: account.name,
-      kind: account.kind,
-      numberMasked: account.numberMasked,
-      currency: account.currency,
-      groupId: account.groupId,
-      investProductType: account.investProductType,
-      Institution: account.Institution,
-      AccountGroup: account.AccountGroup,
-      Counterparty: account.Counterparty,
-    }, creditCardLabelTemplate, accountRenderSettings(accountLabelFields, baseCurrency));
+    const display = buildAccountDisplayOption(account, undefined, displaySettings);
     return {
       id: account.id,
       name: account.name,
       kind: account.kind,
-      label: display.selectorLabel,
-      // Table cells render `listLabel`, which follows the configured display
-      // fields; `label` stays the dropdown-shaped label.
-      listLabel: display.listLabel,
-      title: display.hoverTitle,
+      ...accountDropdownFields(display),
       hoverTitle: display.hoverTitle,
+      institutionName: display.institutionName,
       groupId: display.groupId,
       groupName: display.groupName,
       institutionId: account.institutionId ?? "",
@@ -158,10 +128,11 @@ export default async function LiabilitiesPage({
       counterpartyId: account.counterpartyId ?? "",
       liabilityDirection: account.liabilityDirection ?? null,
       billingDay: account.billingDay ?? null,
-      subLabel: kindLabel(account.kind, t),
       currency: account.currency ?? "CNY",
     };
   });
+
+  const optionsById = new Map(accountOptions.map(option => [option.id, option]));
 
   function buildAccountSSOptions(filter?: (account: typeof accountOptions[number]) => boolean): SmartSelectOptionLike[] {
     const filtered = filter ? accountOptions.filter(filter) : accountOptions;
@@ -176,9 +147,7 @@ export default async function LiabilitiesPage({
       .filter((account) => !excludedGroupIds.has(account.groupId))
       .map((account) => ({
         id: account.id,
-        label: account.label,
-        subLabel: joinSubLabel([account.groupName, account.subLabel]),
-        title: account.hoverTitle,
+        ...accountDropdownFields(account),
         parentId: `group:${account.groupId}`,
         kind: account.kind,
         liabilityDirection: account.liabilityDirection,
@@ -188,9 +157,7 @@ export default async function LiabilitiesPage({
       }));
     const ungroupedItems: SmartSelectOptionLike[] = ungrouped.map((account) => ({
       id: account.id,
-      label: account.label,
-      subLabel: joinSubLabel([account.subLabel]),
-      title: account.hoverTitle,
+      ...accountDropdownFields(account),
       kind: account.kind,
       liabilityDirection: account.liabilityDirection,
       institutionId: account.institutionId || null,
@@ -238,8 +205,7 @@ export default async function LiabilitiesPage({
     ))
     .map((account) => ({
       id: account.id,
-      label: account.label,
-      subLabel: joinSubLabel([account.groupName, account.subLabel]),
+      ...accountDropdownFields(account),
       kind: account.kind,
       institutionId: account.institutionId || null,
       institutionType: account.institutionType || null,
@@ -247,21 +213,10 @@ export default async function LiabilitiesPage({
   const liabilityAccountOptions = allAccounts
     .filter((account) => (account.kind === AccountKind.loan || account.kind === AccountKind.settlement) && account.isActive)
     .map((account) => {
-      const display = buildAccountDisplayOption({
-        id: account.id,
-        name: account.name,
-        kind: account.kind,
-        numberMasked: account.numberMasked,
-        currency: account.currency,
-        groupId: account.groupId,
-        Institution: account.Institution,
-        AccountGroup: account.AccountGroup,
-        Counterparty: account.Counterparty,
-      }, creditCardLabelTemplate, accountRenderSettings(accountLabelFields, baseCurrency));
+      const option = optionsById.get(account.id)!;
       return {
         id: account.id,
-        label: display.label,
-        subLabel: account.Counterparty?.name ? t("liabilities.counterparty") : account.Institution?.name ? t("liabilities.institutionDeal") : t("account.kind.loan"),
+        ...accountDropdownFields(option),
         institutionId: account.institutionId ?? null,
         counterpartyId: account.counterpartyId ?? null,
         institutionType: account.Institution?.type ?? account.Counterparty?.type ?? null,
@@ -314,24 +269,14 @@ export default async function LiabilitiesPage({
     const balance = netValueByAccountId.get(account.id) ?? 0;
     const direction = directionOf(account.kind, balance);
     const amount = Math.abs(balance);
-    const display = buildAccountDisplayOption({
-      id: account.id,
-      name: account.name,
-      kind: account.kind,
-      numberMasked: account.numberMasked,
-      currency: account.currency,
-      groupId: account.groupId,
-      Institution: account.Institution,
-      AccountGroup: account.AccountGroup,
-      Counterparty: account.Counterparty,
-    }, creditCardLabelTemplate, accountRenderSettings(accountLabelFields, baseCurrency));
+    const display = optionsById.get(account.id)!;
     const institutionName = account.Counterparty?.shortName || account.Counterparty?.name || display.institutionName || t("liabilities.noCounterparty");
     const liabilityPersonKey = `account:${account.id}`;
     const groupKey = account.counterpartyId ? `counterparty:${account.counterpartyId}`
       : account.institutionId ? `institution:${account.institutionId}` : liabilityPersonKey;
     return {
       id: account.id,
-      name: display.label,
+      name: display.listLabel,
       hoverTitle: display.hoverTitle,
       shortName: account.name,
       kind: account.kind,
@@ -468,13 +413,13 @@ export default async function LiabilitiesPage({
                     ? `/?view=liability&liabilityPerson=${encodeURIComponent(row.liabilityPersonKey)}`
                     : `/?accountId=${row.id}&view=bill`;
                   return (
-                    <Link key={row.id} href={href} title={row.hoverTitle} className="block px-4 py-4 hover:bg-slate-50">
+                    <Link key={row.id} href={href} {...accountHintProps(row.hoverTitle)} className="block px-4 py-4 hover:bg-slate-50">
                       <div className="flex items-start gap-3">
                         <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-500">
                           <Icon className="h-4 w-4" />
                         </div>
                         <div className="min-w-0 flex-1">
-                          <div className="truncate text-sm font-semibold text-slate-800" title={row.hoverTitle}>{row.name}</div>
+                          <AccountDisplay mode="table" className="block text-sm font-semibold text-slate-800" display={{ label: row.name, title: row.hoverTitle }} />
                           <div className="mt-1 flex flex-wrap gap-2 text-[11px] text-slate-500">
                             <span className="rounded bg-slate-100 px-1.5 py-0.5">{kindLabel(row.kind, t)}</span>
                             <span className="rounded bg-slate-100 px-1.5 py-0.5">{row.groupName}</span>
@@ -491,8 +436,8 @@ export default async function LiabilitiesPage({
                             <span>{row.repaymentOffsetDays != null ? t("settings.accounts.repaymentOffsetDays", { days: row.repaymentOffsetDays }) : t("liabilities.repaymentDayLabel", { day: dayLabel(row.repaymentDay, t) })}</span>
                             {(() => {
                               // 卡号一律只写后四位；账户标签里已经写着这一截就不再重复。
-                              const tail = accountNumberTail(row.numberMasked);
-                              return tail && !row.name.includes(tail)
+                              const tail = supplementalAccountTail(row.name, row.numberMasked);
+                              return tail
                                 ? <span>{t("liabilities.lastFour", { value: tail })}</span>
                                 : null;
                             })()}

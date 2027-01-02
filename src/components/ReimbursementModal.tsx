@@ -1,4 +1,5 @@
 "use client";
+import { numberRangeFields } from "./detail-columns";
 import { FOLDER_TAB_STRIP, FolderTabRuler, folderTabClass, folderTabNeighbors } from "@/app/login/FolderTabs";
 import { ResizableVerticalSplit } from "@/components/ResizableVerticalSplit";
 import { ModalLayer } from "@/components/ModalLayer";
@@ -16,7 +17,9 @@ import { reimbursementErrorMessage } from "@/lib/reimbursement-error";
 import { filterReimbursementCandidates } from "@/lib/reimbursement-candidates";
 import { reimbursementContent, replaceReimbursementAccount } from "@/lib/reimbursement-ledger";
 import { ReimbursementLedger } from "@/components/ReimbursementLedger";
-import { accountNumberTail, buildAccountDisplayOption, type AccountDisplaySource } from "@/lib/account-display";
+import { SmartSelect } from "./SmartSelect";
+import { AccountDisplay } from "./AccountDisplay";
+import { accountOptionRow, buildFlatAccountOptions, buildAccountDisplayOption, type AccountDisplaySource } from "@/lib/account-display";
 import { useAccountDisplaySettings } from "@/lib/client/account-display-settings";
 import { ReimbursementDocumentModal } from "@/components/ReimbursementDocumentModal";
 import type { ReimbursementFormEntry, ReimbursementObjectOption } from "@/components/ReimbursementFormModal";
@@ -33,14 +36,7 @@ import type {
 
 export type ReimbursementAdvanceAccount = AccountDisplaySource & { isActive: boolean; counterpartyId: string | null };
 
-export type ReimbursementCashAccountOption = {
-  id: string;
-  label: string;
-  institutionName?: string | null;
-  numberMasked?: string | null;
-  kind?: string | null;
-  currency?: string | null;
-};
+export type ReimbursementCashAccountOption = AccountDisplaySource;
 
 const reimbursementActionButtonClass = `${ROW_ACTION_BUTTON_BOX_CLASS} border-slate-200 bg-white disabled:cursor-not-allowed disabled:opacity-50`;
 
@@ -257,7 +253,10 @@ export function ReimbursementWorkspace({
     [data, selectedBatchId],
   );
   const accountDisplaySettings = useAccountDisplaySettings();
-  const { accountOptions, accountLabels, accountLabel } = useMemo(() => {
+  const cashPickerOptions = useMemo(() => cashAccountOptions.map(account => ({
+    id: account.id, ...accountOptionRow(account, accountDisplaySettings),
+  })), [cashAccountOptions, accountDisplaySettings]);
+  const { accountOptions, accountLabels, accountLabel, accountTitles } = useMemo(() => {
     const options = advanceAccounts.map(account => ({
       ...buildAccountDisplayOption(account, undefined, accountDisplaySettings), isActive: account.isActive,
     }));
@@ -265,9 +264,11 @@ export function ReimbursementWorkspace({
     return {
       accountOptions: options.filter(option => option.isActive),
       accountLabels: labels,
+      accountTitles: new Map(options.map(option => [option.id, option.tableHoverTitle])),
       accountLabel: (row: ReimbursementBatchData | ReimbursementData) => labels.get(row.advanceAccountId ?? "") ?? row.advanceAccountName ?? "",
     };
   }, [advanceAccounts, accountDisplaySettings]);
+  const advancePickerOptions = useMemo(() => buildFlatAccountOptions(accountOptions), [accountOptions]);
   const activeAccount = accountOptions.find(option => option.id === advanceAccountId);
   const ledgerAccountId = advanceAccountId || (ledgerAccountOverride ?? selectedBatch?.advanceAccountId ?? "");
   const batchReimbursements = useMemo(
@@ -360,7 +361,7 @@ export function ReimbursementWorkspace({
       filterText: accountLabel,
       sortValue: accountLabel,
       truncate: true,
-      render: (batch: ReimbursementBatchData) => <span className="text-slate-500">{accountLabel(batch) || "-"}</span>,
+      render: (batch: ReimbursementBatchData) => <AccountDisplay mode="table" className="text-slate-500" display={{ label: accountLabel(batch) || "-", title: accountTitles.get(batch.advanceAccountId ?? "") ?? "" }} />,
     } satisfies AdvancedDataTableColumn<ReimbursementBatchData>] : []),
     {
       key: "note",
@@ -392,10 +393,7 @@ export function ReimbursementWorkspace({
       minWidth: 76,
       align: "center",
       hideable: true,
-      filterKind: "numberRange",
-      filterText: (batch) => String(batch.documentCount),
-      filterNumber: (batch) => batch.documentCount,
-      sortValue: (batch) => batch.documentCount,
+      ...numberRangeFields((batch: ReimbursementBatchData) => batch.documentCount),
       render: (batch) => <span className="tabular-nums text-slate-600">{batch.documentCount}</span>,
     },
     {
@@ -404,10 +402,7 @@ export function ReimbursementWorkspace({
       width: 130,
       minWidth: 100,
       align: "right",
-      filterKind: "numberRange",
-      filterText: (batch) => String(batch.totalAmount),
-      filterNumber: (batch) => batch.totalAmount,
-      sortValue: (batch) => batch.totalAmount,
+      ...numberRangeFields((batch: ReimbursementBatchData) => batch.totalAmount),
       render: (batch) => <span className="font-semibold tabular-nums">{formatMoneyYuan(batch.totalAmount)}</span>,
     },
     {
@@ -417,10 +412,7 @@ export function ReimbursementWorkspace({
       minWidth: 100,
       align: "right",
       hideable: true,
-      filterKind: "numberRange",
-      filterText: (batch) => String(batch.actualAmount),
-      filterNumber: (batch) => batch.actualAmount,
-      sortValue: (batch) => batch.actualAmount,
+      ...numberRangeFields((batch: ReimbursementBatchData) => batch.actualAmount),
       render: (batch) => <span className="tabular-nums text-slate-600">{formatMoneyYuan(batch.actualAmount)}</span>,
     },
     {
@@ -434,7 +426,7 @@ export function ReimbursementWorkspace({
       sortValue: (batch) => batch.status,
       render: (batch) => <span className="text-slate-600">{t(`reimburse.batch.status.${batch.status}`)}</span>,
     },
-  ], [t, globalMode, accountLabel]);
+  ], [t, globalMode, accountLabel, accountTitles]);
 
   const documentColumns = useMemo<AdvancedDataTableColumn<ReimbursementData>[]>(() => [
     {
@@ -473,7 +465,7 @@ export function ReimbursementWorkspace({
       filterText: accountLabel,
       sortValue: accountLabel,
       truncate: true,
-      render: (reimbursement: ReimbursementData) => <span className="text-slate-500">{accountLabel(reimbursement) || "-"}</span>,
+      render: (reimbursement: ReimbursementData) => <AccountDisplay mode="table" className="text-slate-500" display={{ label: accountLabel(reimbursement) || "-", title: accountTitles.get(reimbursement.advanceAccountId ?? "") ?? "" }} />,
     } satisfies AdvancedDataTableColumn<ReimbursementData>] : []),
     {
       key: "occurredDate",
@@ -522,10 +514,7 @@ export function ReimbursementWorkspace({
       width: 130,
       minWidth: 100,
       align: "right",
-      filterKind: "numberRange",
-      filterText: (reimbursement) => String(reimbursement.totalAmount),
-      filterNumber: (reimbursement) => reimbursement.totalAmount,
-      sortValue: (reimbursement) => reimbursement.totalAmount,
+      ...numberRangeFields((reimbursement: ReimbursementData) => reimbursement.totalAmount),
       render: (reimbursement) => <span className="font-semibold tabular-nums">{formatMoneyYuan(reimbursement.totalAmount)}</span>,
     },
     {
@@ -564,7 +553,7 @@ export function ReimbursementWorkspace({
       sortValue: (reimbursement) => reimbursement.approvalStatus,
       render: (reimbursement) => <span className="text-slate-500">{t(`reimburse.document.status.${reimbursement.approvalStatus}`)}</span>,
     },
-  ], [t, globalMode, busy, accountLabel]);
+  ], [t, globalMode, busy, accountLabel, accountTitles]);
 
   const openCreate = () => {
     setShowCreate(true);
@@ -1277,20 +1266,9 @@ export function ReimbursementWorkspace({
             <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
               {globalMode && !editingBatchId ? (
                 <div>
-                  <label htmlFor="batch-account" className="mb-1 block text-xs font-medium text-slate-600">{t("txForm.advanceAccount")}</label>
-                  <select
-                    id="batch-account"
-                    value={batchAccountId}
-                    onChange={(event) => setBatchAccountId(event.target.value)}
-                    className="form-input h-9 w-full"
-                  >
-                    <option value="">{t("reimburse.alert.advanceAccountRequired")}</option>
-                    {accountOptions.map((option) => (
-                      <option key={option.id} value={option.id}>
-                        {option.listLabel}
-                      </option>
-                    ))}
-                  </select>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">{t("txForm.advanceAccount")}</label>
+                  <SmartSelect mode="single" value={batchAccountId} options={advancePickerOptions}
+                    onChange={setBatchAccountId} placeholder={t("reimburse.alert.advanceAccountRequired")} />
                 </div>
               ) : null}
               <div>
@@ -1408,21 +1386,8 @@ export function ReimbursementWorkspace({
               </div>
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-600">{t("reimburse.cashAccount")}</label>
-                <select
-                  value={reimburseCashAccountId}
-                  onChange={(event) => setReimburseCashAccountId(event.target.value)}
-                  className="form-input h-9 w-full"
-                >
-                  {cashAccountOptions.map((option) => {
-                    // 卡号只显示后四位；标签里已经写着的（账户显示格式含尾号）不重复。
-                    const tail = accountNumberTail(option.numberMasked);
-                    return (
-                      <option key={option.id} value={option.id}>
-                        {[option.label, option.institutionName, tail && !option.label.includes(tail) ? tail : null, option.kind ? t(`account.kind.${option.kind}`) : null, option.currency].filter(Boolean).join(" · ")}
-                      </option>
-                    );
-                  })}
-                </select>
+                <SmartSelect mode="single" value={reimburseCashAccountId} options={cashPickerOptions}
+                  onChange={setReimburseCashAccountId} />
               </div>
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-600">{t("reimburse.batch.paymentNote")}</label>

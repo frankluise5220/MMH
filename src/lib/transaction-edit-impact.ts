@@ -226,3 +226,41 @@ export function isTransferCounterpartyOnlyBalanceChange(
     toAccountId: before.toAccountId,
   }).balance;
 }
+
+/**
+ * 只换了本行的记账账户（对方账户、金额、日期、类型都没动）。
+ *
+ * 适用于所有收支类记录（支出 / 收入 / 代付 / 转账的转出侧）：行还在原地，
+ * 只有「账户」那一列换了值，新旧两个账户的余额各变一次。配合明细页的
+ * 「这一行仍在当前视图里」判定，就能只补一行而不重拉整份明细。
+ */
+export function isPostingAccountOnlyBalanceChange(
+  before: TransactionEditImpactSnapshot | null | undefined,
+  after: TransactionEditImpactSnapshot | null | undefined,
+) {
+  if (!before || !after || before.type !== after.type) return false;
+  if (String(before.accountId ?? "").trim() === String(after.accountId ?? "").trim()) return false;
+  if (String(before.toAccountId ?? "").trim() !== String(after.toAccountId ?? "").trim()) return false;
+  const beforeAmount = Number(before.amount);
+  const afterAmount = Number(after.amount);
+  if (
+    Number.isFinite(beforeAmount)
+    && Number.isFinite(afterAmount)
+    && Math.abs(Math.abs(beforeAmount) - Math.abs(afterAmount)) >= 0.005
+  ) return false;
+  return !classifyTransactionEditImpact(before, {
+    ...after,
+    amount: before.amount,
+    accountId: before.accountId,
+  }).balance;
+}
+
+/** 转账只换了转出账户 —— `isPostingAccountOnlyBalanceChange` 的转账特例。 */
+export function isTransferSourceOnlyBalanceChange(
+  before: TransactionEditImpactSnapshot | null | undefined,
+  after: TransactionEditImpactSnapshot | null | undefined,
+) {
+  return before?.type === "transfer"
+    && after?.type === "transfer"
+    && isPostingAccountOnlyBalanceChange(before, after);
+}

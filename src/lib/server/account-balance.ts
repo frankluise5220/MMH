@@ -1,7 +1,7 @@
 import { isCashLedgerAccount, type AccountKindLike } from "@/lib/account-kind-utils";
 import { prisma } from "@/lib/db/prisma";
 import { AccountKind, FundSubtype, Prisma, TransactionType } from "@prisma/client";
-import { toNumber, todayDateBusinessYmd } from "@/lib/date-utils";
+import { businessDateKey, toNumber, todayDateBusinessYmd } from "@/lib/date-utils";
 import { queryCurrentCashLedgerBalance } from "@/lib/server/detail-page-query";
 import { resolveHouseholdTimeZone } from "@/lib/server/business-time-zone";
 import { compareDetailEntriesAsc, getDetailEntryDisplayDate } from "@/lib/detail-entry-order";
@@ -78,12 +78,6 @@ type BalanceDbClient = Prisma.TransactionClient | typeof prisma;
 // 存储契约：DB 的「日历日」字段一律是 UTC 零点。所以日期键必须用 UTC getter，
 // 区间边界必须用 Date.UTC 构造。曾用本地 getter/`setHours`：容器 TZ=UTC 时
 // `endOfLocalDayKey` 会落到北京时间次日 07:59:59，余额窗口整体偏移一天。
-function localDateKey(date: Date) {
-  const y = date.getUTCFullYear();
-  const m = String(date.getUTCMonth() + 1).padStart(2, "0");
-  const d = String(date.getUTCDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
 
 function dateFromLocalKey(key: string) {
   const [year, month, day] = key.split("-").map(Number);
@@ -93,7 +87,7 @@ function dateFromLocalKey(key: string) {
 function addDaysToLocalKey(key: string, days: number) {
   const date = dateFromLocalKey(key);
   date.setUTCDate(date.getUTCDate() + days);
-  return localDateKey(date);
+  return businessDateKey(date);
 }
 
 function endOfLocalDayKey(key: string) {
@@ -226,7 +220,7 @@ async function foldLoadedAccountBalances(
   }
   return accounts.map((account) => {
     const ordered = (byAccount.get(account.id) ?? [])
-      .filter((row) => localDateKey(getDetailEntryDisplayDate(row, account.id)) <= todayKey)
+      .filter((row) => businessDateKey(getDetailEntryDisplayDate(row, account.id)) <= todayKey)
       .sort((a, b) => compareDetailEntriesAsc(a, b, account.id));
     return [account.id, ordered.reduce((balance, row) => foldBalanceEntry(balance, row, account), 0)] as const;
   });
@@ -239,7 +233,7 @@ function entryAffectsBalance(
   todayKey: string,
 ) {
   if (!entryTouchesAccount(entry, accountId)) return false;
-  const entryDay = localDateKey(getDetailEntryDisplayDate(entry, accountId));
+  const entryDay = businessDateKey(getDetailEntryDisplayDate(entry, accountId));
   if (entryDay > todayKey) return false;
   if (anchor && compareDetailEntriesAsc(anchor, entry, accountId) >= 0) return false;
   return true;
@@ -363,7 +357,7 @@ export async function computeDepositNonCertificateBalances(
   if (depositAccounts.length === 0) return result;
   const accountIds = depositAccounts.map((account) => account.id);
   const todayKey = todayDateBusinessYmd(await resolveHouseholdTimeZone(hidFilter?.householdId));
-  const isOnOrBeforeToday = (date: Date) => localDateKey(date) <= todayKey;
+  const isOnOrBeforeToday = (date: Date) => businessDateKey(date) <= todayKey;
 
   const rows = await prisma.txRecord.findMany({
     where: {
@@ -508,9 +502,9 @@ async function findFirstBalanceEntryKey(
   ].filter((date): date is Date => date instanceof Date && !Number.isNaN(date.getTime()));
   if (dates.length === 0) return null;
   return dates.reduce((min, date) => {
-    const key = localDateKey(date);
+    const key = businessDateKey(date);
     return key < min ? key : min;
-  }, localDateKey(dates[0]));
+  }, businessDateKey(dates[0]));
 }
 
 async function findBalanceWindowRows(
@@ -681,7 +675,7 @@ export async function foldOversizedBalanceWindow(
   const orderedAnchors = (await decorateBalanceRowsWithInvestmentDisplay(db, hidFilter, anchors))
     .filter((row) => getBalanceAnchorTarget(row) != null)
     .filter((row) => {
-      const day = localDateKey(getDetailEntryDisplayDate(row, account.id));
+      const day = businessDateKey(getDetailEntryDisplayDate(row, account.id));
       return day > startKeyExclusive && day <= endKeyInclusive;
     })
     .sort((a, b) => compareDetailEntriesAsc(a, b, account.id));
@@ -704,7 +698,7 @@ export async function foldOversizedBalanceWindow(
     if (page.length === 0) break;
     for (const row of await decorateBalanceRowsWithInvestmentDisplay(db, hidFilter, page)) {
       if (isBalanceAnchorEntry(row)) continue;
-      const day = localDateKey(getDetailEntryDisplayDate(row, account.id));
+      const day = businessDateKey(getDetailEntryDisplayDate(row, account.id));
       if (day <= startKeyExclusive || day > endKeyInclusive) continue;
       const segmentIndex = findBalanceAnchorSegmentIndex(orderedAnchors, row, account.id);
       segmentDeltas[segmentIndex] += foldBalanceEntry(0, row, account);
@@ -822,7 +816,7 @@ async function foldAccountBalanceRange(
     const displayRows = await decorateBalanceRowsWithInvestmentDisplay(db, hidFilter, rows);
     displayRows.sort((a, b) => compareDetailEntriesAsc(a, b, account.id));
     for (const row of displayRows) {
-      const day = localDateKey(getDetailEntryDisplayDate(row, account.id));
+      const day = businessDateKey(getDetailEntryDisplayDate(row, account.id));
       if (day <= cursor || day > windowEnd) continue;
       runningBalance = foldBalanceEntry(runningBalance, row, account);
     }
@@ -879,7 +873,7 @@ async function loadLastBalanceAnchor(
     if (page.length === 0) break;
     for (const row of page) {
       if (getBalanceAnchorTarget(row) == null) continue;
-      if (localDateKey(getDetailEntryDisplayDate(row, accountId)) > effectiveTodayKey) continue;
+      if (businessDateKey(getDetailEntryDisplayDate(row, accountId)) > effectiveTodayKey) continue;
       if (!lastAnchor || compareDetailEntriesAsc(lastAnchor, row, accountId) < 0) {
         lastAnchor = row;
       }
@@ -907,7 +901,7 @@ async function advanceStoredBalanceToToday(
   }
   // 「今天」按业务时区算：容器未设置 TZ 时进程时区是 UTC，会比北京时间晚 8 小时。
   const todayKey = todayDateBusinessYmd(await resolveHouseholdTimeZone(hidFilter?.householdId));
-  const asOfKey = localDateKey(asOf);
+  const asOfKey = businessDateKey(asOf);
   if (asOfKey >= todayKey) return storedBalance;
   return foldAccountBalanceBatched(account, hidFilter, {
     fromKeyExclusive: asOfKey,
@@ -1004,18 +998,18 @@ async function advanceAccountBalanceStep(accountId: string) {
 
   if (acc.kind === AccountKind.bank_credit) {
     if (acc.isAggregate) {
-      if (acc.balanceRecomputedAt && localDateKey(acc.balanceRecomputedAt) >= todayKey) return false;
+      if (acc.balanceRecomputedAt && businessDateKey(acc.balanceRecomputedAt) >= todayKey) return false;
       const recomputed = await recomputeAggregateAccountBalance(prisma, accountId).catch(() => null);
       return recomputed != null;
     }
-    if (acc.balanceRecomputedAt && localDateKey(acc.balanceRecomputedAt) >= todayKey) return false;
+    if (acc.balanceRecomputedAt && businessDateKey(acc.balanceRecomputedAt) >= todayKey) return false;
     const saved = await writeAccountBalance(accountId, 0, todayEnd, acc.balanceRecomputedAt, acc.balance).catch(() => false);
     if (acc.parentId) await refreshParentAggregateBalance(prisma, [accountId]).catch(() => {});
     return saved;
   }
 
   if (isDepositAccountLike(account)) {
-    if (acc.balanceRecomputedAt && localDateKey(acc.balanceRecomputedAt) >= todayKey) return false;
+    if (acc.balanceRecomputedAt && businessDateKey(acc.balanceRecomputedAt) >= todayKey) return false;
     return recalcAndSaveAccountBalance(accountId).catch(() => false);
   }
 
@@ -1025,7 +1019,7 @@ async function advanceAccountBalanceStep(accountId: string) {
   // 历史数据直接写库），存储值就永久带着那次误差，而且每轮维护都把这个错值
   // 当起点继续往前折叠——它永远不会被纠正，页头余额于是长期和明细首行不一致。
   // 全量重算把「存储值」重新拉回账本证据上，任何漏账最多在下一次维护时自愈。
-  if (acc.balanceRecomputedAt && localDateKey(acc.balanceRecomputedAt) >= todayKey) return false;
+  if (acc.balanceRecomputedAt && businessDateKey(acc.balanceRecomputedAt) >= todayKey) return false;
   return recalcAndSaveAccountBalance(accountId).catch(() => false);
 }
 
@@ -1095,7 +1089,7 @@ export async function recalcAndSaveAccountBalance(accountId: string, cashRepair?
     newBalance = value;
   } else {
     const anchor = await loadLastBalanceAnchor(accountId, todayKey, { householdId: acc.householdId });
-    const anchorDay = anchor ? localDateKey(getDetailEntryDisplayDate(anchor, accountId)) : null;
+    const anchorDay = anchor ? businessDateKey(getDetailEntryDisplayDate(anchor, accountId)) : null;
     newBalance = await foldAccountBalanceBatched(account, { householdId: acc.householdId }, {
       fromKeyExclusive: anchorDay ? addDaysToLocalKey(anchorDay, -1) : undefined,
       startingBalance: 0,
@@ -1268,7 +1262,7 @@ async function applyEntryChangesWithLoadedRows(changes: EntryBalanceChange[], sc
       // The new last anchor is never "after" itself. Check both snapshots
       // before filtering by that anchor, including moves and soft deletes.
       if ([previous, currentDisplay].some(row => row && !row.deletedAt && entryTouchesAccount(row, account.id)
-        && isBalanceAnchorEntry(row) && localDateKey(getDetailEntryDisplayDate(row, account.id)) <= todayKey)) {
+        && isBalanceAnchorEntry(row) && businessDateKey(getDetailEntryDisplayDate(row, account.id)) <= todayKey)) {
         requiresFullFold = true;
         break;
       }
@@ -1292,13 +1286,13 @@ async function applyEntryChangesWithLoadedRows(changes: EntryBalanceChange[], sc
       continue;
     }
 
-    const asOfKey = localDateKey(account.balanceRecomputedAt);
+    const asOfKey = businessDateKey(account.balanceRecomputedAt);
     let previousIncludedDelta = 0;
     for (const { change } of balanceRows) {
       const previous = displayBalanceEntry(change.previous ?? null);
       if (!previous || previous.deletedAt) continue;
       if (!entryAffectsBalance(previous, account.id, anchor, todayKey)) continue;
-      const previousDay = localDateKey(getDetailEntryDisplayDate(previous, account.id));
+      const previousDay = businessDateKey(getDetailEntryDisplayDate(previous, account.id));
       if (previousDay > asOfKey) continue;
       const delta = balanceEntryDelta(previous, accountLike);
       if (delta != null) previousIncludedDelta += delta;

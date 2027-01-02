@@ -1,9 +1,12 @@
+import { isInvestmentCashIn } from "@/lib/invest/cash-direction";
 import { AccountKind, FundProductType } from "@prisma/client";
 import { ArrowLeft, ChevronDown } from "lucide-react";
 import { cookies } from "next/headers";
 import Link from "next/link";
 
-import { buildAccountDisplayOption, normalizeCreditCardLabelTemplate, accountRenderSettings } from "@/lib/account-display";
+import { institutionFullName } from "@/lib/institution-display";
+import { AccountDisplay, accountHintProps } from "@/components/AccountDisplay";
+import { getAccountDisplay, accountRenderSettings } from "@/lib/account-display";
 import { getInvestmentAccountView } from "@/lib/account-kind-utils";
 import { investProductTypeLabel } from "@/lib/account-kinds";
 import { prisma } from "@/lib/db/prisma";
@@ -84,11 +87,6 @@ export async function InvestmentsAccountsView({
   const isRedUp = (cookieStore.get("colorScheme")?.value ?? "red_up_green_down") === "red_up_green_down";
   const hideZeroCookie = cookieStore.get("mmh_investments_hide_zero")?.value;
   const hideZero = hideZeroCookie === "1" || hideZeroCookie === "true";
-  const creditCardLabelMode = cookieStore.get("mmh_credit_card_label_mode")?.value === "full_name" ? "full_name" : "short_last4";
-  const creditCardLabelTemplate = normalizeCreditCardLabelTemplate(
-    cookieStore.get("mmh_credit_card_label_template")?.value,
-    creditCardLabelMode,
-  );
   const pnlCls = (n: number) => pnlClassFromRedUp(n, isRedUp);
 
   const accountQuery = {
@@ -97,9 +95,10 @@ export async function InvestmentsAccountsView({
       name: true,
       kind: true,
       currency: true,
+      numberMasked: true,
       investProductType: true,
       AccountGroup: { select: { id: true, name: true, sortOrder: true } },
-      Institution: { select: { id: true, name: true } },
+      Institution: { select: { id: true, name: true, shortName: true } },
       User: { select: { id: true, name: true } },
     },
     orderBy: [{ AccountGroup: { sortOrder: "asc" as const } }, { name: "asc" as const }],
@@ -123,6 +122,7 @@ export async function InvestmentsAccountsView({
     buildFxConverter(ctx.householdId, allAccounts.map(account => account.currency)),
   ]);
   const { baseCurrency } = fx;
+  const displaySettings = accountRenderSettings(accountLabelFields, baseCurrency);
   const investmentRows = accounts.map((account) => {
     const detail = investmentByAccountId.get(account.id);
     const marketValue = balanceByAccountId.get(account.id) ?? 0;
@@ -130,27 +130,18 @@ export async function InvestmentsAccountsView({
     // 货基成本只记本金，市值 − 成本是累计结转收益（已实现），不算浮盈。
     const moneyIncome = detail?.moneyFund ? detail.moneyFund.marketValue - detail.moneyFund.totalCost : 0;
     const floatingPnL = (detail?.floatingPnL ?? 0) - moneyIncome;
-    const display = buildAccountDisplayOption({
-      id: account.id,
-      name: account.name,
-      kind: account.kind,
-      currency: account.currency,
-      groupId: account.AccountGroup?.id,
-      investProductType: account.investProductType,
-      Institution: account.Institution,
-      AccountGroup: account.AccountGroup,
-    }, creditCardLabelTemplate, accountRenderSettings(accountLabelFields, baseCurrency));
+    const display = getAccountDisplay(account, "table", displaySettings);
     const accountLabel = display.label;
     const groupName = account.AccountGroup?.name?.trim() || t("investments.noOwner");
     // 机构是独立主体 → 全称；账户标签里的机构名（display.institutionName）才是简称。
-    const institutionName = display.institutionFullName || t("investments.noInstitution");
+    const institutionName = institutionFullName(account.Institution) || t("investments.noInstitution");
     const ownerName = account.User?.name?.trim() || t("investments.unspecified");
     const productType = investProductTypeLabel(account.investProductType, t);
 
     return {
       id: account.id,
       label: accountLabel,
-      hoverTitle: display.hoverTitle,
+      hoverTitle: display.title,
       institutionId: account.Institution?.id,
       ownerId: account.User?.id,
       groupId: account.AccountGroup?.id,
@@ -176,26 +167,17 @@ export async function InvestmentsAccountsView({
 
   // 保险没有「成本/浮盈」这套口径，只展示现金价值；卡片与表格对它隐藏收益三列。
   const insuranceRows: typeof investmentRows = insuranceAccounts.map((account) => {
-    const display = buildAccountDisplayOption({
-      id: account.id,
-      name: account.name,
-      kind: account.kind,
-      currency: account.currency,
-      groupId: account.AccountGroup?.id,
-      investProductType: account.investProductType,
-      Institution: account.Institution,
-      AccountGroup: account.AccountGroup,
-    }, creditCardLabelTemplate, accountRenderSettings(accountLabelFields, baseCurrency));
+    const display = getAccountDisplay(account, "table", displaySettings);
     return {
       id: account.id,
       label: display.label,
-      hoverTitle: display.hoverTitle,
+      hoverTitle: display.title,
       institutionId: account.Institution?.id,
       ownerId: account.User?.id,
       groupId: account.AccountGroup?.id,
       groupName: account.AccountGroup?.name?.trim() || t("investments.noOwner"),
       groupSort: account.AccountGroup?.sortOrder ?? 9999,
-      institutionName: display.institutionFullName || t("investments.noInstitution"),
+      institutionName: institutionFullName(account.Institution) || t("investments.noInstitution"),
       ownerName: account.User?.name?.trim() || t("investments.unspecified"),
       productType: t("account.kind.insurance"),
       investProductType: account.investProductType,
@@ -331,7 +313,7 @@ export async function InvestmentsAccountsView({
       .map((item) => {
         const sorted = [...item.entries].sort((a, b) => a.applyDate.getTime() - b.applyDate.getTime() || a.id.localeCompare(b.id));
         const buyAmount = sorted.reduce((sum, entry) => (entry.fundSubtype === "buy" || entry.fundSubtype === "regular_invest" || entry.fundSubtype === "switch_in" || entry.fundSubtype === "dividend_reinvest") ? sum + Math.abs(toNumber(entry.grossAmount)) : sum, 0);
-        const redeemAmount = sorted.reduce((sum, entry) => (entry.fundSubtype === "redeem" || entry.fundSubtype === "switch_out" || entry.fundSubtype === "dividend_cash") ? sum + Math.abs(toNumber(entry.arrivalAmount ?? entry.grossAmount)) : sum, 0);
+        const redeemAmount = sorted.reduce((sum, entry) => (isInvestmentCashIn(entry.fundSubtype)) ? sum + Math.abs(toNumber(entry.arrivalAmount ?? entry.grossAmount)) : sum, 0);
         const historicalProfit = sorted.reduce((sum, entry) => sum + toNumber(entry.realizedProfit), 0);
         const firstDate = sorted[0]?.applyDate ? formatDateUtc(sorted[0].applyDate) : "";
         const clearedDate = sorted.at(-1)?.applyDate ? formatDateUtc(sorted.at(-1)!.applyDate) : "";
@@ -499,9 +481,9 @@ export async function InvestmentsAccountsView({
                 </summary>
                 <div className="divide-y divide-slate-100">
                   {group.rows.map((row) => (
-                    <Link key={row.id} href={row.href} title={row.hoverTitle} className="grid grid-cols-[minmax(0,1fr)_120px_120px_86px] items-center gap-3 px-4 py-3 hover:bg-blue-50/40">
+                    <Link key={row.id} href={row.href} {...accountHintProps(row.hoverTitle)} className="grid grid-cols-[minmax(0,1fr)_120px_120px_86px] items-center gap-3 px-4 py-3 hover:bg-blue-50/40">
                       <div className="min-w-0">
-                        <div className="truncate text-sm font-medium text-slate-800" title={row.hoverTitle}>{row.label}</div>
+                        <AccountDisplay mode="table" display={{ label: row.label, title: row.hoverTitle }} className="block text-sm font-medium text-slate-800" />
                         <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
                           {groupBy !== "group" ? <span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-500">{row.groupName}</span> : null}
                           {groupBy !== "institution" ? <span>{row.institutionName}</span> : null}

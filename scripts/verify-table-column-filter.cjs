@@ -9,11 +9,13 @@ import { BasicDetailSelectionProvider } from '@/components/BasicDetailSelection'
 import { DetailViewClient } from '@/components/DetailViewClient';
 import { ALL_CASH_DETAIL_SCOPE_ID } from '@/lib/all-cash-entries';
 const accounts = Array.from({ length: 6 }, (_, i) => ({
-  id: 'a' + i, label: (i < 5 ? '${keyword}' : 'Other') + i, type: 'cash', currency: 'CNY',
+  id: 'a' + i, label: window.sameNames ? 'Payroll' : (i < 5 ? '${keyword}' : 'Other') + i,
+  title: window.sameNames ? 'Bank Payroll 100' + i + ' CNY Alex' : undefined, type: 'cash', currency: 'CNY',
 }));
 const entries = accounts.map(({id, label}) => ({
   id: 'tx-' + id, accountId: id, accountName: label, date: '2026-01-01',
-  type: 'income', amount: 10, currency: 'CNY', categoryName: 'Test',
+  toAccountId: window.sameNames ? accounts[(Number(id.slice(1)) + 1) % accounts.length].id : undefined,
+  type: window.sameNames ? 'transfer' : 'income', amount: 10, currency: 'CNY', categoryName: 'Test',
 }));
 createRoot(document.querySelector('main')).render(
   <BasicDetailSelectionProvider resetKey="test">
@@ -64,6 +66,28 @@ async function main() {
       assert.deepEqual(await page.evaluate(() => window.applied), ids.length ? { account: ids } : { emptyResult: ['1'] });
       const displayed = await rows.evaluateAll(items => items.map(item => item.dataset.advancedRowKey).sort());
       assert.deepEqual(displayed, ids.map(id => 'tx-' + id));
+      await page.close();
+    }
+    for (const column of ['account', 'related']) {
+      const page = await browser.newPage({ viewport: { width: 1600, height: 900 } });
+      page.setDefaultTimeout(5000);
+      await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: '<main></main>' }));
+      await page.goto('http://localhost/');
+      await page.evaluate(() => { window.sameNames = true; });
+      await page.addScriptTag({ content: bundle.outputFiles[0].text });
+      await page.locator('[data-advanced-table-header-cell=' + column + ']').dblclick();
+      const search = page.getByPlaceholder('\u8f93\u5165\u5173\u952e\u5b57\u7b5b\u9009');
+      await search.fill('Payroll');
+      const checks = page.getByRole('button', { name: 'Payroll\u52fe\u9009', exact: true });
+      assert.equal(await checks.count(), 6);
+      await search.fill('1003');
+      assert.equal(await checks.count(), 1);
+      await page.getByRole('button', { name: /^\u786e\u8ba4/ }).click();
+      await page.waitForFunction(key => window.applied?.[key], column);
+      assert.deepEqual(await page.evaluate(() => window.applied), { [column]: ['a3'] });
+      const rows = page.locator('[data-advanced-table-body-row]');
+      assert.equal(await rows.count(), 1);
+      assert.equal(await rows.first().getAttribute('data-advanced-row-key'), column === 'account' ? 'tx-a3' : 'tx-a2');
       await page.close();
     }
     console.log('Detail account filter: all scenarios passed');

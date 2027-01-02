@@ -1,5 +1,6 @@
 "use client";
 
+import { createAmountColumn, createCashAccountColumn, createDateColumn, createEntryDateColumn, createRateColumn, createTextColumn } from "./detail-columns";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { ArrowDownLeft, ArrowUpRight, Landmark, Library, SlidersHorizontal, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
@@ -18,7 +19,7 @@ import { MobileRecordCards, MobileSummaryGrid } from "./mobile/MobileRecordCards
 import { ProductLibraryModal } from "./ProductLibraryModal";
 import { ResizableVerticalSplit } from "./ResizableVerticalSplit";
 import { FOLDER_TAB_STRIP, FolderTabRuler, folderTabClass, folderTabNeighbors } from "@/app/login/FolderTabs";
-import { deleteEntriesWithLinkedPrompt, getDeleteRefreshAccountIds, getDeleteRefreshEntryIds } from "@/lib/api/entries-delete";
+import { deleteEntriesWithLinkedPrompt, deleteRefreshScope } from "@/lib/api/entries-delete";
 import { amountToneClass as amountClass } from "@/lib/client/colors";
 import {
   dispatchFinanceDataChanged,
@@ -68,7 +69,6 @@ export type BondShellEntry = {
   bondName: string;
   arrivalDate?: string | null;
   cashAccountLabel: string;
-  /** 账户单元格的 hover：只含标签里没显示的字段（所有人 / 账户类型）。 */
   cashAccountTitle?: string | null;
   note: string;
   amount: number;
@@ -225,17 +225,10 @@ export function BondShell({
       return;
     }
     setSelectedEntryIds(new Set());
-    const refreshEntryIds = getDeleteRefreshEntryIds(data, entryIds);
-    const batchDeleteAccountIds = getDeleteRefreshAccountIds(data);
-    recordRecentAccounts(batchDeleteAccountIds);
-    dispatchFinanceDataChanged({ reason: "entry-batch-delete", accountIds: batchDeleteAccountIds, deletedEntryIds: refreshEntryIds, entryIds: refreshEntryIds });
+    const scope = deleteRefreshScope(data, entryIds);
+    recordRecentAccounts(scope.accountIds);
+    dispatchFinanceDataChanged({ reason: "entry-batch-delete", ...scope });
   }
-
-  const moneyCell = useCallback((value: number | null, tone?: string) => (
-    value == null
-      ? <span className="tabular-nums text-slate-400">-</span>
-      : <span className={`font-semibold tabular-nums ${tone ?? "text-slate-700"}`}>{formatMoney(value)}</span>
-  ), []);
 
   const heldColumns = useMemo<AdvancedDataTableColumn<BondShellLot>[]>(() => [
     {
@@ -258,16 +251,23 @@ export function BondShell({
         </div>
       ),
     },
-    { key: "startDate", label: t("bondShell.colStartDate"), width: 108, minWidth: 84, hideable: true, filterKind: "dateRange", filterText: (lot) => lot.startDate ?? "", sortValue: (lot) => lot.startDate ?? "", render: (lot) => <span className="tabular-nums text-slate-600">{lot.startDate || "-"}</span> },
-    { key: "maturityDate", label: t("bondShell.colMaturityDate"), width: 108, minWidth: 84, hideable: true, filterKind: "dateRange", filterText: (lot) => lot.maturityDate ?? "", sortValue: (lot) => lot.maturityDate ?? "", render: (lot) => <span className="tabular-nums text-slate-600">{lot.maturityDate || "-"}</span> },
+    createDateColumn<BondShellLot>({ key: "startDate", label: t("bondShell.colStartDate"), width: 108, minWidth: 84, hideable: true }, (lot) => lot.startDate),
+    createDateColumn<BondShellLot>({ key: "maturityDate", label: t("bondShell.colMaturityDate"), width: 108, minWidth: 84, hideable: true }, (lot) => lot.maturityDate),
     { key: "payoutFrequency", label: t("bondShell.colPayoutFrequency"), width: 128, minWidth: 96, hideable: true, filterText: (lot) => payoutFrequencyLabel(lot.payoutFrequency), sortValue: (lot) => lot.payoutFrequency ?? "", render: (lot) => <span className="text-slate-600">{payoutFrequencyLabel(lot.payoutFrequency)}</span> },
-    { key: "annualRate", label: t("bondShell.colAnnualRate"), width: 100, minWidth: 72, align: "right", hideable: true, filterKind: "numberRange", filterText: (lot) => (lot.annualRate != null ? String(lot.annualRate) : null), filterNumber: (lot) => lot.annualRate ?? null, sortValue: (lot) => lot.annualRate ?? 0, render: (lot) => <span className="tabular-nums text-slate-600">{lot.annualRate != null ? `${lot.annualRate}%` : "-"}</span> },
-    { key: "principal", label: t("bondShell.colPrincipal"), width: 124, minWidth: 90, align: "right", hideable: true, filterKind: "numberRange", filterText: (lot) => String(lot.principal), filterNumber: (lot) => lot.principal, sortValue: (lot) => lot.principal, render: (lot) => moneyCell(lot.principal) },
-    { key: "paidInterest", label: t("bondShell.colPaidInterest"), width: 124, minWidth: 90, align: "right", hideable: true, filterKind: "numberRange", filterText: (lot) => String(lot.paidInterest), filterNumber: (lot) => lot.paidInterest, sortValue: (lot) => lot.paidInterest, render: (lot) => (lot.paidInterest > 0 ? moneyCell(lot.paidInterest, "text-emerald-600") : moneyCell(null)) },
-    { key: "expectedInterest", label: t("bondShell.colExpectedInterest"), width: 120, minWidth: 88, align: "right", hideable: true, filterKind: "numberRange", filterText: (lot) => (lot.expectedInterest != null ? String(lot.expectedInterest) : null), filterNumber: (lot) => lot.expectedInterest ?? null, sortValue: (lot) => lot.expectedInterest ?? 0, render: (lot) => moneyCell(lot.expectedInterest, "text-emerald-700") },
-    { key: "nextPayoutDate", label: t("bondShell.colNextPayout"), width: 116, minWidth: 88, hideable: true, filterKind: "dateRange", filterText: (lot) => lot.nextPayoutDate ?? "", sortValue: (lot) => lot.nextPayoutDate ?? "", render: (lot) => <span className="tabular-nums text-slate-600">{lot.nextPayoutDate || "-"}</span> },
-    { key: "realizedProfit", label: t("bondShell.colRealizedProfit"), width: 120, minWidth: 88, align: "right", hideable: true, filterKind: "numberRange", filterText: (lot) => String(lot.realizedProfit), filterNumber: (lot) => Math.abs(lot.realizedProfit), sortValue: (lot) => lot.realizedProfit, render: (lot) => (lot.realizedProfit !== 0 ? moneyCell(lot.realizedProfit, amountClass(lot.realizedProfit)) : moneyCell(null)) },
-  ], [moneyCell, payoutFrequencyLabel, t]);
+    createRateColumn<BondShellLot>({ key: "annualRate", label: t("bondShell.colAnnualRate"), width: 100, minWidth: 72, hideable: true }, (lot) => lot.annualRate),
+    createAmountColumn<BondShellLot>({ key: "principal", label: t("bondShell.colPrincipal"), width: 124, minWidth: 90, hideable: true }, (lot) => lot.principal),
+    createAmountColumn<BondShellLot>({ key: "paidInterest", label: t("bondShell.colPaidInterest"), width: 124, minWidth: 90, hideable: true }, (lot) => lot.paidInterest, {
+      className: "font-semibold tabular-nums text-emerald-600", visible: (amount) => amount > 0,
+    }),
+    createAmountColumn<BondShellLot>({ key: "expectedInterest", label: t("bondShell.colExpectedInterest"), width: 120, minWidth: 88, hideable: true }, (lot) => lot.expectedInterest, {
+      className: "font-semibold tabular-nums text-emerald-700",
+    }),
+    createDateColumn<BondShellLot>({ key: "nextPayoutDate", label: t("bondShell.colNextPayout"), width: 116, minWidth: 88, hideable: true }, (lot) => lot.nextPayoutDate),
+    createAmountColumn<BondShellLot>({ key: "realizedProfit", label: t("bondShell.colRealizedProfit"), width: 120, minWidth: 88, hideable: true }, (lot) => lot.realizedProfit, {
+      className: (amount) => `font-semibold tabular-nums ${amountClass(amount)}`, visible: (amount) => amount !== 0,
+      filterNumber: (lot) => Math.abs(lot.realizedProfit),
+    }),
+  ], [payoutFrequencyLabel, t]);
 
   const clearedColumns = useMemo<AdvancedDataTableColumn<BondShellLot>[]>(() => [
     {
@@ -290,12 +290,17 @@ export function BondShell({
         </div>
       ),
     },
-    { key: "startDate", label: t("bondShell.colStartDate"), width: 108, minWidth: 84, hideable: true, filterKind: "dateRange", filterText: (lot) => lot.startDate ?? "", sortValue: (lot) => lot.startDate ?? "", render: (lot) => <span className="tabular-nums text-slate-600">{lot.startDate || "-"}</span> },
-    { key: "clearedDate", label: t("bondShell.colClearedDate"), width: 108, minWidth: 84, hideable: true, filterKind: "dateRange", filterText: (lot) => lot.clearedDate ?? "", sortValue: (lot) => lot.clearedDate ?? "", render: (lot) => <span className="tabular-nums text-slate-600">{lot.clearedDate || "-"}</span> },
-    { key: "annualRate", label: t("bondShell.colAnnualRate"), width: 100, minWidth: 72, align: "right", hideable: true, filterKind: "numberRange", filterText: (lot) => (lot.annualRate != null ? String(lot.annualRate) : null), filterNumber: (lot) => lot.annualRate ?? null, sortValue: (lot) => lot.annualRate ?? 0, render: (lot) => <span className="tabular-nums text-slate-600">{lot.annualRate != null ? `${lot.annualRate}%` : "-"}</span> },
-    { key: "paidInterest", label: t("bondShell.colPaidInterest"), width: 124, minWidth: 90, align: "right", hideable: true, filterKind: "numberRange", filterText: (lot) => String(lot.paidInterest), filterNumber: (lot) => lot.paidInterest, sortValue: (lot) => lot.paidInterest, render: (lot) => (lot.paidInterest > 0 ? moneyCell(lot.paidInterest, "text-emerald-600") : moneyCell(null)) },
-    { key: "realizedProfit", label: t("bondShell.colRealizedProfit"), width: 120, minWidth: 88, align: "right", hideable: true, filterKind: "numberRange", filterText: (lot) => String(lot.realizedProfit), filterNumber: (lot) => Math.abs(lot.realizedProfit), sortValue: (lot) => lot.realizedProfit, render: (lot) => (lot.realizedProfit !== 0 ? moneyCell(lot.realizedProfit, amountClass(lot.realizedProfit)) : moneyCell(null)) },
-  ], [moneyCell, t]);
+    createDateColumn<BondShellLot>({ key: "startDate", label: t("bondShell.colStartDate"), width: 108, minWidth: 84, hideable: true }, (lot) => lot.startDate),
+    createDateColumn<BondShellLot>({ key: "clearedDate", label: t("bondShell.colClearedDate"), width: 108, minWidth: 84, hideable: true }, (lot) => lot.clearedDate),
+    createRateColumn<BondShellLot>({ key: "annualRate", label: t("bondShell.colAnnualRate"), width: 100, minWidth: 72, hideable: true }, (lot) => lot.annualRate),
+    createAmountColumn<BondShellLot>({ key: "paidInterest", label: t("bondShell.colPaidInterest"), width: 124, minWidth: 90, hideable: true }, (lot) => lot.paidInterest, {
+      className: "font-semibold tabular-nums text-emerald-600", visible: (amount) => amount > 0,
+    }),
+    createAmountColumn<BondShellLot>({ key: "realizedProfit", label: t("bondShell.colRealizedProfit"), width: 120, minWidth: 88, hideable: true }, (lot) => lot.realizedProfit, {
+      className: (amount) => `font-semibold tabular-nums ${amountClass(amount)}`, visible: (amount) => amount !== 0,
+      filterNumber: (lot) => Math.abs(lot.realizedProfit),
+    }),
+  ], [t]);
 
   const lotColumns = lotTab === "held" ? heldColumns : clearedColumns;
 
@@ -317,12 +322,12 @@ export function BondShell({
   }, [lotTab, t, totalExpectedInterest, totalPaidInterest, totalPrincipal, visibleLots.length]);
 
   const entryColumns = useMemo<AdvancedDataTableColumn<BondShellEntry>[]>(() => [
-    { key: "date", label: t("detail.column.date"), width: 100, minWidth: 80, filterKind: "dateRange", filterText: (entry) => entry.date, sortValue: (entry) => entry.date, render: (entry) => <span className="tabular-nums text-slate-700">{entry.date}</span> },
+    createEntryDateColumn<BondShellEntry>(t("detail.column.date")),
     { key: "action", label: t("bondShell.colAction"), width: 96, minWidth: 72, filterText: (entry) => entry.typeLabel, sortValue: (entry) => entry.typeLabel, render: (entry) => <span className="text-slate-700">{entry.typeLabel}</span> },
-    { key: "bond", label: t("bondShell.colBond"), width: 190, minWidth: 120, filterText: (entry) => entry.bondName, filterSearchText: (entry) => entry.bondName, sortValue: (entry) => entry.bondName, render: (entry) => <span className="truncate text-slate-700" title={entry.bondName}>{entry.bondName || "-"}</span> },
-    { key: "arrivalDate", label: t("bondShell.colArrivalDate"), width: 108, minWidth: 84, hideable: true, filterKind: "dateRange", filterText: (entry) => entry.arrivalDate ?? "", sortValue: (entry) => entry.arrivalDate ?? "", render: (entry) => <span className="tabular-nums text-slate-600">{entry.arrivalDate || "-"}</span> },
-    { key: "cashAccount", label: t("bondShell.colCashAccount"), width: 150, minWidth: 100, hideable: true, filterText: (entry) => entry.cashAccountLabel, filterSearchText: (entry) => entry.cashAccountLabel, sortValue: (entry) => entry.cashAccountLabel, render: (entry) => <span className="truncate text-slate-600" title={entry.cashAccountTitle || undefined}>{entry.cashAccountLabel || "-"}</span> },
-    { key: "note", label: t("detail.column.remark"), width: 220, minWidth: 120, hideable: true, filterText: (entry) => entry.note, filterSearchText: (entry) => entry.note, sortValue: (entry) => entry.note, render: (entry) => <span className="block truncate text-slate-600" title={entry.note}>{entry.note || "-"}</span> },
+    createTextColumn<BondShellEntry>({ key: "bond", label: t("bondShell.colBond"), width: 190, minWidth: 120 }, (entry) => entry.bondName, "truncate text-slate-700"),
+    createDateColumn<BondShellEntry>({ key: "arrivalDate", label: t("bondShell.colArrivalDate"), width: 108, minWidth: 84, hideable: true }, (entry) => entry.arrivalDate),
+    createCashAccountColumn<BondShellEntry>(t("bondShell.colCashAccount")),
+    createTextColumn<BondShellEntry>({ key: "note", label: t("detail.column.remark"), width: 220, minWidth: 120, hideable: true }, (entry) => entry.note, "block truncate text-slate-600"),
     {
       key: "amount",
       label: t("bondShell.colAmount"),
