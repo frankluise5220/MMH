@@ -40,10 +40,26 @@ export type EntryBusinessDeleteImpact = {
   businessLabel: string;
   linkType: string;
   legacyCombinedRecord: boolean;
+  /** 关联上记录的资金流向；`none` 表示这条关联没有真实资金流动（期初、分红再投、0 元）。 */
+  cashFlowDirection?: EntryCashFlowDirection | null;
   /** 该业务单在业务侧（如投资侧）另外显示的派生行数。整笔删除的提示需要把它算进
    * 「将删除 N 条记录」：资金侧腿各占一行，业务侧派生行（买入/退回等）也各占一行。 */
   businessDisplayRowCount?: number;
 };
+
+/**
+ * 这条关联是否有可选的「另一边」，也就是删除时要不要问用户「只删一边 / 两边一起删」。
+ *
+ * 合并记录（`cashEntryId === businessEntryId`，同一条记录既当资金流水又当业务明细）
+ * 和无资金流动的关联（`cashFlowDirection = none`：期初、分红再投、0 元）都没有另一边：
+ * 删除就是把这一条记录本身删掉，业务明细随之软删。对这类记录弹范围选择只会给出
+ * 一个做不了任何事、还容易让用户误以为另有一笔资金交易的「两边一起删除」。
+ */
+export function needsBusinessDeleteChoice(impact: EntryBusinessDeleteImpact): boolean {
+  if (impact.legacyCombinedRecord) return false;
+  if (impact.cashFlowDirection === "none") return false;
+  return true;
+}
 
 type EntryBusinessLinkSummaryRow = {
   id?: string | null;
@@ -609,6 +625,7 @@ export async function listEntryBusinessDeleteImpacts(
     propertyTransactionId: true,
     businessType: true,
     linkType: true,
+    cashFlowDirection: true,
     CashEntry: { select: { id: true, deletedAt: true } },
     BusinessEntry: { select: { id: true, deletedAt: true } },
     FundTransaction: { select: { id: true, deletedAt: true, source: true } },
@@ -666,7 +683,9 @@ export async function listEntryBusinessDeleteImpacts(
 
   const unique = new Map<string, EntryBusinessDeleteImpact>();
   for (const row of rows) {
-    if (row.cashEntryId && !row.CashEntry) continue;
+    // 资金侧已软删的关联不算影响面：与 buildEntryBusinessLinkSummary 同一口径，
+    // 否则界面显示「未关联」的记录删除时仍会冒出「关联了资金交易 N 条」。
+    if (row.cashEntryId && (!row.CashEntry || row.CashEntry.deletedAt)) continue;
     if (!row.cashEntryId) continue;
     if (row.linkType === "legacy_combined_record" && legsWithRealBusiness.has(row.cashEntryId)) continue;
     if (row.businessEntryId && (!row.BusinessEntry || row.BusinessEntry.deletedAt)) continue;
@@ -726,6 +745,7 @@ export async function listEntryBusinessDeleteImpacts(
       businessType: row.businessType as EntryBusinessType,
       linkType: row.linkType,
       legacyCombinedRecord: Boolean(row.cashEntryId && row.cashEntryId === row.businessEntryId),
+      cashFlowDirection: row.cashFlowDirection ?? null,
       businessLabel,
       counterpartLabel,
     });
@@ -798,6 +818,7 @@ export async function listEntryBusinessDeleteImpacts(
         businessLabel,
         linkType: row.linkType,
         legacyCombinedRecord: cashEntryId === businessEntryId,
+        cashFlowDirection: row.cashFlowDirection ?? null,
         counterpartLabel: businessLabel,
       });
     }

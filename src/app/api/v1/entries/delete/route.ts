@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db/prisma";
 import { getHouseholdScope } from "@/lib/server/household-scope";
 import { listEntryInstallmentDeleteCascade, softDeleteEntriesByIds, type EntryDeleteLinkedAction } from "@/lib/server/entry-delete";
-import { listEntryBusinessDeleteImpacts } from "@/lib/server/entry-business-link";
+import { listEntryBusinessDeleteImpacts, needsBusinessDeleteChoice } from "@/lib/server/entry-business-link";
 import { restoreDeletedEntries } from "@/lib/server/entry-restore";
 
 /**
@@ -71,6 +71,9 @@ export async function POST(req: Request) {
       );
     }
     const impacts = await listEntryBusinessDeleteImpacts(ctx, entryIds);
+    // 只有「另一边是独立且仍存在的资金交易」时才需要让用户选删除范围；合并记录与
+    // 无资金流动的关联（期初 / 分红再投）直接按普通删除处理，不弹范围选择。
+    const choiceImpacts = impacts.filter(needsBusinessDeleteChoice);
     // 存单删除影响（2026-09-15）：lot=buy 的 TxRecord，其到期/取息计划为
     // depm_<buyId>/depi_<buyId>；计划生成的记录不会随存单删除而删除
     // （计划自动 completed、自愈设计），确认弹窗需要向用户提示这一口径。
@@ -88,23 +91,23 @@ export async function POST(req: Request) {
     if (checkOnly) {
       return NextResponse.json({
         ok: true,
-        message: impacts.length > 0
+        message: choiceImpacts.length > 0
           ? "存在关联业务，请选择删除范围"
           : "可以删除",
-        needConfirm: impacts.length > 0,
-        impacts,
+        needConfirm: choiceImpacts.length > 0,
+        impacts: choiceImpacts,
         depositGeneratedRecordCount,
         installmentCascade,
       });
     }
-    if (!linkedAction && impacts.length > 0) {
+    if (!linkedAction && choiceImpacts.length > 0) {
       return NextResponse.json(
         {
           ok: false,
           code: "DELETE_CONFLICT",
           needConfirm: true,
           error: "这些资金交易关联了业务明细，请确认删除方式",
-          impacts,
+          impacts: choiceImpacts,
           depositGeneratedRecordCount,
           installmentCascade,
         },
