@@ -26,9 +26,9 @@ MMH（MoneyMoneyHome）是一套面向家庭和个人的本地优先智能财务
 
 | 如果你是… | 这样做 |
 | --- | --- |
-| 飞牛 NAS 用户 | 打开应用中心搜索 MMH，或者通过 `FN软仓` 或 `Fndepot` 仓库客户端搜索 MMH 安装，再或从 [Releases](https://gitee.com/frankluise5220/MMH/releases) 下载 `.fpk` |
-| 群晖 NAS 用户 | 在套件中心里添加源 `https://synology.floatingice.win` 后查找 MMH，或者从 [Releases](https://gitee.com/frankluise5220/MMH/releases) 下载 `.spk`，在套件中心手动安装 |
-| Windows 电脑用户 | 从 [Releases](https://gitee.com/frankluise5220/MMH/releases) 下载 Windows 桌面版安装包，双击安装即可使用，数据保存在本机 |
+| 飞牛 NAS 用户 | 打开应用中心搜索 MMH，或者通过 `FN软仓` 或 `Fndepot` 仓库客户端搜索 MMH 安装，再或从 [Releases](https://github.com/frankluise5220/MMH/releases) 下载 `.fpk` |
+| 群晖 NAS 用户 | 在套件中心里添加源 `https://synology.floatingice.win` 后查找 MMH，或者从 [Releases](https://github.com/frankluise5220/MMH/releases) 下载 `.spk`，在套件中心手动安装 |
+| Windows 电脑用户 | 从 [Releases](https://github.com/frankluise5220/MMH/releases) 下载 Windows 桌面版安装包，双击安装即可使用，数据保存在本机 |
 | 有 Docker 的用户 | 使用预构建镜像 `ghcr.io/frankluise5220/mmh` 部署，日常更新直接拉取新镜像 |
 
 首次打开有使用向导引导初始化账簿。完整步骤见 [NAS / 飞牛 fnOS / 群晖 DSM 安装与更新](deploy/nas-install-manual.md)。
@@ -106,7 +106,7 @@ MMH 内置 MCP（Model Context Protocol）服务端，端点从 0.1.71 起提供
 | Docker | 预构建镜像，适合 NAS / 家庭服务器；日常更新直接拉取新镜像，不在 NAS 上反复构建。 |
 | Windows 桌面端 | 桌面应用内置本地 SQLite，打开即用，无需额外服务。 |
 
-完整的安装、更新、备份与升级说明见 [NAS / 飞牛 fnOS / 群晖 DSM 安装与更新](deploy/nas-install-manual.md)。最新版本和安装包见 [Releases](https://gitee.com/frankluise5220/MMH/releases)。
+完整的安装、更新、备份与升级说明见 [NAS / 飞牛 fnOS / 群晖 DSM 安装与更新](deploy/nas-install-manual.md)。最新版本和安装包见 [GitHub Releases](https://github.com/frankluise5220/MMH/releases)。
 
 ### 常见问题
 
@@ -138,8 +138,8 @@ MMH 面向自托管环境，远程访问时需要注意明确的安全边界：
 
 ### 参与与反馈
 
-- 问题与建议：[Issues](https://gitee.com/frankluise5220/MMH/issues)
-- 版本与安装包：[Releases](https://gitee.com/frankluise5220/MMH/releases)
+- 问题与建议：[GitHub Issues](https://github.com/frankluise5220/MMH/issues)
+- 版本与安装包：[GitHub Releases](https://github.com/frankluise5220/MMH/releases)
 - 交流：QQ 群 1107775195
 
 ## English
@@ -156,9 +156,9 @@ Pick the shortest path for your setup:
 
 | If you are… | Do this |
 | --- | --- |
-| Feiniu (fnOS) NAS user | Search MMH in the App Center, or find MMH in the `FN软仓` / `Fndepot` client, or download the `.fpk` from [Releases](https://gitee.com/frankluise5220/MMH/releases) |
-| Synology NAS user | Add `https://synology.floatingice.win` as a package source in Package Center and look up MMH, or download the `.spk` from [Releases](https://gitee.com/frankluise5220/MMH/releases) and install it manually |
-| Windows user | Download the Windows desktop installer from [Releases](https://gitee.com/frankluise5220/MMH/releases) and run it; data stays on your PC |
+| Feiniu (fnOS) NAS user | Search MMH in the App Center, or find MMH in the `FN软仓` / `Fndepot` client, or download the `.fpk` from [Releases](https://github.com/frankluise5220/MMH/releases) |
+| Synology NAS user | Add `https://synology.floatingice.win` as a package source in Package Center and look up MMH, or download the `.spk` from [Releases](https://github.com/frankluise5220/MMH/releases) and install it manually |
+| Windows user | Download the Windows desktop installer from [Releases](https://github.com/frankluise5220/MMH/releases) and run it; data stays on your PC |
 | Docker user | Deploy the prebuilt image `ghcr.io/frankluise5220/mmh`; updating is just a new pull |
 
 The first launch runs a setup wizard that initializes your book. Full steps: [NAS / 飞牛 fnOS / 群晖 DSM 安装与更新](deploy/nas-install-manual.md) (Chinese).
@@ -219,7 +219,7 @@ Setup takes two steps: create a key in the Access Key list at the top of Setting
 | Docker | Prebuilt image for NAS / home servers; update by pulling a new image instead of rebuilding on the NAS. |
 | Windows desktop | Desktop app with a local SQLite database; open and use, no extra service. |
 
-Install, update, backup and upgrade details: [NAS / 飞牛 fnOS / 群晖 DSM 安装与更新](deploy/nas-install-manual.md) (Chinese). Latest version and installers: [Releases](https://gitee.com/frankluise5220/MMH/releases).
+Install, update, backup and upgrade details: [NAS / 飞牛 fnOS / 群晖 DSM 安装与更新](deploy/nas-install-manual.md) (Chinese). Latest version and installers: [GitHub Releases](https://github.com/frankluise5220/MMH/releases).
 
 ### FAQ
 
@@ -251,8 +251,8 @@ MMH targets self-hosted environments, so remote access has explicit boundaries:
 
 ### Feedback
 
-- Questions and issues: [Issues](https://gitee.com/frankluise5220/MMH/issues)
-- Versions and installers: [Releases](https://gitee.com/frankluise5220/MMH/releases)
+- Questions and issues: [GitHub Issues](https://github.com/frankluise5220/MMH/issues)
+- Versions and installers: [GitHub Releases](https://github.com/frankluise5220/MMH/releases)
 - Chat: QQ group 1107775195
 
 ## 日本語
@@ -269,9 +269,9 @@ MMH（MoneyMoneyHome）は、家庭と個人のためのローカルファース
 
 | あなたが… | 手順 |
 | --- | --- |
-| 飛牛（fnOS）NAS ユーザー | アプリセンターで MMH を検索、または `FN软仓`／`Fndepot` クライアントから MMH を探してインストール、もしくは [Releases](https://gitee.com/frankluise5220/MMH/releases) から `.fpk` をダウンロード |
-| Synology NAS ユーザー | パッケージセンターの「パッケージソース」に `https://synology.floatingice.win` を追加して MMH を検索、または [Releases](https://gitee.com/frankluise5220/MMH/releases) から `.spk` をダウンロードして手動インストール |
-| Windows ユーザー | [Releases](https://gitee.com/frankluise5220/MMH/releases) から Windows デスクトップ版をダウンロードしてインストール。データは PC 内に保存されます |
+| 飛牛（fnOS）NAS ユーザー | アプリセンターで MMH を検索、または `FN软仓`／`Fndepot` クライアントから MMH を探してインストール、もしくは [Releases](https://github.com/frankluise5220/MMH/releases) から `.fpk` をダウンロード |
+| Synology NAS ユーザー | パッケージセンターの「パッケージソース」に `https://synology.floatingice.win` を追加して MMH を検索、または [Releases](https://github.com/frankluise5220/MMH/releases) から `.spk` をダウンロードして手動インストール |
+| Windows ユーザー | [Releases](https://github.com/frankluise5220/MMH/releases) から Windows デスクトップ版をダウンロードしてインストール。データは PC 内に保存されます |
 | Docker ユーザー | ビルド済みイメージ `ghcr.io/frankluise5220/mmh` でデプロイ。更新は新しいイメージを pull するだけ |
 
 初回起動時にはセットアップウィザードが帳簿の初期化を案内します。詳しい手順は [NAS / 飞牛 fnOS / 群晖 DSM 安装与更新](deploy/nas-install-manual.md)（中国語）を参照してください。
@@ -332,7 +332,7 @@ MMH は MCP（Model Context Protocol）サーバーを内蔵しています。�
 | Docker | ビルド済みイメージ。NAS／家庭サーバー向けで、更新は新しいイメージを pull するだけ。NAS 上でビルドし直す必要はありません。 |
 | Windows デスクトップ | ローカルの SQLite を内蔵し、起動するだけですぐ使えます。追加サービス不要。 |
 
-インストール、更新、バックアップ、アップグレードの詳細は [NAS / 飞牛 fnOS / 群晖 DSM 安装与更新](deploy/nas-install-manual.md)（中国語）。最新版とインストーラーは [Releases](https://gitee.com/frankluise5220/MMH/releases) にあります。
+インストール、更新、バックアップ、アップグレードの詳細は [NAS / 飞牛 fnOS / 群晖 DSM 安装与更新](deploy/nas-install-manual.md)（中国語）。最新版とインストーラーは [GitHub Releases](https://github.com/frankluise5220/MMH/releases) にあります。
 
 ### よくある質問
 
@@ -364,6 +364,6 @@ MMH はセルフホスト環境を前提としているため、リモートア�
 
 ### フィードバック
 
-- 質問と提案：[Issues](https://gitee.com/frankluise5220/MMH/issues)
-- バージョンとインストーラー：[Releases](https://gitee.com/frankluise5220/MMH/releases)
+- 質問と提案：[GitHub Issues](https://github.com/frankluise5220/MMH/issues)
+- バージョンとインストーラー：[GitHub Releases](https://github.com/frankluise5220/MMH/releases)
 - 交流：QQ グループ 1107775195
