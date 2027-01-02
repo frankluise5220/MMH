@@ -51,6 +51,10 @@ import {
 } from "../src/lib/statement/hxb-credit-card";
 import { normalizeCaizhiWorkbookRows } from "../src/lib/statement/caizhi-template";
 import { normalizeSinopecWorkbookRows, SINOPEC_RAW_HEADERS } from "../src/lib/statement/sinopec-template";
+import {
+  isIcbcHistoryDetailStatement,
+  parseIcbcHistoryDetailStatement,
+} from "../src/lib/statement/icbc-history-detail";
 
 type Sheet = { sheetName: string; rows: string[][] };
 
@@ -837,6 +841,32 @@ check("华夏信用卡美元账单：双币摘要、购汇美元还款落外币�
   assert.equal(cnySummary?.statementAmount, 98.46);
   assert.equal(usdSummary?.statementAmount, 30.33);
   assert.equal(usdSummary?.newCharges, 30.33);
+});
+
+console.log("[ICBC 历史明细] 交易卡号识别机构/账户，收支借/贷决定方向");
+check("按交易卡号尾号归到工商银行信用卡，不用 账户 列的尾号", () => {
+  const text = [
+    "【附件：202612162031141105206204-20261216.pdf】",
+    "入账日期\t交易卡号\t收 支\t交易币种\t交易金额\t入账币种\t入账金额\t账户余额\t对方户名\t对方账号\t摘要\t交易场所\t账户",
+    "2019-06-12 10:51:07\t6222350110510839\t借\t人民币\t4,988.00\t人民币\t4,988.00\t-4,988.00\t\t\t消费\t苏宁易购\t尾号2758",
+    "2019-07-28 22:50:30\t6222350110510839 中国工商银行 05206204 2026-12-16 20:31:14 57FA35DF9026\t贷\t人民币\t4,988.00\t人民币\t4,988.00\t0.00\t付斌\t6214****2758\t转帐收入\t银联转账（云闪付）\t尾号2758",
+    "2026-12-04 19:19:07\t6222350110510847\t借\t人民币\t26.62\t人民币\t26.62\t-1,141.33\t\t\t消费\t扬州中燃城市燃气发展有限公司\t尾号2758",
+  ].join("\n");
+  assert.equal(isIcbcHistoryDetailStatement(text), true);
+  const items = parseIcbcHistoryDetailStatement(text, () => ({}));
+  assert.equal(items.length, 3);
+  assert.equal(items[0].account, "工商银行信用卡(0839)");
+  assert.equal(items[0].type, "expense");
+  assert.equal(items[0].outflow, 4988);
+  assert.equal(items[0].remark, "苏宁易购");
+  assert.equal(items[1].account, "工商银行信用卡(0839)");
+  assert.equal(items[1].type, "transfer");
+  assert.equal(items[1].inflow, 4988);
+  assert.equal(items[1].outflow, undefined);
+  assert.equal(items[1].fromAccount, "尾号2758");
+  assert.equal(items[1].toAccount, "工商银行信用卡(0839)");
+  assert.equal(items[2].account, "工商银行信用卡(0847)");
+  assert.equal(items[0]._meta?.institutionName, "工商银行");
 });
 
 console.log(`\ncheck:recognizer ok（${assertionCount} 条断言）`);

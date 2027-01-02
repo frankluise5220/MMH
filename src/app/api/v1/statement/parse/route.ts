@@ -22,6 +22,10 @@ import { parseHtmlSheets } from "@/lib/statement/eml-sheet-reader";
 import { parseStatementSheetsStandard } from "@/lib/statement/recognizer-pipeline";
 import { isAbchinaCreditCardStatement, parseAbchinaCreditCardStatement } from "@/lib/statement/abchina-credit-card";
 import { isHuaxiaCreditCardStatement, parseHuaxiaCreditCardStatement } from "@/lib/statement/hxb-credit-card";
+import {
+  isIcbcHistoryDetailStatement,
+  parseIcbcHistoryDetailStatement,
+} from "@/lib/statement/icbc-history-detail";
 import { TEMPLATE_GUIDE_TITLE_HINTS } from "@/lib/import-template-sample";
 import {
   inferSignedAmountInflowSign,
@@ -2458,6 +2462,11 @@ const CREDIT_CARD_STATEMENT_TEMPLATES: CreditCardStatementTemplate[] = [
     name: "china-merchants-bank",
     matches: isChinaMerchantsBankCreditCardStatement,
     parse: parseChinaMerchantsBankCreditCardStatement,
+  },
+  {
+    name: "icbc-history-detail",
+    matches: isIcbcHistoryDetailStatement,
+    parse: (text: string) => parseIcbcHistoryDetailStatement(text, (value) => aliasMatch(value)),
   },
   {
     name: "icbc",
