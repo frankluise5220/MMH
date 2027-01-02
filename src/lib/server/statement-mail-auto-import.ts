@@ -23,6 +23,16 @@ const SEARCH_WINDOW_DAYS = 40;
 const MAIL_SCAN_LIMIT = 20;
 /** 失败后重试间隔：不把整月的机会浪费在凌晨那次网络抖动上。 */
 const RETRY_DELAY_MS = 12 * 60 * 60 * 1000;
+/**
+ * Only statement-like subjects are eligible. A bank sender also sends ad-hoc
+ * mails such as ICBC's "工商银行历史明细" export; without this guard the newest
+ * mail from that sender wins even though it is not the monthly statement.
+ */
+const STATEMENT_MAIL_SUBJECT_RE = /账单|对账单|月结单|结单|statement|e-?bill/i;
+
+export function isStatementMailSubject(subject: string | null | undefined) {
+  return STATEMENT_MAIL_SUBJECT_RE.test(String(subject ?? ""));
+}
 
 export type MailAutoImportScheduleInput = {
   emailAccountId: string;
@@ -172,6 +182,7 @@ async function runStatementMailAutoImportSchedule(schedule: {
       .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.uid - a.uid));
 
     for (const candidate of candidates) {
+      if (!isStatementMailSubject(candidate.subject)) continue;
       const alreadyJob = await prisma.statementMailAutoImportJob.findFirst({
         where: {
           householdId: schedule.householdId,

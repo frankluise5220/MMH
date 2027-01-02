@@ -186,6 +186,17 @@ function mailSenderAddress(raw?: string | null): string | null {
   return value.includes("@") ? value : null;
 }
 
+/** 取账单主题里的稳定关键词（不含月份），下期自动导入只匹配同类账单邮件。 */
+function mailSubjectKeyword(raw?: string | null): string | null {
+  const text = String(raw ?? "").trim();
+  if (!text) return null;
+  const lower = text.toLowerCase();
+  for (const token of ["对账单", "电子账单", "月结单", "结单", "账单", "statement"]) {
+    if (lower.includes(token.toLowerCase())) return token;
+  }
+  return null;
+}
+
 type MailItem = { uid: number; subject: string; from: string; date: string; hash?: string; /** 来自哪个文件夹（跨文件夹搜索时才有值）。 */ mailbox?: string };
 type MailAttachment = {
   id: string;
@@ -2275,6 +2286,7 @@ export function EmailSettingsPanel({
               ? previewAccountDisplayLabelById(autoImportAccountId)
               : null,
             fromIncludes: mailSenderAddress(selectedMail?.from),
+            subjectIncludes: mailSubjectKeyword(selectedMail?.subject),
             dayOfMonth,
             hourOfDay: 9,
             enabled: true,
