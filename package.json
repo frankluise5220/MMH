@@ -82,6 +82,7 @@
     "check:reconcile-patch": "tsx scripts/verify-reconcile-inplace-patch.ts",
     "check:wealth-product-currency": "tsx scripts/verify-wealth-product-currency.ts",
     "check:wealth-dividend-reinvest": "tsx scripts/verify-wealth-dividend-reinvest.ts",
+    "check:wealth-opening-holdings": "tsx scripts/verify-wealth-opening-holdings.ts",
     "check:wealth-liquidity": "tsx scripts/verify-wealth-liquidity.ts",
     "check:credit-cycle": "tsx scripts/verify-credit-cycle-boundaries.ts",
     "check:credit-installment": "tsx scripts/verify-credit-installment-statement-month.ts",

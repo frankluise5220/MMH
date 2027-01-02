@@ -124,11 +124,19 @@ export function buildWealthHoldingOptions(params: {
     const principalAmountValue = entry.wealthPrincipalAmount != null ? toNumber(entry.wealthPrincipalAmount) : amountValue;
     const isDividendEntry = entry.fundSubtype === "dividend_cash";
     const isDividendReinvestEntry = entry.fundSubtype === "dividend_reinvest";
+    // 期初建账无资金腿，投影成「账户=理财账户、对方账户=null、金额为正」，方向与买入相反。
+    // 不排除它的话会被下面的「金额为正且落在理财账户」当成赎回，本金记成负向 movement，
+    // 只靠期初建账建仓的持仓就进不了可赎回下拉（issue #41）。
+    const isOpeningEntry = entry.source === "opening";
     const isRedeemEntry =
       entry.fundSubtype === "redeem" ||
       entry.fundSubtype === "switch_out" ||
-      (amountValue > 0 && accountIdSet.has(entry.accountId ?? "") && entry.fundSubtype !== "dividend_cash" && !isDividendReinvestEntry);
-    const wealthAccountId = (isRedeemEntry ? entry.accountId : entry.toAccountId) ?? "";
+      (!isOpeningEntry &&
+        amountValue > 0 &&
+        accountIdSet.has(entry.accountId ?? "") &&
+        entry.fundSubtype !== "dividend_cash" &&
+        !isDividendReinvestEntry);
+    const wealthAccountId = (isRedeemEntry || isOpeningEntry ? entry.accountId : entry.toAccountId) ?? "";
     if (!wealthAccountId || !accountIdSet.has(wealthAccountId)) continue;
 
     // 产品条款：理财读 WealthProduct，债券读自己的 BondProduct（两类独立主数据）。
