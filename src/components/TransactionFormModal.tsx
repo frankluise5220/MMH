@@ -2646,7 +2646,7 @@ export function TransactionFormModal({
       editOriginalRef.current = {
         type: detail.type,
         amountStored: Number(detail.amount),
-        date: toDateInputValue(detail.dateTime ?? detail.date) || today,
+        date: toDateInputValue(detail.date) || today,
         postedAt: detail.postedAt ?? null,
         currency: detail.currency ?? null,
         originalCurrency: detail.originalCurrency ?? null,
@@ -2702,8 +2702,8 @@ export function TransactionFormModal({
       setLocationId(detail.locationId?.trim() ?? "");
       setOpen(true);
       setTxType(detail.type);
-      setDate(toDateInputValue(detail.dateTime ?? detail.date) || today);
-      setPostedAt(toDateInputValue(detail.postedAtDateTime ?? detail.postedAt ?? detail.dateTime ?? detail.date ?? today));
+      setDate(toDateInputValue(detail.date) || today);
+      setPostedAt(toDateInputValue(detail.postedAt || detail.date || today));
       setPostedAtEdited(Boolean(detail.postedAt));
       const numericAmount = Number(detail.amount);
       const originalNumeric = Number(detail.originalAmount);
