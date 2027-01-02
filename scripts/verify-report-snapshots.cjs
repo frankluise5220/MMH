@@ -58,7 +58,7 @@ function sqlite() {
 }
 
 async function postgres(db) {
-  const { getOverviewMonths, computeOverviewCore, loadOverviewAssets } = require('../src/lib/server/overview-summary');
+  const { getOverviewMonths, computeOverviewCore, loadOverviewAssets, loadOverviewInvestment } = require('../src/lib/server/overview-summary');
   const { loadInvestmentProfitReport } = require('../src/lib/server/investment-profit-report');
   const { invalidateInvestmentReportCache } = require('../src/lib/server/investment-report-cache');
   const { loadReportSnapshots, monthSlot } = require('../src/lib/server/report-snapshots');
@@ -158,6 +158,15 @@ async function postgres(db) {
   await db.exec(migration);
   assert.notEqual(await read('epoch', ''), epoch);
   assert.ok(await read('epoch', ''));
+  // All three overview faces share the cash-flow rolling window, including a window
+  // that crosses a calendar year (investment month buckets are per calendar year).
+  const overviewMonths = months;
+  assert.deepEqual((await loadOverviewAssets(ctx, overviewMonths)).assetLevels.map(row => row.month), overviewMonths);
+  const overviewInvestment = await loadOverviewInvestment(ctx, overviewMonths, 'zh-CN');
+  assert.deepEqual(overviewInvestment.investPnLRows.map(row => row.month), overviewMonths);
+  const currentYear = Number(overviewMonths[overviewMonths.length - 1].slice(0, 4));
+  const currentYearReport = await loadInvestmentProfitReport(ctx, { period: 'month', year: currentYear, month: 1, fundValuationMode: 'daily_nav_delta' });
+  assert.equal(overviewInvestment.investmentThisYearProfit, currentYearReport.totals.totalProfit);
   console.log('PostgreSQL: all three reports, live fallback, isolation, edits, quotes, corruption and stale writer passed');
 }
 

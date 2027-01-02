@@ -292,17 +292,29 @@ export async function loadOverviewAssets(ctx: HouseholdContext, assetFlowMonths:
 }
 
 export async function loadOverviewInvestment(ctx: HouseholdContext, assetFlowMonths: string[], language: DisplayLanguage) {
-  const todayYear = Number(assetFlowMonths[assetFlowMonths.length - 1].slice(0, 4));
-  const yearReport = await loadInvestmentProfitReport(
+  if (!assetFlowMonths.length) return { investPnLRows: [], investmentThisYearProfit: 0 };
+  // 投资收益月报表按自然年出桶（1–12 月）；滚动 12 个月窗口跨年时要把覆盖到的
+  // 每一年都取齐，否则只拿最后一个月所在年份的桶，窗口里上一年度的月份会整段丢失。
+  const years = Array.from(new Set(assetFlowMonths.map((month) => Number(month.slice(0, 4)))))
+    .filter((year) => Number.isInteger(year))
+    .sort((a, b) => a - b);
+  const reports = await Promise.all(years.map((year) => loadInvestmentProfitReport(
     ctx,
-    { period: "month", year: todayYear, month: 1, fundValuationMode: "daily_nav_delta" },
+    { period: "month", year, month: 1, fundValuationMode: "daily_nav_delta" },
     language,
-  );
+  )));
+  const rowsByMonth = new Map<string, OverviewInvestPnLRow>();
+  for (const report of reports) {
+    for (const row of report.rows) rowsByMonth.set(row.key, { month: row.key, totalProfit: row.totalProfit });
+  }
   const investPnLRows: OverviewInvestPnLRow[] = assetFlowMonths.flatMap((month) => {
-    const row = yearReport.rows.find((item) => item.key === month);
-    return row ? [{ month, totalProfit: row.totalProfit }] : [];
+    const row = rowsByMonth.get(month);
+    return row ? [row] : [];
   });
-  return { investPnLRows, investmentThisYearProfit: yearReport.totals.totalProfit };
+  // 「本年投资收益」仍按窗口最后一个月所在自然年的报表合计。
+  const currentYear = Number(assetFlowMonths[assetFlowMonths.length - 1].slice(0, 4));
+  const currentYearReport = reports[years.indexOf(currentYear)];
+  return { investPnLRows, investmentThisYearProfit: currentYearReport?.totals.totalProfit ?? 0 };
 }
 
 // The public summary still returns the complete report. Web renders the core first.

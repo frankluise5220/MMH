@@ -150,38 +150,33 @@ export function OverviewCashFlowAssetPanel({
   );
 }
 
-/** 投资盈亏表：逐月投资总盈亏（与投资收益报表月视图同口径），底部合计。 */
+/** 投资盈亏表：逐月投资总盈亏（与投资收益报表月视图同口径），三行四列卡片 + 底部合计。 */
 function InvestPnLTable({ rows, isRedUp }: { rows: OverviewInvestPnLRow[]; isRedUp: boolean }) {
   const { t } = useI18n();
   const total = rows.reduce((sum, row) => sum + row.totalProfit, 0);
+  const signed = (value: number) => `${value >= 0 ? "+" : ""}${formatMoneyYuan(value)}`;
   return (
-    <div className="overflow-hidden rounded-xl border border-slate-200">
-      <table className="w-full">
-        <thead className="bg-slate-50">
-          <tr>
-            <th className="px-4 py-2 text-left text-xs font-semibold text-slate-600">{t("overview.monthColumn")}</th>
-            <th className="px-4 py-2 text-right text-xs font-semibold text-slate-600">{t("stats.investPnL")}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr key={row.month} className="border-t border-slate-100 hover:bg-slate-50">
-              <td className="px-4 py-2 text-xs tabular-nums text-slate-600">{row.month}</td>
-              <td className={`px-4 py-2 text-right text-xs font-medium tabular-nums ${pnlClassFromRedUp(row.totalProfit, isRedUp)}`}>
-                {row.totalProfit >= 0 ? "+" : ""}{formatMoneyYuan(row.totalProfit)}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-        <tfoot>
-          <tr className="border-t border-slate-200 bg-slate-50">
-            <td className="px-4 py-2 text-xs font-semibold text-slate-700">{t("common.total")}</td>
-            <td className={`px-4 py-2 text-right text-xs font-semibold tabular-nums ${pnlClassFromRedUp(total, isRedUp)}`}>
-              {total >= 0 ? "+" : ""}{formatMoneyYuan(total)}
-            </td>
-          </tr>
-        </tfoot>
-      </table>
+    <div className="space-y-2">
+      <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
+        {rows.map((row) => (
+          <div
+            key={row.month}
+            title={`${row.month} ${signed(row.totalProfit)}`}
+            className="min-w-0 rounded-md border border-slate-200 bg-white p-3"
+          >
+            <div className="truncate text-xs font-semibold tabular-nums text-slate-700">{row.month}</div>
+            <div className={`mt-2 truncate text-base font-semibold tabular-nums ${pnlClassFromRedUp(row.totalProfit, isRedUp)}`}>
+              {signed(row.totalProfit)}
+            </div>
+          </div>
+        ))}
+      </div>
+      <div className="flex items-center justify-between rounded-md bg-slate-50 px-3 py-2 text-xs">
+        <span className="font-semibold text-slate-700">{t("common.total")}</span>
+        <span className={`font-semibold tabular-nums ${pnlClassFromRedUp(total, isRedUp)}`}>
+          {signed(total)}
+        </span>
+      </div>
     </div>
   );
 }
