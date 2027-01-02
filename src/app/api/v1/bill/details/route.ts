@@ -88,6 +88,8 @@ function mapDetailEntry(
     date: toYmdOrNull(entry.date),
     postedAt: toDateOnlyLocalOrNull(entry.postedAt),
     createdAt: toIsoOrNull(entry.createdAt),
+    reconciledAt: toIsoOrNull(entry.reconciledAt),
+    reconciledBalance: entry.reconciledBalance != null ? toNumber(entry.reconciledBalance) : null,
     entryOrigin: entry.entryOrigin ?? null,
     // 合并还款批次：客户端切账单月时也要能折叠成一行汇总（与首屏 RSC 同口径）。
     transferGroupId: entry.transferGroupId ?? null,

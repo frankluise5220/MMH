@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { TransactionType } from "@prisma/client";
 import { summarizeCreditBillEntryRows } from "../src/lib/credit/credit-bill-entry-summary";
 
@@ -28,3 +29,16 @@ assert.equal(
 assert.equal(result.lastRepayCounterpartyAccountId, "cash-1", "latest repayment counterparty is folded during the scan");
 
 console.log(`PASS  ${count.toLocaleString()} synthetic rows retained without a total-row cap`);
+
+// 信用卡账单明细的复选「对账」依赖这两个字段贯通：读通道 → 两处明细映射 → 工具栏按钮。
+for (const rel of [
+  "src/app/api/v1/bill/details/route.ts",
+  "src/lib/server/credit-bill-page-data.ts",
+]) {
+  const source = fs.readFileSync(rel, "utf8");
+  assert.ok(source.includes("reconciledAt:"), `${rel} must forward reconciledAt`);
+  assert.ok(source.includes("reconciledBalance:"), `${rel} must forward reconciledBalance`);
+}
+const panel = fs.readFileSync("src/components/CreditBillDetailPanel.tsx", "utf8");
+assert.ok(panel.includes("reconcileEnabled"), "credit bill detail must enable batch reconcile");
+console.log("PASS  credit bill detail forwards reconcile state and enables batch reconcile");

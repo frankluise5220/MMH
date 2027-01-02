@@ -1387,6 +1387,8 @@ export async function loadCreditBillPageData(params: LoadCreditBillPageDataParam
             date: toYmdOrNull(e.date) ?? "",
             postedAt: toDateOnlyUtcOrNull(e.postedAt),
             createdAt: toIsoOrNull(e.createdAt),
+            reconciledAt: toIsoOrNull(e.reconciledAt),
+            reconciledBalance: e.reconciledBalance != null ? toNumber(e.reconciledBalance) : null,
             entryOrigin: e.entryOrigin ?? null,
             transferGroupId: e.transferGroupId ?? null,
             dayOrder: e.dayOrder ?? 0,

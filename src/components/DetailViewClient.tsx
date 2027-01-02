@@ -1101,7 +1101,7 @@ export function DetailViewClient({
   batchExtraActions?: (renderedEntries: DetailEntry[]) => ReactNode;
   /** 是否显示批量「对账」按钮：只在单账户、逐笔余额可见的明细视图里开启。 */
   reconcileEnabled?: boolean;
-  /** 「对账」锁定余额时用的明细视图账户（多账户视图留空，按每行自己的账户算）。 */
+  /** 「对账」锁定余额时用的明细视图账户；传 `null` 表示按每行自己的账户算（多账户 / 卡族视图）。 */
   reconcileContextAccountId?: string | null;
 }) {
   const isMobileDevice = useIsMobileDevice();
@@ -2015,7 +2015,7 @@ export function DetailViewClient({
   const inflowCls = pnlColor(1, colorScheme);
   const outflowCls = pnlColor(-1, colorScheme);
   // 「对账」锁定余额时用的明细视图账户：单账户明细视图就是 accountId。
-  const reconcileAccountId = reconcileContextAccountId ?? accountId;
+  const reconcileAccountId = reconcileContextAccountId === undefined ? accountId : reconcileContextAccountId;
   const selectedFlowSummary = useMemo(() => {
     const inflowByCurrency = new Map<string, number>();
     const outflowByCurrency = new Map<string, number>();

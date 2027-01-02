@@ -353,6 +353,10 @@ export function CreditBillDetailPanel({
           accountColumnDefaultHidden
           relatedAccountDefaultHidden
           showRunningBalance={false}
+          // 信用卡账单明细复选时同样允许「对账」锁定；卡族可能含多币种子户，
+          // 不传单一上下文账户，由服务端按每行自己的账户计算本行事后余额。
+          reconcileEnabled
+          reconcileContextAccountId={null}
           reorderAccountIds={reorderAccountIds}
           billFlowAccountIds={billAccountIds}
           storageKey="mmh_credit_bill_detail_table_v1"
