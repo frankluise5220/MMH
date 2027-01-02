@@ -9,7 +9,9 @@
 </p>
 
 > 本地优先的家庭记账与全资产管理工作台：程序和账本数据都保存在你自己的 NAS、家庭服务器或本机环境里，不经过第三方云端。
-- QQ 群: 1107775195
+
+QQ 群：1107775195
+
 ## 中文
 
 ### 这是什么
@@ -24,9 +26,9 @@ MMH（MoneyMoneyHome）是一套面向家庭和个人的本地优先智能财务
 
 | 如果你是… | 这样做 |
 | --- | --- |
-| 飞牛 NAS 用户 | 打开应用中心搜索MMH，或者通过`FN软仓`OR`Fndepot`仓库客户端搜索 MMH 安装，再或从 [Releases](https://github.com/frankluise5220/MMH/releases) 下载 `.fpk` |
-| 群晖 NAS 用户 | 在套件中心里添加源`https://synology.floatingice.win`后查找MMH,或者从 [Releases](https://github.com/frankluise5220/MMH/releases) 下载 `.spk`，在套件中心手动安装 |
-| Windows 电脑用户 | 下载 Windows 桌面版安装包，双击安装即可使用，数据保存在本机 |
+| 飞牛 NAS 用户 | 打开应用中心搜索 MMH，或者通过 `FN软仓` 或 `Fndepot` 仓库客户端搜索 MMH 安装，再或从 [Releases](https://gitee.com/frankluise5220/MMH/releases) 下载 `.fpk` |
+| 群晖 NAS 用户 | 在套件中心里添加源 `https://synology.floatingice.win` 后查找 MMH，或者从 [Releases](https://gitee.com/frankluise5220/MMH/releases) 下载 `.spk`，在套件中心手动安装 |
+| Windows 电脑用户 | 从 [Releases](https://gitee.com/frankluise5220/MMH/releases) 下载 Windows 桌面版安装包，双击安装即可使用，数据保存在本机 |
 | 有 Docker 的用户 | 使用预构建镜像 `ghcr.io/frankluise5220/mmh` 部署，日常更新直接拉取新镜像 |
 
 首次打开有使用向导引导初始化账簿。完整步骤见 [NAS / 飞牛 fnOS / 群晖 DSM 安装与更新](deploy/nas-install-manual.md)。
@@ -104,7 +106,7 @@ MMH 内置 MCP（Model Context Protocol）服务端，端点从 0.1.71 起提供
 | Docker | 预构建镜像，适合 NAS / 家庭服务器；日常更新直接拉取新镜像，不在 NAS 上反复构建。 |
 | Windows 桌面端 | 桌面应用内置本地 SQLite，打开即用，无需额外服务。 |
 
-完整的安装、更新、备份与升级说明见 [NAS / 飞牛 fnOS / 群晖 DSM 安装与更新](deploy/nas-install-manual.md)。最新版本和安装包见 [GitHub Releases](https://github.com/frankluise5220/MMH/releases)。
+完整的安装、更新、备份与升级说明见 [NAS / 飞牛 fnOS / 群晖 DSM 安装与更新](deploy/nas-install-manual.md)。最新版本和安装包见 [Releases](https://gitee.com/frankluise5220/MMH/releases)。
 
 ### 常见问题
 
@@ -136,17 +138,232 @@ MMH 面向自托管环境，远程访问时需要注意明确的安全边界：
 
 ### 参与与反馈
 
-- 问题与建议：[GitHub Issues](https://github.com/frankluise5220/MMH/issues)
-- 版本与安装包：[GitHub Releases](https://github.com/frankluise5220/MMH/releases)
+- 问题与建议：[Issues](https://gitee.com/frankluise5220/MMH/issues)
+- 版本与安装包：[Releases](https://gitee.com/frankluise5220/MMH/releases)
+- 交流：QQ 群 1107775195
 
 ## English
 
-> English translation of the updated homepage is being prepared and will replace this placeholder.
+### What it is
+
+MMH (MoneyMoneyHome) is a local-first finance workspace for households and individuals. It keeps everyday bookkeeping, credit-card bills, funds, stocks, bonds, deposits, wealth products, property, insurance, loans and money owed between people in a single ledger, so a household's assets and liabilities share one long-term, stable view.
+
+It is not a SaaS that hands your household ledger to an outside platform. You run it on your own NAS, home server or PC, and your financial data stays where you control it.
+
+### Quick start
+
+Pick the shortest path for your setup:
+
+| If you are… | Do this |
+| --- | --- |
+| Feiniu (fnOS) NAS user | Search MMH in the App Center, or find MMH in the `FN软仓` / `Fndepot` client, or download the `.fpk` from [Releases](https://gitee.com/frankluise5220/MMH/releases) |
+| Synology NAS user | Add `https://synology.floatingice.win` as a package source in Package Center and look up MMH, or download the `.spk` from [Releases](https://gitee.com/frankluise5220/MMH/releases) and install it manually |
+| Windows user | Download the Windows desktop installer from [Releases](https://gitee.com/frankluise5220/MMH/releases) and run it; data stays on your PC |
+| Docker user | Deploy the prebuilt image `ghcr.io/frankluise5220/mmh`; updating is just a new pull |
+
+The first launch runs a setup wizard that initializes your book. Full steps: [NAS / 飞牛 fnOS / 群晖 DSM 安装与更新](deploy/nas-install-manual.md) (Chinese).
+
+### What it solves
+
+- **Every asset and liability in one table**: cash, credit cards, investments, property, insurance and loans in a single view, instead of switching between apps and spreadsheets.
+- **Bills come in, the books get reconciled**: Alipay/WeChat Excel exports, 财智8 files, and AI recognition of email, PDF and screenshot bills; preview before a batch import, then reconcile against real balances with balance calibration.
+- **Recurring items stop needing attention**: regular investing, loan repayments, transfers, bill payments, deposit interest and bond coupons post on schedule. Bonds accrue by certificate, each coupon posts automatically, with maturity reminders and write-off.
+- **Loan changes recalculate instantly**: an LPR adjustment or an early repayment (keep the payment and shorten the term, or keep the term and lower the payment) recalculates the schedule.
+- **An AI assistant that books entries and checks balances**: conversational entry, lookup, batch edits and undo; paste bill text or a screenshot. A built-in MCP server also lets Claude Desktop, Cursor and similar assistants read your books, record entries (including stock and fund trades) and show a net-worth board.
+
+### The everyday operations we actually polished
+
+Funds, deposits and loans are table stakes. What MMH cares about is how comfortable bookkeeping and reconciliation feel every day:
+
+- **Tables that rearrange to your habits**: drag column widths, reorder columns, sort by header, with one shared column setting and header dropdown filters. Preferences persist, and accounts, categories and tags can be dragged into your order.
+- **Batch edits with undo**: select many entries to re-categorize, move accounts, add tags or delete; external bills are previewed and confirmed before posting, and the whole batch can be undone.
+- **Fewer taps while entering**: "record another" keeps the current mode and common defaults; searchable selects create accounts, categories and tags on the fly; dates, amounts and counterparties autocomplete from history.
+- **Only what changed gets refreshed**: saving refreshes affected rows and totals instead of repainting the page; numeric tables stay compact, stable and scannable.
+- **One book for the whole family**: account owners and household members are the same people, so a rename syncs everywhere, and balances owed between people stay settled.
+
+### Modules
+
+| Module | What it covers |
+| --- | --- |
+| Overview | Cash, investments, fixed assets, insurance and liabilities with key indicators. |
+| Daily bookkeeping | Expenses, income, transfers, plus advances, borrowings, loans out and repayments; multi-currency and exchange rates, two-level categories, tags, institutions, members, counterparties. |
+| Accounts & credit cards | Cash, debit cards, e-wallets, deposits, credit cards and every investment account with ownership; credit-card billing cycles, instalment plans and repayment records. |
+| Funds | Fund trades, NAV cache, holdings, shares, cost, returns, confirmation/settlement rules, and regular investment plans. |
+| Stocks | Stock accounts, brokerage cash accounts, trades, dividends, fees, closing prices and holding profit/loss. |
+| Bonds & deposits | Municipal and treasury bonds and all deposit types are managed per certificate: interest by certificate, automatic coupon and interest postings, maturity reminders, bond write-off. |
+| Wealth products & precious metals | Wealth-management products and precious-metal holdings. |
+| Fixed assets | Property and other fixed assets, renovation spending, valuations, mortgage links and related entries. |
+| Insurance | Insurance products, policies, applications, payment schedules, cash value and renewals. |
+| Loans | Mortgages and other loans, repayment schedules, LPR adjustments, early repayment (keep payment / keep term) and recalculation. |
+| Counterparties | Advances, borrowings, loans out, repayments and the resulting balances per counterparty. |
+| Expense reimbursement | Group advances into reimbursement batches and claims, with review, settlement write-off and printable claims. |
+| Scheduled tasks | Recurring regular investments, repayments, transfers, bill payments, deposit interest and bond coupons that post automatically. |
+| Reports & statistics | Income/expense statistics, asset reports and balance calibration reconciliation, consistent with the ledger detail. |
+| AI recognition & assistant | Bill recognition from email, text, PDF and screenshots with batch import; conversational entry, lookup, batch edits and undo; built-in MCP server for external assistants to read, write and trade. |
+| Data safety & languages | Entry attachments, undo and delete recovery, manual/automatic backups; UI in Chinese, English and Japanese. |
+
+### Managing your books with an AI assistant (MCP)
+
+MMH ships an MCP (Model Context Protocol) server, available since 0.1.71; the tool list below matches 0.1.97 (stock/fund trades, the net-worth board and editing entries need 0.1.97). Once Claude Desktop, Claude Code, Cursor or CodeBuddy is connected, you can ask "how much did I spend this month", "how much went into regular investments", "how much do I have in total" or "record a 32 CNY lunch", and the assistant calls MMH. Balances, totals and holding profit/loss are computed on the server with the same rules as the web UI; assistants never recompute them.
+
+Tools: `mmh_list_accounts`, `mmh_list_categories`, `mmh_list_transactions`, `mmh_get_investment_shell`, `mmh_list_deposit_lots`, `mmh_list_bond_lots`, `mmh_query_investment_flow`, `mmh_get_monthly_summary`, `mmh_get_net_worth`, `mmh_list_stock_holdings`, `mmh_create_transaction`, `mmh_record_stock_trade`, `mmh_delete_stock_trade`, `mmh_record_fund_trade`, `mmh_update_transaction`, `mmh_delete_transaction`.
+
+Setup takes two steps: create a key in the Access Key list at the top of Settings → MCP 接入说明 (read-only by default, choose read-write if the assistant should record entries; the full key is shown once), then point the client at `<MMH address>/api/v1/mcp`. Clients that only support local subprocesses can bridge through the bundled `scripts/mmh-mcp-stdio.cjs`. Accounts are addressed by id or unique name, and a duplicate name returns candidates so the assistant can ask which one. Parameters and rules: [MCP 接入指南](MCP.md) (Chinese).
+
+### Deployment and updates
+
+| Form | Notes |
+| --- | --- |
+| Feiniu fnOS native | Native `.fpk` package, no Docker or PostgreSQL; data lives in the fnOS app data directory. |
+| Synology DSM native | Native `.spk` package; data lives in the Synology package data directory. |
+| Docker | Prebuilt image for NAS / home servers; update by pulling a new image instead of rebuilding on the NAS. |
+| Windows desktop | Desktop app with a local SQLite database; open and use, no extra service. |
+
+Install, update, backup and upgrade details: [NAS / 飞牛 fnOS / 群晖 DSM 安装与更新](deploy/nas-install-manual.md) (Chinese). Latest version and installers: [Releases](https://gitee.com/frankluise5220/MMH/releases).
+
+### FAQ
+
+| Question | Answer |
+| --- | --- |
+| Does data go to the cloud? | No. Ledger data stays in your own environment; the network is only used for public data such as fund NAVs and stock quotes, plus the email import and AI services you configure yourself. |
+| What hardware do I need? | The native fnOS/DSM packages need neither Docker nor PostgreSQL, so a low-memory NAS works; the Docker build needs a NAS or server that can run Docker. |
+| Can I use it without a command line? | Yes. The fnOS/DSM packages and the Windows desktop app need no terminal. |
+| Can I use it on a phone? | Yes. Mobile browsers can open the web app directly, and there is an Android app. |
+| What if I lose data? | Manual and automatic backups with exportable backup files; deleted entries can be undone or restored from the recycle bin. |
+| Which install form should I pick? | `.fpk` on Feiniu, `.spk` on Synology, the desktop app on Windows, the image if you already run Docker. |
+| Can an AI assistant manage the books? | Yes. The built-in MCP server lets an assistant read and record entries with the same rules as the web UI; see [MCP 接入指南](MCP.md). |
+
+### Tech stack (for developers)
+
+- Web: Next.js + React + TypeScript + Prisma; PostgreSQL in the Docker build, SQLite on fnOS, DSM and desktop.
+- Clients: responsive web, Windows desktop (Electron), Android app; an open API (`/api/v1`) and an MCP endpoint (`/api/v1/mcp`) for clients, third parties and AI assistants.
+- UI languages: Chinese, English, Japanese, sharing one set of business rules across clients.
+
+### Security model
+
+MMH targets self-hosted environments, so remote access has explicit boundaries:
+
+- Put it behind an HTTPS reverse proxy.
+- Restrict allowed hosts or IPs with `MMH_ALLOWED_HOSTS`.
+- Session cookies use `HttpOnly` and `SameSite=Lax`, `Secure` by default in production.
+- Sensitive actions such as initial setup and book deletion re-verify the signed-in user's own password.
+- Keep the database port reachable only from the app container or local network; business APIs resolve the book, user and role from the current session to prevent cross-book access.
+
+### Feedback
+
+- Questions and issues: [Issues](https://gitee.com/frankluise5220/MMH/issues)
+- Versions and installers: [Releases](https://gitee.com/frankluise5220/MMH/releases)
+- Chat: QQ group 1107775195
 
 ## 日本語
 
-> 更新後の日本語版は準備中です。このプレースホルダーはその際に置き換えられます。
+### これは何か
 
-## Developer Docs
+MMH（MoneyMoneyHome）は、家庭と個人のためのローカルファーストな財務ワークベンチです。日々の記帳、クレジットカードの明細、投資信託、株式、債券、預金、理財商品、不動産、保険、ローン、貸し借りをひとつの帳簿にまとめ、家庭の資産と負債を長期にわたって安定した視点で見られるようにします。
 
-Local developer guidance under `AGENTS.md`, `.skill/`, and `docs/` is intentionally ignored by Git in this workspace. Public documentation linked from this README should point only to tracked files, such as [NAS / 飞牛 fnOS / 群晖 DSM 安装与更新](deploy/nas-install-manual.md).
+家庭の帳簿を外部プラットフォームに預ける SaaS ではありません。自分の NAS、家庭サーバー、または PC 上で動作し、機微な財務データは自分の管理下に残ります。
+
+### クイックスタート
+
+環境に合わせて最短の経路を選んでください：
+
+| あなたが… | 手順 |
+| --- | --- |
+| 飛牛（fnOS）NAS ユーザー | アプリセンターで MMH を検索、または `FN软仓`／`Fndepot` クライアントから MMH を探してインストール、もしくは [Releases](https://gitee.com/frankluise5220/MMH/releases) から `.fpk` をダウンロード |
+| Synology NAS ユーザー | パッケージセンターの「パッケージソース」に `https://synology.floatingice.win` を追加して MMH を検索、または [Releases](https://gitee.com/frankluise5220/MMH/releases) から `.spk` をダウンロードして手動インストール |
+| Windows ユーザー | [Releases](https://gitee.com/frankluise5220/MMH/releases) から Windows デスクトップ版をダウンロードしてインストール。データは PC 内に保存されます |
+| Docker ユーザー | ビルド済みイメージ `ghcr.io/frankluise5220/mmh` でデプロイ。更新は新しいイメージを pull するだけ |
+
+初回起動時にはセットアップウィザードが帳簿の初期化を案内します。詳しい手順は [NAS / 飞牛 fnOS / 群晖 DSM 安装与更新](deploy/nas-install-manual.md)（中国語）を参照してください。
+
+### 解決できること
+
+- **資産と負債を一枚の表で**：現金、クレジットカード、投資、不動産、保険、ローンをひとつのビューに集約し、複数のアプリや表計算を行き来する必要がありません。
+- **明細が入れば帳簿が合う**：Alipay／WeChat の Excel、財智8、メール・PDF・スクリーンショットの AI 認識に対応。プレビュー後に一括取込し、残高キャリブレーションで実際の残高と合わせます。
+- **定期的な項目を覚えなくてよい**：積立、返済、振替、支払い、預金利息、債券クーポンが予定どおり自動計上。債券は証書ごとに利息を計算し、クーポンは自動計上、満期通知と消込にも対応します。
+- **ローンの変化を即再計算**：LPR の変更や繰上返済（返済額を維持して期間短縮／期間を維持して返済額減額）で返済計画を再計算します。
+- **AI アシスタントで記帳と残高確認**：会話での記帳・照会・一括編集・誤削除の復元、明細テキストやスクリーンショットの取り込み。内蔵の MCP サーバーにより Claude Desktop や Cursor などのアシスタントが帳簿の照会、記帳（株式・投信の取引を含む）、純資産ボードの表示を行えます。
+
+### 日々の操作でこそ手をかけた部分
+
+投信・預金・ローンといった項目はどの製品にもあります。MMH が重視するのは、毎日の記帳と照合の手触りです：
+
+- **表を自分の習慣に合わせて組み替え**：列幅のドラッグ、列順の変更、ヘッダーでの並べ替え、共通の列設定とヘッダーのドロップダウンフィルター。設定は保存され、口座・カテゴリ・タグもドラッグで並べ替えられます。
+- **一括編集と元に戻す**：複数行を選んでカテゴリ変更、口座の移動、タグ追加、削除。外部明細はプレビューと確認のうえ一括計上し、その一括処理も取り消せます。
+- **入力のタップ数を削減**：「もう一件記録」で現在のモードとよく使う初期値を保持。検索可能なセレクトから口座・カテゴリ・タグをその場で新規作成でき、日付・金額・取引先は履歴から補完されます。
+- **変わったところだけ更新**：保存後は影響を受ける行と合計だけを更新し、ページ全体を描画し直しません。数値の表は簡潔で安定し、読み取りやすいままです。
+- **家族でひとつの帳簿**：口座の所有者と家族メンバーは同じ人なので、名前の変更は両方に反映され、貸し借りの残高も明確になります。
+
+### 機能モジュール
+
+| モジュール | 内容 |
+| --- | --- |
+| 概要 | 現金、投資、固定資産、保険、負債などの口座と主要指標を集計。 |
+| 日々の記帳 | 支出・収入・振替、立替・借入・貸出・返済などの貸し借り。多通貨と為替、二段階の収支カテゴリ、タグ、金融機関、家族メンバー、取引先。 |
+| 口座とクレジットカード | 現金、デビットカード、電子ウォレット、預金、クレジットカードと各種投資口座の帰属。カードの請求サイクル、分割払い、返済記録。 |
+| 投資信託 | 取引、基準価額キャッシュ、保有、口数、コスト、収益、約定／入金ルール、積立計画。 |
+| 株式 | 株式口座、証券キャッシュ口座、売買、配当、手数料、終値、保有損益。 |
+| 債券と預金 | 地方債・国債・各種預金を証書単位で管理。証書ごとの利息計算、利息の自動計上、満期通知、債券の消込。 |
+| 理財商品と貴金属 | 理財商品と貴金属の保有。 |
+| 固定資産 | 不動産などの固定資産、リフォーム費用、評価額、抵当との関連、関連する明細。 |
+| 保険 | 保険商品、証券、申込記録、支払計画、解約返戻金、更新。 |
+| ローン | 住宅ローンなどの返済計画、LPR の変更、繰上返済（返済額維持／期間維持）と再計算。 |
+| 貸し借り | 立替、借入、貸出、返済と取引先ごとの残高。 |
+| 経費精算 | 立替記録を精算バッチと精算書にまとめ、承認、入金消込、精算書の印刷。 |
+| 定期タスク | 積立、返済、振替、支払い、預金利息、債券クーポンなどの定期処理を自動計上。 |
+| レポートと統計 | 収支統計、資産レポート、残高キャリブレーションによる照合。帳簿明細と同じ基準。 |
+| AI 認識とアシスタント | メール・テキスト・PDF・スクリーンショットからの明細認識と一括取込。会話での記帳・照会・一括編集・誤削除の復元。内蔵 MCP サーバーで外部アシスタントが照会・記帳・取引を実行。 |
+| データ安全と多言語 | 明細の添付、誤操作の取り消しと削除復元、手動／自動バックアップ。UI は中国語・English・日本語。 |
+
+### AI アシスタントで帳簿を管理する（MCP）
+
+MMH は MCP（Model Context Protocol）サーバーを内蔵しています。エンドポイントは 0.1.71 から提供し、以下のツール一覧は 0.1.97 時点です（株式・投信の取引、純資産ボード、明細の編集には 0.1.97 が必要）。Claude Desktop、Claude Code、Cursor、CodeBuddy などを接続すると、「今月いくら使った」「積立にいくら入れた」「全部でいくらある」「株式の保有損益は」と尋ねたり、「32 元のランチを記録して」と頼んだりでき、アシスタントが MMH を呼び出します。残高・合計・保有損益はサーバーが計算し、Web UI と同じ基準です。アシスタント側で再計算しません。
+
+ツール：`mmh_list_accounts`、`mmh_list_categories`、`mmh_list_transactions`、`mmh_get_investment_shell`、`mmh_list_deposit_lots`、`mmh_list_bond_lots`、`mmh_query_investment_flow`、`mmh_get_monthly_summary`、`mmh_get_net_worth`、`mmh_list_stock_holdings`、`mmh_create_transaction`、`mmh_record_stock_trade`、`mmh_delete_stock_trade`、`mmh_record_fund_trade`、`mmh_update_transaction`、`mmh_delete_transaction`。
+
+接続は 2 ステップです。「設定 → MCP 接入说明」ページ上部の Access Key 一覧でキーを作成（既定は読み取り専用、記帳も任せる場合は読み書きを選択。完全なキーは一度だけ表示）、クライアントの接続先を `<MMH のアドレス>/api/v1/mcp` に設定します。ローカルのサブプロセスしか使えないクライアントは、同梱の `scripts/mmh-mcp-stdio.cjs` でブリッジできます。口座は id または一意な名前で指定し、同名が複数ある場合は候補を返してアシスタントが確認します。パラメータと基準は [MCP 接入指南](MCP.md)（中国語）を参照してください。
+
+### デプロイと更新
+
+| 形態 | 説明 |
+| --- | --- |
+| 飛牛 fnOS ネイティブ | ネイティブな `.fpk` パッケージ。Docker も PostgreSQL も不要で、データは飛牛のアプリデータディレクトリに保存されます。 |
+| Synology DSM ネイティブ | ネイティブな `.spk` パッケージ。データは Synology のパッケージデータディレクトリに保存されます。 |
+| Docker | ビルド済みイメージ。NAS／家庭サーバー向けで、更新は新しいイメージを pull するだけ。NAS 上でビルドし直す必要はありません。 |
+| Windows デスクトップ | ローカルの SQLite を内蔵し、起動するだけですぐ使えます。追加サービス不要。 |
+
+インストール、更新、バックアップ、アップグレードの詳細は [NAS / 飞牛 fnOS / 群晖 DSM 安装与更新](deploy/nas-install-manual.md)（中国語）。最新版とインストーラーは [Releases](https://gitee.com/frankluise5220/MMH/releases) にあります。
+
+### よくある質問
+
+| 質問 | 回答 |
+| --- | --- |
+| データはクラウドに送られますか？ | いいえ。帳簿データは自分の環境に保存されます。ネットワークを使うのは投信の基準価額や株価などの公開データの取得、および自分で設定したメール取込・AI サービスのみです。 |
+| 必要なハードウェアは？ | 飛牛／Synology のネイティブパッケージは Docker も PostgreSQL も不要なので、メモリの少ない NAS でも動作します。Docker 版は Docker が動く NAS またはサーバーが必要です。 |
+| コマンドラインが使えなくても大丈夫？ | はい。飛牛／Synology はパッケージを入れるだけ、Windows はデスクトップ版を入れるだけで、ターミナルは不要です。 |
+| スマートフォンで使えますか？ | はい。モバイルブラウザから Web 版に直接アクセスでき、Android アプリもあります。 |
+| データを失ったら？ | 手動／自動バックアップがあり、バックアップファイルを書き出せます。削除した記録は取り消すか、ごみ箱から復元できます。 |
+| インストール方法はどれを選ぶ？ | 飛牛なら `.fpk`、Synology なら `.spk`、Windows ならデスクトップ版、Docker 環境があるならイメージでデプロイします。 |
+| AI アシスタントに帳簿を任せられますか？ | はい。内蔵の MCP サーバーに接続すれば、Web と同じ基準で照会と記帳ができます。[MCP 接入指南](MCP.md) を参照してください。 |
+
+### 技術スタック（開発者向け）
+
+- Web：Next.js + React + TypeScript + Prisma。Docker 版は PostgreSQL、飛牛／Synology／デスクトップ版は SQLite。
+- クライアント：レスポンシブ Web、Windows デスクトップ（Electron）、Android アプリ。オープン API（`/api/v1`）と MCP エンドポイント（`/api/v1/mcp`）をクライアント、第三者、AI アシスタントに開放。
+- UI 言語：中国語、English、日本語。すべてのクライアントが同じ業務基準を共有します。
+
+### セキュリティモデル
+
+MMH はセルフホスト環境を前提としているため、リモートアクセスには明確な境界が必要です：
+
+- HTTPS リバースプロキシ経由でのアクセスを推奨します。
+- `MMH_ALLOWED_HOSTS` で許可するドメインや IP を限定できます。
+- セッション Cookie は `HttpOnly`、`SameSite=Lax`、本番環境では既定で `Secure` です。
+- 初期設定や帳簿の削除などの重要な操作では、ログイン中のユーザー自身のパスワードを再確認します。
+- データベースのポートはアプリコンテナまたはローカルネットワークにのみ公開してください。業務 API は現在のセッションから帳簿・ユーザー・ロールを解決し、帳簿をまたぐアクセスを防ぎます。
+
+### フィードバック
+
+- 質問と提案：[Issues](https://gitee.com/frankluise5220/MMH/issues)
+- バージョンとインストーラー：[Releases](https://gitee.com/frankluise5220/MMH/releases)
+- 交流：QQ グループ 1107775195
